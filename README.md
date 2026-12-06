@@ -8,7 +8,7 @@ connections and recoverable operations between a site and external accounting, E
 
 ## Requirements
 
-- PHP 8.3+ with `ext-json`, `ext-openssl` and `ext-pdo`
+- PHP 8.3+ with `ext-json`, `ext-mbstring`, `ext-openssl` and `ext-pdo`
 - Evolution CMS 3.5.9+
 
 Optional, never required:
@@ -32,6 +32,13 @@ file out of version control and web-readable backups. A missing key fails closed
 `AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
 under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
 restart of long-running workers.
+
+## Events
+
+`ElcreatorFina\Events` holds the protocol v1 envelope (`IntegrationEvent`), the stored form with transport
+metadata (`EventRecord`), RFC 8785 canonical JSON (`Jcs`) and `Money` in minor units. Optional envelope members are
+present with a value or omitted, never null. The canonical payload is limited to 256 KiB. The protocol vectors used by
+the tests live in `tests/fixtures/protocol`.
 
 ## No guarantees
 

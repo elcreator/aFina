@@ -1,0 +1,1031 @@
+{
+  "description": "Event record cases. schema_valid: result of schemas/v1/event-record.json. valid: result of a receiver that also applies the cross-field rules the schema cannot express (recorded_at skew, aggregate_key, payload_hash form). error_pointers: JSON Pointers of the problems a receiver reports. payload_hash is checked for form only here; recomputing it is the jcs vector's job.",
+  "payload_hash_of": {
+    "jcs": "{\"amount_minor\":50000,\"currency\":\"CZK\",\"payment_ref\":\"pay_123\",\"provider\":\"psp-a\"}",
+    "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870"
+  },
+  "cases": [
+    {
+      "name": "minimal record, optional members omitted",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": true,
+      "error_pointers": []
+    },
+    {
+      "name": "all optional members present",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "connection_id": "3",
+          "causation_id": "cmd_01JABCDEF0000000000000001"
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu",
+          "aggregate_seq": 7,
+          "redactions": [
+            {
+              "path": "/payload/customer/phone",
+              "method": "mask"
+            }
+          ],
+          "replay": {
+            "request_id": "rpl_01JABCDEF0000000000000002",
+            "original_stream_seq": 2
+          }
+        }
+      },
+      "schema_valid": true,
+      "valid": true,
+      "error_pointers": []
+    },
+    {
+      "name": "causation_id may be a UUID",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "causation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e03"
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": true,
+      "error_pointers": []
+    },
+    {
+      "name": "source_entity_id of 191 characters",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": true,
+      "error_pointers": []
+    },
+    {
+      "name": "unknown event type is still well formed",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "FutureThingHappened",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": true,
+      "error_pointers": []
+    },
+    {
+      "name": "null connection_id is rejected (absent only)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "connection_id": null
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/connection_id"
+      ]
+    },
+    {
+      "name": "null causation_id is rejected (absent only)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "causation_id": null
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/causation_id"
+      ]
+    },
+    {
+      "name": "empty connection_id",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "connection_id": ""
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/connection_id"
+      ]
+    },
+    {
+      "name": "causation_id of 65 characters",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "causation_id": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/causation_id"
+      ]
+    },
+    {
+      "name": "missing event_id",
+      "record": {
+        "envelope": {
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/event_id"
+      ]
+    },
+    {
+      "name": "missing payload",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02"
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/payload"
+      ]
+    },
+    {
+      "name": "extra envelope field (the envelope is closed)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          },
+          "trace_id": "abc"
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/trace_id"
+      ]
+    },
+    {
+      "name": "schema_version 0",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 0,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/schema_version"
+      ]
+    },
+    {
+      "name": "schema_version as string",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": "1",
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/schema_version"
+      ]
+    },
+    {
+      "name": "schema_version as float",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1.5,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/schema_version"
+      ]
+    },
+    {
+      "name": "event_type starting lowercase",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "paymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/event_type"
+      ]
+    },
+    {
+      "name": "source with uppercase",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "Psp",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/source"
+      ]
+    },
+    {
+      "name": "uppercase UUID",
+      "record": {
+        "envelope": {
+          "event_id": "0192A4F0-7C1E-7D3A-9B1E-3F5C2A1D4E01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/event_id"
+      ]
+    },
+    {
+      "name": "timestamp without milliseconds",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/occurred_at"
+      ]
+    },
+    {
+      "name": "timestamp with an offset",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T12:00:00.000+02:00",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/recorded_at"
+      ]
+    },
+    {
+      "name": "source_entity_id of 192 characters",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/source_entity_id"
+      ]
+    },
+    {
+      "name": "payload is an array",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": []
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/payload"
+      ]
+    },
+    {
+      "name": "recorded_at more than 5 minutes before occurred_at (receiver rule)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T09:54:59.999Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": false,
+      "error_pointers": [
+        "/envelope/recorded_at"
+      ]
+    },
+    {
+      "name": "recorded_at exactly 5 minutes before occurred_at",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T09:55:00.000Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": true,
+      "error_pointers": []
+    },
+    {
+      "name": "aggregate_key does not match the envelope (receiver rule)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/other",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": true,
+      "valid": false,
+      "error_pointers": [
+        "/transport/aggregate_key"
+      ]
+    },
+    {
+      "name": "stream_seq 0",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 0,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/transport/stream_seq"
+      ]
+    },
+    {
+      "name": "missing residency",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/transport/residency"
+      ]
+    },
+    {
+      "name": "payload_hash without prefix",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu"
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/transport/payload_hash"
+      ]
+    },
+    {
+      "name": "null aggregate_seq is rejected (absent only)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu",
+          "aggregate_seq": null
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/transport/aggregate_seq"
+      ]
+    },
+    {
+      "name": "null replay is rejected (absent only)",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu",
+          "replay": null
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/transport/replay"
+      ]
+    },
+    {
+      "name": "replay without request_id",
+      "record": {
+        "envelope": {
+          "event_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01",
+          "event_type": "PaymentCaptured",
+          "schema_version": 1,
+          "source": "psp.stripe",
+          "source_entity_type": "payment",
+          "source_entity_id": "pay_123",
+          "occurred_at": "2026-10-19T10:00:00.000Z",
+          "recorded_at": "2026-10-19T10:00:00.250Z",
+          "correlation_id": "0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02",
+          "payload": {
+            "amount_minor": 50000,
+            "currency": "CZK",
+            "payment_ref": "pay_123",
+            "provider": "psp-a"
+          }
+        },
+        "transport": {
+          "stream_seq": 104233,
+          "aggregate_key": "psp.stripe/payment/pay_123",
+          "payload_hash": "sha256:e932252f1b5f421f9946403112badb567155dc9849b30a0b6fa54b41124fe870",
+          "residency": "eu",
+          "replay": {
+            "original_stream_seq": 2
+          }
+        }
+      },
+      "schema_valid": false,
+      "valid": false,
+      "error_pointers": [
+        "/transport/replay"
+      ]
+    }
+  ]
+}
