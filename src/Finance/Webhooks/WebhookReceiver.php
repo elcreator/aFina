@@ -1,0 +1,188 @@
+<?php
+
+namespace Elcreator\aFina\Finance\Webhooks;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Data\ScopedCredentials;
+use Elcreator\aFina\Finance\Data\VerifiedNotification;
+use Elcreator\aFina\Finance\Data\WebhookRequest;
+use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Security\Crypt;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Finance payment webhook intake, separate from the kernel connector webhooks.
+ *
+ * The route token selects a connection; it is not authentication. The provider
+ * verifies the exact raw body, then the verified notification is stored as a
+ * durable receipt and committed before success is acknowledged. Anything that
+ * fails verification is rejected with no durable effect; a storage failure
+ * answers with a retryable status so the provider sends it again.
+ */
+final class WebhookReceiver
+{
+    public const MAX_BODY_BYTES = 262144;
+
+    /** Encrypted payload has to fit comfortably in the receipt row. */
+    private const MAX_NOTIFICATION_BYTES = 65536;
+
+    public function __construct(
+        private ConnectionRepository $connections,
+        private ProviderRegistry $providers,
+        private Crypt $crypt,
+        private ReceiptProcessor $processor,
+        private bool $processInline = true,
+    ) {
+    }
+
+    /** @param array<string, string|list<string>> $headers */
+    public function receive(string $publicId, string $rawBody, array $headers): WebhookResponse
+    {
+        if (strlen($rawBody) > self::MAX_BODY_BYTES) {
+            return new WebhookResponse(413, 'too_large');
+        }
+
+        try {
+            $connection = $this->connections->getByPublicId($publicId);
+        } catch (ConnectionException) {
+            return new WebhookResponse(404, 'not_found');
+        }
+
+        $provider = $connection->status() === 'disabled' ? null : $this->providers->webhookProvider($connection->provider());
+
+        if ($provider === null) {
+            return new WebhookResponse(404, 'not_found');
+        }
+
+        $request = new WebhookRequest(
+            $connection,
+            $rawBody,
+            self::headers($headers),
+            Carbon::now()->toDateTimeImmutable(),
+            new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
+        );
+
+        try {
+            $notification = $provider->verify($request);
+        } catch (WebhookVerificationException) {
+            // TODO: bounded, redacted security telemetry for rejected requests.
+            return new WebhookResponse(401, 'unverified');
+        } catch (\Throwable) {
+            // Could not check (e.g. the secret was unreadable): not a rejection, so the provider retries.
+            return new WebhookResponse(503, 'retry_later');
+        }
+
+        if (!hash_equals(VerifiedNotification::hashBody($rawBody), $notification->bodyHash)) {
+            return new WebhookResponse(401, 'unverified');
+        }
+
+        try {
+            [$receiptId, $outcome] = $this->store($connection, $notification);
+        } catch (\Throwable) {
+            return new WebhookResponse(503, 'retry_later');
+        }
+
+        if ($outcome === ReceiptProcessor::RECEIVED && $this->processInline) {
+            // TODO(K09): hand the receipt to the TaskQueue instead of processing in the request.
+            try {
+                $this->processor->process($receiptId);
+            } catch (\Throwable) {
+                // The receipt is durable; the receipts worker picks it up again.
+            }
+        }
+
+        return new WebhookResponse(200, $outcome === ReceiptProcessor::RECEIVED ? 'accepted' : $outcome);
+    }
+
+    /** @return array{int, string} receipt id and received|duplicate|quarantined */
+    private function store(Connection $connection, VerifiedNotification $notification): array
+    {
+        $plain = json_encode($notification->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+
+        if (strlen($plain) > self::MAX_NOTIFICATION_BYTES) {
+            throw new FinanceException('The verified notification is too large to retain.');
+        }
+
+        // Verified, but not for this binding: kept for inspection, never applied.
+        $mismatch = $notification->environment !== $connection->environment()
+            || ($notification->accountKey !== '' && $notification->accountKey !== $connection->accountKey());
+        $now = Carbon::now();
+        $key = [
+            'provider' => $connection->provider(),
+            'account_key' => $connection->accountKey(),
+            'environment' => $connection->environment(),
+            'provider_event_id' => $notification->providerEventId,
+        ];
+
+        try {
+            $id = DB::table('afina_finance_webhook_receipts')->insertGetId($key + [
+                'connection_id' => $connection->id(),
+                'event_type' => mb_strcut($notification->eventType, 0, 128, 'UTF-8'),
+                'body_hash' => $notification->bodyHash,
+                'payload' => $this->crypt->encrypt($plain, self::context($connection->id(), $notification->providerEventId)),
+                'received_at' => $now,
+                'verified_at' => $now,
+                'status' => $mismatch ? ReceiptProcessor::QUARANTINED : ReceiptProcessor::RECEIVED,
+                'last_error_code' => $mismatch ? 'binding_mismatch' : null,
+                'attempts' => 0,
+                'next_at' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            return [(int) $id, $mismatch ? ReceiptProcessor::QUARANTINED : ReceiptProcessor::RECEIVED];
+        } catch (UniqueConstraintViolationException) {
+            return $this->repeated($key, $notification->bodyHash);
+        }
+    }
+
+    /**
+     * A provider retry of a stored event: no new work. The same event id with a
+     * different body is quarantined; a settled receipt keeps its status and is flagged.
+     *
+     * @return array{int, string}
+     */
+    private function repeated(array $key, string $bodyHash): array
+    {
+        $existing = DB::table('afina_finance_webhook_receipts')->where($key)->first();
+
+        if (hash_equals($existing->body_hash, $bodyHash)) {
+            return [(int) $existing->id, 'duplicate'];
+        }
+
+        $update = ['last_error_code' => 'body_hash_mismatch', 'updated_at' => Carbon::now()];
+
+        if ($existing->status !== ReceiptProcessor::DONE) {
+            $update += ['status' => ReceiptProcessor::QUARANTINED, 'lease_token' => null, 'lease_until' => null];
+        }
+
+        DB::table('afina_finance_webhook_receipts')->where('id', $existing->id)->update($update);
+
+        return [(int) $existing->id, ReceiptProcessor::QUARANTINED];
+    }
+
+    public static function context(string $connectionId, string $providerEventId): string
+    {
+        return 'finance-receipt:' . $connectionId . ':' . $providerEventId;
+    }
+
+    /**
+     * @param array<string, string|list<string>> $headers
+     * @return array<string, string>
+     */
+    private static function headers(array $headers): array
+    {
+        $normalized = [];
+
+        foreach ($headers as $name => $value) {
+            $normalized[strtolower((string) $name)] = is_array($value) ? (string) ($value[0] ?? '') : (string) $value;
+        }
+
+        return $normalized;
+    }
+}

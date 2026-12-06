@@ -1,0 +1,154 @@
+<?php
+
+namespace Elcreator\aFina\Finance\Webhooks;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Data\VerifiedNotification;
+use Elcreator\aFina\Finance\Payments\PaymentJournal;
+use Elcreator\aFina\Finance\Payments\QuarantineException;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Security\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Settles stored webhook receipts: lease, normalize, apply facts and mark done
+ * in one transaction. The done write is fenced on the lease token, so a worker
+ * that lost its lease rolls back instead of applying facts twice. Receipt
+ * deduplication (provider event id) and fact deduplication (provider fact id)
+ * are independent, so provider retries and worker retries never double a fact.
+ */
+final class ReceiptProcessor
+{
+    public const RECEIVED = 'received';
+    public const PROCESSING = 'processing';
+    public const DONE = 'done';
+    public const RETRY = 'retry';
+    public const QUARANTINED = 'quarantined';
+
+    private const TABLE = 'afina_finance_webhook_receipts';
+    private const MAX_ATTEMPTS = 10;
+
+    public function __construct(
+        private ConnectionRepository $connections,
+        private ProviderRegistry $providers,
+        private PaymentJournal $journal,
+        private Crypt $crypt,
+        private int $leaseSeconds = 120,
+    ) {
+    }
+
+    /** Processes due receipts in id order; returns how many were claimed. */
+    public function processDue(int $limit = 50): int
+    {
+        $now = Carbon::now();
+        $ids = DB::table(self::TABLE)
+            ->where(static fn ($q) => $q
+                ->where(static fn ($q) => $q->whereIn('status', [self::RECEIVED, self::RETRY])->where('next_at', '<=', $now))
+                ->orWhere(static fn ($q) => $q->where('status', self::PROCESSING)->where('lease_until', '<', $now)))
+            ->orderBy('id')
+            ->limit($limit)
+            ->pluck('id');
+        $claimed = 0;
+
+        foreach ($ids as $id) {
+            $claimed += $this->process((int) $id) === null ? 0 : 1;
+        }
+
+        return $claimed;
+    }
+
+    /** @return string|null the status this call left, or null if the receipt was not claimable */
+    public function process(int $id): ?string
+    {
+        $token = $this->claim($id);
+
+        if ($token === null) {
+            return null;
+        }
+
+        $receipt = DB::table(self::TABLE)->where('id', $id)->first();
+
+        try {
+            $connection = $this->connections->get($receipt->connection_id);
+            $provider = $this->providers->webhookProvider($connection->provider());
+
+            if ($provider === null) {
+                // Uninstalled provider package: the receipt waits, its row is kept.
+                return $this->retry($id, $token, (int) $receipt->attempts, 'provider_unavailable');
+            }
+
+            $notification = VerifiedNotification::fromArray(json_decode(
+                $this->crypt->decrypt($receipt->payload, WebhookReceiver::context($receipt->connection_id, $receipt->provider_event_id)),
+                true,
+                512,
+                JSON_THROW_ON_ERROR,
+            ));
+            $facts = $provider->normalize($notification)->facts;
+
+            return DB::transaction(function () use ($id, $token, $connection, $facts) {
+                foreach ($facts as $fact) {
+                    $this->journal->apply($connection, $fact, 'finance-receipt:' . $id);
+                }
+
+                if (!$this->settle($id, $token, self::DONE)) {
+                    throw new LeaseLostException("Receipt {$id} lease lost.");
+                }
+
+                return self::DONE;
+            });
+        } catch (QuarantineException $e) {
+            return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::QUARANTINED : null;
+        } catch (LeaseLostException) {
+            return null;
+        } catch (\Throwable) {
+            return $this->retry($id, $token, (int) $receipt->attempts, 'processing_failed');
+        }
+    }
+
+    private function retry(int $id, string $token, int $attempts, string $code): ?string
+    {
+        $status = $attempts >= self::MAX_ATTEMPTS ? self::QUARANTINED : self::RETRY;
+
+        return $this->settle($id, $token, $status, $code, min(3600, 30 * 2 ** max(0, $attempts - 1))) ? $status : null;
+    }
+
+    private function claim(int $id): ?string
+    {
+        $now = Carbon::now();
+        $token = Str::random(40);
+        $claimed = DB::table(self::TABLE)
+            ->where('id', $id)
+            ->where(static fn ($q) => $q
+                ->whereIn('status', [self::RECEIVED, self::RETRY])
+                ->orWhere(static fn ($q) => $q->where('status', self::PROCESSING)->where('lease_until', '<', $now)))
+            ->update([
+                'status' => self::PROCESSING,
+                'lease_token' => $token,
+                'lease_until' => $now->copy()->addSeconds($this->leaseSeconds),
+                'attempts' => DB::raw('attempts + 1'),
+                'updated_at' => $now,
+            ]);
+
+        return $claimed === 1 ? $token : null;
+    }
+
+    private function settle(int $id, string $token, string $status, ?string $error = null, int $retryIn = 0): bool
+    {
+        $now = Carbon::now();
+
+        return DB::table(self::TABLE)
+            ->where('id', $id)
+            ->where('status', self::PROCESSING)
+            ->where('lease_token', $token)
+            ->update([
+                'status' => $status,
+                'lease_token' => null,
+                'lease_until' => null,
+                'last_error_code' => $error,
+                'next_at' => $status === self::RETRY ? $now->copy()->addSeconds($retryIn) : null,
+                'updated_at' => $now,
+            ]) === 1;
+    }
+}

@@ -1,0 +1,164 @@
+<?php
+
+namespace Elcreator\aFina\Finance\Data;
+
+use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Finance\ProviderException;
+
+/**
+ * Immutable description of a payment provider. Pure data: building one makes
+ * no network call and enables nothing.
+ *
+ * A configuration field is `['key' => string, 'type' => string|secret|enum|bool|int,
+ * 'label' => translation key, 'required' => bool, 'options' => list<string> (enum),
+ * 'help' => translation key]`. Secret fields are write-only.
+ */
+final readonly class ProviderManifest
+{
+    /** SDK contract major this Finance build implements. */
+    public const SDK_MAJOR = 1;
+
+    public const CAPABILITY_CREATE = 'create';
+    public const CAPABILITY_WEBHOOKS = 'webhooks';
+
+    /** Capabilities of this SDK version; Gate B ones (capture, refund, ...) are not offered yet. */
+    public const CAPABILITIES = [self::CAPABILITY_CREATE, self::CAPABILITY_WEBHOOKS];
+
+    public const WEBHOOK_AUTH = ['none', 'signature', 'status_fetch'];
+
+    private const FIELD_TYPES = ['string', 'secret', 'enum', 'bool', 'int'];
+    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help'];
+
+    /**
+     * @param list<array<string, mixed>> $configSchema
+     * @param list<string> $currencies ISO 4217 codes; empty means not restricted
+     * @param list<string> $paymentMethods
+     * @param list<string> $capabilities
+     * @param array<string, bool|int> $limits partial_capture, multiple_capture, idempotent_mutations, ...
+     * @param list<string> $apiVersions
+     * @param list<string> $documentation https links
+     */
+    public function __construct(
+        public string $id,
+        public string $name,
+        public string $sdkVersion,
+        public string $package,
+        public string $version,
+        public array $configSchema = [],
+        public array $currencies = [],
+        public array $paymentMethods = [],
+        public array $capabilities = [self::CAPABILITY_CREATE],
+        public array $limits = [],
+        public bool $sandbox = false,
+        public string $webhookAuth = 'none',
+        public array $apiVersions = [],
+        public array $documentation = [],
+    ) {
+        $this->validate();
+    }
+
+    public function sdkMajor(): int
+    {
+        return (int) explode('.', $this->sdkVersion)[0];
+    }
+
+    public function has(string $capability): bool
+    {
+        return in_array($capability, $this->capabilities, true);
+    }
+
+    /** @return list<string> */
+    public function secretKeys(): array
+    {
+        return array_values(array_map(
+            static fn (array $field) => $field['key'],
+            array_filter($this->configSchema, static fn (array $field) => $field['type'] === 'secret'),
+        ));
+    }
+
+    private function validate(): void
+    {
+        $fail = fn (string $why) => throw new ProviderException("Payment provider {$this->id}: {$why}");
+
+        if (!preg_match('/^[a-z][a-z0-9_]{1,63}$/D', $this->id)) {
+            throw new ProviderException('A payment provider id is lowercase letters, digits and underscores.');
+        }
+
+        foreach (['name' => $this->name, 'package' => $this->package, 'version' => $this->version] as $field => $value) {
+            if (trim($value) === '') {
+                $fail("{$field} is required.");
+            }
+        }
+
+        if (!preg_match('/^\d+(\.\d+){0,2}$/D', $this->sdkVersion)) {
+            $fail('the SDK version is MAJOR[.MINOR[.PATCH]].');
+        }
+
+        foreach ($this->currencies as $currency) {
+            if (!is_string($currency) || CurrencyTable::exponent($currency) === null) {
+                $fail('unknown currency in the supported list.');
+            }
+        }
+
+        foreach ($this->capabilities as $capability) {
+            if (!in_array($capability, self::CAPABILITIES, true)) {
+                $fail('capability ' . (is_string($capability) ? $capability : '?') . ' is not offered by SDK ' . self::SDK_MAJOR . '.');
+            }
+        }
+
+        if (!in_array($this->webhookAuth, self::WEBHOOK_AUTH, true)) {
+            $fail('unknown webhook authentication strategy.');
+        }
+
+        if ($this->has(self::CAPABILITY_WEBHOOKS) && $this->webhookAuth === 'none') {
+            $fail('webhooks need a signature or status_fetch authentication strategy.');
+        }
+
+        foreach ($this->documentation as $link) {
+            if (!is_string($link) || !str_starts_with($link, 'https://')) {
+                $fail('documentation links are https URLs.');
+            }
+        }
+
+        $this->validateSchema($fail);
+    }
+
+    private function validateSchema(\Closure $fail): void
+    {
+        $keys = [];
+
+        foreach ($this->configSchema as $field) {
+            $key = is_array($field) ? ($field['key'] ?? null) : null;
+
+            if (!is_string($key) || !preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $key) || isset($keys[$key])) {
+                $fail('invalid or duplicate configuration key.');
+            }
+
+            $keys[$key] = true;
+
+            // Endpoint URLs are not configurable: custom hosts need an administrator allowlist.
+            if (!in_array($field['type'] ?? null, self::FIELD_TYPES, true)) {
+                $fail("unsupported field type for {$key}.");
+            }
+
+            if (array_diff(array_keys($field), self::FIELD_KEYS) !== []) {
+                $fail("unknown attribute on field {$key}.");
+            }
+
+            // Persisted schema stays plain data: no callbacks, objects or markup.
+            array_walk_recursive($field, static function ($value) use ($fail, $key) {
+                if (!is_scalar($value) && $value !== null) {
+                    $fail("field {$key} holds a non-scalar value.");
+                }
+
+                if (is_string($value) && preg_match('/[<>]/', $value)) {
+                    $fail("field {$key} holds markup.");
+                }
+            });
+
+            if (($field['type'] === 'enum') !== isset($field['options'])) {
+                $fail("options belong to enum fields only ({$key}).");
+            }
+        }
+    }
+}

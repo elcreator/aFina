@@ -29,17 +29,19 @@ it('keeps what the site overrode', function () {
 });
 
 it('registers and boots without sCommerce or a Finance provider', function () {
+    $optional = static fn () => array_values(array_filter(
+        get_declared_classes(),
+        static fn (string $class) => str_starts_with($class, 'Elcreator\\aFina\\Finance\\')
+            || (stripos($class, 'scommerce') !== false && !str_starts_with($class, 'Elcreator\\aFina\\SCommerce\\'))
+    ));
+    // Finance tests earlier in the same process may already have loaded Finance classes.
+    $before = $optional();
+
     $provider = new aFinaServiceProvider($this->app);
     $provider->register();
     $provider->boot();
 
-    $optional = array_filter(
-        get_declared_classes(),
-        static fn (string $class) => str_starts_with($class, 'Elcreator\\aFina\\Finance\\')
-            || (stripos($class, 'scommerce') !== false && !str_starts_with($class, 'Elcreator\\aFina\\SCommerce\\'))
-    );
-
-    expect($optional)->toBe([]);
+    expect(array_values(array_diff($optional(), $before)))->toBe([]);
 });
 
 it('binds the fact registry and webhook handoff to real classes', function () {

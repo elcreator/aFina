@@ -29,7 +29,8 @@
   "extra": {
     "laravel": {
       "providers": [
-        "Elcreator\\aFina\\aFinaServiceProvider"
+        "Elcreator\\aFina\\aFinaServiceProvider",
+        "Elcreator\\aFina\\Finance\\FinanceServiceProvider"
       ]
     }
   },

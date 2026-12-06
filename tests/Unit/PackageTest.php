@@ -1,6 +1,7 @@
 <?php
 
 use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
 
 function afinaManifest(): array
 {
@@ -18,12 +19,14 @@ it('declares the package identity and runtime baseline', function () {
         ->and($manifest['require-dev']['pestphp/pest'])->toBe('^4.0');
 });
 
-it('maps its namespace and announces the provider for package discovery', function () {
+it('maps its namespace and announces the providers for package discovery', function () {
     $manifest = afinaManifest();
 
+    // Finance is discovered on its own so the kernel provider never references it.
     expect($manifest['autoload']['psr-4'])->toBe(['Elcreator\\aFina\\' => 'src/'])
-        ->and($manifest['extra']['laravel']['providers'])->toBe([aFinaServiceProvider::class])
-        ->and(class_exists(aFinaServiceProvider::class))->toBeTrue();
+        ->and($manifest['extra']['laravel']['providers'])->toBe([aFinaServiceProvider::class, FinanceServiceProvider::class])
+        ->and(class_exists(aFinaServiceProvider::class))->toBeTrue()
+        ->and(class_exists(FinanceServiceProvider::class))->toBeTrue();
 });
 
 it('requires no commerce engine, payment provider or optional extension', function () {
