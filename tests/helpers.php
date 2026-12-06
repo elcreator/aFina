@@ -21,8 +21,11 @@ function afinaPath(string $relative = ''): string
 /**
  * A fresh container with an in-memory SQLite database whose schema is built by
  * the package's real migrations, plus an empty config repository.
+ *
+ * With a file path, a second connection `peer` opens the same file, for tests
+ * that need two sessions. Lock waits fail at once instead of blocking.
  */
-function afinaBoot(): Container
+function afinaBoot(?string $file = null): Container
 {
     $container = new Container();
     Container::setInstance($container);
@@ -31,7 +34,11 @@ function afinaBoot(): Container
 
     // Own container: the capsule keeps its connection settings in that container's config.
     $capsule = new Capsule();
-    $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+    $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
+
+    if ($file !== null) {
+        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
+    }
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
     $capsule->bootEloquent();

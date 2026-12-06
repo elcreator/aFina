@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Schema;
 
 const AFINA_KERNEL_TABLES = [
     'afina_connections', 'afina_events', 'afina_deliveries', 'afina_external_refs',
-    'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs',
+    'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs', 'afina_sequences',
 ];
 
 beforeEach(function () {
@@ -107,4 +107,38 @@ it('enforces one delivery per event and consumer', function () {
     DB::table('afina_deliveries')->insert($row + ['id' => 'a']);
 
     expect(fn () => DB::table('afina_deliveries')->insert($row + ['id' => 'b']))->toThrow(QueryException::class);
+});
+
+it('seeds the stream counter once', function () {
+    DB::table('afina_sequences')->where('name', 'stream')->update(['value' => 7]);
+
+    afinaMigration()->up();
+
+    expect(DB::table('afina_sequences')->get()->map(fn ($row) => (array) $row)->all())
+        ->toBe([['name' => 'stream', 'value' => 7]]);
+});
+
+it('stores every envelope member and the record metadata as event columns', function () {
+    $columns = Schema::getColumnListing('afina_events');
+    $envelope = ['event_id', 'event_type', 'schema_version', 'source', 'source_entity_type', 'source_entity_id',
+        'connection_id', 'occurred_at', 'recorded_at', 'correlation_id', 'causation_id', 'payload'];
+    $record = ['stream_seq', 'aggregate_key', 'aggregate_seq', 'payload_hash', 'residency', 'redactions'];
+
+    expect($columns)->toContain(...$envelope, ...$record, ...['canonical_bytes', 'canonical_hash', 'published_at'])
+        ->and($columns)->not->toContain('environment', 'provider', 'account_key', 'aggregate_type', 'actor_id');
+});
+
+it('enforces one event per stream position and per aggregate position', function () {
+    $row = fn (string $id, int $stream, int $aggregate) => [
+        'event_id' => $id, 'event_type' => 'OrderCreated', 'schema_version' => 1, 'source' => 'shop',
+        'source_entity_type' => 'order', 'source_entity_id' => '1', 'occurred_at' => '2026-10-19 10:00:00.000',
+        'recorded_at' => '2026-10-19 10:00:00.000', 'correlation_id' => $id, 'payload' => '{}',
+        'stream_seq' => $stream, 'aggregate_key' => 'shop/order/1', 'aggregate_seq' => $aggregate,
+        'payload_hash' => 'h', 'residency' => 'eu', 'canonical_bytes' => '{}', 'canonical_hash' => 'h',
+    ];
+
+    DB::table('afina_events')->insert($row('a', 1, 1));
+
+    expect(fn () => DB::table('afina_events')->insert($row('b', 1, 2)))->toThrow(QueryException::class)
+        ->and(fn () => DB::table('afina_events')->insert($row('c', 2, 1)))->toThrow(QueryException::class);
 });

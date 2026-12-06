@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -18,8 +19,10 @@ use Illuminate\Support\Facades\Schema;
  *    environment, source and similar scope columns are NOT NULL with default ''
  *    (meaning "no connection" / "default environment"), because a UNIQUE index
  *    treats NULLs as distinct and would allow duplicate default-scope rows.
- *  - the only nullable unique columns (config_key, active_key, source_mutation_key,
- *    stream_seq, aggregate_seq) are intentionally "unique when present".
+ *    afina_events is the exception: it mirrors the envelope, whose connection_id
+ *    is nullable, and that column is in no unique key.
+ *  - the only nullable unique columns (config_key, active_key) are intentionally
+ *    "unique when present".
  *  - indexed strings stay short so composite keys fit the 3072-byte InnoDB limit
  *    under utf8mb4.
  *  - down() is a no-op: production rollback never drops event or operation
@@ -55,37 +58,51 @@ return new class extends Migration {
 
         if (!Schema::hasTable('afina_events')) {
             Schema::create('afina_events', function (Blueprint $table) {
+                // Envelope (IntegrationEvent). The columns serve queries; canonical_bytes is the source of truth.
                 $table->char('event_id', 36)->primary();
-                $table->string('event_type', 128);
-                $table->unsignedInteger('schema_version')->default(1);
-                $table->string('source', 64)->default('');
-                $table->char('connection_id', 36)->default('');
-                $table->string('environment', 32)->default('');
-                $table->string('provider', 64)->default('');
-                $table->string('account_key', 191)->default('');
-                $table->string('aggregate_type', 64)->default('');
-                $table->string('aggregate_key', 191)->default('');
-                // Null when the event has no aggregate revision; unique only when present.
-                $table->unsignedBigInteger('aggregate_seq')->nullable();
-                $table->unsignedBigInteger('stream_seq')->nullable()->unique();
-                $table->string('source_mutation_key', 191)->nullable()->unique();
-                $table->string('correlation_id', 64)->nullable();
+                $table->string('event_type', 64);
+                $table->unsignedInteger('schema_version');
+                $table->string('source', 64);
+                $table->string('source_entity_type', 66);
+                $table->string('source_entity_id', 191);
+                $table->string('connection_id', 191)->nullable(); // mirrors the envelope: null is "no connection"
+                $table->dateTime('occurred_at', 3); // UTC
+                $table->dateTime('recorded_at', 3); // UTC
+                $table->char('correlation_id', 36);
                 $table->string('causation_id', 64)->nullable();
-                $table->string('actor_id', 64)->nullable();
-                $table->timestamp('occurred_at', 3)->nullable();
-                $table->timestamp('recorded_at', 3);
-                $table->json('payload')->nullable();
-                $table->binary('canonical_bytes')->nullable();
-                $table->char('canonical_hash', 64)->default('');
+                $table->json('payload');
+                // Record (EventRecord) metadata, outside the envelope.
+                $table->unsignedBigInteger('stream_seq')->unique();
+                $table->string('aggregate_key', 323); // source/source_entity_type/source_entity_id
+                $table->unsignedBigInteger('aggregate_seq');
+                $table->char('payload_hash', 71); // sha256:<hex> of JCS(payload)
+                $table->string('residency', 32);
+                $table->json('redactions')->nullable();
+                // JCS of the envelope, text so a 256 KiB payload fits (a MySQL BLOB holds 64 KiB).
+                $table->mediumText('canonical_bytes');
+                $table->char('canonical_hash', 71);
                 $table->timestamp('published_at', 3)->nullable();
                 $table->timestamp('created_at', 3)->nullable(); // append-only: no updated_at
 
-                $table->unique(['aggregate_type', 'aggregate_key', 'aggregate_seq'], 'afina_events_aggregate_unique');
+                $table->unique(
+                    ['source', 'source_entity_type', 'source_entity_id', 'aggregate_seq'],
+                    'afina_events_aggregate_unique'
+                );
                 $table->index('recorded_at');
                 $table->index('event_type');
                 $table->index('connection_id');
             });
         }
+
+        // One row per counter; publishers increment it under a row lock (see OutboxPublisher).
+        if (!Schema::hasTable('afina_sequences')) {
+            Schema::create('afina_sequences', function (Blueprint $table) {
+                $table->string('name', 64)->primary();
+                $table->unsignedBigInteger('value')->default(0);
+            });
+        }
+
+        DB::table('afina_sequences')->insertOrIgnore(['name' => 'stream', 'value' => 0]);
 
         if (!Schema::hasTable('afina_deliveries')) {
             Schema::create('afina_deliveries', function (Blueprint $table) {
