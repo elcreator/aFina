@@ -1,6 +1,9 @@
 <?php
 
 use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Console\DeliverCommand;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Illuminate\Console\Application as Artisan;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Translation\FileLoader;
 use Illuminate\Translation\Translator;
@@ -44,4 +47,33 @@ it('exposes its English messages under the aFina namespace', function () {
     (new aFinaServiceProvider($this->app))->boot();
 
     expect($translator->get('aFina::global.module_name'))->toBe('aFina');
+});
+
+it('registers afina:deliver with artisan and a configured delivery worker', function () {
+    $this->app['config']->set('cms.settings.aFina.delivery', ['max_attempts' => 3]);
+    $provider = new aFinaServiceProvider($this->app);
+    $provider->register();
+
+    Artisan::forgetBootstrappers();
+    $provider->boot();
+
+    $artisan = new class {
+        public array $commands = [];
+
+        public function resolveCommands(array $commands): void
+        {
+            array_push($this->commands, ...$commands);
+        }
+    };
+
+    foreach ((new ReflectionProperty(Artisan::class, 'bootstrappers'))->getValue() as $bootstrapper) {
+        $bootstrapper($artisan);
+    }
+
+    Artisan::forgetBootstrappers();
+    $backoff = (new ReflectionProperty(DeliveryWorker::class, 'backoff'))->getValue($this->app->make(DeliveryWorker::class));
+
+    expect($artisan->commands)->toBe([DeliverCommand::class])
+        ->and($backoff->maxAttempts)->toBe(3)
+        ->and($backoff->baseSeconds)->toBe(30);
 });

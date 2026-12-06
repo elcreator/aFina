@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Schema;
 const AFINA_KERNEL_TABLES = [
     'afina_connections', 'afina_events', 'afina_deliveries', 'afina_external_refs',
     'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs', 'afina_sequences',
+    'afina_delivery_actions', 'afina_heartbeats',
 ];
 
 beforeEach(function () {
@@ -27,8 +28,10 @@ it('creates the kernel tables', function () {
 
 it('is idempotent', function () {
     afinaMigration()->up();
+    (require afinaPath('database/migrations/2026_12_06_000002_create_afina_delivery_worker_tables.php'))->up();
 
-    expect(Schema::hasTable('afina_jobs'))->toBeTrue();
+    expect(Schema::hasTable('afina_jobs'))->toBeTrue()
+        ->and(Schema::hasTable('afina_heartbeats'))->toBeTrue();
 });
 
 it('keeps data on down', function () {

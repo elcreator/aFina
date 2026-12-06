@@ -47,6 +47,34 @@ positions follow commit order without gaps. The cost is that concurrent publishe
 publish late in the source transaction. `aggregate_seq` counts per `(source, source_entity_type, source_entity_id)`.
 Each record carries the residency label from the `residency` setting.
 
+## Delivery
+
+`php artisan afina:deliver` hands queued deliveries to the subscribers registered in that process. A subscriber
+implements `Elcreator\aFina\Delivery\EventSubscriberInterface` and is added with `SubscriptionRegistry::register()`.
+Its `handle()` returns a `DeliveryOutcome`. It throws `RetryableIntegrationException` for transient failures and
+`PermanentIntegrationException`, with a remedy, for failures a retry cannot fix. Any other throwable counts as
+transient. A delivery can run more than once, so subscriber effects must be idempotent on the event id.
+
+- **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). With
+  `--max-seconds=N` it keeps polling for N seconds. Schedule it with cron or keep it running under a supervisor.
+- **Leases and fencing.** A claim moves the row to `running` with a random lease token and `lease_until`. The
+  outcome write matches that token, so after a lease runs out and another worker reclaims the row, the first worker
+  cannot complete, retry or bury it.
+- **Retries.** A transient failure retries after `base * 2^(attempt-1)` seconds, capped and with jitter down to half
+  of that. A permanent failure goes `dead` at once, and so does a delivery that runs out of `max_attempts`. If the
+  final attempt loses its lease, for example because the subscriber crashed the worker, the row also goes `dead`
+  instead of running again. The last error keeps the exception class and message only, with credentials masked,
+  and is capped at 1000 bytes.
+- **Order.** A consumer receives event n+1 of an aggregate only after its delivery of event n is `succeeded` or
+  `ignored`. A failing or dead delivery holds back later events of that aggregate for that consumer only. Other
+  consumers and other aggregates carry on.
+- **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
+  event id, with a fresh attempt budget. `ignore()` settles a `queued`, `retry` or `dead` delivery without running
+  it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
+- **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`).
+
+The defaults live in the `delivery` section of `config/aFina.php`.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or

@@ -117,7 +117,7 @@ return new class extends Migration {
                 $table->char('id', 36)->primary();
                 $table->char('event_id', 36);
                 $table->string('consumer_id', 128);
-                $table->string('status', 16); // queued|running|retry|succeeded|dead|cancelled
+                $table->string('status', 16); // queued|running|retry|succeeded|dead|ignored|cancelled
                 $table->unsignedInteger('attempts')->default(0);
                 $table->timestamp('next_at', 3)->nullable();
                 $table->string('lease_token', 64)->nullable();

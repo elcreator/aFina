@@ -1,5 +1,7 @@
 <?php
 
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 
@@ -45,3 +47,39 @@ it('replaces a repeated registration and forgets an unsubscribed consumer', func
 it('rejects a consumer id that does not fit the delivery column', function (string $id) {
     expect(fn () => (new SubscriptionRegistry())->subscribe($id, ['OrderCreated']))->toThrow(InvalidArgumentException::class);
 })->with(['empty' => '', 'too long' => str_repeat('x', 129)]);
+
+it('registers a handler under its own id and event types', function () {
+    $handler = new class implements EventSubscriberInterface {
+        public function id(): string
+        {
+            return 'erp.c1.v1';
+        }
+
+        public function eventTypes(): array
+        {
+            return ['OrderCreated'];
+        }
+
+        public function handle(IntegrationEvent $event): DeliveryOutcome
+        {
+            return DeliveryOutcome::succeeded();
+        }
+    };
+    $registry = new SubscriptionRegistry();
+    $registry->subscribe('remote.v1', [SubscriptionRegistry::ALL]);
+    $registry->register($handler, 'c1');
+
+    expect($registry->get('erp.c1.v1'))->toBe(['connection_id' => 'c1', 'event_types' => ['OrderCreated']])
+        ->and($registry->consumersFor(afinaRegistryEvent('OrderCreated')))->toBe(['erp.c1.v1', 'remote.v1'])
+        ->and($registry->subscriber('erp.c1.v1'))->toBe($handler)
+        ->and($registry->subscriber('remote.v1'))->toBeNull()
+        ->and($registry->handledConsumers())->toBe(['erp.c1.v1']);
+
+    // A plain subscription replaces the binding and drops the handler.
+    $registry->subscribe('erp.c1.v1', ['OrderCreated']);
+    expect($registry->handledConsumers())->toBe([]);
+
+    $registry->register($handler);
+    $registry->unsubscribe('erp.c1.v1');
+    expect($registry->subscriber('erp.c1.v1'))->toBeNull();
+});
