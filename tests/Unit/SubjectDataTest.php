@@ -1,0 +1,208 @@
+<?php
+
+use Carbon\Carbon;
+use Elcreator\aFina\Console\SubjectEraseCommand;
+use Elcreator\aFina\Console\SubjectExportCommand;
+use Elcreator\aFina\Console\SubjectFindCommand;
+use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Outbox\OutboxException;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\Privacy\SubjectSelector;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFina\References\ReferenceQuery;
+use Illuminate\Console\OutputStyle;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
+
+function afinaK10Customer(string $id, string $email, string $type = 'customer', string $entityType = 'customer'): IntegrationEvent
+{
+    return IntegrationEvent::fromArray([
+        'event_id' => IntegrationEvent::newId(),
+        'event_type' => 'CustomerUpdated',
+        'schema_version' => 1,
+        'source' => 'shop',
+        'source_entity_type' => $entityType,
+        'source_entity_id' => $id,
+        'occurred_at' => '2026-12-06T10:00:00.000Z',
+        'recorded_at' => '2026-12-06T10:00:00.250Z',
+        'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02',
+        'payload' => ['status' => 'active', 'amount_minor' => 100, 'currency' => 'EUR', 'email' => $email, 'customer_id' => $id],
+    ]);
+}
+
+function afinaK10Run($command, array $args, array $params = []): array
+{
+    $output = new BufferedOutput();
+    $input = new ArrayInput($args, $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new OutputStyle($input, $output));
+
+    return [$command->handle(...$params), $output->fetch()];
+}
+
+beforeEach(function () {
+    $this->app = afinaBoot();
+    Carbon::setTestNow('2026-12-06 10:00:00');
+    $this->subscriptions = new SubscriptionRegistry();
+    $this->subscriptions->subscribe('erp', [SubscriptionRegistry::ALL]);
+    $this->publisher = new OutboxPublisher($this->subscriptions, 'eu');
+    $this->data = new SubjectData();
+
+    $this->jana = afinaK10Customer('42', 'jana@example.com');
+    $this->other = afinaK10Customer('420', 'petr@example.com');
+    $this->publisher->publish($this->jana);
+    $this->publisher->publish($this->other);
+
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_JANA'));
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '420'), 'cus_PETR'));
+
+    $now = Carbon::now();
+    DB::table('afina_webhook_receipts')->insert([
+        ['id' => 'r1', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_1', 'body_hash' => 'sha256:aa', 'body_size' => 40,
+            'body' => '{"customer":"cus_JANA","email":"jana@example.com"}', 'state' => 'processed', 'received_at' => $now],
+        ['id' => 'r2', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_2', 'body_hash' => 'sha256:bb', 'body_size' => 40,
+            'body' => '{"customer":"cus_PETR"}', 'state' => 'processed', 'received_at' => $now],
+    ]);
+    DB::table('afina_facts')->insert([
+        'fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e10', 'kind' => 'PaymentCaptured', 'producer' => 'stripe', 'provider' => 'stripe',
+        'receipt_id' => 'ch_1', 'money' => '{"amount_minor":100,"currency":"EUR"}', 'occurred_at' => $now, 'state' => 'verified',
+        'context' => '{"payer":"cus_JANA","name":"Jana Novakova"}',
+    ]);
+    DB::table('afina_deliveries')->where('event_id', $this->jana->event_id)->update(['remote_receipt' => '{"to":"jana@example.com"}']);
+
+    $this->jana = new SubjectSelector([['type' => 'customer', 'id' => '42']]);
+    $this->worker = fn (?Minimiser $m = null) => new DeliveryWorker(
+        $this->subscriptions, new EventStore(), new Backoff(3, 30, 3600), new Heartbeat(), 60, 10, null, $m
+    );
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('exports every location that holds the subject and nothing of others', function () {
+    $export = $this->data->export($this->jana);
+
+    expect($export['identifiers'])->toContain('42', 'cus_JANA')->not->toContain('420')
+        ->and(array_keys($export['locations']))->toBe(SubjectData::LOCATIONS)
+        ->and(array_column($export['locations']['external_refs'], 'external_id'))->toBe(['cus_JANA'])
+        ->and(array_column($export['locations']['webhook_receipts'], 'id'))->toBe(['r1'])
+        ->and(array_column($export['locations']['facts'], 'receipt_id'))->toBe(['ch_1'])
+        ->and(array_column($export['locations']['events'], 'event_id'))->toBe([$this->jana_event ?? $export['locations']['events'][0]['event_id']])
+        ->and($export['locations']['events'])->toHaveCount(1)
+        ->and($export['locations']['deliveries'])->toHaveCount(1)
+        ->and(json_encode($export))->not->toContain('petr@example.com');
+});
+
+it('finds a subject by external id alone', function () {
+    $counts = $this->data->counts(new SubjectSelector([], ['cus_JANA']));
+
+    expect($counts['external_refs'])->toBe(1)->and($counts['events'])->toBe(1)->and($counts['webhook_receipts'])->toBe(1);
+});
+
+it('replaces personal data with a tombstone and audits the erasure', function () {
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+    $row = DB::table('afina_events')->where('source_entity_id', '42')->first();
+    $stored = (new EventStore())->find($row->event_id);
+
+    expect($result['summary'])->toEqual(['external_refs' => 1, 'webhook_receipts' => 1, 'deliveries' => 1, 'facts' => 1, 'events' => 1, 'source_state' => 0, 'source_journal' => 0])
+        ->and($stored->event->payload)->toEqual(['status' => 'active', 'amount_minor' => 100, 'currency' => 'EUR'])
+        ->and(array_column($stored->redactions, 'path'))->toContain('/email', '/customer_id')
+        ->and($row->erased_at)->not->toBeNull()
+        ->and($row->canonical_bytes)->not->toContain('jana@example.com')->and($row->payload)->not->toContain('jana@example.com')
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'r1')->value('body'))->toBeNull()
+        ->and(DB::table('afina_facts')->value('context'))->toBeNull()
+        ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remote_receipt'))->toBeNull()
+        ->and(DB::table('afina_external_refs')->where('local_id', '42')->count())->toBe(0)
+        ->and(DB::table('afina_events')->where('source_entity_id', '420')->value('erased_at'))->toBeNull()
+        ->and(DB::table('afina_external_refs')->where('local_id', '420')->count())->toBe(1);
+
+    $audit = DB::table('afina_erasures')->first();
+
+    expect($audit->actor_id)->toBe('dpo')->and($audit->id)->toBe($result['erasure_id'])
+        ->and(json_encode($audit))->not->toContain('jana')->not->toContain('cus_JANA');
+});
+
+it('does not bring erased data back through replay, redelivery or re-import', function () {
+    $eventId = DB::table('afina_events')->where('source_entity_id', '42')->value('event_id');
+    $this->data->erase($this->jana, 'dpo', 'subject request');
+    $seen = [];
+    $erp = new class ($seen) implements \Elcreator\aFina\Delivery\EventSubscriberInterface {
+        public function __construct(public array &$seen)
+        {
+        }
+
+        public function id(): string
+        {
+            return 'erp';
+        }
+
+        public function eventTypes(): array
+        {
+            return ['*'];
+        }
+
+        public function handle(IntegrationEvent $event): \Elcreator\aFina\Delivery\DeliveryOutcome
+        {
+            $this->seen[] = $event->payload;
+
+            return \Elcreator\aFina\Delivery\DeliveryOutcome::permanent('stop');
+        }
+    };
+    $this->subscriptions->register($erp);
+
+    // A full-mode consumer still only gets the tombstone, also after an operator redelivery.
+    $worker = ($this->worker)(new Minimiser(['erp' => ['mode' => 'full']]));
+    $worker->run();
+    $delivery = DB::table('afina_deliveries')->where('event_id', $eventId)->value('id');
+    (new DeliveryOperations())->redeliver($delivery, 'op', 'replay');
+    $worker->run();
+
+    expect($seen)->toHaveCount(3)
+        ->and(json_encode($seen))->not->toContain('jana@example.com')->not->toContain('"42"');
+
+    // Publishing the original content again is a conflict, not a restore.
+    $original = IntegrationEvent::fromArray(array_replace(afinaK10Customer('42', 'jana@example.com')->toArray(), ['event_id' => $eventId]));
+    expect(fn () => $this->publisher->publish($original))->toThrow(OutboxException::class);
+
+    // The refs are not linked again.
+    expect(fn () => (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_JANA')))
+        ->toThrow(ReferenceException::class, 'erased');
+    expect(DB::table('afina_external_refs')->where('local_id', '42')->count())->toBe(0);
+});
+
+it('requires an actor and a reason to erase', function () {
+    expect(fn () => $this->data->erase($this->jana, '', 'x'))->toThrow(InvalidArgumentException::class)
+        ->and(DB::table('afina_events')->whereNotNull('erased_at')->count())->toBe(0);
+});
+
+it('runs find, export and erase from the console', function () {
+    $args = ['--local' => ['customer:42']];
+
+    [$code, $out] = afinaK10Run(new SubjectFindCommand(), $args, [$this->data]);
+    expect($code)->toBe(0)->and($out)->toContain('events            1')->and($out)->not->toContain('jana@');
+
+    [$code, $out] = afinaK10Run(new SubjectExportCommand(), $args, [$this->data]);
+    expect($code)->toBe(0)->and(json_decode($out, true)['locations']['events'])->toHaveCount(1);
+
+    [$code] = afinaK10Run(new SubjectEraseCommand(), $args, [$this->data]);
+    expect($code)->toBe(1)->and(DB::table('afina_events')->whereNotNull('erased_at')->count())->toBe(0);
+
+    [$code, $out] = afinaK10Run(new SubjectEraseCommand(), $args + ['--force' => true, '--actor' => 'dpo', '--reason' => 'request'], [$this->data]);
+    expect($code)->toBe(0)->and($out)->toContain('erasure ')
+        ->and(DB::table('afina_events')->whereNotNull('erased_at')->count())->toBe(1);
+
+    [$code] = afinaK10Run(new SubjectFindCommand(), [], [$this->data]);
+    expect($code)->toBe(1);
+});

@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\References;
 
+use Elcreator\aFina\Privacy\Erasures;
 use Carbon\Carbon;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -38,6 +39,13 @@ final class ExternalReferenceRepository
             if ($value === '') {
                 throw new ReferenceException('Provider, entity type, local identity and external id are required.');
             }
+        }
+
+        // An erased subject is not linked again by a replayed import.
+        $erasures = new Erasures();
+
+        if ($erasures->isErased($local->localId) || $erasures->isErased($binding->externalId)) {
+            throw new ReferenceException('The subject was erased; the binding is refused.');
         }
 
         $existing = $this->find($local);

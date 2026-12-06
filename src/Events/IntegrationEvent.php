@@ -107,6 +107,25 @@ final readonly class IntegrationEvent
         ], static fn ($v) => $v !== null);
     }
 
+    /** The same envelope with another payload, e.g. a recipient's filtered view. */
+    public function withPayload(array $payload): self
+    {
+        return new self(
+            $this->event_id,
+            $this->event_type,
+            $this->schema_version,
+            $this->source,
+            $this->source_entity_type,
+            $this->source_entity_id,
+            $this->connection_id,
+            $this->occurred_at,
+            $this->recorded_at,
+            $this->correlation_id,
+            $this->causation_id,
+            $payload,
+        );
+    }
+
     public function toJson(): string
     {
         return Jcs::encode($this->toArray());

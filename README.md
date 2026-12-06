@@ -130,6 +130,22 @@ slowest remote call: a lease that runs out mid-call turns the operation `unknown
   through `WebhookHandoff`, which runs inline until the task queue exists; an authentic event that cannot be processed
   is answered 2xx and quarantined.
 
+## Data minimisation and data subjects
+
+Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
+observe-only: an opaque id, status, amount, currency and time. `allowlist` keeps listed JSON Pointers
+(optionally masked); `full` must be chosen per consumer. Removed paths are listed in the record's
+`redactions`, and the view's `payload_hash` covers the filtered payload only. Payloads holding a card
+number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
+
+`afina:subject:find|export|erase --local=customer:42 --external=cus_123` locate a subject through
+external refs, webhook receipts, deliveries, facts, events and source copies. `erase` needs `--force`,
+`--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
+redelivery or re-import cannot restore it.
+
+`retention` lists a period per data category. The values are proposals, not legal advice; nothing is
+deleted automatically without an approval recorded in config.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or

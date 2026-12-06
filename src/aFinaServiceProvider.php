@@ -5,6 +5,9 @@ namespace Elcreator\aFina;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Console\DeliverCommand;
+use Elcreator\aFina\Console\SubjectEraseCommand;
+use Elcreator\aFina\Console\SubjectExportCommand;
+use Elcreator\aFina\Console\SubjectFindCommand;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryWorker;
@@ -14,6 +17,8 @@ use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -57,6 +62,9 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(SubscriptionRegistry::class),
             (string) $app['config']->get('cms.settings.' . self::NAME . '.residency'),
         ));
+        $this->app->singleton(SubjectData::class, static fn ($app) => new SubjectData(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation.erase_keep', ['amount_minor', 'currency', 'status']),
+        ));
         $this->app->singleton(Heartbeat::class);
         $this->app->singleton(DeliveryOperations::class);
         $this->app->singleton(DeliveryWorker::class, static function ($app) {
@@ -69,6 +77,8 @@ class aFinaServiceProvider extends ServiceProvider
                 $app->make(Heartbeat::class),
                 (int) ($config['lease_seconds'] ?? 300),
                 (int) ($config['batch_size'] ?? 50),
+                null,
+                Minimiser::fromConfig((array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation', [])),
             );
         });
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
@@ -103,7 +113,7 @@ class aFinaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([DeliverCommand::class]);
+        $this->commands([DeliverCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
         if (

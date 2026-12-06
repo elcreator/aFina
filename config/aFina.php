@@ -48,4 +48,39 @@ return [
         // Keep the raw body in the receipt. Off: only its hash and size are kept.
         'store_body' => false,
     ],
+
+    // Per-consumer payload minimisation, applied before a subscriber sees an event.
+    'minimisation' => [
+        // observe: opaque id, status, amount, currency, time. allowlist: only `allow` JSON Pointers
+        // (`*` matches one segment; `mask` keeps the last 4 characters). full: the whole payload.
+        'default' => ['mode' => 'observe'],
+        // 'consumer-id' => ['mode' => 'allowlist', 'allow' => ['/amount_minor', '/currency'], 'mask' => []],
+        'recipients' => [],
+        // Payload keys an erased event keeps; everything else is replaced by a tombstone.
+        'erase_keep' => ['amount_minor', 'currency', 'status'],
+    ],
+
+    // Retention per data category. `days` are proposals, not legal advice; null keeps the data until
+    // you set a period. Nothing is deleted automatically until `auto_delete` is on AND an approval
+    // is recorded, and a category without days is never deleted.
+    'retention' => [
+        'auto_delete' => false,
+        'approval' => ['approved_by' => '', 'approved_at' => '', 'policy_version' => ''],
+        'categories' => [
+            // Event records, canonical facts: set by your jurisdiction and accountant.
+            'financial_evidence' => ['days' => null],
+            // Aliases, idempotency keys, operation records.
+            'replay_safety' => ['days' => null],
+            // Webhook receipt bodies, when stored.
+            'raw_receipts' => ['days' => 30],
+            // Optional diagnostic payloads and provider raw objects.
+            'diagnostic_payloads' => ['days' => 7],
+            // Source snapshots and journal copies of customer data.
+            'personal_copies' => ['days' => 365],
+            // Delivery errors, heartbeats.
+            'operational_logs' => ['days' => 90],
+            // Expired states and rate-limit windows.
+            'security_state' => ['days' => 30],
+        ],
+    ],
 ];
