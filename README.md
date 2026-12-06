@@ -15,7 +15,8 @@ Optional, never required:
 
 - `ext-sodium`: signing for the optional hosted transport. Without it, that capability stays disabled and local
   direct mode keeps working.
-- sCommerce: an optional adapter is planned. The kernel does not require sCommerce.
+- sCommerce (needs PHP 8.4): an optional read adapter loads only when the sCommerce order model exists; see
+  "sCommerce adapter". The kernel does not require sCommerce.
 - Finance providers: the kernel installs and runs without any of them.
 
 ## Installation
@@ -144,3 +145,16 @@ vulnerability.
 ## License
 
 [GPL-3.0-or-later](LICENSE)
+
+## sCommerce adapter
+
+`ElcreatorFina\SCommerce` is loaded only on PHP 8.4+ when sCommerce is installed (`cms.settings.aFina.scommerce.enabled`
+can switch it off); otherwise no class of it is touched and the kernel boots as before. It reads orders as
+`OrderSnapshot` (stable `line_key`, effective and base SKU, `Money` in minor units), plus minimal customer, guest and
+SKU lookups for ERP connectors.
+
+Changes reach the outbox as `OrderCreated` and `OrderUpdated` from model events of `sOrder` and `sOrderPayment`, the
+legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes). All three go through
+`OrderIngest`: a change has one mutation identity (`scommerce:<environment>:order:<id>:<revision>`, the unique
+`afina_source_journal.mutation_key`), so an event is published once however many paths see it. The scan cannot see
+intermediate transitions or hard deletions. Source state and the journal live in kernel tables.

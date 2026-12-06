@@ -31,4 +31,9 @@ return [
         // mid-call turns the operation unknown until recovery settles it.
         'lease_seconds' => 300,
     ],
+
+    // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).
+    'scommerce' => [
+        'enabled' => true,
+    ],
 ];
