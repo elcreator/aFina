@@ -29,6 +29,14 @@ final class ConnectionRepository
         return $row ? $this->hydrate($row) : throw new ConnectionException("Connection {$id} not found.");
     }
 
+    /** Resolves a webhook URL token; unknown tokens are indistinguishable from missing connections. */
+    public function getByPublicId(string $publicId): Connection
+    {
+        $row = $this->db()->table(self::TABLE)->where('public_id', $publicId)->first();
+
+        return $row ? $this->hydrate($row) : throw new ConnectionException('Connection not found.');
+    }
+
     /** @return list<Connection> */
     public function list(?string $provider = null, ?string $status = null): array
     {
@@ -64,6 +72,8 @@ final class ConnectionRepository
                 $now = Carbon::now();
                 $db->table(self::TABLE)->insert([
                     'id' => $id,
+                    'public_id' => (string) Str::uuid(),
+                    'managed_by' => $change->configKey === null ? 'ui' : 'config',
                     'provider' => $change->provider,
                     'type' => $change->type,
                     'environment' => $change->environment,
@@ -82,8 +92,12 @@ final class ConnectionRepository
                 throw new ConnectionException("Connection {$row->id} changed: revision conflict.");
             }
 
-            if ($row->config_key !== null && $change->configKey !== $row->config_key) {
+            if ($row->managed_by === 'config' && $change->configKey !== $row->config_key) {
                 throw new ConnectionException("Connection {$row->id} is configuration-managed.");
+            }
+
+            if ($row->managed_by === 'ui' && $change->configKey !== null) {
+                throw new ConnectionException("Connection {$row->id} is managed in the UI.");
             }
 
             $update = [
@@ -225,6 +239,8 @@ final class ConnectionRepository
             (int) $row->credentials_revision,
             $row->config_key,
             $row->credentials !== null,
+            $row->public_id,
+            $row->managed_by,
         );
     }
 

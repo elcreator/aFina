@@ -163,3 +163,34 @@ it('runs an effect under a lock and rolls back on failure', function () {
     expect($this->repo->get($id)->status())->toBe('active')
         ->and(fn () => $this->repo->withLock('missing', fn () => 1))->toThrow(ConnectionException::class);
 });
+
+it('generates a unique public id that differs from the internal id', function () {
+    $a = $this->repo->upsert($this->change);
+    $b = $this->repo->upsert(new ConnectionChange('zoho', 'accounting', 'live', 'acme'));
+
+    expect($a->publicId())->toMatch('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/')
+        ->and($a->publicId())->not->toBe($a->id())->not->toBe($b->publicId())
+        ->and($this->repo->getByPublicId($a->publicId())->id())->toBe($a->id())
+        ->and($this->repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'paused', null, 0))->publicId())->toBe($a->publicId())
+        ->and($a->toArray()['public_id'])->toBe($a->publicId())
+        ->and(fn () => $this->repo->getByPublicId('missing'))->toThrow(ConnectionException::class)
+        ->and(fn () => DB::table('afina_connections')->where('id', $b->id())->update(['public_id' => $a->publicId()]))
+        ->toThrow(\Illuminate\Database\QueryException::class);
+});
+
+it('records managed_by and keeps ui and config bindings apart', function () {
+    $ui = $this->repo->upsert($this->change);
+    $cfg = $this->repo->upsert(new ConnectionChange('p', 't', 'live', 'a', 'active', null, null, 'cfg.main'));
+
+    expect($ui->managedBy())->toBe('ui')->and($cfg->managedBy())->toBe('config')
+        ->and(fn () => $this->repo->upsert(new ConnectionChange('p', 't', 'live', 'a', 'paused', null, 0)))
+        ->toThrow(ConnectionException::class, 'configuration-managed')
+        ->and(fn () => $this->repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'paused', null, 0, 'cfg.other')))
+        ->toThrow(ConnectionException::class, 'managed in the UI');
+});
+
+it('accepts the degraded status', function () {
+    $id = $this->repo->upsert($this->change)->id();
+
+    expect($this->repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'degraded', null, 0))->status())->toBe('degraded');
+});

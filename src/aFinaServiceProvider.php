@@ -6,6 +6,8 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Security\Crypt;
@@ -32,6 +34,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(ConnectionRepository::class);
+        $this->app->singleton(ExternalReferenceRepository::class);
+        $this->app->singleton(MappingRepository::class);
         $this->app->singleton(SubscriptionRegistry::class);
         $this->app->singleton(EventStore::class);
         $this->app->singleton(EventPublisher::class, static fn ($app) => new OutboxPublisher(

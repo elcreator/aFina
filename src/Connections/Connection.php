@@ -5,7 +5,8 @@ namespace Elcreator\aFina\Connections;
 /** Read model without credentials: safe to hand to the UI and to logs. */
 final class Connection implements ConnectionInterface
 {
-    public const STATUSES = ['pending_auth', 'active', 'needs_reauth', 'paused', 'disabled', 'error'];
+    public const STATUSES = ['pending_auth', 'active', 'degraded', 'needs_reauth', 'paused', 'disabled', 'error'];
+    public const MANAGED_BY = ['ui', 'config'];
 
     /**
      * @param array<string, mixed> $config
@@ -23,6 +24,8 @@ final class Connection implements ConnectionInterface
         private int $credentialsRevision,
         private ?string $configKey,
         private bool $hasCredentials,
+        private string $publicId = '',
+        private string $managedBy = 'ui',
         private array $capabilities = [],
     ) {
     }
@@ -83,6 +86,18 @@ final class Connection implements ConnectionInterface
         return $this->configKey;
     }
 
+    /** Random uuid for webhook URLs; unlike the id it is meant to be exposed. */
+    public function publicId(): string
+    {
+        return $this->publicId;
+    }
+
+    /** ui|config */
+    public function managedBy(): string
+    {
+        return $this->managedBy;
+    }
+
     public function hasCredentials(): bool
     {
         return $this->hasCredentials;
@@ -93,6 +108,7 @@ final class Connection implements ConnectionInterface
     {
         return [
             'id' => $this->id,
+            'public_id' => $this->publicId,
             'provider' => $this->provider,
             'type' => $this->type,
             'environment' => $this->environment,
@@ -102,6 +118,7 @@ final class Connection implements ConnectionInterface
             'config_revision' => $this->configRevision,
             'credentials_revision' => $this->credentialsRevision,
             'config_key' => $this->configKey,
+            'managed_by' => $this->managedBy,
             'has_credentials' => $this->hasCredentials,
         ];
     }
