@@ -1,0 +1,40 @@
+{
+  "name": "elcreator/afina",
+  "description": "aFina — integration kernel for Evolution CMS: durable events, connections and recoverable operations between a site and external accounting, ERP and payment services.",
+  "type": "evolutioncms-plugin",
+  "keywords": ["evo", "evocms", "evolution", "evolution-cms", "integration", "erp", "accounting", "payments", "webhooks"],
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": "^8.3",
+    "ext-json": "*",
+    "ext-openssl": "*",
+    "ext-pdo": "*",
+    "evolution-cms/evolution": "^3.5.9"
+  },
+  "require-dev": {
+    "pestphp/pest": "^4.0"
+  },
+  "suggest": {
+    "ext-sodium": "Signing for the optional hosted transport; without it that capability stays disabled and local direct mode keeps working"
+  },
+  "autoload": {
+    "psr-4": {
+      "Elcreator\\aFina\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "pest --no-coverage"
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Elcreator\\aFina\\aFinaServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    }
+  }
+}
