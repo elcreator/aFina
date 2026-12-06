@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Payments;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
@@ -17,6 +18,8 @@ use Elcreator\aFina\Operations\OperationRejectedException;
 use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -24,7 +27,9 @@ use Illuminate\Support\Str;
 /**
  * Opens a remote payment. The payment row and its immutable context are
  * committed first, then the provider is called through the OperationRunner
- * with a key derived from the business intent. Money is never recorded here:
+ * with a key derived from the business intent. A provider that implements
+ * RecoversCreate is asked, on a retry, what became of an unknown create, so a
+ * timeout never opens a second remote payment. Money is never recorded here:
  * captures arrive only as verified provider facts.
  */
 final class PaymentInitiator
@@ -69,6 +74,7 @@ final class PaymentInitiator
         ]));
         $payment = $this->open($key, $in, $connection->provider());
 
+        $recovers = $provider instanceof RecoversCreate;
         $request = new OperationRequest(
             idempotencyKey: $key,
             class: OperationClass::FINANCIAL_WRITE,
@@ -88,32 +94,30 @@ final class PaymentInitiator
             actorId: $context->actorId,
             correlationId: $context->correlationId,
             causationId: $context->causationId,
+            recovery: $recovers ? RecoveryStrategy::QUERY : RecoveryStrategy::NONE,
         );
 
-        $operation = $this->runner->run($request, function (OperationContext $op) use ($provider, $connection, $payment, $in) {
-            $result = $provider->create(new PaymentRequest(
-                $payment->uuid,
-                $connection,
-                $in->context,
-                $op->operationId,
-                $op->idempotencyKey,
-                $in->money,
-                $payment->commerce_source,
-                $payment->order_local_type,
-                $payment->order_local_id,
-                $payment->ledger_kind,
-                $payment->method_code,
-                new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
-                $in->metadata,
-            ));
+        $build = fn (OperationContext $op): PaymentRequest => new PaymentRequest(
+            $payment->uuid,
+            $connection,
+            $in->context,
+            $op->operationId,
+            $op->idempotencyKey,
+            $in->money,
+            $payment->commerce_source,
+            $payment->order_local_type,
+            $payment->order_local_id,
+            $payment->ledger_kind,
+            $payment->method_code,
+            new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
+            $in->metadata,
+        );
 
-            return match ($result->status) {
-                OutcomeStatus::REJECTED => throw new OperationRejectedException($result->errorCode ?? 'rejected'),
-                // Ambiguous: the runner keeps it unknown instead of failing it.
-                OutcomeStatus::UNKNOWN => throw new \RuntimeException('Provider outcome unknown.'),
-                default => $result->toArray(),
-            };
-        });
+        $operation = $this->runner->run(
+            $request,
+            fn (OperationContext $op) => self::outcome($provider->create($build($op))),
+            $recovers ? fn (OperationContext $op) => self::recovered(($provider->recovery($build($op)))($op)) : null,
+        );
 
         $result = $operation->succeeded() ? PaymentResult::fromArray($operation->result) : null;
         $status = match ($operation->state) {
@@ -124,6 +128,33 @@ final class PaymentInitiator
         };
 
         return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result), $operation, $result);
+    }
+
+    /** What the runner stores for a create() answer: only a usable payment counts as done. */
+    private static function outcome(PaymentResult $result): array
+    {
+        return match ($result->status) {
+            OutcomeStatus::REJECTED => throw new OperationRejectedException($result->errorCode ?? 'rejected'),
+            // Ambiguous: the runner keeps it unknown instead of failing it.
+            OutcomeStatus::UNKNOWN => throw new \RuntimeException('Provider outcome unknown.'),
+            default => $result->toArray(),
+        };
+    }
+
+    /** A found remote payment is judged like a create() answer, so an expired one fails instead of succeeding. */
+    private static function recovered(mixed $recovery): mixed
+    {
+        if (!$recovery instanceof Recovery || $recovery->kind !== Recovery::FOUND) {
+            return $recovery; // the runner rejects anything that is not a Recovery
+        }
+
+        $result = PaymentResult::fromArray(is_array($recovery->result) ? $recovery->result : []);
+
+        return match ($result->status) {
+            OutcomeStatus::REJECTED => Recovery::failed($result->errorCode ?? 'rejected'),
+            OutcomeStatus::UNKNOWN => Recovery::inconclusive('Provider outcome unknown.'),
+            default => Recovery::found($result->toArray()),
+        };
     }
 
     /** Finds or creates the payment for this intent, committed before any network call. */

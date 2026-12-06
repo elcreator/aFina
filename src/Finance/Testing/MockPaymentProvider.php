@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Testing;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
@@ -17,6 +18,8 @@ use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
 use Elcreator\aFina\Finance\Webhooks\WebhookVerificationException;
+use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\Recovery;
 
 /**
  * A simulated payment provider for tests and demos. It talks to nothing and is
@@ -27,8 +30,11 @@ use Elcreator\aFina\Finance\Webhooks\WebhookVerificationException;
  * payment_ref, capture_id, amount_minor, currency, method, occurred_at}}`
  * signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
  * under the connection secret `webhook_secret`.
+ *
+ * An UNKNOWN outcome simulates a timeout after the payment was opened: it is kept
+ * in $remote, where recovery() finds it. Remove it to simulate a timeout before.
  */
-final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider
+final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate
 {
     public const ID = 'mock';
     public const SIGNATURE_HEADER = 'x-mock-signature';
@@ -41,6 +47,11 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public array $created = [];
 
     public int $healthChecks = 0;
+
+    /** @var array<string, array<string, mixed>> simulated remote payments by idempotency key */
+    public array $remote = [];
+
+    public int $recoveries = 0;
 
     public static function manifestDefinition(): ProviderManifest
     {
@@ -79,10 +90,24 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         // Derived from the idempotency key, as a real PSP deduplicates on it.
         $remote = 'mock_pay_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
 
-        return match ($this->nextOutcome) {
-            OutcomeStatus::REJECTED => new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'declined'),
-            OutcomeStatus::UNKNOWN => new PaymentResult(OutcomeStatus::UNKNOWN),
-            default => new PaymentResult($this->nextOutcome, $remote, null, null, ['simulated' => true]),
+        if ($this->nextOutcome === OutcomeStatus::REJECTED) {
+            return new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'declined');
+        }
+
+        $lost = $this->nextOutcome === OutcomeStatus::UNKNOWN;
+        $opened = new PaymentResult($lost ? OutcomeStatus::PENDING : $this->nextOutcome, $remote, null, null, ['simulated' => true]);
+        $this->remote[$request->idempotencyKey] = $opened->toArray();
+
+        return $lost ? new PaymentResult(OutcomeStatus::UNKNOWN) : $opened;
+    }
+
+    public function recovery(PaymentRequest $request): \Closure
+    {
+        return function (OperationContext $op): Recovery {
+            $this->recoveries++;
+            $found = $this->remote[$op->idempotencyKey] ?? null;
+
+            return $found === null ? Recovery::absent() : Recovery::found($found);
         };
     }
 

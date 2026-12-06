@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryWorker;
@@ -12,8 +13,11 @@ use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
+use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Security\Crypt;
+use Illuminate\Container\Container;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Request;
@@ -55,6 +59,21 @@ final class AfinaFinanceRecordingSubscriber implements EventSubscriberInterface
 function afinaFinanceCaptures(): array
 {
     return DB::table('afina_events')->where('event_type', 'PaymentCaptured')->orderBy('stream_seq')->get()->all();
+}
+
+/** Registers and boots the Finance service provider, so requests go through its real route. */
+function afinaFinanceRouter(Container $app): Router
+{
+    $router = new Router(new Dispatcher($app), $app);
+    $app->instance('router', $router);
+    $app->singleton(CallableDispatcherContract::class, static fn ($app) => new CallableDispatcher($app));
+    $provider = new FinanceServiceProvider($app);
+    $provider->register();
+    $app->make(ProviderRegistry::class)->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
+    Artisan::forgetBootstrappers();
+    $provider->boot();
+
+    return $router;
 }
 
 beforeEach(function () {
@@ -304,14 +323,7 @@ it('answers with a retryable status when verification itself cannot run', functi
 });
 
 it('serves the webhook route registered by the Finance service provider', function () {
-    $router = new Router(new Dispatcher($this->app), $this->app);
-    $this->app->instance('router', $router);
-    $this->app->singleton(CallableDispatcherContract::class, static fn ($app) => new CallableDispatcher($app));
-    $provider = new FinanceServiceProvider($this->app);
-    $provider->register();
-    $this->app->make(ProviderRegistry::class)->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
-    Artisan::forgetBootstrappers();
-    $provider->boot();
+    $router = afinaFinanceRouter($this->app);
 
     $payment = afinaFinancePay();
     $body = afinaFinanceBody('evt_2', 'payment.captured', $payment);
@@ -339,4 +351,84 @@ it('serves the webhook route registered by the Finance service provider', functi
         ->and(json_decode($accepted->getContent(), true))->toBe(['status' => 'accepted'])
         ->and($router->getRoutes()->getByName('aFina.finance.webhook')->gatherMiddleware())->toBe([])
         ->and(afinaFinanceCaptures())->toHaveCount(1);
+});
+
+it('links a capture by its payment reference when its remote id is another object of the payment', function () {
+    $payment = afinaFinancePay();
+    $remote = afinaFinancePayment($payment)->remote_payment_id;
+
+    // The provider reports the capture on a sub-object first, then on the payment itself.
+    $other = afinaFinanceDeliver(afinaFinanceBody('evt_2', 'payment.captured', $payment, ['payment_id' => 'mock_intent_1']));
+    $same = afinaFinanceDeliver(afinaFinanceBody('evt_3', 'payment.captured', $payment, ['payment_ref' => null]));
+    $row = afinaFinancePayment($payment);
+
+    expect([$other->outcome, $same->outcome])->toBe(['accepted', 'accepted'])
+        ->and(DB::table('afina_finance_webhook_receipts')->pluck('status')->unique()->values()->all())->toBe(['done'])
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaFinanceCaptures())->toHaveCount(1)
+        ->and($row->status)->toBe('captured')
+        ->and($row->remote_payment_id)->toBe($remote);
+});
+
+it('never links by reference across connections or against a matching remote id', function (string $case) {
+    $payment = afinaFinancePay();
+    $other = afinaFinancePay(order: '814');
+    $live = afinaFinancePay('live');
+    $body = match ($case) {
+        'remote id of one payment, reference of another' => afinaFinanceBody('evt_x', 'payment.captured', $payment, ['payment_ref' => $other]),
+        'reference of a live payment on the test connection' => afinaFinanceBody('evt_x', 'payment.captured', $payment, ['payment_id' => 'mock_intent_1', 'payment_ref' => $live]),
+        'unknown remote id without a reference' => afinaFinanceBody('evt_x', 'payment.captured', $payment, ['payment_id' => 'mock_intent_1', 'payment_ref' => null]),
+    };
+
+    afinaFinanceDeliver($body);
+
+    expect(DB::table('afina_finance_webhook_receipts')->value('status'))->toBe('quarantined')
+        ->and(DB::table('afina_finance_webhook_receipts')->value('last_error_code'))->toBe([
+            'remote id of one payment, reference of another' => 'remote_payment_mismatch',
+            'reference of a live payment on the test connection' => 'unknown_payment',
+            'unknown remote id without a reference' => 'unknown_payment',
+        ][$case])
+        ->and(DB::table('afina_transactions')->count())->toBe(0)
+        ->and(DB::table('afina_payments')->pluck('status')->unique()->values()->all())->toBe(['pending']);
+})->with(['remote id of one payment, reference of another', 'reference of a live payment on the test connection', 'unknown remote id without a reference']);
+
+it('answers 503 through the route while the credentials cannot be read, and reads them afresh on every request', function () {
+    $router = afinaFinanceRouter($this->app);
+    $payment = afinaFinancePay();
+    $connection = afinaFinanceConnectionFor('test');
+    $url = '/afina/finance/webhooks/' . $connection->publicId();
+    $post = function (string $eventId, string $secret) use ($router, $url, $payment) {
+        $body = afinaFinanceBody($eventId, 'payment.pending', $payment);
+        $request = Request::create($url, 'POST', server: [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_MOCK_SIGNATURE' => MockPaymentProvider::sign($body, $secret, Carbon::now()->getTimestamp()),
+        ], content: $body);
+        $this->app->instance(Request::class, $request);
+
+        return $router->dispatch($request)->getStatusCode();
+    };
+    $secret = AFINA_FINANCE_SECRET . '_test';
+    $stored = DB::table('afina_connections')->where('id', $connection->id())->value('credentials');
+
+    $ok = $post('evt_1', $secret);
+    DB::table('afina_connections')->where('id', $connection->id())->update(['credentials' => 'afn1:broken']);
+    $broken = $post('evt_2', $secret);
+    DB::table('afina_connections')->where('id', $connection->id())->update(['credentials' => $stored]);
+    $restored = $post('evt_3', $secret);
+
+    $repo = $this->app->make(ConnectionRepository::class);
+    $repo->replaceCredentials($connection->id(), $connection->credentialsRevision(), ['webhook_secret' => 'whsec_demo_rotated']);
+    $old = $post('evt_4', $secret);
+    $new = $post('evt_5', 'whsec_demo_rotated');
+
+    expect([$ok, $broken, $restored, $old, $new])->toBe([200, 503, 200, 401, 200])
+        ->and(DB::table('afina_finance_webhook_receipts')->pluck('provider_event_id')->all())->toBe(['evt_1', 'evt_3', 'evt_5']);
+
+    // The repository keeps the Crypt it was built with: only a repository built with another key fails to read.
+    $this->app->instance(Crypt::class, new Crypt(Crypt::generateKey()));
+    $stale = $post('evt_6', 'whsec_demo_rotated');
+    $this->app->forgetInstance(ConnectionRepository::class);
+    $this->app->forgetInstance(WebhookReceiver::class);
+
+    expect([$stale, $post('evt_7', 'whsec_demo_rotated')])->toBe([200, 503]);
 });

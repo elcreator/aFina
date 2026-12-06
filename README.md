@@ -190,13 +190,16 @@ deposit operations come later.
   automatically.
 - **Payments.** `PaymentInitiator::initiate()` stores the payment and its immutable test/live context, then calls the
   provider through the `OperationRunner`. The idempotency key comes from the order and the business intent, so a
-  retry never opens a second payment. Money is recorded only from verified provider facts.
+  retry never opens a second payment. A provider that also implements `RecoversCreate` gives a recovery callback, so
+  a create that timed out is looked up on the next attempt instead of staying `unknown`. Money is recorded only from
+  verified provider facts.
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
   session and CSRF middleware, and its token only selects the connection. The provider verifies the raw body. A
   request that fails verification is rejected and nothing is stored. A verified one is stored, encrypted, as a
-  receipt before the 200 response. If storage fails, the answer is 503 so the provider retries. The same event id
-  with a different body, a notification for another environment or account, and an unknown payment are
-  quarantined, never matched by amount.
+  receipt before the 200 response. If the secret cannot be read or storage fails, the answer is 503 so the provider
+  retries. A fact links to its payment by remote payment id, or by its own payment reference when the remote id is
+  another object of that payment. The same event id with a different body, a notification for another environment
+  or account, and an unknown payment are quarantined, never matched by amount.
 - **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
