@@ -24,4 +24,11 @@ return [
         // Rows read per claim round.
         'batch_size' => 50,
     ],
+
+    // Recoverable operations (OperationRunner).
+    'operations' => [
+        // How long a claim lasts. Longer than the slowest remote call: a lease that runs out
+        // mid-call turns the operation unknown until recovery settles it.
+        'lease_seconds' => 300,
+    ],
 ];

@@ -3,6 +3,8 @@
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\Operations\OperationRunner;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Translation\FileLoader;
@@ -76,4 +78,15 @@ it('registers afina:deliver with artisan and a configured delivery worker', func
     expect($artisan->commands)->toBe([DeliverCommand::class])
         ->and($backoff->maxAttempts)->toBe(3)
         ->and($backoff->baseSeconds)->toBe(30);
+});
+
+it('binds the operation runner with the configured lease', function () {
+    $this->app['config']->set('cms.settings.aFina.operations', ['lease_seconds' => 90]);
+    (new aFinaServiceProvider($this->app))->register();
+
+    $runner = $this->app->make(OperationRunner::class);
+
+    expect($runner)->toBeInstanceOf(DatabaseOperationRunner::class)
+        ->and($this->app->make(OperationRunner::class))->toBe($runner)
+        ->and((new ReflectionProperty(DatabaseOperationRunner::class, 'leaseSeconds'))->getValue($runner))->toBe(90);
 });

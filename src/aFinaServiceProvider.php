@@ -12,6 +12,8 @@ use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
@@ -61,6 +63,9 @@ class aFinaServiceProvider extends ServiceProvider
                 (int) ($config['batch_size'] ?? 50),
             );
         });
+        $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
+            (int) $app['config']->get('cms.settings.' . self::NAME . '.operations.lease_seconds', 300),
+        ));
     }
 
     public function boot(): void

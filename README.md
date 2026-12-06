@@ -75,6 +75,46 @@ transient. A delivery can run more than once, so subscriber effects must be idem
 
 The defaults live in the `delivery` section of `config/aFina.php`.
 
+## Operations
+
+`Elcreator\aFina\Operations\OperationRunner::run($request, $effect, $recover)` runs a remote call, such as creating
+an invoice or capturing a payment, at most once per idempotency key, and keeps track of it when the outcome is
+unknown.
+
+- **Request.** An `OperationRequest` carries the idempotency key, the class (`READ`, `NORMAL_WRITE`,
+  `FINANCIAL_WRITE`, `IRREVERSIBLE`), scope, connection, environment, account, target, the canonical body, actor,
+  correlation and causation ids, and the declared recovery strategy. Its hash covers class, scope, connection,
+  environment, account, target and body. It does not cover actor, correlation or timestamps. Calling again with
+  the same key and hash returns the recorded outcome, or the current state while it is still open, even from
+  another worker or user. The same key with another hash throws `OperationConflictException`, so a caller cannot
+  reuse a key with a lower class. Keys are case-sensitive. The body is stored with secrets masked; the hash is
+  taken from the unmasked body.
+- **States.** `pending`, `running`, then `succeeded`, `failed`, `unknown` or `cancelled`. The request is recorded
+  as `pending` and committed before anything is sent, so a crash at that point only leaves work that is safe to
+  run. A claim moves the row to `running` under a lease. The effect runs outside any transaction, and `run()`
+  refuses to start inside one. Its outcome is written with a match on the lease token, so a worker whose lease
+  was taken over cannot record anything.
+- **Effect outcomes.** A return value is stored as the result. `OperationRejectedException` means a definite
+  rejection and leads to `failed`. `OperationNotSentException` means the request provably never reached the
+  remote, and the operation goes back to `pending`. Any other throwable, such as a timeout, leads to `unknown`.
+- **Unknown outcomes.** A `running` operation whose lease runs out is never claimed again, because the remote may
+  have applied it, so it becomes `unknown`. An unknown operation is never retried blindly. With
+  `RecoveryStrategy::QUERY` the recovery callback asks the remote by natural key or provider idempotency key and
+  returns a `Recovery`:
+  - `found` settles the operation as succeeded without calling the effect;
+  - `failed` settles it as failed;
+  - `absent` proves the effect never happened and lets it run again;
+  - `inconclusive`, or an exception, leaves it `unknown`.
+
+  With `RecoveryStrategy::NONE`, an unknown operation waits for manual resolution.
+- **Irreversible operations** run only with an explicit `LocalAuthorization` (an actor and a reason), which is
+  stored with the request. They are refused before anything is recorded.
+- **Provider idempotency.** The effect gets an `OperationContext` with the operation id, idempotency key and
+  attempt number. Pass the key on as the provider's idempotency key wherever the remote supports one.
+
+The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
+slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or

@@ -7,6 +7,9 @@ final class SecretMask
 {
     public const MASK = '********';
 
+    /** Field names that hold credentials, matched anywhere in a key. */
+    private const SECRET_NAME = '(?:pass(?:word|wd)?|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|authorization|auth|signature|credentials?|cookie|session)';
+
     /**
      * Replaces the listed secret fields: a set value becomes the mask, an empty one stays empty
      * so the UI can tell "set" from "not set" without learning anything about the value.
@@ -20,6 +23,32 @@ final class SecretMask
         foreach ($secretKeys as $key) {
             if (array_key_exists($key, $values)) {
                 $values[$key] = ($values[$key] === null || $values[$key] === '') ? '' : self::MASK;
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * Masks a nested structure such as a request body before it is stored: values under
+     * the listed keys or under secret-like names (password, token, api_key, ...) are
+     * masked at any depth, and other strings go through redact().
+     *
+     * @param array<array-key, mixed> $values
+     * @param list<string> $secretKeys compared case-insensitively
+     * @return array<array-key, mixed>
+     */
+    public static function tree(array $values, array $secretKeys = [], int $leafLimit = 2000): array
+    {
+        $listed = array_map('strtolower', $secretKeys);
+
+        foreach ($values as $key => $value) {
+            if (is_string($key) && (in_array(strtolower($key), $listed, true) || preg_match('~' . self::SECRET_NAME . '~i', $key) === 1)) {
+                $values[$key] = ($value === null || $value === '' || $value === []) ? '' : self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = self::tree($value, $secretKeys, $leafLimit);
+            } elseif (is_string($value)) {
+                $values[$key] = self::redact($value, $leafLimit);
             }
         }
 
@@ -55,7 +84,7 @@ final class SecretMask
         $text = preg_replace([
             '~\b([a-z][a-z0-9+.\-]*://)[^\s/@:]+:[^\s/@]*@~i',
             '~\b(Bearer|Basic|Digest|Token)\s+[^\s,;"\']+~i',
-            '~(["\']?[\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|authorization|auth|signature|credentials?|cookie|session)[\w.\-]*["\']?\s*[:=]\s*)(["\']?)[^\s"\'&,;}]+~i',
+            '~(["\']?[\w.\-]*' . self::SECRET_NAME . '[\w.\-]*["\']?\s*[:=]\s*)(["\']?)[^\s"\'&,;}]+~i',
             // Hyphens excluded so UUIDs (event ids) stay readable.
             '~[A-Za-z0-9_+/]{32,}={0,2}~',
         ], [

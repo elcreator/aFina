@@ -41,7 +41,7 @@ it('emits no collation on sqlite', function () {
 it('applies the collation to every identity column of the migration', function () {
     $source = file_get_contents(afinaPath('database/migrations/2026_12_06_000001_create_afina_kernel_tables.php'));
 
-    foreach (['source_entity_id', 'aggregate_key', 'external_id', 'source_key'] as $column) {
+    foreach (['source_entity_id', 'aggregate_key', 'external_id', 'source_key', 'idempotency_key'] as $column) {
         expect($source)->toContain("\$identity(\$table, '{$column}'");
     }
 });

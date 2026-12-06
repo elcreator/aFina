@@ -144,3 +144,23 @@ it('masks secret fields and scrubs free text', function () {
         ->and(SecretMask::scrub('Authorization failed for ' . AFINA_DEMO_SECRET, [AFINA_DEMO_SECRET, '']))
         ->toBe('Authorization failed for ********');
 });
+
+it('masks secrets at any depth of a nested structure', function () {
+    $masked = SecretMask::tree([
+        'order' => '1001',
+        'total' => 1999,
+        'Client_Secret' => AFINA_DEMO_SECRET,
+        'empty_token' => '',
+        'payer' => ['IBAN' => 'SK3112000000198742637541', 'note' => 'retry with token=' . AFINA_DEMO_SECRET],
+        'lines' => [['sku' => 'A-1', 'password' => ['nested' => 'x']]],
+    ], ['iban']);
+
+    expect($masked)->toBe([
+        'order' => '1001',
+        'total' => 1999,
+        'Client_Secret' => '********',
+        'empty_token' => '',
+        'payer' => ['IBAN' => '********', 'note' => 'retry with token=********'],
+        'lines' => [['sku' => 'A-1', 'password' => '********']],
+    ]);
+});
