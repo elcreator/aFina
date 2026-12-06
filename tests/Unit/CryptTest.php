@@ -1,0 +1,146 @@
+<?php
+
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Security\CryptException;
+use Elcreator\aFina\Security\SecretMask;
+
+const AFINA_DEMO_SECRET = 'demo-secret-sk_test_4eC39HqLyjWDarjtT1zdp7dc';
+
+afterEach(function () {
+    putenv('AFINA_SECRET');
+    putenv('AFINA_SECRET_PREVIOUS');
+});
+
+it('round-trips and uses a fresh nonce each time', function () {
+    $crypt = new Crypt(Crypt::generateKey());
+
+    $a = $crypt->encrypt(AFINA_DEMO_SECRET);
+    $b = $crypt->encrypt(AFINA_DEMO_SECRET);
+
+    expect($a)->toStartWith('afn1:')->not->toBe($b)->not->toContain(AFINA_DEMO_SECRET)
+        ->and($crypt->decrypt($a))->toBe(AFINA_DEMO_SECRET);
+});
+
+it('detects tampering with any part of the ciphertext', function (int $offset) {
+    $crypt = new Crypt(Crypt::generateKey());
+    $raw = base64_decode(substr($crypt->encrypt(AFINA_DEMO_SECRET), 5));
+    $raw[$offset] = chr(ord($raw[$offset]) ^ 1);
+
+    expect(fn () => $crypt->decrypt('afn1:' . base64_encode($raw)))->toThrow(CryptException::class);
+})->with([0, 12, 28, 30]); // nonce, tag, ciphertext
+
+it('rejects malformed input', function (string $payload) {
+    expect(fn () => (new Crypt(Crypt::generateKey()))->decrypt($payload))->toThrow(CryptException::class);
+})->with(['', 'plaintext', 'afn1:', 'afn1:!!!', 'afn1:' . 'QUJD', 'afn2:' . 'QUJD']);
+
+it('binds ciphertext to its context', function () {
+    $crypt = new Crypt(Crypt::generateKey());
+    $cipher = $crypt->encrypt(AFINA_DEMO_SECRET, 'connection:a');
+
+    expect(fn () => $crypt->decrypt($cipher, 'connection:b'))->toThrow(CryptException::class);
+});
+
+it('rejects weak or malformed keys', function (string $key) {
+    expect(fn () => new Crypt($key))->toThrow(CryptException::class);
+})->with(['', 'password', base64_encode('short'), str_repeat('a', 63)]);
+
+it('accepts hex and prefixed base64 forms of the same key', function () {
+    $bytes = random_bytes(32);
+    $cipher = (new Crypt(bin2hex($bytes)))->encrypt('x');
+
+    expect((new Crypt('base64:' . base64_encode($bytes)))->decrypt($cipher))->toBe('x');
+});
+
+it('reports needsRotation only for values under a previous key', function () {
+    $old = Crypt::generateKey();
+    $new = Crypt::generateKey();
+    $oldCipher = (new Crypt($old))->encrypt(AFINA_DEMO_SECRET);
+
+    $rotating = new Crypt($new, [$old]);
+
+    expect($rotating->needsRotation($oldCipher))->toBeTrue()
+        ->and($rotating->decrypt($oldCipher))->toBe(AFINA_DEMO_SECRET);
+
+    $rewritten = $rotating->rotate($oldCipher);
+
+    expect($rotating->needsRotation($rewritten))->toBeFalse()
+        ->and((new Crypt($new))->decrypt($rewritten))->toBe(AFINA_DEMO_SECRET);
+});
+
+it('cannot read a value once its key is dropped', function () {
+    $cipher = (new Crypt(Crypt::generateKey()))->encrypt('x');
+
+    expect(fn () => (new Crypt(Crypt::generateKey()))->needsRotation($cipher))->toThrow(CryptException::class);
+});
+
+it('bounds the number of previous keys', function () {
+    $keys = array_map(fn () => Crypt::generateKey(), range(0, Crypt::MAX_PREVIOUS_KEYS));
+
+    expect(fn () => new Crypt(Crypt::generateKey(), $keys))->toThrow(CryptException::class);
+});
+
+it('prefers AFINA_SECRET over the file and reads previous keys', function () {
+    $file = AFINA_TEST_ROOT . '/core/custom/afina.secret';
+    $fileKey = Crypt::generateKey();
+    file_put_contents($file, $fileKey . "\n");
+
+    expect(Crypt::fromEnvironment($file)->decrypt((new Crypt($fileKey))->encrypt('f')))->toBe('f');
+
+    $envKey = Crypt::generateKey();
+    putenv('AFINA_SECRET=' . $envKey);
+    putenv('AFINA_SECRET_PREVIOUS=' . $fileKey);
+    $crypt = Crypt::fromEnvironment($file);
+
+    expect($crypt->needsRotation((new Crypt($fileKey))->encrypt('f')))->toBeTrue()
+        ->and($crypt->needsRotation($crypt->encrypt('f')))->toBeFalse();
+});
+
+it('fails closed without any key', function () {
+    expect(fn () => Crypt::fromEnvironment(AFINA_TEST_ROOT . '/core/custom/missing.secret'))
+        ->toThrow(CryptException::class, 'No encryption key is configured.');
+});
+
+it('provisions a secret file once without overwriting', function () {
+    $file = AFINA_TEST_ROOT . '/core/custom/provisioned.secret';
+
+    expect(Crypt::provisionFile($file))->toBeTrue();
+    $first = file_get_contents($file);
+
+    expect(Crypt::provisionFile($file))->toBeFalse()
+        ->and(file_get_contents($file))->toBe($first)
+        ->and(Crypt::fromEnvironment($file))->toBeInstanceOf(Crypt::class);
+});
+
+it('never puts keys, plaintext or ciphertext in exception messages', function () {
+    $key = Crypt::generateKey();
+    $crypt = new Crypt($key);
+    $cipher = $crypt->encrypt(AFINA_DEMO_SECRET);
+    $messages = [];
+
+    foreach ([
+        fn () => (new Crypt(Crypt::generateKey()))->decrypt($cipher),
+        fn () => $crypt->decrypt('afn1:' . base64_encode(random_bytes(40))),
+        fn () => new Crypt($key . 'x'),
+    ] as $attempt) {
+        try {
+            $attempt();
+        } catch (CryptException $e) {
+            $messages[] = $e->getMessage();
+        }
+    }
+
+    expect($messages)->toHaveCount(3);
+
+    foreach ($messages as $message) {
+        expect($message)->not->toContain(AFINA_DEMO_SECRET)->not->toContain($key)->not->toContain(substr($cipher, 5));
+    }
+});
+
+it('masks secret fields and scrubs free text', function () {
+    $masked = SecretMask::fields(['api_key' => AFINA_DEMO_SECRET, 'empty' => '', 'host' => 'h'], ['api_key', 'empty', 'absent']);
+
+    expect($masked)->toBe(['api_key' => '********', 'empty' => '', 'host' => 'h'])
+        ->and(json_encode($masked))->not->toContain(AFINA_DEMO_SECRET)
+        ->and(SecretMask::scrub('Authorization failed for ' . AFINA_DEMO_SECRET, [AFINA_DEMO_SECRET, '']))
+        ->toBe('Authorization failed for ********');
+});

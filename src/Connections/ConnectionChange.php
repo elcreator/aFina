@@ -1,0 +1,28 @@
+<?php
+
+namespace Elcreator\aFina\Connections;
+
+/**
+ * Create or update request. The binding (provider, account key, environment) is
+ * immutable: a different binding is a different connection. On update only
+ * status and config change, guarded by the expected config revision.
+ */
+final class ConnectionChange
+{
+    /**
+     * @param array<string, mixed>|null $config null keeps the stored config
+     * @param ?int $expectedRevision required when the binding already exists
+     * @param ?string $configKey set for configuration-managed bindings only
+     */
+    public function __construct(
+        public readonly string $provider,
+        public readonly string $type,
+        public readonly string $environment,
+        public readonly string $accountKey,
+        public readonly string $status = 'pending_auth',
+        public readonly ?array $config = null,
+        public readonly ?int $expectedRevision = null,
+        public readonly ?string $configKey = null,
+    ) {
+    }
+}
