@@ -206,6 +206,39 @@ deposit operations come later.
 - **Test connection.** `ConnectionTester::test()` runs a read-only health check, recorded as a READ operation. It
   changes no connection, credential or payment and does not switch the site to that connection.
 
+## Optional transport
+
+aFina works fully offline. The kernel defines the contracts an optional hosted transport implements, and nothing
+else: no wire format, signatures or HTTP.
+
+- **`Transport\RemoteTransportInterface`**: `capabilities()`, `push(EventBatch): TransportAcknowledgement` with one
+  `EventReceipt` per event (`accepted`, `duplicate`, `deferred`, `rejected`), and `health()`. The default binding is
+  `NullRemoteTransport`: disabled, it sends nothing and acknowledges nothing. An adapter binds its own
+  implementation in its ServiceProvider; aFina never replaces a binding made before its own.
+- **The `remote` consumer** is registered only while the bound transport reports itself enabled. It gets each
+  event through `afina:deliver` like any other consumer, as the minimised view its `minimisation` policy allows
+  (observe-only by default), with the usual retries, dead letters and per-aggregate order. Only `accepted` or
+  `duplicate` settles a delivery; `deferred` retries; `rejected` goes dead. Without a transport, `remote` rows from
+  an earlier hosted period stay queued until a transport is enabled again or an operator cancels them.
+- **`Transport\RemoteManagementTransportInterface`**: `enroll()`, `hello()` and `disconnect()`. It is not bound by
+  default.
+- **Operation registry.** `Operations\OperationRegistry` lists every operation from the registered connector
+  manifests (one entry per declared scope) and from packages, with its class, scope and connector. `operations()`,
+  the source for hello, leaves out the local checkout scopes `payments.initiate` and `payments.authorize`. Listing
+  an operation grants nothing.
+- **Sync mode.** Each connection has `syncMode()` (`direct` or `hosted`) and `pollingOwner()` (`instance` or
+  `service`). A local poller takes its checkpoint lease, then checks `pollsLocally()` (or takes the lease under
+  the connection lock) and stops if polling has moved. `ConnectionRepository::switchSyncMode()` changes
+  both under a row lock, and only with a `HandoverAcknowledgement` from the hosted side for that exact target and
+  revision. Polling leaves the instance only while no local poller holds a live checkpoint lease, so two pollers
+  are never active at once. Switching does not change the account, environment or financial authority.
+
+## Permissions
+
+The migrations register the manager permissions `afina_view`, `afina_manage`, `afina_refund` and `afina_capture`
+in an `aFina` group. The Administrator role gets view and manage. Refund and capture are not part of manage and
+are not assigned to any role by default.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or

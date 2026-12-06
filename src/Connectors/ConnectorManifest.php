@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Connectors;
 
+use Elcreator\aFina\Operations\OperationClass;
+
 /**
  * Immutable, validated description of a connector. Pure data: building one
  * performs no network calls and creates no connection.
@@ -18,7 +20,7 @@ final class ConnectorManifest
      * @param list<string> $domains
      * @param list<array<string, mixed>> $publicSettings
      * @param list<array<string, mixed>> $secretSettings
-     * @param array<string, array{class: class-string, scopes: list<string>}> $operations
+     * @param array<string, array{class: string|OperationClass, scopes: list<string>}> $operations class is an OperationClass value or case name
      * @param list<string> $environments
      * @param class-string<ConnectorInterface> $connectorClass
      */
@@ -82,7 +84,15 @@ final class ConnectorManifest
         }
 
         foreach ($this->operations as $name => $operation) {
-            if (!is_string($name) || $name === '' || !isset($operation['class']) || !is_array($operation['scopes'] ?? null)) {
+            $class = $operation['class'] ?? null;
+            $scopes = $operation['scopes'] ?? null;
+
+            if (
+                !is_string($name) || $name === ''
+                || !($class instanceof OperationClass || (is_string($class) && OperationClass::parse($class) !== null))
+                || !is_array($scopes) || $scopes === []
+                || array_filter($scopes, static fn ($s) => !is_string($s) || trim($s) === '') !== []
+            ) {
                 throw new InvalidManifestException("Connector {$this->id}: invalid operation declaration.");
             }
         }

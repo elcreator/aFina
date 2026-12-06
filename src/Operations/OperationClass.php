@@ -10,6 +10,18 @@ enum OperationClass: string
     case FINANCIAL_WRITE = 'financial_write';
     case IRREVERSIBLE = 'irreversible';
 
+    /** Accepts the stored value (`normal_write`) or the case name (`NORMAL_WRITE`). */
+    public static function parse(string $class): ?self
+    {
+        foreach (self::cases() as $case) {
+            if ($case->value === $class || $case->name === $class) {
+                return $case;
+            }
+        }
+
+        return null;
+    }
+
     public function rank(): int
     {
         return match ($this) {

@@ -140,7 +140,9 @@ final class DeliveryWorker
         }
 
         try {
-            $outcome = $subscriber->handle($view->event);
+            $outcome = $subscriber instanceof RecordSubscriberInterface
+                ? $subscriber->handleRecord($view)
+                : $subscriber->handle($view->event);
         } catch (PermanentIntegrationException $e) {
             $outcome = DeliveryOutcome::permanent(self::describe($e), $e->remedy);
         } catch (RetryableIntegrationException $e) {

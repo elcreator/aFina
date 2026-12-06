@@ -26,3 +26,26 @@ it('does not let the fact and webhook layers reach into optional adapters', func
         }
     }
 });
+
+it('never references the hosted sync package', function () {
+    $offenders = [];
+    $files = [afinaPath('composer.json')];
+
+    foreach (['src', 'config', 'database', 'routes', 'lang'] as $dir) {
+        if (!is_dir(afinaPath($dir))) {
+            continue;
+        }
+
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath($dir), FilesystemIterator::SKIP_DOTS)) as $file) {
+            $files[] = $file->getPathname();
+        }
+    }
+
+    foreach ($files as $file) {
+        if (preg_match('/Elcreator\\+aSync|elcreator\/async/i', file_get_contents($file))) {
+            $offenders[] = $file;
+        }
+    }
+
+    expect($offenders)->toBe([]);
+});

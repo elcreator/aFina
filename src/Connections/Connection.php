@@ -7,6 +7,10 @@ final class Connection implements ConnectionInterface
 {
     public const STATUSES = ['pending_auth', 'active', 'degraded', 'needs_reauth', 'paused', 'disabled', 'error'];
     public const MANAGED_BY = ['ui', 'config'];
+    public const SYNC_DIRECT = 'direct';
+    public const SYNC_HOSTED = 'hosted';
+    public const POLL_INSTANCE = 'instance';
+    public const POLL_SERVICE = 'service';
 
     /**
      * @param array<string, mixed> $config
@@ -27,6 +31,8 @@ final class Connection implements ConnectionInterface
         private string $publicId = '',
         private string $managedBy = 'ui',
         private array $capabilities = [],
+        private string $syncMode = self::SYNC_DIRECT,
+        private string $pollingOwner = self::POLL_INSTANCE,
     ) {
     }
 
@@ -103,6 +109,28 @@ final class Connection implements ConnectionInterface
         return $this->hasCredentials;
     }
 
+    /** direct|hosted. Change it only through ConnectionRepository::switchSyncMode(). */
+    public function syncMode(): string
+    {
+        return $this->syncMode;
+    }
+
+    /** instance|service: who polls this connection's remote side. */
+    public function pollingOwner(): string
+    {
+        return $this->pollingOwner;
+    }
+
+    /**
+     * Whether the instance polls. A local poller takes its checkpoint lease first and then
+     * re-reads this (or takes the lease under the connection lock); a switch away from the
+     * instance is refused while such a lease is live, so the two never poll at once.
+     */
+    public function pollsLocally(): bool
+    {
+        return $this->pollingOwner === self::POLL_INSTANCE;
+    }
+
     /** @return array<string, mixed> */
     public function toArray(): array
     {
@@ -119,6 +147,8 @@ final class Connection implements ConnectionInterface
             'credentials_revision' => $this->credentialsRevision,
             'config_key' => $this->configKey,
             'managed_by' => $this->managedBy,
+            'sync_mode' => $this->syncMode,
+            'polling_owner' => $this->pollingOwner,
             'has_credentials' => $this->hasCredentials,
         ];
     }

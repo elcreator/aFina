@@ -1,0 +1,78 @@
+<?php
+
+use Elcreator\aFina\Security\Permissions;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+beforeEach(function () {
+    $this->app = afinaBoot();
+    $this->migration = fn () => require afinaPath('database/migrations/2026_12_06_000013_add_afina_permissions.php');
+});
+
+/** The core 3.5 permission tables, as far as the migration uses them. */
+function afinaCorePermissionTables(): void
+{
+    Schema::create('permissions_groups', function (Blueprint $t) {
+        $t->increments('id');
+        $t->string('name');
+        $t->string('lang_key')->default('');
+        $t->timestamps();
+    });
+    Schema::create('permissions', function (Blueprint $t) {
+        $t->increments('id');
+        $t->string('name');
+        $t->string('key');
+        $t->string('lang_key')->default('');
+        $t->unsignedInteger('group_id')->nullable();
+        $t->unsignedInteger('disabled')->nullable();
+        $t->timestamps();
+    });
+    Schema::create('role_permissions', function (Blueprint $t) {
+        $t->increments('id');
+        $t->string('permission');
+        $t->unsignedInteger('role_id');
+        $t->timestamps();
+    });
+}
+
+it('does nothing without the core permission tables', function () {
+    ($this->migration)()->up();
+
+    expect(Schema::hasTable('permissions'))->toBeFalse();
+});
+
+it('registers the aFina permissions once and gives administrators view and manage only', function () {
+    afinaCorePermissionTables();
+
+    ($this->migration)()->up();
+    ($this->migration)()->up();
+
+    $group = DB::table('permissions_groups')->where('name', 'aFina')->first();
+
+    expect(DB::table('permissions_groups')->count())->toBe(1)
+        ->and($group->lang_key)->toBe('aFina::global.permissions_group')
+        ->and(DB::table('permissions')->where('group_id', $group->id)->orderBy('key')->pluck('key')->all())
+        ->toBe(['afina_capture', 'afina_manage', 'afina_refund', 'afina_view'])
+        ->and(DB::table('role_permissions')->where('role_id', 1)->orderBy('permission')->pluck('permission')->all())
+        ->toBe([Permissions::MANAGE, Permissions::VIEW]);
+});
+
+it('removes its permissions and group on down', function () {
+    afinaCorePermissionTables();
+    ($this->migration)()->up();
+
+    ($this->migration)()->down();
+
+    expect(DB::table('permissions')->count())->toBe(0)
+        ->and(DB::table('role_permissions')->count())->toBe(0)
+        ->and(DB::table('permissions_groups')->count())->toBe(0);
+});
+
+it('has an English label for every permission', function () {
+    $messages = require afinaPath('lang/en/global.php');
+
+    foreach ([...array_column(Permissions::ALL, 'lang_key'), 'aFina::global.permissions_group'] as $key) {
+        expect($messages)->toHaveKey(substr($key, strlen('aFina::global.')));
+    }
+});
