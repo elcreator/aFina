@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Delivery;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\InvalidEventException;
 use Elcreator\aFina\Events\JcsException;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -33,6 +34,10 @@ use Illuminate\Support\Facades\DB;
  * every earlier event of that aggregate is succeeded, ignored or cancelled. A dead
  * predecessor blocks until an operator redelivers or ignores it. Other consumers
  * and other aggregates are not affected.
+ *
+ * Batching: a BatchRecordSubscriberInterface consumer gets its claimed deliveries of
+ * one claim round in one call. A batch never holds two events of one aggregate,
+ * since a later event stays blocked until the earlier one settles.
  */
 final class DeliveryWorker
 {
@@ -52,6 +57,7 @@ final class DeliveryWorker
         private int $batchSize = 50,
         private ?string $connection = null,
         private ?Minimiser $minimiser = null,
+        private ?CatchUpInterface $catchUp = null,
     ) {
         if ($leaseSeconds < 1 || $batchSize < 1) {
             throw new \InvalidArgumentException('Lease seconds and batch size are positive.');
@@ -70,28 +76,53 @@ final class DeliveryWorker
         $this->heartbeat->beat(self::WORKER, $report->toArray());
 
         while (count($seen) < $limit) {
+            $this->catchUp?->catchUp();
             $ids = $this->candidates(min($this->batchSize, $limit - count($seen)), $seen);
             $claimedAny = false;
+            $stopped = false;
+            /** @var array<string, list<Lease>> $batches */
+            $batches = [];
+            $sizes = [];
 
             foreach ($ids as $id) {
                 if ($shouldStop !== null && $shouldStop()) {
-                    break 2;
+                    $stopped = true;
+                    break;
                 }
 
                 $seen[] = $id;
                 $lease = $this->claim($id, $report);
 
-                if ($lease !== null) {
-                    $claimedAny = true;
-                    $report->claimed++;
-                    $report->record($this->process($lease));
+                if ($lease === null) {
+                    continue;
                 }
+
+                $claimedAny = true;
+                $report->claimed++;
+                $size = $sizes[$lease->consumerId] ??= $this->batchSizeFor($lease->consumerId);
+
+                if ($size < 2) {
+                    $report->record($this->process($lease));
+                    continue;
+                }
+
+                $batches[$lease->consumerId][] = $lease;
+
+                if (count($batches[$lease->consumerId]) >= $size) {
+                    $this->processBatch($batches[$lease->consumerId], $report);
+                    unset($batches[$lease->consumerId]);
+                }
+            }
+
+            // Also when stopping: a claimed delivery is never left running until its lease runs out.
+            foreach ($batches as $leases) {
+                $this->processBatch($leases, $report);
             }
 
             $this->heartbeat->beat(self::WORKER, $report->toArray());
 
             // Nothing claimable left: the rest is not due, blocked or taken by another worker.
-            if (!$claimedAny) {
+            if ($stopped || !$claimedAny) {
                 break;
             }
         }
@@ -120,6 +151,41 @@ final class DeliveryWorker
             return $this->complete($lease, DeliveryOutcome::retry("No subscriber {$lease->consumerId} is registered."));
         }
 
+        $view = $this->prepare($lease);
+
+        if (is_string($view)) {
+            return $view;
+        }
+
+        try {
+            $outcome = $subscriber instanceof RecordSubscriberInterface
+                ? $subscriber->handleRecord($view)
+                : $subscriber->handle($view->event);
+        } catch (\Throwable $e) {
+            $outcome = self::failure($e);
+        }
+
+        return $this->complete($lease, $outcome);
+    }
+
+    /**
+     * The record a consumer gets for an event: the stored record through the consumer's
+     * minimisation policy, exactly as process() hands it over. Null when the event is missing.
+     *
+     * @throws ForbiddenDataException when the view would carry card data
+     */
+    public function view(string $eventId, string $consumerId): ?EventRecord
+    {
+        $record = $this->events->find($eventId);
+
+        return $record === null ? null : $this->project($record, $consumerId);
+    }
+
+    /**
+     * The leased event as its consumer may see it, or the status recorded when it cannot be delivered.
+     */
+    private function prepare(Lease $lease): EventRecord|string
+    {
         try {
             $record = $this->events->find($lease->eventId);
         } catch (InvalidEventException|JcsException|\JsonException $e) {
@@ -133,25 +199,82 @@ final class DeliveryWorker
         }
 
         try {
-            // Observe-only unless the consumer is configured otherwise; card data fails the delivery.
-            $view = ($this->minimiser ??= new Minimiser())->project($record, $lease->consumerId);
+            return $this->project($record, $lease->consumerId);
         } catch (ForbiddenDataException $e) {
             return $this->complete($lease, DeliveryOutcome::permanent(self::describe($e), 'Remove the card data at the source; it is never sent.'));
         }
+    }
 
-        try {
-            $outcome = $subscriber instanceof RecordSubscriberInterface
-                ? $subscriber->handleRecord($view)
-                : $subscriber->handle($view->event);
-        } catch (PermanentIntegrationException $e) {
-            $outcome = DeliveryOutcome::permanent(self::describe($e), $e->remedy);
-        } catch (RetryableIntegrationException $e) {
-            $outcome = DeliveryOutcome::retry(self::describe($e), $e->retryAfterSeconds);
-        } catch (\Throwable $e) {
-            $outcome = DeliveryOutcome::retry(self::describe($e));
+    private function project(EventRecord $record, string $consumerId): EventRecord
+    {
+        // Observe-only unless the consumer is configured otherwise; card data fails the delivery.
+        return ($this->minimiser ??= new Minimiser())->project($record, $consumerId);
+    }
+
+    private function batchSizeFor(string $consumerId): int
+    {
+        $subscriber = $this->subscriptions->subscriber($consumerId);
+
+        return $subscriber instanceof BatchRecordSubscriberInterface ? $subscriber->maxBatchSize() : 1;
+    }
+
+    /**
+     * One handleBatch() call for leases of one consumer; each lease is completed on its own.
+     *
+     * @param non-empty-list<Lease> $leases
+     */
+    private function processBatch(array $leases, DeliveryReport $report): void
+    {
+        $subscriber = $this->subscriptions->subscriber($leases[0]->consumerId);
+
+        if (!$subscriber instanceof BatchRecordSubscriberInterface) {
+            foreach ($leases as $lease) {
+                $report->record($this->process($lease));
+            }
+
+            return;
         }
 
-        return $this->complete($lease, $outcome);
+        $ready = [];
+
+        foreach ($leases as $lease) {
+            $view = $this->prepare($lease);
+            if (is_string($view)) {
+                $report->record($view);
+            } else {
+                $ready[] = [$lease, $view];
+            }
+        }
+
+        if ($ready === []) {
+            return;
+        }
+
+        $failure = null;
+        $outcomes = [];
+
+        try {
+            $outcomes = $subscriber->handleBatch(array_column($ready, 1));
+        } catch (\Throwable $e) {
+            $failure = self::failure($e);
+        }
+
+        foreach ($ready as [$lease, $view]) {
+            $outcome = $failure ?? $outcomes[$view->event->event_id] ?? null;
+
+            $report->record($this->complete($lease, $outcome instanceof DeliveryOutcome
+                ? $outcome
+                : DeliveryOutcome::retry('The subscriber returned no outcome for the event.')));
+        }
+    }
+
+    private static function failure(\Throwable $e): DeliveryOutcome
+    {
+        return match (true) {
+            $e instanceof PermanentIntegrationException => DeliveryOutcome::permanent(self::describe($e), $e->remedy),
+            $e instanceof RetryableIntegrationException => DeliveryOutcome::retry(self::describe($e), $e->retryAfterSeconds),
+            default => DeliveryOutcome::retry(self::describe($e)),
+        };
     }
 
     /**
@@ -172,6 +295,10 @@ final class DeliveryWorker
                 // Never throws: the remote effect has happened, so a malformed receipt must not block the ack.
                 'remote_receipt' => $outcome->receipt === null ? null
                     : (json_encode($outcome->receipt, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: null),
+                // Same reason: a value the columns cannot hold is left to remote_receipt.
+                'ledger_index' => $outcome->ledgerIndex !== null && $outcome->ledgerIndex >= 0 ? $outcome->ledgerIndex : null,
+                'entry_hash' => $outcome->entryHash !== null && preg_match('/^[\x21-\x7e]{1,71}$/', $outcome->entryHash) === 1
+                    ? $outcome->entryHash : null,
             ];
         } elseif ($outcome->kind === DeliveryOutcome::PERMANENT) {
             $status = DeliveryStatus::DEAD;

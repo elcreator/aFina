@@ -16,13 +16,19 @@ final readonly class DeliveryOutcome
         public ?int $retryAfterSeconds = null,
         public string $remedy = '',
         public ?array $receipt = null,
+        public ?int $ledgerIndex = null,
+        public ?string $entryHash = null,
     ) {
     }
 
-    /** @param array<string, mixed>|null $receipt remote reference to keep with the delivery; no secrets */
-    public static function succeeded(?array $receipt = null): self
+    /**
+     * @param array<string, mixed>|null $receipt remote reference to keep with the delivery; no secrets
+     * @param int|null $ledgerIndex the remote ledger position, kept in its own column
+     * @param string|null $entryHash the remote ledger entry hash, such as `sha256:<hex>`, kept in its own column
+     */
+    public static function succeeded(?array $receipt = null, ?int $ledgerIndex = null, ?string $entryHash = null): self
     {
-        return new self(self::SUCCEEDED, receipt: $receipt);
+        return new self(self::SUCCEEDED, receipt: $receipt, ledgerIndex: $ledgerIndex, entryHash: $entryHash);
     }
 
     /** @param int|null $retryAfterSeconds a remote hint such as Retry-After; null uses the backoff */

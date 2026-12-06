@@ -104,3 +104,22 @@ it('fans out by payload environment, treating undeclared consumers as live', fun
 
     expect($registry->consumersFor($event('test')))->toBe([]);
 });
+
+it('gives every environment only to a consumer that explicitly subscribed to all of them', function () {
+    $registry = new SubscriptionRegistry();
+    $registry->subscribe('erp.live', ['PaymentCaptured']);
+    $registry->subscribe('remote', [SubscriptionRegistry::ALL], '', SubscriptionRegistry::ALL);
+    $event = static fn (?string $environment) => IntegrationEvent::fromArray(array_replace(afinaRegistryEvent('PaymentCaptured')->toArray(), [
+        'payload' => $environment === null ? [] : ['environment' => $environment],
+    ]));
+
+    expect($registry->consumersFor($event('test')))->toBe(['remote'])
+        ->and($registry->consumersFor($event('sandbox')))->toBe(['remote'])
+        ->and($registry->consumersFor($event('live')))->toBe(['erp.live', 'remote'])
+        ->and($registry->consumersFor($event(null)))->toBe(['erp.live', 'remote'])
+        ->and($registry->environment('remote'))->toBe(SubscriptionRegistry::ALL);
+
+    $registry->subscribe('remote', [SubscriptionRegistry::ALL]);
+
+    expect($registry->consumersFor($event('test')))->toBe([]);
+});
