@@ -65,6 +65,7 @@ it('has the claim and unique indexes', function () {
 
     expect($indexes('afina_deliveries'))->toContain('afina_deliveries_claim', 'afina_deliveries_event_consumer_unique')
         ->and($indexes('afina_jobs'))->toContain('afina_jobs_claim')
+        ->and(Schema::hasColumns('afina_jobs', ['schema_version', 'principal', 'retry_policy']))->toBeTrue()
         ->and($indexes('afina_operations'))->toContain('afina_operations_idempotency_key_unique');
 });
 

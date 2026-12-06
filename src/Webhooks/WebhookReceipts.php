@@ -36,6 +36,11 @@ final class WebhookReceipts
         }
     }
 
+    public function find(string $id): ?object
+    {
+        return DB::table(self::TABLE)->where('id', $id)->first();
+    }
+
     public function mark(string $id, string $state, ?string $reason = null): void
     {
         DB::table(self::TABLE)->where('id', $id)->update([

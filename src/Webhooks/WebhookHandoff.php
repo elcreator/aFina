@@ -5,9 +5,9 @@ namespace Elcreator\aFina\Webhooks;
 use Elcreator\aFina\Connections\Connection;
 
 /**
- * Seam between the durable receipt and the processing. The default runs it inline; the TaskQueue
- * card replaces it with a queued implementation (which then needs `webhooks.store_body`, as the body
- * must outlive the request).
+ * Seam between the durable receipt and the processing. The default runs it inline;
+ * QueuedWebhookHandoff (`webhooks.handoff = queued`) runs it on the task queue and needs
+ * `webhooks.store_body`, as the body must outlive the request.
  */
 interface WebhookHandoff
 {

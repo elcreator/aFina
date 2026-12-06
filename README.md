@@ -36,7 +36,7 @@ restart of long-running workers.
 
 ## Events
 
-`ElcreatorFina\Events` holds the protocol v1 envelope (`IntegrationEvent`), the stored form with transport
+`Elcreator\aFina\Events` holds the protocol v1 envelope (`IntegrationEvent`), the stored form with transport
 metadata (`EventRecord`), RFC 8785 canonical JSON (`Jcs`) and `Money` in minor units. Optional envelope members are
 present with a value or omitted, never null. The canonical payload is limited to 256 KiB. The protocol vectors used by
 the tests live in `tests/fixtures/protocol`.
@@ -116,6 +116,34 @@ unknown.
 The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
 slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
 
+## Background jobs
+
+`Elcreator\aFina\Jobs\TaskQueue` runs background work: `enqueue(JobRequest)`, `requestCancel(JobId)` and
+`status(JobId)`. A `JobRequest` names a job type registered in `JobHandlerRegistry`, with a schema version, a JSON
+payload of at most 64 KiB, an `ExecutionContext` (source, connection, environment), a deduplication key, a start time,
+a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInterface::execute()` and returns a
+`JobOutcome`. Effects must be idempotent, because a job can run again after a lost lease.
+
+- **Backend.** Evolution CMS 3.5 has no public API to enqueue a generic core task, so every job uses the fallback
+  backend: rows in `afina_jobs`, run by `php artisan afina:jobs:drain` (`--limit`, `--max-seconds`). The command is
+  registered with the CMS scheduler to run every minute without overlapping, so the CMS cron line is enough.
+- **Deduplication.** While a job is queued, running or waiting for a retry, it holds the hash of type, source,
+  connection, environment, principal and deduplication key. Enqueueing the same scope and key again returns the same
+  job. A job that has not started takes the newer payload. A running or retrying job records it as the pending
+  generation, which runs once after the current one settles. A handler that implements `MergesPendingPayload`
+  decides how hints merge; otherwise the newest wins. A request with another schema version is refused while the
+  job is unfinished. An empty key disables deduplication. Once a job settles, the same key starts a new job.
+- **Leases and fencing.** Claims, retries and the burial of a lost final attempt work as for deliveries. A job whose
+  lease ran out is claimed again, and every write matches the lease token, so a superseded worker can neither finish
+  the job nor extend its lease. Handlers call `JobRuntime::heartbeat()` or `progress()` to extend the lease and
+  check `cancellationRequested()`.
+- **Cancellation.** A job that has not started is cancelled at once. A running job is asked to stop: any outcome
+  other than success then ends as `cancelled`, and so does an expired lease. Hints known at the time of the request
+  are dropped; a hint that arrives afterwards still runs.
+- **Retries.** Transient failures retry with the job's backoff. A permanent failure, or the last attempt, goes `dead`.
+
+The lease length and batch size are in the `jobs` section of `config/aFina.php`.
+
 ## Facts and connector webhooks
 
 - **Facts.** `CanonicalFactRegistry::record(FactCandidate)` answers `created`, `existing` or `quarantined`. Identity is
@@ -127,8 +155,9 @@ slowest remote call: a lease that runs out mid-call turns the operation `unknown
   connector registers a `ConnectorWebhookVerifierInterface` (signature over the raw body, bound to the connection's
   environment) and a processor in `WebhookRegistry`. A bad signature answers 4xx with no receipt; a verified event gets
   a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. Processing goes
-  through `WebhookHandoff`, which runs inline until the task queue exists; an authentic event that cannot be processed
-  is answered 2xx and quarantined.
+  through `WebhookHandoff`: inline by default, or on the task queue with `webhooks.handoff = queued`, which needs
+  `webhooks.store_body` and refuses to start without it. An authentic event that cannot be processed is answered 2xx
+  and quarantined.
 
 ## Data minimisation and data subjects
 
@@ -209,7 +238,7 @@ vulnerability.
 
 ## sCommerce adapter
 
-`ElcreatorFina\SCommerce` is loaded only on PHP 8.4+ when sCommerce is installed (`cms.settings.aFina.scommerce.enabled`
+`Elcreator\aFina\SCommerce` is loaded only on PHP 8.4+ when sCommerce is installed (`cms.settings.aFina.scommerce.enabled`
 can switch it off); otherwise no class of it is touched and the kernel boots as before. It reads orders as
 `OrderSnapshot` (stable `line_key`, effective and base SKU, `Money` in minor units), plus minimal customer, guest and
 SKU lookups for ERP connectors.

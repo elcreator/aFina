@@ -82,7 +82,8 @@ beforeEach(function () {
     $this->processor = new AfinaFactProcessor();
     $this->registry->register('dolibarr', new AfinaHmacVerifier(), $this->processor);
     $receipts = new WebhookReceipts();
-    $this->make = fn (int $max = 262144, bool $store = false, ?WebhookHandoff $handoff = null) => new ConnectorWebhookIntake(
+    [$this->repo, $this->receipts] = [$repo, $receipts];
+    $this->make =fn (int $max = 262144, bool $store = false, ?WebhookHandoff $handoff = null) => new ConnectorWebhookIntake(
         $repo, $this->registry, $receipts, $handoff ?? new SynchronousWebhookHandoff($this->registry, $receipts), $max, 300, $store,
     );
     $this->intake = ($this->make)();
@@ -240,4 +241,83 @@ it('declares the webhook route with a CSRF exemption for that route only', funct
         ->and($route->methods())->toContain('POST')
         ->and($route->excludedMiddleware())->toContain('EvolutionCMS\\Middleware\\VerifyCsrfToken')
         ->and($route->uri())->not->toContain('mgr');
+});
+
+/** The intake with the queued handoff and a worker that drains it. */
+function afinaQueuedIntake(object $test, bool $storeBody = true): array
+{
+    $jobs = new Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $jobs->register(Elcreator\aFina\Webhooks\WebhookJobHandler::TYPE, new Elcreator\aFina\Webhooks\WebhookJobHandler($test->registry, $test->receipts, $test->repo));
+    $handoff = new Elcreator\aFina\Webhooks\QueuedWebhookHandoff(new Elcreator\aFina\Jobs\DatabaseTaskQueue($jobs), true);
+
+    return [($test->make)(262144, $storeBody, $handoff), new Elcreator\aFina\Jobs\JobWorker($jobs, new Elcreator\aFina\Delivery\Heartbeat())];
+}
+
+it('refuses to build the queued handoff without store_body', function () {
+    expect(fn () => new Elcreator\aFina\Webhooks\QueuedWebhookHandoff(new Elcreator\aFina\Jobs\DatabaseTaskQueue(new Elcreator\aFina\Jobs\JobHandlerRegistry()), false))
+        ->toThrow(LogicException::class, 'store_body');
+});
+
+it('processes a queued webhook once, after the drain', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'ts' => time()];
+
+    $first = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $before = DB::table('afina_webhook_receipts')->value('state');
+    $report = $worker->run();
+
+    expect($first->status)->toBe(200)->and($again->body['status'])->toBe('duplicate')
+        ->and($before)->toBe('received')
+        ->and(DB::table('afina_jobs')->count())->toBe(1)
+        ->and($report->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1)
+        ->and($this->processor->results[0]->status)->toBe(CanonicalFactResult::CREATED)
+        ->and(DB::table('afina_jobs')->value('status'))->toBe('succeeded')
+        ->and($worker->run()->claimed)->toBe(0);
+});
+
+it('retries a queued webhook whose processing crashed', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    $calls = 0;
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class ($calls, $this->processor) implements ConnectorWebhookProcessorInterface {
+        public function __construct(private int &$calls, private AfinaFactProcessor $inner)
+        {
+        }
+
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            if (++$this->calls === 1) {
+                throw new RuntimeException('db down');
+            }
+
+            $this->inner->process($connection, $webhook, $rawBody);
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $first = $worker->run();
+    $failed = DB::table('afina_webhook_receipts')->value('state');
+    afinaAdvance(30);
+    $second = $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($first->retried)->toBe(1)->and($failed)->toBe('failed')
+        ->and($second->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('quarantines a queued webhook whose receipt holds no body', function () {
+    [$intake, $worker] = afinaQueuedIntake($this, false);
+
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    expect($worker->run()->dead)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('quarantined')
+        ->and(DB::table('afina_webhook_receipts')->value('reason'))->toBe('body_unavailable')
+        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('store_body')
+        ->and($this->processor->results)->toBe([]);
 });

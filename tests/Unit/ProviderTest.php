@@ -2,6 +2,7 @@
 
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Console\DeliverCommand;
+use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -86,7 +87,7 @@ it('registers afina:deliver with artisan and a configured delivery worker', func
     Artisan::forgetBootstrappers();
     $backoff = (new ReflectionProperty(DeliveryWorker::class, 'backoff'))->getValue($this->app->make(DeliveryWorker::class));
 
-    expect($artisan->commands)->toHaveCount(4)->and($artisan->commands[0])->toBe(DeliverCommand::class)
+    expect($artisan->commands)->toHaveCount(5)->and(array_slice($artisan->commands, 0, 2))->toBe([DeliverCommand::class, JobsDrainCommand::class])
         ->and($artisan->commands)->toContain('Elcreator'.chr(92).'aFina'.chr(92).'Console'.chr(92).'SubjectEraseCommand')
         ->and($backoff->maxAttempts)->toBe(3)
         ->and($backoff->baseSeconds)->toBe(30);
@@ -101,4 +102,22 @@ it('binds the operation runner with the configured lease', function () {
     expect($runner)->toBeInstanceOf(DatabaseOperationRunner::class)
         ->and($this->app->make(OperationRunner::class))->toBe($runner)
         ->and((new ReflectionProperty(DatabaseOperationRunner::class, 'leaseSeconds'))->getValue($runner))->toBe(90);
+});
+
+it('imports every class the provider names', function () {
+    $source = (string) file_get_contents(afinaPath('src/aFinaServiceProvider.php'));
+    $bs = chr(92);
+    preg_match_all('/^use ([\w' . preg_quote($bs, '/') . ']+);/m', $source, $uses);
+    $imported = array_map(static fn (string $fqcn) => substr(strrchr($bs . $fqcn, $bs), 1), $uses[1]);
+    // Unqualified names only: not preceded by a namespace separator, variable or arrow.
+    preg_match_all('/(?<![\w' . preg_quote($bs, '/') . '$>])([A-Z]\w+)::(?:class|\w+\()/', $source, $refs);
+
+    expect($refs[1])->toContain('SCommerceBootstrap');
+
+    foreach (array_unique($refs[1]) as $name) {
+        $local = 'Elcreator' . $bs . 'aFina' . $bs . $name;
+
+        expect(in_array($name, $imported, true) || class_exists($local) || interface_exists($local))
+            ->toBeTrue("{$name} is used without an import");
+    }
 });

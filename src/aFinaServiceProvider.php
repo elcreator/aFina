@@ -5,6 +5,7 @@ namespace Elcreator\aFina;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Console\DeliverCommand;
+use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Console\SubjectEraseCommand;
 use Elcreator\aFina\Console\SubjectExportCommand;
 use Elcreator\aFina\Console\SubjectFindCommand;
@@ -16,6 +17,10 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\DatabaseTaskQueue;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\JobWorker;
+use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Privacy\SubjectData;
@@ -24,14 +29,18 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
+use Elcreator\aFina\Webhooks\QueuedWebhookHandoff;
 use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookController;
+use Elcreator\aFina\Webhooks\WebhookJobHandler;
 use Elcreator\aFina\Webhooks\WebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
+use Illuminate\Console\Scheduling\Schedule;
 
 /**
  * Package composition.
@@ -85,11 +94,32 @@ class aFinaServiceProvider extends ServiceProvider
             (int) $app['config']->get('cms.settings.' . self::NAME . '.operations.lease_seconds', 300),
         ));
 
+        // Fallback backend only: core 3.5 has no public generic task enqueue API.
+        $this->app->singleton(JobHandlerRegistry::class, static function () {
+            $registry = new JobHandlerRegistry();
+            $registry->register(WebhookJobHandler::TYPE, WebhookJobHandler::class);
+
+            return $registry;
+        });
+        $this->app->singleton(TaskQueue::class, static fn ($app) => new DatabaseTaskQueue($app->make(JobHandlerRegistry::class)));
+        $this->app->singleton(JobWorker::class, static function ($app) {
+            $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.jobs', []);
+
+            return new JobWorker(
+                $app->make(JobHandlerRegistry::class),
+                $app->make(Heartbeat::class),
+                (int) ($config['lease_seconds'] ?? 300),
+                (int) ($config['batch_size'] ?? 50),
+            );
+        });
+
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
         $this->app->singleton(WebhookRegistry::class);
         $this->app->singleton(WebhookReceipts::class);
-        // Inline until the TaskQueue card supplies a queued handoff.
-        $this->app->singleton(WebhookHandoff::class, SynchronousWebhookHandoff::class);
+        // Inline by default; `queued` fails closed without store_body.
+        $this->app->singleton(WebhookHandoff::class, static fn ($app) => $app['config']->get('cms.settings.' . self::NAME . '.webhooks.handoff') === 'queued'
+            ? new QueuedWebhookHandoff($app->make(TaskQueue::class), (bool) $app['config']->get('cms.settings.' . self::NAME . '.webhooks.store_body'))
+            : $app->make(SynchronousWebhookHandoff::class));
         $this->app->singleton(ConnectorWebhookIntake::class, static function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.webhooks', []);
 
@@ -113,7 +143,16 @@ class aFinaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([DeliverCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
+        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
+        $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
+            foreach ($schedule->events() as $event) {
+                if ((string) ($event->description ?? '') === 'afina:jobs:drain') {
+                    return;
+                }
+            }
+
+            $schedule->command('afina:jobs:drain')->everyMinute()->withoutOverlapping()->name('afina:jobs:drain');
+        });
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
         if (
