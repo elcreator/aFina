@@ -116,6 +116,20 @@ unknown.
 The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
 slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
 
+## Facts and connector webhooks
+
+- **Facts.** `CanonicalFactRegistry::record(FactCandidate)` answers `created`, `existing` or `quarantined`. Identity is
+  provider + account + environment + kind + receipt id. The same identity with a different amount, currency or account,
+  or an alias claimed by another fact, is quarantined (stored as its own `quarantined` row), never accepted. Aliases are
+  unique per scope and are resolved under row locks. The canonical event id is allocated here; publishing it is up to
+  the caller.
+- **Webhooks.** `POST afina/webhooks/{connection public id}` is outside `mgr` and exempt from CSRF for that route only. A
+  connector registers a `ConnectorWebhookVerifierInterface` (signature over the raw body, bound to the connection's
+  environment) and a processor in `WebhookRegistry`. A bad signature answers 4xx with no receipt; a verified event gets
+  a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. Processing goes
+  through `WebhookHandoff`, which runs inline until the task queue exists; an authentic event that cannot be processed
+  is answered 2xx and quarantined.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or

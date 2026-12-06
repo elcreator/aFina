@@ -10,6 +10,8 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Facts\CanonicalFactRegistry;
+use Elcreator\aFina\Facts\DatabaseFactRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
@@ -18,6 +20,12 @@ use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
+use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
+use Elcreator\aFina\Webhooks\WebhookController;
+use Elcreator\aFina\Webhooks\WebhookHandoff;
+use Elcreator\aFina\Webhooks\WebhookReceipts;
+use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
 
 /**
@@ -66,6 +74,29 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
             (int) $app['config']->get('cms.settings.' . self::NAME . '.operations.lease_seconds', 300),
         ));
+
+        $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
+        $this->app->singleton(WebhookRegistry::class);
+        $this->app->singleton(WebhookReceipts::class);
+        // Inline until the TaskQueue card supplies a queued handoff.
+        $this->app->singleton(WebhookHandoff::class, SynchronousWebhookHandoff::class);
+        $this->app->singleton(ConnectorWebhookIntake::class, static function ($app) {
+            $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.webhooks', []);
+
+            return new ConnectorWebhookIntake(
+                $app->make(ConnectionRepository::class),
+                $app->make(WebhookRegistry::class),
+                $app->make(WebhookReceipts::class),
+                $app->make(WebhookHandoff::class),
+                (int) ($config['max_body_bytes'] ?? 262144),
+                (int) ($config['replay_tolerance_seconds'] ?? 300),
+                (bool) ($config['store_body'] ?? false),
+            );
+        });
+        $this->app->bind(WebhookController::class, static fn ($app) => new WebhookController(
+            $app->make(ConnectorWebhookIntake::class),
+            (int) $app['config']->get('cms.settings.' . self::NAME . '.webhooks.max_seconds', 20),
+        ));
     }
 
     public function boot(): void
@@ -81,6 +112,10 @@ class aFinaServiceProvider extends ServiceProvider
             && class_exists('Seiger\sCommerce\Models\sOrder')
         ) {
             SCommerceBootstrap::register($this->app);
+        }
+
+        if ($this->app->bound('router')) {
+            $this->loadRoutesFrom(dirname(__DIR__) . '/routes/webhooks.php');
         }
     }
 }

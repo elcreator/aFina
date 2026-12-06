@@ -42,6 +42,15 @@ it('registers and boots without sCommerce or a Finance provider', function () {
     expect($optional)->toBe([]);
 });
 
+it('binds the fact registry and webhook handoff to real classes', function () {
+    (new aFinaServiceProvider($this->app))->register();
+
+    expect($this->app->make(\Elcreator\aFina\Facts\CanonicalFactRegistry::class))
+        ->toBeInstanceOf(\Elcreator\aFina\Facts\DatabaseFactRegistry::class)
+        ->and($this->app->make(\Elcreator\aFina\Webhooks\WebhookHandoff::class))
+        ->toBeInstanceOf(\Elcreator\aFina\Webhooks\SynchronousWebhookHandoff::class);
+});
+
 it('exposes its English messages under the aFina namespace', function () {
     $translator = new Translator(new FileLoader(new Filesystem(), afinaPath('lang')), 'en');
     $this->app->instance('translator', $translator);

@@ -36,4 +36,16 @@ return [
     'scommerce' => [
         'enabled' => true,
     ],
+
+    // Connector webhooks (POST afina/webhooks/{connection public id}).
+    'webhooks' => [
+        // Larger bodies are refused with 413 before any processing.
+        'max_body_bytes' => 262144,
+        // Time limit for one request, in seconds.
+        'max_seconds' => 20,
+        // Accepted clock difference for schemes with a signed timestamp.
+        'replay_tolerance_seconds' => 300,
+        // Keep the raw body in the receipt. Off: only its hash and size are kept.
+        'store_body' => false,
+    ],
 ];

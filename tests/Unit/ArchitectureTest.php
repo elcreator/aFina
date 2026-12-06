@@ -1,0 +1,26 @@
+<?php
+
+it('keeps the kernel free of Finance and sCommerce imports', function () {
+    $offenders = [];
+
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS)) as $file) {
+        if ($file->getExtension() !== 'php') {
+            continue;
+        }
+
+        // Namespaces of the optional packages; Finance lives in its own package or under `Finance\`.
+        if (preg_match('/(?:namespace|use)\s+(?:Elcreator\\\\(?:aFina\\\\)?Finance\\\\|Elcreator\\\\aFinaFinance|EvolutionCMS\\\\sCommerce|Commerce\\\\)/i', file_get_contents($file->getPathname()))) {
+            $offenders[] = $file->getPathname();
+        }
+    }
+
+    expect($offenders)->toBe([]);
+});
+
+it('does not let the fact and webhook layers reach into optional adapters', function () {
+    foreach (['Facts', 'Webhooks'] as $dir) {
+        foreach (glob(afinaPath("src/{$dir}/*.php")) as $file) {
+            expect(file_get_contents($file))->not->toMatch('/\\\\(Finance|Commerce|sCommerce)\\\\/');
+        }
+    }
+});
