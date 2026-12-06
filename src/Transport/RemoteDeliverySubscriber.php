@@ -10,8 +10,9 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
 
 /**
  * The `remote` consumer: pushes each delivery's minimised record through the bound
- * transport. Only a durable receipt settles the delivery; anything else retries
- * through the normal delivery backoff, which also keeps per-aggregate order.
+ * transport. Only a durable receipt settles the delivery and only `rejected` buries it.
+ * An inactive transport, a deferral or a missing receipt waits without using up an
+ * attempt; a thrown error retries through the normal backoff. Per-aggregate order holds.
  *
  * With a batch size above 1, the delivery worker pushes up to that many ready
  * records at once, never more than the transport's own maxBatchSize.
@@ -68,21 +69,22 @@ final class RemoteDeliverySubscriber implements BatchRecordSubscriberInterface
     private static function outcome(TransportAcknowledgement $ack, string $eventId): DeliveryOutcome
     {
         if (!$ack->active) {
-            return DeliveryOutcome::retry('The remote transport is not active; nothing was sent.');
+            return DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, 'The remote transport is not active; nothing was sent.');
         }
 
         $receipt = $ack->receipt($eventId);
 
         if ($receipt === null) {
-            return DeliveryOutcome::retry('The remote transport returned no receipt for the event.');
+            return DeliveryOutcome::wait(DeliveryOutcome::NO_RECEIPT, 'The remote transport returned no receipt for the event.');
         }
 
         return match ($receipt->status) {
             EventReceipt::ACCEPTED, EventReceipt::DUPLICATE => DeliveryOutcome::succeeded($receipt->toArray(), $receipt->ledgerIndex, $receipt->entryHash),
-            EventReceipt::DEFERRED => DeliveryOutcome::retry('Deferred by the service: ' . $receipt->reason, $receipt->retryAfterSeconds),
+            EventReceipt::DEFERRED => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'Deferred by the service: ' . $receipt->reason, $receipt->retryAfterSeconds),
             default => DeliveryOutcome::permanent(
                 'Rejected by the service: ' . $receipt->reason,
                 'Fix the event or the service policy, then redeliver or ignore the delivery.',
+                EventReceipt::REJECTED,
             ),
         };
     }

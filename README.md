@@ -72,7 +72,31 @@ transient. A delivery can run more than once, so subscriber effects must be idem
 - **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
   event id, with a fresh attempt budget. `ignore()` settles a `queued`, `retry` or `dead` delivery without running
   it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
-- **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`).
+- **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
+  `waiting` (deliveries that waited in this run), `probes`, `paused` (paused consumers handled by the process) and
+  `paused_pending` (their queued or retrying deliveries).
+- **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`)
+  when its service is not taking events. The delivery stays `retry` without using up an attempt, and is due again
+  after the service's Retry-After or one probe interval. Only real errors (exceptions, invalid answers) use up
+  attempts, and only a permanent failure or running out of attempts makes a delivery `dead`. An `inactive` answer
+  pauses the consumer at once, and so do `delivery.pause.after_waits` waits in a row without a success. No worker
+  claims a paused consumer's deliveries, except one probe delivery every `delivery.pause.probe_minutes` (5 by
+  default), taken by exactly one worker. A success lifts the pause. The pause state lives in
+  `afina_consumer_pauses` and is shared by every worker. `ConsumerPauses::all()` shows it.
+  `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once and records it in
+  `afina_delivery_actions` with an empty `delivery_id` and the `consumer_id`. A delivery still waits for its own
+  due time.
+- **Logs.** Delivery logs go to the site's PSR-3 logger, the `log` service in EVO, or to the channel named in
+  `delivery.log_channel`. Without a logger nothing is logged. Each record is a fixed message with a context of
+  ids, codes, counts and durations only. Service texts, errors and payloads are never logged:
+  - warning `aFina delivery consumer paused`: `consumer_id`, `reason`, `waits`, `probe_seconds`, `event_id`;
+  - info `aFina delivery consumer resumed`: `consumer_id`, `reason`, `paused_seconds`, `via` (`probe`, `delivery`
+    or `operator`);
+  - debug `aFina delivery probe`: `consumer_id`, `delivery_id`, `event_id`, `result`, `code`;
+  - info `aFina delivery deferred by the service`: at most every `delivery.pause.log_minutes` per consumer, with
+    `deferred` (the count since the last summary), `since_seconds` and `retry_after_seconds`;
+  - warning `aFina delivery dead`: `consumer_id`, `delivery_id`, `event_id`, `code` (`rejected`, `permanent`,
+    `attempts_exhausted`, `lease_expired`, `event_missing`, `event_unreadable` or `card_data`) and `attempts`.
 - **Views.** `DeliveryWorker::view($eventId, $consumerId)` returns the record exactly as that consumer gets it,
   after its minimisation policy, for example to send the same bytes again.
 - **Batches.** A subscriber implementing `BatchRecordSubscriberInterface` gets its claimed deliveries of one claim
@@ -229,8 +253,10 @@ else: no wire format, signatures or HTTP.
 - **The `remote` consumer** is registered only while the bound transport reports itself enabled. It gets each
   event through `afina:deliver` like any other consumer, as the minimised view its `minimisation` policy allows
   (observe-only by default), with the usual retries, dead letters and per-aggregate order. Only `accepted` or
-  `duplicate` settles a delivery; `deferred` retries; `rejected` goes dead. Without a transport, `remote` rows from
-  an earlier hosted period stay queued until a transport is enabled again or an operator cancels them.
+  `duplicate` settles a delivery, and only `rejected` makes it dead at once. An inactive transport, `deferred` and a
+  missing receipt wait without using up attempts, and pause the consumer during a long outage (see **Service
+  outages** under Delivery). A push that throws retries with the normal backoff. Without a transport, `remote` rows
+  from an earlier hosted period stay queued until a transport is enabled again or an operator cancels them.
 - **Environments.** The `remote` consumer takes live, test and sandbox events. The service tells them apart by
   `payload.environment`, which the observe view keeps. Other consumers still take live events only, unless they
   declare otherwise.
