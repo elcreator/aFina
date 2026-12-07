@@ -741,7 +741,7 @@ so the rules are the same everywhere:
   or paused connection.
 - Settings a package stored itself outside its schema are kept as they are by every update.
 - Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
-  and `config_revision` stays. A settings change refuses to save when the status moved after the form was read.
+  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then.
 - Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled
   or payments refer to it; disable it instead.
 - Connections managed in config are read-only in the manager, the console and the agent tools.

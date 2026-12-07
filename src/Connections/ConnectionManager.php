@@ -113,7 +113,7 @@ final class ConnectionManager
         }
 
         if ($config !== $connection->config()) {
-            $this->write($connection, $connection->status(), $config, $expectedRevision);
+            $this->write($connection, $config, $expectedRevision);
         }
 
         if ($credentials !== []) {
@@ -490,24 +490,17 @@ final class ConnectionManager
     }
 
     /**
-     * One upsert of a UI-managed connection at the revision and status it was read at. A status
-     * move (transitionStatus) leaves the revision alone, so the status is compared too: writing
-     * back the status read earlier would undo a disable or a connector's needs_reauth.
+     * One settings upsert of a UI-managed connection at the revision it was read at. The status
+     * is the one stored now, read under the lock: a status move (transitionStatus) leaves the
+     * revision alone, and writing back the status read earlier would undo a disable or a
+     * connector's needs_reauth.
      */
-    private function write(Connection $connection, string $status, ?array $config, int $revision): Connection
+    private function write(Connection $connection, ?array $config, int $revision): Connection
     {
         try {
-            return $this->connections->withLock($connection->id(), function (Connection $current) use ($connection, $status, $config, $revision) {
-                if ($current->status() !== $connection->status()) {
-                    throw $this->conflict($connection);
-                }
-
-                return $this->connections->upsert(new ConnectionChange(
-                    $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $status, $config, $revision,
-                ));
-            });
-        } catch (ConnectionRefused $e) {
-            throw $e;
+            return $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->upsert(new ConnectionChange(
+                $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $current->status(), $config, $revision,
+            )));
         } catch (ConnectionException $e) {
             throw str_contains($e->getMessage(), 'revision') ? $this->conflict($connection) : $e;
         }

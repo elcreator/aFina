@@ -222,7 +222,7 @@ it('moves the status by a check like a status transition: new time, no stale rea
         ->and($kept->check->message)->toBe('grant revoked');
 });
 
-it('refuses a settings change that would write back a status changed meanwhile', function () {
+it('saves settings without undoing a status moved meanwhile', function () {
     $racy = new class () implements ConnectionSource {
         public ?Closure $onSchemas = null;
 
@@ -251,13 +251,14 @@ it('refuses a settings change that would write back a status changed meanwhile',
     // Fires while update() looks up the schema, after it read the connection.
     $racy->onSchemas = fn () => $this->repo->transitionStatus($c->id(), 'disabled', 'disabled elsewhere');
 
-    $refused = afinaRefusal(fn () => afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test']));
+    $saved = afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test']);
     $stored = $this->repo->get($c->id());
 
-    expect($refused->reason)->toBe(ConnectionRefused::CONFLICT)
+    expect($saved->connection->status())->toBe('disabled')
         ->and($stored->status())->toBe('disabled')
-        ->and($stored->config()['base_url'])->toBe('https://erp.example.test')
-        ->and($stored->configRevision())->toBe($c->configRevision());
+        ->and($stored->statusReason())->toBe('disabled elsewhere')
+        ->and($stored->config()['base_url'])->toBe('https://erp2.example.test')
+        ->and($stored->configRevision())->toBe($c->configRevision() + 1);
 });
 
 it('updates the settings at the revision seen, replaces the whole set and refuses a stale revision', function () {

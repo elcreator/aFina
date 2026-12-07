@@ -37,7 +37,7 @@ class ConnectionSaveTool extends AfinaTool implements WritesSite
             'credentials' => $schema->object()->description('Secrets by field key; only with mcp.connection_secrets on and confirm=true'),
             'expected_revision' => $schema->integer()->description('config_revision from afina.connections (update; optional for disable, enable, delete)'),
             'credentials_revision' => $schema->integer()->description('credentials_revision from afina.connections (credentials, optional)'),
-            'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit log')->required(),
+            'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit log; for disable also shown as the status reason')->required(),
             'confirm' => $schema->boolean()->description('Must be true for delete and secrets, set only after the owner agreed to exactly this'),
         ];
     }
