@@ -350,6 +350,72 @@ it('gives a null createdAt for a row recorded without one, and keeps the old con
         ->and((new OperationContext('op-1', 'key-1', 1, afinaOperation()))->createdAt)->toBeNull();
 });
 
+it('stamps each dispatch to the effect, and gives a recovery both the creation and the last dispatch', function (string $timezone) {
+    $previous = date_default_timezone_get();
+    date_default_timezone_set($timezone);
+    $at = static fn (?DateTimeInterface $t) => $t?->getTimestamp();
+
+    try {
+        Carbon::setTestNow('2026-12-06 10:00:00');
+        $recorded = Carbon::now()->getTimestamp();
+        // Recorded, then left pending by a request that provably never went out.
+        $this->runner->run(afinaOperation(), fn () => throw new OperationNotSentException('connect refused'), $this->recover);
+        $pendingStamp = afinaOperationRow()->last_dispatched_at;
+        $seen = [];
+        $effect = function (OperationContext $op) use (&$seen, $at) {
+            $seen[] = ['effect', $op->attempt, $at($op->createdAt), $at($op->lastDispatchedAt), afinaOperationRow()->last_dispatched_at !== null];
+
+            return count($seen) === 1 ? throw new RuntimeException('timeout') : ['id' => 'R-1'];
+        };
+        $recover = function (Recovery $answer) use (&$seen, $at) {
+            return function (OperationContext $op) use (&$seen, $answer, $at) {
+                $seen[] = ['recover', $op->attempt, $at($op->createdAt), $at($op->lastDispatchedAt), null];
+
+                return $answer;
+            };
+        };
+
+        afinaAdvance(600);
+        $first = Carbon::now()->getTimestamp();
+        $this->runner->run(afinaOperation(), $effect, $recover(Recovery::absent()));
+        afinaAdvance(120);
+        $this->runner->run(afinaOperation(), $effect, $recover(Recovery::inconclusive('search down')));
+        $afterRecovery = Carbon::parse(afinaOperationRow()->last_dispatched_at)->getTimestamp();
+        afinaAdvance(60);
+        $second = Carbon::now()->getTimestamp();
+        $result = $this->runner->run(afinaOperation(), $effect, $recover(Recovery::absent()));
+        $stored = Carbon::parse(afinaOperationRow()->last_dispatched_at)->getTimestamp();
+    } finally {
+        date_default_timezone_set($previous);
+    }
+
+    expect($result->succeeded())->toBeTrue()
+        ->and($pendingStamp)->not->toBeNull()
+        ->and($afterRecovery)->toBe($first)
+        ->and($stored)->toBe($second)
+        ->and($seen)->toBe([
+            ['effect', 2, $recorded, $first, true],
+            ['recover', 2, $recorded, $first, null],
+            ['recover', 2, $recorded, $first, null],
+            ['effect', 3, $recorded, $second, true],
+        ]);
+})->with(['UTC', 'Europe/Bratislava']);
+
+it('gives a recovery a null lastDispatchedAt for a row without one, and keeps the old constructor', function () {
+    $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
+    DB::table('afina_operations')->update(['last_dispatched_at' => null]);
+    $seen = false;
+
+    $this->runner->run(afinaOperation(), $this->effect, function (OperationContext $op) use (&$seen) {
+        $seen = [$op->createdAt?->getTimestamp(), $op->lastDispatchedAt];
+
+        return Recovery::inconclusive('search down');
+    });
+
+    expect($seen)->toBe([Carbon::now()->getTimestamp(), null])
+        ->and((new OperationContext('op-1', 'key-1', 1, afinaOperation(), new DateTimeImmutable()))->lastDispatchedAt)->toBeNull();
+});
+
 it('settles an unknown outcome the remote reports as rejected', function () {
     $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
 

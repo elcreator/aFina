@@ -12,6 +12,7 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\TooManyAttemptsException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Illuminate\Database\Eloquent\Model;
@@ -28,6 +29,9 @@ use Seiger\sCommerce\Payment\PaymentSchedule;
  * A row's identifier is `_<connection public id>_<method code>`. The connection named there
  * fixes the provider and account; the order's stored checkout environment picks the
  * connection of that provider that is used (a test order only ever a test connection).
+ *
+ * `pay()` fires `afina.PaymentAttemptRefused` when the method cannot be used (method_unavailable)
+ * or nothing is due (nothing_due); availability checks for rendering never do.
  */
 final class CheckoutPayments
 {
@@ -155,6 +159,8 @@ final class CheckoutPayments
         $availability = $this->availability($active, $identifier);
 
         if (!$availability['available']) {
+            SoftEvents::paymentAttemptRefused('method_unavailable', null, $availability['method']);
+
             return self::refusal(self::UNAVAILABLE, 'scommerce_payment_unavailable');
         }
 
@@ -165,15 +171,21 @@ final class CheckoutPayments
         }
 
         if ($this->availability($active, $identifier, (string) $order->getAttribute('currency'))['reason'] === 'currency_not_supported') {
+            SoftEvents::paymentAttemptRefused('method_unavailable', (string) $order->getKey(), $availability['method']);
+
             return self::refusal(self::CURRENCY_UNSUPPORTED, 'scommerce_currency_not_supported');
         }
 
         $request = $this->request($order, $data);
 
+        if ($request === self::NOTHING_DUE) {
+            SoftEvents::paymentAttemptRefused('nothing_due', (string) $order->getKey(), $availability['method']);
+
+            return self::refusal(self::NOTHING_DUE, 'scommerce_nothing_due');
+        }
+
         if (is_string($request)) {
-            return $request === self::NOTHING_DUE
-                ? self::refusal(self::NOTHING_DUE, 'scommerce_nothing_due')
-                : self::refusal(self::REQUEST_INVALID, 'scommerce_payment_request_invalid');
+            return self::refusal(self::REQUEST_INVALID, 'scommerce_payment_request_invalid');
         }
 
         [$environment, $actorId] = self::context($order);
@@ -189,9 +201,13 @@ final class CheckoutPayments
             $this->logger->warning('aFina: no usable payment connection for this order environment.', [
                 'provider' => $availability['connection']->provider(), 'environment' => $environment]);
 
-            return $environment === 'test'
-                ? self::refusal(self::TEST_REFUSED, 'scommerce_test_refused')
-                : self::refusal(self::NO_CONNECTION, 'scommerce_payment_unavailable');
+            if ($environment === 'test') {
+                return self::refusal(self::TEST_REFUSED, 'scommerce_test_refused');
+            }
+
+            SoftEvents::paymentAttemptRefused('method_unavailable', (string) $order->getKey(), $availability['method']);
+
+            return self::refusal(self::NO_CONNECTION, 'scommerce_payment_unavailable');
         }
 
         try {

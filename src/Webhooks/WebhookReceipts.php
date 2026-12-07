@@ -30,10 +30,21 @@ final class WebhookReceipts
 
             return ['id' => $id, 'state' => 'received', 'body_hash' => $hash, 'duplicate' => false];
         } catch (UniqueConstraintViolationException) {
-            $row = DB::table(self::TABLE)->where('connection_id', $connectionId)->where('dedup_key', $dedup)->first();
-
-            return ['id' => $row->id, 'state' => $row->state, 'body_hash' => $row->body_hash, 'duplicate' => true];
+            return $this->existing($connectionId, $webhook, $rawBody);
         }
+    }
+
+    /**
+     * The receipt this delivery would collide with, without writing one.
+     *
+     * @return array{id: string, state: string, body_hash: string, duplicate: true}|null
+     */
+    public function existing(string $connectionId, VerifiedWebhook $webhook, string $rawBody): ?array
+    {
+        $dedup = $webhook->eventId ?? 'sha256:' . hash('sha256', $rawBody);
+        $row = DB::table(self::TABLE)->where('connection_id', $connectionId)->where('dedup_key', $dedup)->first();
+
+        return $row === null ? null : ['id' => $row->id, 'state' => $row->state, 'body_hash' => $row->body_hash, 'duplicate' => true];
     }
 
     public function find(string $id): ?object

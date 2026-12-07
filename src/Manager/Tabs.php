@@ -88,6 +88,27 @@ final class Tabs
     }
 
     /**
+     * The backfill of existing orders: its state and, with `preview` in the filters, the count for
+     * the filter (managers only; a refusal is shown in place of the count).
+     *
+     * @param array<string, string> $filters
+     */
+    public function scommerce(array $filters): array
+    {
+        if (!Operations::scommerceOrdersActive()) {
+            return ['active' => false];
+        }
+
+        $status = $this->operations->scommerceBackfillStatus([]);
+        $running = (bool) ($status['backfill']['active'] ?? false);
+        [$preview, $failure] = isset($filters['preview']) && !$running
+            ? self::attempt(fn () => $this->operations->scommerceBackfill(array_intersect_key($filters, array_flip(['from', 'to', 'status', 'ids'])) + ['dry_run' => true]))
+            : [null, null];
+
+        return ['active' => true, 'backfill' => $status['backfill'], 'statuses' => $status['statuses'], 'preview' => $preview, 'preview_failure' => $failure];
+    }
+
+    /**
      * @param callable(): mixed $read
      * @return array{0: mixed, 1: ?AdminFailure}
      */

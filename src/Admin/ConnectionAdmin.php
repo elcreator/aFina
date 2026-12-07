@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionSaved;
 use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
@@ -183,6 +184,10 @@ final class ConnectionAdmin
             'config_revision' => $c->configRevision(),
             'credentials_revision' => $c->credentialsRevision(),
             'has_credentials' => $c->hasCredentials(),
+            // Null once the window has passed: only a live throttle is worth showing.
+            'throttled_until' => $c->isThrottled() ? Timestamp::format($c->throttledUntil()) : null,
+            'status_reason' => $c->statusReason(),
+            'status_changed_at' => $c->statusChangedAt() === null ? null : Timestamp::format($c->statusChangedAt()),
             'last_check' => $check === null ? null : [
                 'status' => (string) ($check['status'] ?? ''),
                 'checked' => (bool) ($check['checked'] ?? true),

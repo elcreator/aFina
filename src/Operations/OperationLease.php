@@ -10,6 +10,7 @@ final readonly class OperationLease
         public string $token,
         public int $attempts,
         public \DateTimeInterface $until,
+        public ?\DateTimeImmutable $dispatchedAt = null,
     ) {
     }
 }

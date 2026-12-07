@@ -10,7 +10,7 @@ const AFINA_KERNEL_TABLES = [
     'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs', 'afina_sequences',
     'afina_delivery_actions', 'afina_heartbeats', 'afina_source_journal', 'afina_source_state',
     'afina_facts', 'afina_event_aliases', 'afina_webhook_receipts', 'afina_erasures', 'afina_erasure_marks',
-    'afina_consumer_pauses',
+    'afina_consumer_pauses', 'afina_delivery_wakes',
 ];
 
 beforeEach(function () {
@@ -82,6 +82,7 @@ it('has the claim and unique indexes', function () {
         ->and(Schema::hasColumn('afina_jobs', 'remedy'))->toBeTrue()
         ->and(Schema::hasColumns('afina_mapping_actions', ['mapping_id', 'action', 'revision', 'actor_id', 'reason']))->toBeTrue()
         ->and(Schema::hasColumns('afina_jobs', ['schema_version', 'principal', 'retry_policy']))->toBeTrue()
+        ->and(Schema::hasColumns('afina_connections', ['throttled_until', 'status_reason', 'status_changed_at']))->toBeTrue()
         ->and($indexes('afina_operations'))->toContain('afina_operations_idempotency_key_unique');
 });
 

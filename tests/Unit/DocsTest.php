@@ -1,0 +1,232 @@
+<?php
+
+/**
+ * The README and the integration guide must not drift from the code: their relative links
+ * resolve, and every aFina class, static member, named constructor argument and interface
+ * method a code block names exists on this branch.
+ */
+
+/** Markdown files whose links and code blocks are checked. */
+const AFINA_DOCS = ['README.md', 'docs/integration.md'];
+
+/** Namespaces whose classes extend optional libraries (eMCP, sCommerce): checked as files, never autoloaded. */
+const AFINA_DOCS_OPTIONAL = ['Elcreator\\aFina\\Mcp\\', 'Elcreator\\aFina\\SCommerce\\'];
+
+/** @return array{text: string, blocks: list<array{lang: string, code: string}>} prose without fenced blocks, and the blocks */
+function afinaDocsParse(string $file): array
+{
+    $text = (string) file_get_contents(afinaPath($file));
+    $blocks = [];
+    $prose = preg_replace_callback('/^[ \t]*```([a-z]*)[ \t]*\n(.*?)^[ \t]*```[ \t]*$/ms', static function (array $m) use (&$blocks): string {
+        $blocks[] = ['lang' => $m[1], 'code' => $m[2]];
+
+        return '';
+    }, $text);
+
+    return ['text' => (string) $prose, 'blocks' => $blocks];
+}
+
+/** GitHub heading anchors of a Markdown file. @return list<string> */
+function afinaDocsAnchors(string $path): array
+{
+    $anchors = [];
+    $seen = [];
+
+    foreach (explode("\n", afinaDocsParse($path)['text']) as $line) {
+        if (!preg_match('/^#{1,6}\s+(.+?)\s*$/', $line, $m)) {
+            continue;
+        }
+
+        $slug = preg_replace('/[^\p{L}\p{N}_\- ]/u', '', mb_strtolower(strip_tags(str_replace('`', '', $m[1]))));
+        $slug = str_replace(' ', '-', (string) $slug);
+        $anchors[] = isset($seen[$slug]) ? $slug . '-' . $seen[$slug] : $slug;
+        $seen[$slug] = ($seen[$slug] ?? 0) + 1;
+    }
+
+    return $anchors;
+}
+
+/** The PHP file PSR-4 maps an aFina class to. */
+function afinaDocsFile(string $class): string
+{
+    return afinaPath('src/' . str_replace('\\', '/', substr($class, strlen('Elcreator\\aFina\\'))) . '.php');
+}
+
+function afinaDocsLoadable(string $class): bool
+{
+    foreach (AFINA_DOCS_OPTIONAL as $prefix) {
+        if (str_starts_with($class, $prefix)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/** @return array<string, string> short name => aFina class, from the block's `use` lines */
+function afinaDocsImports(string $code): array
+{
+    preg_match_all('/^use\s+(Elcreator\\\\aFina\\\\[A-Za-z0-9_\\\\]+)(?:\s+as\s+(\w+))?;/m', $code, $m, PREG_SET_ORDER);
+    $imports = [];
+
+    foreach ($m as $use) {
+        $imports[$use[2] ?? '' ?: substr(strrchr('\\' . $use[1], '\\'), 1)] = $use[1];
+    }
+
+    return $imports;
+}
+
+/** Top-level named arguments of the call whose opening parenthesis is at $open. @return list<string> */
+function afinaDocsNamedArguments(string $code, int $open): array
+{
+    $names = [];
+    $depth = 0;
+    $length = strlen($code);
+
+    for ($i = $open; $i < $length; $i++) {
+        $c = $code[$i];
+
+        if ($c === "'" || $c === '"') {
+            // Skip a string literal.
+            for ($i++; $i < $length && $code[$i] !== $c; $i++) {
+                $i += $code[$i] === '\\' ? 1 : 0;
+            }
+
+            continue;
+        }
+
+        if ($c === '(' || $c === '[' || $c === '{') {
+            $depth++;
+
+            if ($depth === 1 && preg_match('/\G\s*([a-zA-Z_]\w*):(?!:)/', $code, $m, 0, $i + 1)) {
+                $names[] = $m[1];
+            }
+        } elseif ($c === ')' || $c === ']' || $c === '}') {
+            if (--$depth === 0) {
+                break;
+            }
+        } elseif ($c === ',' && $depth === 1 && preg_match('/\G\s*([a-zA-Z_]\w*):(?!:)/', $code, $m, 0, $i + 1)) {
+            $names[] = $m[1];
+        }
+    }
+
+    return $names;
+}
+
+it('resolves every relative link and heading anchor of the README and the guide', function () {
+    $checked = 0;
+
+    foreach (AFINA_DOCS as $doc) {
+        preg_match_all('/\]\(([^)\s]+)\)/', afinaDocsParse($doc)['text'], $links);
+
+        foreach ($links[1] as $link) {
+            if (preg_match('#^[a-z][a-z0-9+.-]*:#i', $link)) {
+                continue;
+            }
+
+            [$path, $fragment] = array_pad(explode('#', $link, 2), 2, '');
+            $target = $path === '' ? $doc : ltrim(str_replace('\\', '/', dirname($doc) . '/' . $path), './');
+            $target = preg_replace('#(^|/)[^/]+/\.\./#', '$1', $target);
+
+            expect(file_exists(afinaPath($target)))->toBeTrue("{$doc}: {$link} points to a missing file");
+
+            if ($fragment !== '') {
+                expect(afinaDocsAnchors($target))->toContain($fragment);
+            }
+
+            $checked++;
+        }
+    }
+
+    expect($checked)->toBeGreaterThan(20);
+});
+
+it('names only aFina classes that exist in its code blocks', function () {
+    $classes = [];
+
+    foreach (AFINA_DOCS as $doc) {
+        foreach (afinaDocsParse($doc)['blocks'] as $block) {
+            preg_match_all('/Elcreator\\\\aFina(?:\\\\[A-Za-z_][A-Za-z0-9_]*)+/', $block['code'], $m);
+            $classes = [...$classes, ...$m[0]];
+        }
+    }
+
+    $classes = array_unique($classes);
+
+    foreach ($classes as $class) {
+        $short = substr(strrchr($class, '\\'), 1);
+        $file = afinaDocsFile($class);
+
+        expect(is_file($file))->toBeTrue("{$class} has no file")
+            ->and((string) file_get_contents($file))->toMatch('/^(?:final\s+|abstract\s+|readonly\s+)*(?:class|interface|enum|trait)\s+' . $short . '\b/m');
+
+        if (afinaDocsLoadable($class)) {
+            expect(class_exists($class) || interface_exists($class) || enum_exists($class))->toBeTrue("{$class} does not load");
+        }
+    }
+
+    expect(count($classes))->toBeGreaterThan(30);
+});
+
+it('uses only static members, constructor arguments and interface methods that exist', function () {
+    $checked = 0;
+
+    foreach (AFINA_DOCS as $doc) {
+        foreach (afinaDocsParse($doc)['blocks'] as $block) {
+            if ($block['lang'] !== 'php') {
+                continue;
+            }
+
+            $code = $block['code'];
+            $imports = array_filter(afinaDocsImports($code), 'afinaDocsLoadable');
+
+            foreach ($imports as $short => $class) {
+                // Static calls and constants: Short::method( and Short::CONSTANT.
+                preg_match_all('/(?<![\w\\\\])' . $short . '::(\w+)(\s*\()?/', $code, $members, PREG_SET_ORDER);
+
+                foreach ($members as $member) {
+                    if ($member[1] === 'class') {
+                        continue;
+                    }
+
+                    $exists = ($member[2] ?? '') !== ''
+                        ? method_exists($class, $member[1])
+                        : defined($class . '::' . $member[1]);
+                    expect($exists)->toBeTrue("{$doc}: {$short}::{$member[1]} does not exist");
+                    $checked++;
+                }
+
+                // Named constructor arguments: new Short(name: ...).
+                preg_match_all('/\bnew\s+' . $short . '\s*\(/', $code, $news, PREG_OFFSET_CAPTURE);
+
+                foreach ($news[0] as [$match, $offset]) {
+                    $constructor = (new ReflectionClass($class))->getConstructor();
+                    $parameters = $constructor === null ? [] : array_map(static fn (ReflectionParameter $p) => $p->getName(), $constructor->getParameters());
+
+                    foreach (afinaDocsNamedArguments($code, $offset + strlen($match) - 1) as $name) {
+                        expect($parameters)->toContain($name);
+                        $checked++;
+                    }
+                }
+            }
+
+            // A class implementing aFina interfaces declares all of their methods.
+            preg_match_all('/\bclass\s+\w+\s+implements\s+([\w\s,]+?)\s*\{/', $code, $classes);
+
+            foreach ($classes[1] as $list) {
+                foreach (array_map('trim', explode(',', $list)) as $short) {
+                    if (!isset($imports[$short]) || !interface_exists($imports[$short])) {
+                        continue;
+                    }
+
+                    foreach ((new ReflectionClass($imports[$short]))->getMethods() as $method) {
+                        expect($code)->toMatch('/function\s+' . $method->getName() . '\s*\(/');
+                        $checked++;
+                    }
+                }
+            }
+        }
+    }
+
+    expect($checked)->toBeGreaterThan(40);
+});

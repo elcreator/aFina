@@ -7,6 +7,8 @@ use AfinaTests\Fake\FakeOrderPayment;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Commerce\IdentityConflictException;
 use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\ProductMatch;
 use Elcreator\aFina\Commerce\SkuQuery;
 use Elcreator\aFina\Events\EventPublisher;
@@ -17,6 +19,7 @@ use Elcreator\aFina\SCommerce\OrderIngest;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\OrderScanner;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\SCommerce\Console\BackfillCommand;
 use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Console\Application as Artisan;
@@ -24,6 +27,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 function afinaOrderRow(array $override = []): array
 {
@@ -357,9 +361,13 @@ it('does not let a failing capture break the order write', function () {
         ->and(DB::table('afina_events')->count())->toBe(0);
 });
 
-it('recovers query-builder writes by scan and does not repeat them', function () {
+it('recovers query-builder writes by scan and does not repeat them, from a cursor saved before baselines', function () {
     DB::table('s_orders')->insert(array_diff_key(afinaOrderRow(['id' => 41, 'created_at' => '2026-10-19 10:00:00']), ['id' => 1]) + ['id' => 41]);
     DB::table('s_orders')->insert(array_diff_key(afinaOrderRow(['id' => 42, 'created_at' => '2026-10-19 10:00:00']), ['id' => 1]) + ['id' => 42]);
+    // The cursor as K29 saved it: no baseline, so the scan keeps reading from where it stood.
+    DB::table('afina_checkpoints')->insert(['id' => (string) Str::uuid(), 'connection_id' => '', 'source' => 'scommerce', 'environment' => '',
+        'consumer_id' => 'scommerce.order-scan', 'cursor_type' => 'updated_at_id', 'cursor' => json_encode(['updated_at' => '1970-01-01 00:00:00', 'id' => 0]),
+        'revision' => 3, 'created_at' => '2026-10-01 00:00:00', 'updated_at' => '2026-10-01 00:00:00']);
     $scanner = new OrderScanner($this->adapter, $this->app->make(OrderIngest::class), 300);
 
     expect($scanner->scan(1))->toBe(1)
@@ -419,7 +427,7 @@ it('schedules afina:scommerce:scan every minute, once, and registers it with art
     expect($events)->toHaveCount(1)
         ->and($events[0]->expression)->toBe('* * * * *')
         ->and($events[0]->withoutOverlapping)->toBeTrue()
-        ->and($artisan->commands)->toBe([ScanCommand::class]);
+        ->and($artisan->commands)->toBe([ScanCommand::class, BackfillCommand::class]);
 });
 
 it('reports not found and the stored revision', function () {
@@ -480,6 +488,30 @@ it('registers once per container', function () {
     expect(afinaEventTypes())->toBe(['OrderCreated']);
 });
 
+it('binds OrderProviderInterface to the adapter', function () {
+    expect($this->app->bound(OrderProviderInterface::class))->toBeTrue()
+        ->and($this->app->make(OrderProviderInterface::class))->toBe($this->adapter);
+});
+
+it('keeps an order source bound to OrderProviderInterface before it', function () {
+    Artisan::forgetBootstrappers();
+    $app = afinaBoot();
+    $app->instance('events', new Dispatcher($app));
+    $app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
+    $other = new class implements OrderProviderInterface {
+        public function get(string $localId): OrderSnapshot
+        {
+            throw new NotFoundException($localId);
+        }
+    };
+    $app->instance(OrderProviderInterface::class, $other);
+
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+
+    expect($app->make(OrderProviderInterface::class))->toBe($other)
+        ->and($app->make(SCommerceAdapter::class))->toBeInstanceOf(SCommerceAdapter::class);
+});
+
 it('does not load the adapter or touch boot without sCommerce', function () {
     $app = afinaBoot();
     $app->instance('events', new Dispatcher($app));
@@ -489,6 +521,7 @@ it('does not load the adapter or touch boot without sCommerce', function () {
     $provider->boot();
 
     expect($app->bound(SCommerceAdapter::class))->toBeFalse()
+        ->and($app->bound(OrderProviderInterface::class))->toBeFalse()
         ->and($app['events']->hasListeners('evolution.sCommerceAfterOrderSave'))->toBeFalse()
         ->and(class_exists(SCommerceBootstrap::ORDER_MODEL, false))->toBeFalse()
         ->and(afinaScheduled($app, 'afina:scommerce:scan'))->toBe([])

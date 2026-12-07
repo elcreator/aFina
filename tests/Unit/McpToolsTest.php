@@ -72,7 +72,8 @@ afterEach(function () {
 });
 
 const AFINA_MCP_READS = ['health', 'connections', 'deliveries', 'consumers', 'payments', 'operations'];
-const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'mappingDelete', 'operationRun'];
+const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'mappingDelete', 'operationRun',
+    'deliveryRetryNow', 'deliveriesRetry', 'deliveriesWake'];
 
 it('refuses every tool without a manager identity, whatever the arguments say', function () {
     afinaMcpAs(0, [Permissions::VIEW, Permissions::MANAGE]);
@@ -115,6 +116,9 @@ it('requires a reason for every change', function () {
         ['mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '17']],
         ['mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'expected_revision' => 1, 'confirm' => true]],
         ['operationRun', ['operation' => 'refund']],
+        ['deliveryRetryNow', ['delivery' => $dead]],
+        ['deliveriesRetry', ['code' => 'UNMAPPED_PRODUCT']],
+        ['deliveriesWake', ['subject' => 'shop:order:1']],
     ] as [$operation, $args]) {
         $e = afinaMcpError($operation, $args + ['reason' => '   ']);
         expect($e->error)->toBe('invalid', $operation)->and($e->extra['errors'])->toHaveKey('reason');
@@ -225,6 +229,27 @@ it('never puts a secret, raw payload, payment context or customer data into any 
             ->and(str_contains($answer['json'], 'evo-web-user'))->toBeFalse("answer {$i}")
             ->and(str_contains($answer['json'], $this->connection->publicId()))->toBeFalse("answer {$i}");
     }
+});
+
+it('lists the reason of the last status change and a live throttle window, never a passed one', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $repository->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant', ['active']);
+    $repository->throttle($this->connection->id(), new DateTimeImmutable('2026-12-07 11:00:00.500', new DateTimeZone('UTC')));
+    afinaMcpAs(7, [Permissions::VIEW]);
+
+    $live = afinaMcpCall(Tools\ConnectionsTool::class, ['status' => 'needs_reauth']);
+    Carbon::setTestNow(Carbon::parse('2026-12-07 11:00:01', 'UTC'));
+    $passed = afinaMcpCall(Tools\ConnectionsTool::class);
+
+    expect($live['data']['connections'][0])->toMatchArray([
+        'status' => 'needs_reauth',
+        'status_reason' => 'invalid_grant',
+        'status_changed_at' => '2026-12-07T10:00:00.000Z',
+        'throttled_until' => '2026-12-07T11:00:00.500Z',
+    ])
+        ->and($passed['data']['connections'][0]['throttled_until'])->toBeNull()
+        ->and($passed['data']['connections'][0]['status_reason'])->toBe('invalid_grant');
 });
 
 it('redelivers and ignores for the manager, recorded with the identity and reason', function () {
@@ -475,7 +500,7 @@ it('registers the provider with eMCP on boot, sCommerce and personal data tools 
 
     expect($tools)->toBe(ToolProvider::CORE)
         ->and($this->app->make(ToolRegistry::class)->rejected)->toBe([])
-        ->and(array_values(array_diff($all, [...ToolProvider::CORE, ...ToolProvider::SCOMMERCE, ...ToolProvider::SUBJECT])))->toBe([]);
+        ->and(array_values(array_diff($all, [...ToolProvider::CORE, ...ToolProvider::SCOMMERCE, ...ToolProvider::SCOMMERCE_ORDERS, ...ToolProvider::SUBJECT])))->toBe([]);
 
     $this->app['config']->set('cms.settings.aFina.mcp.subject_tools', true);
     $this->app['config']->set('cms.settings.aFina.mcp.server', 'shop');
@@ -517,9 +542,9 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
-        'MappingDeleteTool', 'ConnectionSaveTool', 'ConnectionTestTool'];
-    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool'];
-    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'ConnectionTestTool'];
+        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool'];
+    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'ConnectionTestTool'];
     $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
     $names = [];
 
@@ -555,7 +580,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(22)
+    expect(count(array_unique($names)))->toBe(27)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

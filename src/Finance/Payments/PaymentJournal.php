@@ -278,7 +278,7 @@ final class PaymentJournal
             // The journal has it; a row the fact names but that missed it (a crash, a second path) is linked now.
             if ($row !== null && $row->status !== RefundStatus::CONFIRMED) {
                 DB::table('afina_refunds')->where('id', $row->id)->update(['status' => RefundStatus::CONFIRMED,
-                    'provider_refund_id' => $fact->providerFactId, 'fact_id' => $existing->fact_id, 'error_code' => null, 'updated_at' => $now]);
+                    'provider_refund_id' => $fact->providerFactId, 'fact_id' => $existing->fact_id, 'error_code' => null, 'updated_at' => $now] + RefundStatus::RECOVER_RESET);
             }
 
             return self::DUPLICATE;
@@ -350,7 +350,7 @@ final class PaymentJournal
             'error_code' => null, 'updated_at' => $now];
 
         if ($row !== null) {
-            DB::table('afina_refunds')->where('id', $row->id)->update($confirmed);
+            DB::table('afina_refunds')->where('id', $row->id)->update($confirmed + RefundStatus::RECOVER_RESET);
         } else {
             DB::table('afina_refunds')->insert($confirmed + [
                 'uuid' => $refundId,
@@ -390,7 +390,7 @@ final class PaymentJournal
             'provider_refund_id' => $row->provider_refund_id ?? $fact->providerFactId,
             'error_code' => $fact->reason !== '' ? $fact->reason : $fact->kind->defaultReason(),
             'updated_at' => Carbon::now(),
-        ]);
+        ] + RefundStatus::RECOVER_RESET);
 
         return self::APPLIED;
     }

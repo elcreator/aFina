@@ -113,7 +113,7 @@ it('retries a transient failure after the backoff and then succeeds', function (
     $report = $worker->run();
     $row = afinaDeliveryRow('erp', $eventId);
 
-    expect($report->toArray())->toBe(['claimed' => 1, 'succeeded' => 0, 'retried' => 1, 'dead' => 0, 'fenced' => 0])
+    expect($report->toArray())->toBe(['claimed' => 1, 'succeeded' => 0, 'retried' => 1, 'dead' => 0, 'fenced' => 0, 'parked' => 0])
         ->and($row->status)->toBe(DeliveryStatus::RETRY)
         ->and((int) $row->attempts)->toBe(1)
         ->and($row->lease_token)->toBeNull()
@@ -338,7 +338,7 @@ it('keeps delivering to other subscribers while one keeps failing', function () 
 
     $report = ($this->worker)()->run();
 
-    expect($report->toArray())->toBe(['claimed' => 4, 'succeeded' => 2, 'retried' => 2, 'dead' => 0, 'fenced' => 0])
+    expect($report->toArray())->toBe(['claimed' => 4, 'succeeded' => 2, 'retried' => 2, 'dead' => 0, 'fenced' => 0, 'parked' => 0])
         ->and($ok->seen)->toBe($events)
         ->and($broken->seen)->toBe($events)
         ->and(DB::table('afina_deliveries')->where('consumer_id', 'ok')->pluck('status')->unique()->all())->toBe(['succeeded'])

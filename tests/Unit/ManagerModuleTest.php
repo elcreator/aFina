@@ -95,6 +95,8 @@ it('shows a viewer no action and refuses every change from them with nothing cha
         ['consumerPause', ['consumer' => 'adolibarr.erp', 'reason' => 'x']],
         ['consumerResume', ['consumer' => 'adolibarr.erp', 'lane' => 'live', 'reason' => 'x']],
         ['paymentMethodAdd', ['connection' => $this->connection->id(), 'method' => 'card', 'reason' => 'x']],
+        ['backfillStart', ['reason' => 'x', 'confirm' => '1']],
+        ['backfillCancel', ['reason' => 'x']],
     ] as [$action, $fields]) {
         $response = afinaManagerPost($action, $fields);
         expect($response->getStatusCode())->toBe(403, $action)
@@ -120,6 +122,29 @@ it('lets nobody without afina_view or without a manager session in', function ()
         ->and($anonymous->getStatusCode())->toBe(403)
         ->and($post->getStatusCode())->toBe(403)
         ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::DEAD);
+});
+
+it('shows the reason of the last status change and a live throttle window on the connections tab, read only', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $repository->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant', ['active']);
+    $repository->throttle($this->connection->id(), new DateTimeImmutable('2026-12-07 11:00:00', new DateTimeZone('UTC')));
+
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $html = (string) afinaManagerGet(['tab' => 'connections'])->getContent();
+
+    expect($html)->toContain('Reason: invalid_grant')
+        ->toContain('Since 2026-12-07 10:00:00 UTC')
+        ->toContain('Rate-limited until 2026-12-07 11:00:00 UTC')
+        ->and(str_contains($html, 'method="post"'))->toBeFalse();
+
+    Carbon::setTestNow(Carbon::parse('2026-12-07 11:00:01', 'UTC'));
+
+    expect((string) afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('Reason: invalid_grant')->not->toContain('Rate-limited until');
+
+    afinaMcpAs(7, ['afina_refund']);
+
+    expect(afinaManagerGet(['tab' => 'connections'])->getStatusCode())->toBe(403);
 });
 
 it('gives the Administrator role the actions without an explicit grant, never refund or capture', function () {
@@ -280,8 +305,9 @@ it('declares reads as GET and every change as POST, all inside the module group'
     }
 
     expect($declared)->toBe([
-        'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'mappingSave' => 'post', 'mappingDelete' => 'post',
-        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
+        'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
+        'mappingSave' => 'post', 'mappingDelete' => 'post',
+        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
 
@@ -359,6 +385,26 @@ it('shows where a pending payment stands to the agent tools and on the payments 
 
     expect([$stage('816'), $stage('817'), $stage('818'), $stage('813')])->toBe(['awaiting_customer', 'processing', null, null])
         ->and($html)->toContain('awaiting customer')->toContain('>processing<');
+});
+
+it('shows the agent tools and the payments tab when an unsettled refund is looked up again, never for a final one', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $payment = DB::table('afina_payments')->where('order_local_id', '813')->value('id');
+    $row = static fn (string $uuid, string $status, ?string $next) => ['uuid' => $uuid, 'payment_id' => $payment, 'parent_fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e90',
+        'amount_minor' => 100, 'currency' => 'EUR', 'status' => $status, 'reason' => '', 'idempotency_key' => 'afina.payment.refund:' . $uuid,
+        'recover_attempts' => $next === null ? 0 : 3, 'recover_next_at' => $next, 'created_at' => '2026-12-06 10:00:00.000', 'updated_at' => '2026-12-06 10:00:00.000'];
+    DB::table('afina_refunds')->insert([
+        $row('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e91', 'unknown', '2026-12-06 10:04:00.000'),
+        $row('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e92', 'failed', '2026-12-06 10:08:00.000'),
+        $row('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e93', 'requested', null),
+    ]);
+
+    $refunds = afinaMcpOps()->payments(['order' => '813'])['payments'][0]['refunds'];
+    $html = (string) afinaManagerGet(['tab' => 'payments', 'order' => '813'])->getContent();
+
+    expect(array_column($refunds, 'next_check_at'))->toBe(['2026-12-06T10:04:00.000Z', null, null])
+        ->and($html)->toContain('next check with the provider 2026-12-06 10:04:00 UTC')
+        ->and(substr_count($html, 'next check with the provider'))->toBe(1);
 });
 
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {

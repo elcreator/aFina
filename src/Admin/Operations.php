@@ -18,6 +18,7 @@ use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Remedy;
+use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Mappings\MappingChange;
@@ -36,6 +37,9 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aFina\SCommerce\OrderBackfill;
+use Elcreator\aFina\SCommerce\OrderBackfillException;
+use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
@@ -90,7 +94,7 @@ final class Operations
         $db = $this->db();
         $now = Carbon::now();
         $hours = $this->int($a, 'hours', 24, 1, 168);
-        $queue = array_fill_keys([DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::RUNNING, DeliveryStatus::DEAD], 0);
+        $queue = array_fill_keys([DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::PARKED, DeliveryStatus::RUNNING, DeliveryStatus::DEAD], 0);
         $history = 0;
 
         foreach ($db->table('afina_deliveries')->selectRaw('status, lane, count(*) as n')
@@ -99,7 +103,8 @@ final class Operations
             $history += $row->lane === DeliveryLane::HISTORY && $row->status !== DeliveryStatus::DEAD ? (int) $row->n : 0;
         }
 
-        $oldest = $db->table('afina_deliveries')->where('lane', DeliveryLane::LIVE)->whereIn('status', DeliveryStatus::DUE)
+        // Parked deliveries wait on purpose, sometimes for weeks: they are not lag.
+        $oldest = $db->table('afina_deliveries')->where('lane', DeliveryLane::LIVE)->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RETRY])
             ->where(static fn (Builder $q) => $q->whereNull('next_at')->orWhere('next_at', '<=', $now))->min('created_at');
 
         $workers = [];
@@ -201,9 +206,8 @@ final class Operations
         }
 
         if (($status = $this->text($a, 'status', 16)) !== '') {
-            if (!in_array($status, [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::SUCCEEDED,
-                DeliveryStatus::DEAD, DeliveryStatus::IGNORED, DeliveryStatus::CANCELLED], true)) {
-                throw AdminFailure::invalid('status', 'Unknown status; use queued, running, retry, succeeded, dead, ignored or cancelled.');
+            if (!in_array($status, DeliveryStatus::ALL, true)) {
+                throw AdminFailure::invalid('status', 'Unknown status; use queued, running, retry, parked, succeeded, dead, ignored or cancelled.');
             }
             $query->where('d.status', $status);
         }
@@ -216,8 +220,10 @@ final class Operations
             if (preg_match('/^[A-Za-z][A-Za-z0-9_]{1,63}$/D', $code) !== 1) {
                 throw AdminFailure::invalid('code', 'An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
             }
-            // Codes are upper case; rows from before the error_code column are not matched.
-            $query->where('d.error_code', strtoupper($code));
+            // Codes are upper case; rows from before the error_code column are not matched. The park code
+            // also finds a delivery that went dead waiting (PARKED_EXPIRED), like deliveriesRetry().
+            $code = strtoupper($code);
+            $query->where(static fn (Builder $q) => $q->where('d.error_code', $code)->orWhere('d.park_code', $code));
         }
 
         if (($event = $this->text($a, 'event', 64)) !== '') {
@@ -234,7 +240,8 @@ final class Operations
         $total = (clone $query)->count();
         $rows = $query->orderByDesc('d.updated_at')->orderBy('d.id')->offset(($page - 1) * $limit)->limit($limit)
             ->get(['d.id', 'd.event_id', 'd.consumer_id', 'd.status', 'd.lane', 'd.attempts', 'd.next_at', 'd.completed_at', 'd.created_at',
-                'd.updated_at', 'd.last_error', 'd.remedy', 'd.error_code', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id']);
+                'd.updated_at', 'd.last_error', 'd.remedy', 'd.error_code', 'd.park_code', 'd.park_reason', 'd.wake_on', 'd.parked_at', 'd.parked_until',
+                'd.park_checks', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id']);
 
         return [
             'total' => $total,
@@ -269,6 +276,34 @@ final class Operations
             'updated_at' => self::time($row->updated_at),
             'next_at' => in_array($row->status, DeliveryStatus::DUE, true) ? self::time($row->next_at) : null,
             'completed_at' => self::time($row->completed_at),
+            'park' => self::parkView($row),
+        ];
+    }
+
+    /**
+     * What a parked delivery waits for, also kept on one that went dead as `parked_expired`: its code,
+     * reason, subjects (`source/entity_type/entity_id`), since when and until when.
+     *
+     * @return array{code: string, reason: string, waits_for: list<string>, since: ?string, until: ?string, rechecks: int}|null
+     */
+    private static function parkView(object $row): ?array
+    {
+        if (($row->park_code ?? null) === null) {
+            return null;
+        }
+
+        $wakeOn = json_decode((string) $row->wake_on, true);
+
+        return [
+            'code' => (string) $row->park_code,
+            'reason' => SecretMask::redact((string) $row->park_reason),
+            'waits_for' => array_values(array_map(
+                static fn (array $s) => ($s['source'] ?? '') . '/' . ($s['entity_type'] ?? '') . '/' . ($s['entity_id'] ?? ''),
+                array_filter(is_array($wakeOn) ? $wakeOn : [], 'is_array'),
+            )),
+            'since' => self::time($row->parked_at),
+            'until' => self::time($row->parked_until),
+            'rechecks' => (int) $row->park_checks,
         ];
     }
 
@@ -432,7 +467,7 @@ final class Operations
         // By table name: the kernel reads Finance tables but never imports Finance.
         $refunds = $rows->isEmpty() || !Schema::hasTable('afina_refunds') ? collect() : $this->db()->table('afina_refunds')
             ->whereIn('payment_id', $rows->pluck('id')->all())->orderBy('id')
-            ->get(['payment_id', 'uuid', 'status', 'amount_minor', 'currency', 'provider_refund_id', 'idempotency_key', 'error_code', 'created_at', 'updated_at'])
+            ->get(['payment_id', 'uuid', 'status', 'amount_minor', 'currency', 'provider_refund_id', 'idempotency_key', 'error_code', 'recover_next_at', 'created_at', 'updated_at'])
             ->groupBy('payment_id');
 
         return [
@@ -483,6 +518,8 @@ final class Operations
                     'provider_refund_id' => $r->provider_refund_id === null ? null : (string) $r->provider_refund_id,
                     'source' => $r->idempotency_key === null ? 'provider' : 'afina',
                     'error' => $r->error_code === null ? null : (string) $r->error_code,
+                    // When afina:finance:recover asks the provider again; null: at its next run, or never for a final refund.
+                    'next_check_at' => in_array($r->status, ['confirmed', 'failed'], true) ? null : self::time($r->recover_next_at),
                     'created_at' => self::time($r->created_at),
                     'updated_at' => self::time($r->updated_at),
                 ])->values()->all(),
@@ -557,6 +594,20 @@ final class Operations
         return ['payment_methods' => $catalog->methods($this->app->make(CheckoutPayments::class)), 'offers' => $catalog->offers()];
     }
 
+    /**
+     * The current or last backfill of existing sCommerce orders, with the status codes of the
+     * orders it can reach.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function scommerceBackfillStatus(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $backfill = $this->backfill();
+
+        return ['backfill' => $backfill->status(), 'statuses' => $backfill->statuses()];
+    }
+
     // ---------------------------------------------------------------- writes
 
     /** @param array<string, mixed> $a */
@@ -611,6 +662,80 @@ final class Operations
         $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->ignore($id, $this->access->actorId(), $reason));
 
         return ['delivery' => $id, 'status' => DeliveryStatus::IGNORED];
+    }
+
+    /**
+     * Runs one waiting (queued, retry, parked) delivery at the next claim; a dead one is queued again.
+     * Idempotent: `changed` is false when it was due already.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function deliveryRetryNow(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $id = $this->uuid($a, 'delivery');
+        $reason = $this->reason($a);
+        $changed = false;
+
+        $this->deliveryAction(function (DeliveryOperations $ops) use ($id, $reason, &$changed) {
+            $changed = $ops->retryNow($id, $this->access->actorId(), $reason);
+        });
+
+        return ['delivery' => $id, 'changed' => $changed, 'status' => (string) $this->db()->table('afina_deliveries')->where('id', $id)->value('status')];
+    }
+
+    /**
+     * Retries every dead, retrying or parked delivery whose error or park code is `code`, optionally
+     * of one consumer, the consumers of one environment registered here, and one subject.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function deliveriesRetry(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $code = strtoupper($this->required($a, 'code', 64));
+
+        if (preg_match('/^[A-Z][A-Z0-9_]{1,63}$/D', $code) !== 1) {
+            throw AdminFailure::invalid('code', 'An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
+        }
+
+        $consumer = $this->text($a, 'consumer', 128);
+        $environment = $this->text($a, 'environment', 32);
+        $subject = $this->wakeSubject($a, false);
+        $reason = $this->reason($a);
+        $consumers = $environment === ''
+            ? ($consumer === '' ? null : [$consumer])
+            : DeliveryOperations::consumersIn($this->app->make(SubscriptionRegistry::class), $environment, $consumer === '' ? null : $consumer);
+        $count = 0;
+
+        $this->deliveryAction(function (DeliveryOperations $ops) use ($code, $reason, $consumers, $subject, &$count) {
+            $count = $ops->retryCode($code, $this->access->actorId(), $reason, $consumers, $subject);
+        });
+
+        return ['code' => $code, 'consumers' => $consumers, 'subject' => $subject?->key(), 'retried' => $count];
+    }
+
+    /**
+     * Makes the deliveries of a subject due now: parked ones waiting on it and waiting ones of its events.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function deliveriesWake(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $subject = $this->wakeSubject($a, true);
+        $consumer = $this->text($a, 'consumer', 128);
+        $reason = $this->reason($a);
+        $count = 0;
+
+        $this->deliveryAction(function (DeliveryOperations $ops) use ($subject, $consumer, $reason, &$count) {
+            $count = $ops->wake($subject, $this->access->actorId(), $reason, $consumer === '' ? null : $consumer);
+        });
+
+        return ['subject' => $subject->key(), 'consumer' => $consumer === '' ? null : $consumer, 'woken' => $count];
     }
 
     /** @param array<string, mixed> $a */
@@ -881,6 +1006,61 @@ final class Operations
         return ['payment_method' => ['id' => $added['id'], 'created' => $added['created'], 'active' => $added['active'], 'method' => $method, 'connection_id' => $connection->id()]];
     }
 
+    /**
+     * Sends existing sCommerce orders aFina has not sent yet, as `OrderCreated` with `backfill: true`,
+     * to every consumer of OrderCreated. Irreversible (the consumers get the events), so it needs
+     * the destructive gate and confirm; `dry_run` only counts and lists the consumers.
+     *
+     * @param array<string, mixed> $a from, to (YYYY-MM-DD), status, ids, dry_run, reason, confirm
+     */
+    public function scommerceBackfill(array $a): array
+    {
+        $dryRun = $this->flag($a, 'dry_run');
+
+        if (!$dryRun) {
+            $this->writeGate(true);
+        }
+
+        $this->access->require(Permissions::MANAGE);
+        $backfill = $this->backfill();
+
+        try {
+            $filter = OrderBackfillFilter::fromInput($a);
+        } catch (\InvalidArgumentException $e) {
+            preg_match('/^(from|to|status|id)/', $e->getMessage(), $m);
+
+            throw AdminFailure::invalid(match ($m[1] ?? 'id') { 'id' => 'ids', default => $m[1] }, $e->getMessage());
+        }
+
+        if ($dryRun) {
+            return ['dry_run' => true, 'filter' => $filter->toArray()] + $backfill->preview($filter);
+        }
+
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        try {
+            return ['backfill' => $backfill->start($filter, $this->access->actorId(), SecretMask::redact($reason, 500))];
+        } catch (OrderBackfillException $e) {
+            throw $e->reason === OrderBackfillException::RUNNING ? AdminFailure::conflict($e->getMessage()) : AdminFailure::refused($e->getMessage(), 422);
+        }
+    }
+
+    /** @param array<string, mixed> $a reason */
+    public function scommerceBackfillCancel(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $backfill = $this->backfill();
+        $reason = $this->reason($a);
+
+        try {
+            return ['backfill' => $backfill->cancel($this->access->actorId(), SecretMask::redact($reason, 500))];
+        } catch (OrderBackfillException $e) {
+            throw AdminFailure::conflict($e->getMessage());
+        }
+    }
+
     // ---------------------------------------------------------------- personal data (opt-in)
 
     /** @param array<string, mixed> $a */
@@ -994,6 +1174,12 @@ final class Operations
     public static function scommerceActive(): bool
     {
         return Container::getInstance()->bound(CheckoutPayments::class);
+    }
+
+    /** Whether the sCommerce order adapter is wired (the backfill of existing orders needs it, not the payment bridge). */
+    public static function scommerceOrdersActive(): bool
+    {
+        return Container::getInstance()->bound(SCommerceAdapter::class);
     }
 
     /** Changes with the package version, so connected clients re-read the tool definitions after an update. */
@@ -1118,6 +1304,15 @@ final class Operations
         if (!self::scommerceActive()) {
             throw AdminFailure::refused('sCommerce payment methods are not active on this site (sCommerce with payment methods and aFina Finance are needed).');
         }
+    }
+
+    private function backfill(): OrderBackfill
+    {
+        if (!$this->app->bound(OrderBackfill::class)) {
+            throw AdminFailure::refused('The sCommerce order adapter is not active on this site (sCommerce is needed).');
+        }
+
+        return $this->app->make(OrderBackfill::class);
     }
 
     private function connection(string $reference): Connection
@@ -1292,6 +1487,26 @@ final class Operations
         }
 
         return $value;
+    }
+
+    /** `subject` as `source:entity_type:entity_id`, or an array with those keys. */
+    private function wakeSubject(array $a, bool $required): ?Subject
+    {
+        $value = $a['subject'] ?? null;
+
+        if ($value === null || $value === '') {
+            if ($required) {
+                throw AdminFailure::invalid('subject', 'subject is required: source:entity_type:entity_id, such as scommerce:order:42.');
+            }
+
+            return null;
+        }
+
+        try {
+            return is_array($value) ? Subject::of($value) : Subject::parse(is_scalar($value) ? (string) $value : '');
+        } catch (\InvalidArgumentException) {
+            throw AdminFailure::invalid('subject', 'A subject is source:entity_type:entity_id as in an event, such as scommerce:order:42.');
+        }
     }
 
     private function reason(array $a): string

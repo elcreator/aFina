@@ -21,6 +21,9 @@ final class RefundStatus
     /** Statuses whose amount counts against the refundable balance. */
     public const RESERVING = [self::REQUESTED, self::PENDING, self::UNKNOWN, self::CONFIRMED];
 
+    /** Written with every change of status, so PaymentRefunder::recover() starts its backoff over. */
+    public const RECOVER_RESET = ['recover_attempts' => 0, 'recover_next_at' => null];
+
     private const RANK = [self::REQUESTED => 0, self::UNKNOWN => 1, self::PENDING => 2, self::FAILED => 3, self::CONFIRMED => 3];
 
     /** The status to store when $next is observed while $current is stored: never back, never out of a final one. */

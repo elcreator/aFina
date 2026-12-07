@@ -41,7 +41,9 @@ use Elcreator\aFina\Operations\Recovery;
  * in $remote, where recovery() finds it. Remove it to simulate a timeout before.
  * Refunds work the same way with $nextRefund and $remoteRefunds; $beforeRefundAnswer runs
  * after the simulated provider applied a refund and before refund() answers, e.g. to
- * deliver its webhook first.
+ * deliver its webhook first. findRefund() answers a refund it does not hold as a real provider
+ * must: unknown while a request sent at the operation's last dispatch (else its creation) may
+ * still be in flight ($refundWindowSeconds), not received (null) only after that.
  */
 final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable
 {
@@ -75,6 +77,12 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public array $remoteRefunds = [];
 
     public int $refundLookups = 0;
+
+    /** @var list<array<string, mixed>> serialized requests findRefund() received */
+    public array $refundLookupRequests = [];
+
+    /** How long after its dispatch a refund request may still reach the simulated provider. */
+    public int $refundWindowSeconds = 360;
 
     /** @var (\Closure(RefundRequest, RefundResult): void)|null */
     public ?\Closure $beforeRefundAnswer = null;
@@ -166,9 +174,16 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public function findRefund(RefundRequest $request): ?RefundResult
     {
         $this->refundLookups++;
+        $this->refundLookupRequests[] = $request->toArray();
         $found = $this->remoteRefunds[$request->idempotencyKey] ?? null;
 
-        return $found === null ? null : RefundResult::fromArray($found);
+        if ($found !== null) {
+            return RefundResult::fromArray($found);
+        }
+
+        $sent = $request->operationLastDispatchedAt ?? $request->operationCreatedAt;
+
+        return $sent !== null && Carbon::now()->getTimestamp() > $sent->getTimestamp() + $this->refundWindowSeconds ? null : RefundResult::unknown();
     }
 
     public function verify(WebhookRequest $request): VerifiedNotification
