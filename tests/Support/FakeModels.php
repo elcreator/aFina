@@ -12,7 +12,7 @@ class FakeOrder extends Model
 
     protected $table = 's_orders';
     protected $guarded = [];
-    protected $casts = ['user_info' => 'array', 'delivery_info' => 'array', 'products' => 'array', 'meta' => 'array'];
+    protected $casts = ['user_info' => 'array', 'delivery_info' => 'array', 'products' => 'array', 'meta' => 'array', 'payment_info' => 'array'];
 }
 
 class FakeOrderPayment extends Model

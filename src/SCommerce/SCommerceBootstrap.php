@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\SCommerce;
 
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\SCommerce\Payments\PaymentBridge;
 use Illuminate\Contracts\Container\Container;
 
 /**
@@ -15,7 +16,17 @@ final class SCommerceBootstrap
     public const PAYMENT_MODEL = 'Seiger\sCommerce\Models\sOrderPayment';
     public const FACADE = 'Seiger\sCommerce\sCommerce';
 
-    /** Idempotent per container: observers, the legacy hook and the adapter binding are added once. */
+    /** sCommerce domain events (`order-events`) of orders and their ledger; each carries `orderId`. */
+    public const DOMAIN_EVENTS = [
+        'sCommerce.OrderCreated', 'sCommerce.OrderUpdated', 'sCommerce.OrderStatusChanged', 'sCommerce.OrderPaymentStatusChanged',
+        'sCommerce.OrderCancelled', 'sCommerce.OrderDeleted', 'sCommerce.PaymentRecorded', 'sCommerce.PaymentStatusChanged',
+    ];
+
+    /**
+     * Idempotent per container: listeners, observers, the legacy hook and the adapter binding are added once.
+     * Domain events are the primary source (committed, coalesced per operation); the observers, the hook and
+     * the scan are fallbacks. All of them go through OrderIngest, so one change gives one event.
+     */
     public static function register(Container $app, string $orderModel = self::ORDER_MODEL, string $paymentModel = self::PAYMENT_MODEL): void
     {
         if ($app->bound(SCommerceAdapter::class)) {
@@ -46,6 +57,19 @@ final class SCommerceBootstrap
             $paymentModel::deleted($payments);
         }
 
+        $app->make('events')->listen(self::DOMAIN_EVENTS, static function (array $payload = []) use ($adapter, $ingest): void {
+            try {
+                // Payment events carry no order row, so every event re-reads the committed order.
+                $row = isset($payload['orderId']) ? $adapter->row((string) $payload['orderId']) : null;
+
+                if ($row !== null) {
+                    $ingest->ingest($row);
+                }
+            } catch (\Throwable) {
+                // The scan recovers it; sCommerce only logs listener failures.
+            }
+        });
+
         // Legacy Evolution hook of bulk and manager paths; the params carry the order as `item`.
         $app->make('events')->listen('evolution.sCommerceAfterOrderSave', static function (array $params = []) use ($adapter, $ingest): void {
             $item = $params['item'] ?? null;
@@ -60,5 +84,7 @@ final class SCommerceBootstrap
                 }
             }
         });
+
+        PaymentBridge::register($app);
     }
 }

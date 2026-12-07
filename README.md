@@ -367,8 +367,67 @@ can switch it off); otherwise no class of it is touched and the kernel boots as 
 `OrderSnapshot` (stable `line_key`, effective and base SKU, `Money` in minor units), plus minimal customer, guest and
 SKU lookups for ERP connectors.
 
-Changes reach the outbox as `OrderCreated` and `OrderUpdated` from model events of `sOrder` and `sOrderPayment`, the
-legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes). All three go through
-`OrderIngest`: a change has one mutation identity (`scommerce:<environment>:order:<id>:<revision>`, the unique
-`afina_source_journal.mutation_key`), so an event is published once however many paths see it. The scan cannot see
-intermediate transitions or hard deletions. Source state and the journal live in kernel tables.
+Changes reach the outbox as `OrderCreated` and `OrderUpdated`. The main source is the sCommerce domain events
+(`order-events`: `sCommerce.OrderCreated`, `OrderUpdated`, `OrderStatusChanged`, `OrderPaymentStatusChanged`,
+`OrderCancelled`, `OrderDeleted`, `PaymentRecorded`, `PaymentStatusChanged`). They are dispatched after commit,
+once per operation, with the committed order. Fallbacks are the model events of `sOrder` and `sOrderPayment`, the
+legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes). Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
+(`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
+published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
+state and the journal live in kernel tables.
+
+### Payment methods
+
+When Finance is registered as well, each aFina payment connection can back sCommerce payment methods, one
+`s_payment_methods` row per connection and method code (`card`, `paypal`, ... as the provider's manifest lists them).
+The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind the same guard.
+
+- **Adding.** `php artisan afina:scommerce-payment-method <connection id or public id> <method> [--inactive]
+  [--position=N] [--title="Card"]`, or `PaymentMethodCatalog::add()` from code. A method is never added on its own.
+  Repeating the command changes nothing: an existing row keeps its switch, position, title and settings. Only a live
+  connection is accepted; a test order is paid through the test connection of the same provider.
+- **Switching off.** The administrator turns a method on and off, orders it and names it in the sCommerce manager
+  (`active`, `position`, `title`, `description`). A method that is off is not offered and takes no payment. Its row
+  and its payments stay. The method is also unavailable while its aFina connection cannot take payments: the
+  connection is not `active` (disabled, paused, degraded, ...), it has no credentials, or its provider is not
+  installed. The reason is logged once per process. Unlike a method the admin switched off, which sCommerce leaves
+  out by itself, such a method stays in `getPayments()` with `available: false` (sCommerce 1.4.2 lists every active
+  row and does not ask `isActive()`). Checkout refuses it; themes should filter it out, as the partial below does.
+- **Styling the list.** Besides `id`, `key`, `name`, `title` and `description`, each entry of `sCheckout::getPayments()`
+  carries `provider`, `method_code`, `icon`, `css_class`, `brand` and `available`. The administrator can override
+  `icon`, `css_class` and `brand` in the method settings. A theme partial, for example:
+
+  ```blade
+  @foreach(sCheckout::getPayments() as $payment)
+      @continue(($payment['available'] ?? true) === false)
+      <label class="{{ $payment['css_class'] ?? 'payment' }}">
+          <input type="radio" name="payment[method]" value="{{ $payment['key'] }}">
+          @if(!empty($payment['icon']))<span class="payment-icon payment-icon--{{ $payment['icon'] }}"></span>@endif
+          <span>{{ $payment['title'] }}</span>
+          @if(!empty($payment['description']))<small>{{ $payment['description'] }}</small>@endif
+      </label>
+  @endforeach
+  ```
+
+- **Paying.** The method implements the installment marker, so it charges only the amount sCommerce computes on
+  the server (`payment_request`: deposit or final). At checkout without a schedule, sCommerce passes none, and the
+  same request is computed from the stored order. Client fields never set the amount. The order is found by its
+  identifier. `PaymentInitiator::initiate()` runs with the intent
+  `scommerce:<order>:<kind>:<installment>:<method key>:<amount minor><currency>`: the same method and amount reach the
+  same payment, while another method or a changed total opens a new one. The answer is `{success: true, afina_payment_id, redirectTo?}`, or
+  `{success: false, message, error_code}`; sCommerce stores it in `payment_info`. The provider gets only an opaque order
+  reference (the order uuid), never a name or email. `payButton()` renders a form that posts the order identifier to
+  the sCommerce pay link and shows the server-side amount.
+- **Test mode.** The environment comes from the order's stored checkout context (`meta.integration`). A test order is
+  paid only through an active test connection of the same provider, never a live one. Guest test orders and
+  providers without a test connection are refused with a message.
+- **Ledger.** Opening a payment writes nothing to the sCommerce payments ledger: sCommerce counts a `pending` row as
+  allocated money, so an abandoned attempt would stop the customer from paying with another method. The consumer
+  `afina/scommerce/ledger.v1` takes `PaymentCaptured` of every environment. It records each capture allocated to a
+  sCommerce order as a `captured` row through `PaymentFlow` (provider `<aFina provider>-<environment>`, amount from
+  minor units by the currency exponent, reference = the provider fact id, metadata without personal data), and
+  sCommerce derives the order payment status from it. A replayed event adds no row. A late capture of an abandoned
+  attempt, after another method paid the order, is recorded as well, because the money arrived: the ledger shows the
+  overpayment and a warning with the code `AFINA_SCOMMERCE_OVERPAID` is logged, so a manager can refund it. Another currency than the order's, another environment and a ledger conflict fail permanently;
+  an order not found yet is retried. The consumer installs an allowlist minimisation policy unless one is configured
+  for its id.
