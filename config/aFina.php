@@ -11,4 +11,17 @@ return [
 
     // Residency label stored with every event record (1 to 32 characters).
     'residency' => 'local',
+
+    // afina:deliver. A partial override keeps the defaults of the keys it leaves out.
+    'delivery' => [
+        // Attempts before a failing delivery goes dead.
+        'max_attempts' => 8,
+        // Retry delay: base * 2^(attempt-1), capped, with jitter down to half of it.
+        'backoff_base_seconds' => 30,
+        'backoff_max_seconds' => 21600,
+        // How long a claim lasts; a subscriber call must finish well within it.
+        'lease_seconds' => 300,
+        // Rows read per claim round.
+        'batch_size' => 50,
+    ],
 ];

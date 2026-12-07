@@ -4,6 +4,11 @@ namespace Elcreator\aFina;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Console\DeliverCommand;
+use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
@@ -42,11 +47,26 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(SubscriptionRegistry::class),
             (string) $app['config']->get('cms.settings.' . self::NAME . '.residency'),
         ));
+        $this->app->singleton(Heartbeat::class);
+        $this->app->singleton(DeliveryOperations::class);
+        $this->app->singleton(DeliveryWorker::class, static function ($app) {
+            $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery', []);
+
+            return new DeliveryWorker(
+                $app->make(SubscriptionRegistry::class),
+                $app->make(EventStore::class),
+                Backoff::fromConfig($config),
+                $app->make(Heartbeat::class),
+                (int) ($config['lease_seconds'] ?? 300),
+                (int) ($config['batch_size'] ?? 50),
+            );
+        });
     }
 
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
+        $this->commands([DeliverCommand::class]);
     }
 }
