@@ -22,6 +22,9 @@ final readonly class ProviderFact
      * @param array<string, scalar|null> $evidence normalized, without secrets or card data
      * @param string $reason for a failure kind: a machine code such as `insufficient_funds` (lowercase, at most
      *        64 bytes), never provider message text; empty uses the kind's default
+     * @param string|null $refundRef for a refund kind: the aFina refund uuid echoed back from refund() metadata;
+     *        null for a refund made outside aFina (e.g. in the provider's dashboard)
+     * @param string|null $captureRef for a refund kind: providerFactId of the capture it returns, when the provider names it
      */
     public function __construct(
         public FactKind $kind,
@@ -33,6 +36,8 @@ final readonly class ProviderFact
         public string $methodCode = '',
         public array $evidence = [],
         public string $reason = '',
+        public ?string $refundRef = null,
+        public ?string $captureRef = null,
     ) {
         if ($providerFactId === '' || strlen($providerFactId) > 191 || $remotePaymentId === '' || strlen($remotePaymentId) > 191) {
             throw new FinanceException('Provider fact and payment ids are 1 to 191 bytes.');
@@ -42,8 +47,12 @@ final readonly class ProviderFact
             throw new FinanceException('A provider fact time is RFC 3339 UTC with milliseconds.');
         }
 
-        if ($kind === FactKind::CAPTURE && ($money === null || $money->amount_minor <= 0)) {
-            throw new FinanceException('A capture carries a positive amount.');
+        if (in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) && ($money === null || $money->amount_minor <= 0)) {
+            throw new FinanceException('A capture or refund carries a positive amount.');
+        }
+
+        if (strlen((string) $refundRef) > 36 || strlen((string) $captureRef) > 191) {
+            throw new FinanceException('A refund reference is at most 36 bytes and a capture reference at most 191.');
         }
 
         if ($reason !== '' && !preg_match(self::REASON, $reason)) {

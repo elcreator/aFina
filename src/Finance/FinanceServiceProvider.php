@@ -5,10 +5,12 @@ namespace Elcreator\aFina\Finance;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
+use Elcreator\aFina\Finance\Console\RecoverCommand;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -39,11 +41,17 @@ class FinanceServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(ConnectionTester::class);
         $this->app->singleton(InternalPayments::class);
+        $this->app->singleton(PaymentRefunder::class, static fn ($app) => new PaymentRefunder(
+            $app->make(ConnectionRepository::class),
+            $app->make(ProviderRegistry::class),
+            $app->make(OperationRunner::class),
+            $app->make(PaymentJournal::class),
+        ));
     }
 
     public function boot(): void
     {
         require __DIR__ . '/routes.php';
-        $this->commands([ProcessReceiptsCommand::class]);
+        $this->commands([ProcessReceiptsCommand::class, RecoverCommand::class]);
     }
 }

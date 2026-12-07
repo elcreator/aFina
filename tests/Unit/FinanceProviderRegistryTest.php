@@ -79,6 +79,9 @@ it('refuses invalid registrations with actionable messages', function (callable 
     'webhooks declared but not implemented' => [fn (ProviderRegistry $r) => $r->registerProvider(afinaFinanceManifest([
         'capabilities' => ['create', 'webhooks'], 'webhookAuth' => 'signature',
     ]), AfinaFinanceBareProvider::class), 'does not implement'],
+    'refunds declared but not implemented' => [fn (ProviderRegistry $r) => $r->registerProvider(afinaFinanceManifest([
+        'capabilities' => ['create', 'refund'],
+    ]), AfinaFinanceBareProvider::class), 'does not implement'],
     'no create capability' => [fn (ProviderRegistry $r) => $r->registerProvider(afinaFinanceManifest(['capabilities' => []]), AfinaFinanceBareProvider::class), 'create capability'],
     'unknown provider' => [fn (ProviderRegistry $r) => $r->provider('nope'), 'not available'],
 ]);
@@ -88,7 +91,8 @@ it('validates the manifest as plain data', function (array $overrides) {
 })->with([
     'bad id' => [['id' => 'Bad-Id']],
     'unknown currency' => [['currencies' => ['EUR', 'XXQ']]],
-    'Gate B capability' => [['capabilities' => ['create', 'refund']]],
+    'Gate B capability' => [['capabilities' => ['create', 'capture']]],
+    'partial refund without refunds' => [['limits' => ['partial_refund' => true]]],
     'webhooks without authentication' => [['capabilities' => ['create', 'webhooks']]],
     'endpoint url field' => [['configSchema' => [['key' => 'api_host', 'type' => 'url']]]],
     'callback in schema' => [['configSchema' => [['key' => 'mode', 'type' => 'string', 'label' => fn () => 'x']]]],

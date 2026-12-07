@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance;
 
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Illuminate\Container\Container;
@@ -21,6 +22,7 @@ final class ProviderRegistry
     /** Capabilities that need an extra contract beyond PaymentProviderInterface. */
     private const CAPABILITY_CONTRACTS = [
         ProviderManifest::CAPABILITY_WEBHOOKS => WebhookPaymentProvider::class,
+        ProviderManifest::CAPABILITY_REFUND => Refundable::class,
     ];
 
     /** @var array<string, array{manifest: ProviderManifest, class: class-string<PaymentProviderInterface>}> */
@@ -104,6 +106,18 @@ final class ProviderRegistry
         $provider = $this->provider($id);
 
         return $provider instanceof WebhookPaymentProvider ? $provider : null;
+    }
+
+    /** The provider, if it is registered and declares refunds. */
+    public function refundProvider(string $id): ?Refundable
+    {
+        if (!$this->has($id) || !$this->manifest($id)->supportsRefund()) {
+            return null;
+        }
+
+        $provider = $this->provider($id);
+
+        return $provider instanceof Refundable ? $provider : null;
     }
 
     /** @return list<ProviderManifest> */

@@ -2,10 +2,13 @@
 
 namespace Elcreator\aFina\Finance\Testing;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
+use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
@@ -15,6 +18,8 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ProviderFacts;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Data\RefundRequest;
+use Elcreator\aFina\Finance\Data\RefundResult;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
 use Elcreator\aFina\Finance\Webhooks\WebhookVerificationException;
@@ -27,15 +32,18 @@ use Elcreator\aFina\Operations\Recovery;
  * never registered automatically.
  *
  * Notifications are JSON `{id, type, livemode, account, data: {payment_id,
- * payment_ref, capture_id, amount_minor, currency, method, occurred_at, failure_code?}}`
- * of type payment.pending, payment.captured, payment.failed, payment.expired or payment.canceled,
- * signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
+ * payment_ref, capture_id, amount_minor, currency, method, occurred_at, failure_code?, refund_id?, refund_ref?}}`
+ * of type payment.pending, payment.captured, payment.failed, payment.expired, payment.canceled,
+ * refund.succeeded or refund.failed, signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
  * under the connection secret `webhook_secret`.
  *
  * An UNKNOWN outcome simulates a timeout after the payment was opened: it is kept
  * in $remote, where recovery() finds it. Remove it to simulate a timeout before.
+ * Refunds work the same way with $nextRefund and $remoteRefunds; $beforeRefundAnswer runs
+ * after the simulated provider applied a refund and before refund() answers, e.g. to
+ * deliver its webhook first.
  */
-final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate
+final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable
 {
     public const ID = 'mock';
     public const SIGNATURE_HEADER = 'x-mock-signature';
@@ -54,6 +62,20 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
 
     public int $recoveries = 0;
 
+    /** Status the next refund() answers with. */
+    public OutcomeStatus $nextRefund = OutcomeStatus::CONFIRMED;
+
+    /** @var list<array<string, mixed>> serialized requests refund() received */
+    public array $refunds = [];
+
+    /** @var array<string, array<string, mixed>> simulated remote refunds (RefundResult::toArray()) by idempotency key */
+    public array $remoteRefunds = [];
+
+    public int $refundLookups = 0;
+
+    /** @var (\Closure(RefundRequest, RefundResult): void)|null */
+    public ?\Closure $beforeRefundAnswer = null;
+
     public static function manifestDefinition(): ProviderManifest
     {
         return new ProviderManifest(
@@ -65,8 +87,8 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             configSchema: [['key' => 'webhook_secret', 'type' => 'secret', 'label' => 'webhook_secret', 'required' => true]],
             currencies: ['EUR', 'USD', 'CZK'],
             paymentMethods: ['card'],
-            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS],
-            limits: ['idempotent_mutations' => true],
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS, ProviderManifest::CAPABILITY_REFUND],
+            limits: ['idempotent_mutations' => true, ProviderManifest::LIMIT_PARTIAL_REFUND => true],
             sandbox: true,
             webhookAuth: 'signature',
         );
@@ -112,6 +134,39 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         };
     }
 
+    public function refund(RefundRequest $request): RefundResult
+    {
+        $this->refunds[] = $request->toArray();
+
+        if (isset($this->remoteRefunds[$request->idempotencyKey])) {
+            return RefundResult::fromArray($this->remoteRefunds[$request->idempotencyKey]); // a PSP deduplicates on the key
+        }
+
+        if ($this->nextRefund === OutcomeStatus::REJECTED) {
+            return RefundResult::rejected('refund_declined');
+        }
+
+        $id = 're_mock_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
+        $applied = $this->nextRefund === OutcomeStatus::PENDING
+            ? RefundResult::pending($id, ['simulated' => true])
+            : RefundResult::confirmed($id, Timestamp::format(Carbon::now()), ['simulated' => true]);
+        $this->remoteRefunds[$request->idempotencyKey] = $applied->toArray();
+
+        if ($this->beforeRefundAnswer !== null) {
+            ($this->beforeRefundAnswer)($request, $applied);
+        }
+
+        return $this->nextRefund === OutcomeStatus::UNKNOWN ? RefundResult::unknown() : $applied;
+    }
+
+    public function findRefund(RefundRequest $request): ?RefundResult
+    {
+        $this->refundLookups++;
+        $found = $this->remoteRefunds[$request->idempotencyKey] ?? null;
+
+        return $found === null ? null : RefundResult::fromArray($found);
+    }
+
     public function verify(WebhookRequest $request): VerifiedNotification
     {
         $secret = $request->credentials->get('webhook_secret');
@@ -154,6 +209,8 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             'payment.failed' => FactKind::FAILURE,
             'payment.expired' => FactKind::EXPIRED,
             'payment.canceled' => FactKind::CANCELED,
+            'refund.succeeded' => FactKind::REFUND,
+            'refund.failed' => FactKind::REFUND_FAILED,
             default => null,
         };
 
@@ -161,16 +218,24 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             return ProviderFacts::none();
         }
 
+        $refund = in_array($kind, [FactKind::REFUND, FactKind::REFUND_FAILED], true);
+
         return new ProviderFacts(new ProviderFact(
             $kind,
-            $kind === FactKind::CAPTURE ? (string) $data['capture_id'] : $kind->value . ':' . $data['payment_id'],
+            match (true) {
+                $kind === FactKind::CAPTURE => (string) $data['capture_id'],
+                $refund => (string) $data['refund_id'],
+                default => $kind->value . ':' . $data['payment_id'],
+            },
             (string) $data['payment_id'],
             isset($data['payment_ref']) ? (string) $data['payment_ref'] : null,
-            $kind === FactKind::CAPTURE ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
+            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
             (string) $data['occurred_at'],
             (string) ($data['method'] ?? ''),
             ['event_id' => $notification->providerEventId, 'type' => $notification->eventType],
             is_string($data['failure_code'] ?? null) && preg_match(ProviderFact::REASON, $data['failure_code']) ? $data['failure_code'] : '',
+            $refund && isset($data['refund_ref']) ? (string) $data['refund_ref'] : null,
+            $refund && isset($data['capture_id']) ? (string) $data['capture_id'] : null,
         ));
     }
 

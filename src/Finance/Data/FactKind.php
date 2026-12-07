@@ -18,6 +18,13 @@ enum FactKind: string
     case EXPIRED = 'expired';
     /** The opened payment was canceled before money moved; handled as a failure. */
     case CANCELED = 'canceled';
+    /**
+     * Money returned to the payer: one journal row, one PaymentRefunded. providerFactId is the provider's
+     * refund id, money the refunded amount; refundRef echoes the aFina refund uuid when aFina asked for it.
+     */
+    case REFUND = 'refund';
+    /** A refund the provider definitively failed before money moved: releases its reservation, no journal row. */
+    case REFUND_FAILED = 'refund_failed';
 
     public function isFailure(): bool
     {
@@ -29,6 +36,7 @@ enum FactKind: string
     {
         return match ($this) {
             self::FAILURE => 'payment_failed',
+            self::REFUND_FAILED => 'refund_failed',
             default => $this->value,
         };
     }

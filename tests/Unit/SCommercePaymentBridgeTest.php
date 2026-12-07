@@ -7,6 +7,8 @@ require_once __DIR__ . '/../finance.php';
 use AfinaTests\Fake\FakeOrder;
 use AfinaTests\Fake\FakeOrderPayment;
 use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -20,15 +22,22 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\MoneyException;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Contracts\Refundable;
+use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Data\RefundRequest;
+use Elcreator\aFina\Finance\Data\RefundResult;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
+use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
@@ -48,10 +57,13 @@ use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
 use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
+use Seiger\sCommerce\Interfaces\DelegatedPaymentOperationsInterface;
 use Seiger\sCommerce\Interfaces\PaymentMethodInterface;
 use Seiger\sCommerce\Models\sPaymentMethod;
 use Seiger\sCommerce\Payment\LedgerEntry;
 use Seiger\sCommerce\Payment\PaymentFlow;
+use Seiger\sCommerce\Payment\PaymentOperationRequest;
+use Seiger\sCommerce\Payment\PaymentOperationResult;
 
 /** A second provider: PayPal-like, answers with a redirect. */
 final class AfinaBridgePalProvider implements PaymentProviderInterface
@@ -298,6 +310,8 @@ beforeEach(function () {
     $pal = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('mockpal', 'payment', 'live', 'pal_demo', 'active'));
     $this->app->make(ConnectionRepository::class)->replaceCredentials($pal->id(), 0, ['client_secret' => 'demo_fixture']);
     $this->app['config']->set('cms.settings.aFina.scommerce.site_url', 'https://shop.example.test/');
+
+    $this->app->singleton(PaymentRefunder::class);
 
     SCommerceBootstrap::register($this->app, FakeOrder::class, FakeOrderPayment::class);
 });
@@ -829,4 +843,291 @@ it('opens a new payment after the provider reported the first one failed', funct
         ->and($retry['afina_payment_id'])->not->toBe($first['afina_payment_id'])
         ->and(afinaFinanceMock()->created)->toHaveCount(2)
         ->and(afinaBridgeLedger($order->id))->toBe([]);
+});
+
+/** A live order paid by card through aFina: opened at checkout, captured by a verified webhook, projected into the ledger. */
+function afinaBridgePaid(string $cost = '49.90'): array
+{
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder('live', 42, $cost);
+    $paymentId = afinaCheckoutPay($card['key'], $order)['afina_payment_id'];
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_' . $order->id, 'payment.captured', $paymentId, ['capture_id' => 'cap_' . $order->id], true), 'live');
+    afinaBridgeWorker()->run(100);
+
+    return [$card['key'], $order, $paymentId];
+}
+
+/** The "Refund" button of the sCommerce order screen: OrderPaymentAction::delegate() with a fresh form nonce. */
+function afinaBridgeRefund(string $key, FakeOrder $order, float $amount, string $nonce = 'n1', array $options = []): PaymentOperationResult
+{
+    $row = $options['row'] ?? FakeOrderPayment::query()->where('order_id', $order->id)->where('kind', '!=', 'refund')->orderBy('sequence')->first();
+
+    return (new AFinaPaymentMethod(substr($key, strlen('afina'))))->runPaymentOperation(new PaymentOperationRequest('refund', $order->fresh(), $row, $amount,
+        $options['currency'] ?? 'EUR', $options['reason'] ?? 'returned goods', "refund/{$order->id}/{$row->id}/{$nonce}", 42));
+}
+
+it('offers refunds on the order screen for a provider that declares them, never capture or cancel', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $pal = afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+    $method = afinaCheckoutMethods()[$card['key']];
+
+    expect($method)->toBeInstanceOf(DelegatedPaymentOperationsInterface::class)
+        ->and([$method->supportsPaymentOperation('refund'), $method->supportsPaymentOperation('capture'), $method->supportsPaymentOperation('cancel')])
+        ->toBe([true, false, false])
+        ->and(afinaCheckoutMethods()[$pal['key']]->supportsPaymentOperation('refund'))->toBeFalse();
+});
+
+it('refunds a card payment from the order screen once and writes one refund row to the ledger before succeeding', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order] = afinaBridgePaid();
+
+    $result = afinaBridgeRefund($key, $order, 49.90);
+    $ledger = afinaBridgeLedger($order->id);
+
+    expect($result->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
+        ->and($result->providerRef)->toStartWith('re_mock_')
+        ->and($ledger)->toBe([['final', 'captured', '49.90', 'mock-live', 'cap_' . $order->id], ['refund', 'refunded', '49.90', 'mock-live', $result->providerRef]])
+        ->and(json_decode(DB::table('s_order_payments')->where('kind', 'refund')->value('metadata'), true))
+        ->toMatchArray(['environment' => 'live', '_ledger' => ['parent_provider_ref' => 'cap_' . $order->id]])
+        ->and((int) $order->fresh()->payment_status)->toBe(6)
+        ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
+
+    // The PaymentRefunded delivery finds the row the bridge wrote; a resubmitted form changes nothing.
+    afinaBridgeWorker()->run(100);
+    $delivery = DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
+        ->where('d.consumer_id', LedgerSubscriber::ID)->where('e.event_type', 'PaymentRefunded')->first(['d.status', 'd.remote_receipt']);
+    $again = afinaBridgeRefund($key, $order, 49.90);
+
+    expect($delivery->status)->toBe('succeeded')
+        ->and(json_decode($delivery->remote_receipt, true))->toBe(['ledger' => [['order' => (string) $order->id, 'created' => false]]])
+        ->and($again->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
+        ->and(afinaBridgeLedger($order->id))->toHaveCount(2)
+        ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
+});
+
+it('refunds part, then the rest, moving the order to partially refunded and then refunded', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order] = afinaBridgePaid();
+
+    $first = afinaBridgeRefund($key, $order, 10.00, 'n1');
+    $partly = (int) $order->fresh()->payment_status;
+    $second = afinaBridgeRefund($key, $order, 39.90, 'n2');
+    $beyond = afinaBridgeRefund($key, $order, 0.01, 'n3');
+
+    expect([$first->outcome, $partly, $second->outcome, (int) $order->fresh()->payment_status])
+        ->toBe([PaymentOperationResult::SUCCEEDED, 7, PaymentOperationResult::SUCCEEDED, 6])
+        ->and([$beyond->outcome, $beyond->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_exceeds_refundable'])
+        ->and(array_column(afinaBridgeLedger($order->id), 2))->toBe(['49.90', '10.00', '39.90']);
+
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaBridgeLedger($order->id))->toHaveCount(3)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(2);
+});
+
+it('keeps one refund, one event and one ledger row when the webhook comes before the provider answer', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order, $paymentId] = afinaBridgePaid();
+    afinaFinanceMock()->beforeRefundAnswer = function ($request, $applied) use ($paymentId, $order) {
+        afinaFinanceDeliver(afinaFinanceBody('evt_rs_' . $order->id, 'refund.succeeded', $paymentId,
+            ['refund_id' => $applied->providerRefundId, 'refund_ref' => $request->refundId, 'capture_id' => 'cap_' . $order->id, 'amount_minor' => 4990], true), 'live');
+        afinaBridgeWorker()->run(100); // the ledger consumer is faster than the answer
+    };
+
+    $result = afinaBridgeRefund($key, $order, 49.90);
+    afinaBridgeWorker()->run(100);
+
+    expect($result->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
+        ->and(DB::table('afina_transactions')->where('type', 'refund')->count())->toBe(1)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1)
+        ->and(DB::table('s_order_payments')->where('kind', 'refund')->count())->toBe(1)
+        ->and((int) $order->fresh()->payment_status)->toBe(6);
+});
+
+it('answers pending while the outcome is unknown and refuses a second refund of the reserved money', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order] = afinaBridgePaid();
+    afinaFinanceMock()->nextRefund = OutcomeStatus::UNKNOWN;
+
+    $unknown = afinaBridgeRefund($key, $order, 49.90, 'n1');
+    afinaFinanceMock()->nextRefund = OutcomeStatus::CONFIRMED;
+    $second = afinaBridgeRefund($key, $order, 49.90, 'n2');
+
+    expect([$unknown->outcome, $unknown->message])->toBe([PaymentOperationResult::PENDING, 'aFina::global.refund_unknown'])
+        ->and([$second->outcome, $second->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_exceeds_refundable'])
+        ->and(afinaBridgeLedger($order->id))->toHaveCount(1)
+        ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
+
+    // The background lookup finds the refund applied; the ledger consumer records it.
+    $this->app->make(PaymentRefunder::class)->recover();
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaBridgeLedger($order->id)[1][0])->toBe('refund')
+        ->and((int) $order->fresh()->payment_status)->toBe(6)
+        ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
+});
+
+it('refuses as failed before any provider call', function (Closure $arrange, string $message) {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order] = afinaBridgePaid();
+
+    [$amount, $options] = $arrange($order) + [1 => []];
+    $result = afinaBridgeRefund($key, $order, $amount, 'n1', $options);
+
+    expect([$result->outcome, $result->message])->toBe([PaymentOperationResult::FAILED, $message])
+        ->and(afinaFinanceMock()->refunds)->toBe([])
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and(DB::table('s_order_payments')->where('kind', 'refund')->count())->toBe(0);
+})->with([
+    'a row aFina did not write' => [function (FakeOrder $order) {
+        DB::table('s_order_payments')->insert(['order_id' => $order->id, 'sequence' => 2, 'kind' => 'manual', 'status' => 'captured', 'amount' => '5.00',
+            'currency' => 'EUR', 'provider' => 'manual', 'provider_ref' => 'cap_' . $order->id]);
+
+        return [5.0, ['row' => FakeOrderPayment::query()->where('provider', 'manual')->first()]];
+    }, 'aFina::global.refund_refused_not_afina'],
+    'test and live differ' => [function (FakeOrder $order) {
+        DB::table('s_orders')->where('id', $order->id)->update(['meta' => json_encode(['integration' => ['environment' => 'test', 'actorId' => 42]])]);
+
+        return [10.0];
+    }, 'aFina::global.refund_refused_environment_mismatch'],
+    'another currency' => [fn () => [10.0, ['currency' => 'USD']], 'aFina::global.refund_refused_currency_mismatch'],
+    'more than is left' => [fn () => [49.91], 'aFina::global.refund_refused_exceeds_refundable'],
+    'no afina_refund permission' => [function () {
+        AfinaTestCore::$permissions = ['afina_manage'];
+
+        return [10.0];
+    }, 'aFina::global.refund_refused_permission_denied'],
+]);
+
+it('refuses a gift card row: an internal source refunds through its own package', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    $card = afinaBridgeAdd('live', 'card');
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $order = afinaBridgeOrder();
+    $reference = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e52';
+    DB::transaction(fn () => $this->app->make(InternalPayments::class)->capture(new InternalCapture('giftcard', $reference, new Money(4990, 'EUR'), 'live', 'final', 'scommerce', (string) $order->getKey())));
+    afinaBridgeWorker()->run(100);
+
+    $result = afinaBridgeRefund($card['key'], $order, 49.90);
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'giftcard-live', $reference]])
+        ->and([$result->outcome, $result->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_not_afina'])
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+});
+
+/** A refund-capable provider that returns only whole captures (no `partial_refund`). */
+final class AfinaBridgeWholeProvider implements PaymentProviderInterface, Refundable
+{
+    public static int $refunds = 0;
+
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'wholebridge', name: 'Whole', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card'],
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_REFUND]);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'wb_' . substr(hash('sha256', $request->idempotencyKey), 0, 12));
+    }
+
+    public function refund(RefundRequest $request): RefundResult
+    {
+        self::$refunds++;
+
+        return RefundResult::confirmed('re_wb_' . self::$refunds, '2026-12-06T10:00:00.000Z');
+    }
+
+    public function findRefund(RefundRequest $request): ?RefundResult
+    {
+        return null;
+    }
+}
+
+it('refuses a partial refund for a provider without partial_refund and one for a provider without refunds', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    $registry = $this->app->make(ProviderRegistry::class);
+    $repo = $this->app->make(ConnectionRepository::class);
+    $registry->registerProvider(AfinaBridgeWholeProvider::manifestDefinition(), AfinaBridgeWholeProvider::class);
+    $connection = $repo->upsert(new ConnectionChange('wholebridge', 'payment', 'live', 'wb_demo', 'active'));
+    $repo->replaceCredentials($connection->id(), 0, ['api_key' => 'demo_fixture']);
+    $results = [];
+
+    foreach ([['wholebridge', 'card'], ['mockpal', 'paypal']] as [$provider, $method]) {
+        $key = afinaBridgeAdd('live', $method, [], $provider)['key'];
+        $order = afinaBridgeOrder();
+        $payment = afinaFinancePayment(afinaCheckoutPay($key, $order)['afina_payment_id']);
+        $paying = $repo->get($payment->connection_id);
+        DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply($paying, new ProviderFact(FactKind::CAPTURE, 'ch_' . $provider,
+            $payment->remote_payment_id, $payment->uuid, new Money(4990, 'EUR'), '2026-12-06T09:59:00.000Z'), 'test'));
+        afinaBridgeWorker()->run(100);
+        $results[$provider] = [$key, $order];
+    }
+
+    $partial = afinaBridgeRefund($results['wholebridge'][0], $results['wholebridge'][1], 10.00);
+    $none = afinaBridgeRefund($results['mockpal'][0], $results['mockpal'][1], 49.90);
+    $whole = afinaBridgeRefund($results['wholebridge'][0], $results['wholebridge'][1], 49.90, 'n2');
+
+    expect([$partial->outcome, $partial->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_partial_refund_unsupported'])
+        ->and([$none->outcome, $none->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_refund_unsupported'])
+        ->and($whole->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
+        ->and(AfinaBridgeWholeProvider::$refunds)->toBe(1);
+});
+
+it('lists the refunds of a payment for the manager module and the MCP tool', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund', 'afina_view'];
+    [$key, $order, $paymentId] = afinaBridgePaid();
+    afinaBridgeRefund($key, $order, 10.00);
+
+    $listed = (new Operations($this->app, new Access(42)))->payments(['order' => (string) $order->id]);
+    $refunds = $listed['payments'][0]['refunds'];
+
+    expect($refunds)->toHaveCount(1)
+        ->and($refunds[0])->toMatchArray(['status' => 'confirmed', 'amount_minor' => 1000, 'currency' => 'EUR', 'source' => 'afina', 'error' => null])
+        ->and($refunds[0]['provider_refund_id'])->toStartWith('re_mock_')
+        ->and($listed['payments'][0]['refunded_minor'])->toBe(1000)
+        ->and(array_column($listed['payments'][0]['facts'], 'type'))->toBe(['capture', 'refund']);
+});
+
+it('loads the plain method on an sCommerce without delegated payment operations', function () {
+    $out = [];
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(afinaPath('tests/Support/old-scommerce.php')) . ' 2>&1', $out, $code);
+
+    expect($code)->toBe(0)
+        ->and(json_decode(implode("\n", $out), true))->toBe(['delegated' => false, 'installment' => true, 'refunds' => false, 'name' => true]);
+});
+
+it('refuses a refund event split over several allocations instead of guessing ledger references', function () {
+    $order = afinaBridgeOrder();
+    $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order));
+    $event = afinaBridgeCaptured($order, ['provider_ref' => 're_split', 'parent_provider_ref' => 'cap_x', 'refund_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e97',
+        'refunded_at' => '2026-12-06T10:00:00.000Z', 'allocations' => [
+            ['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->getKey(), 'amount_minor' => 1000],
+            ['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->getKey(), 'amount_minor' => 990],
+        ]]);
+    $refunded = new IntegrationEvent($event->event_id, 'PaymentRefunded', 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, $event->payload);
+
+    $outcome = $this->app->make(LedgerSubscriber::class)->handle($refunded);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'ledger_rejected'])
+        ->and(afinaBridgeLedger($order->id))->toHaveCount(1);
 });

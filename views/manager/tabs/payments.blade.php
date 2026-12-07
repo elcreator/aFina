@@ -55,6 +55,24 @@
                         </tbody>
                     </table>
                 @endif
+                @if(($p['refunds'] ?? []) !== [])
+                    <h3>{{ $ui->t('ui_refunds') }}</h3>
+                    <table class="af-table">
+                        <thead><tr><th>{{ $ui->t('ui_time') }}</th><th>{{ $ui->t('ui_amount') }}</th><th>{{ $ui->t('ui_status') }}</th><th>{{ $ui->t('ui_refund_provider_id') }}</th></tr></thead>
+                        <tbody>
+                        @foreach($p['refunds'] as $r)
+                            <tr>
+                                <td class="af-small">{{ $ui->time($r['created_at']) }}</td>
+                                <td class="num">{{ $ui->money($r['amount_minor'], $r['currency']) }}</td>
+                                <td><span class="af-badge {{ ['confirmed' => 'is-ok', 'failed' => 'is-bad', 'unknown' => 'is-warn'][$r['status']] ?? '' }}">{{ $ui->t('ui_refund_' . $r['status']) }}</span>
+                                    @if($r['source'] === 'provider') <span class="af-small af-muted">{{ $ui->t('ui_refund_from_provider') }}</span>@endif
+                                    @if($r['error']) <code class="af-small">{{ $r['error'] }}</code>@endif</td>
+                                <td>@if($r['provider_refund_id'])<code class="af-small">{{ $r['provider_refund_id'] }}</code>@endif</td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                @endif
                 @if($p['references'] !== [])
                     <h3>{{ $ui->t('ui_references') }}</h3>
                     <table class="af-table">

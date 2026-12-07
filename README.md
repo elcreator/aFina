@@ -261,8 +261,8 @@ deleted automatically without an approval recorded in config.
 ## Finance
 
 `Elcreator\aFina\Finance` is an optional layer for payment providers, with its own service provider. The kernel
-never references it. This first slice covers opening payments and recording verified captures. Capture, refund and
-deposit operations come later.
+never references it. It covers opening payments, recording verified captures and refunds. Capture and deposit
+operations come later.
 
 - **Providers.** A provider implements `Finance\Contracts\PaymentProviderInterface`. For notifications it also
   implements `WebhookPaymentProvider`: `verify()` turns the raw request into a `VerifiedNotification`, and
@@ -317,11 +317,47 @@ deposit operations come later.
   create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
   `failed_at`, `ledger_kind`, `method_code`, `environment` and `allocations` (`commerce_source`, `order_local_id`); no execution context, provider account or customer data.
   No journal row is written, because no money moved.
+- **Refunds.** A provider that refunds declares the capability `refund` and implements
+  `Finance\Contracts\Refundable`: `refund(RefundRequest): RefundResult` and `findRefund(RefundRequest): ?RefundResult`.
+  A provider that can return part of a capture also sets the manifest limit `partial_refund` to `true`; without it
+  only the whole capture is refunded. `PaymentRefunder::refund(RefundInstruction)` refunds one capture of a payment
+  (see **Refunds** below).
 - **Test payments.** Fan-out follows `payload.environment`. A consumer that declares no environment counts as live,
   so test payments reach only consumers subscribed with `environment: 'test'`, or with
   `environment: SubscriptionRegistry::ALL`, which explicitly takes every environment.
 - **Test connection.** `ConnectionTester::test()` runs a read-only health check, recorded as a READ operation. It
   changes no connection, credential or payment and does not switch the site to that connection.
+
+### Refunds
+
+`Finance\Refunds\PaymentRefunder` returns money of a captured payment to the payer. It never decides alone that
+money went back: only a provider fact records a refund.
+
+- **Checks.** It refuses before anything is stored, with a `RefundRefusedException` and a reason code: the manager
+  needs `afina_refund` (an explicit grant, see **Permissions**); the payment must come from a provider connection,
+  not an internal source; the connection must be active with the payment's environment and account; the provider
+  must declare `refund` (and `partial_refund` for less than the whole capture); the currency and the requested
+  environment must match the payment.
+- **Reservation.** The amount is reserved in `afina_refunds` under a lock on the payment, and committed before the
+  provider is called. Requested, pending, unknown and confirmed refunds all count, so the sum never exceeds the
+  capture, even while an outcome is unclear. The caller's idempotency key becomes the provider's key: the same key
+  returns the stored refund and never calls the provider twice; the same key with another amount is refused.
+- **Unknown outcome.** A timeout or an unclear answer leaves the refund `unknown` and the amount reserved. A repeat
+  with the same key, or `php artisan afina:finance:recover` (schedule it, e.g. every five minutes), asks the provider
+  with `findRefund()` and never sends again. Found gives the refund; certainly not received fails it and releases the
+  amount; still unclear keeps it reserved. A `pending` refund is resolved by the provider's notification or by the
+  same command. A refund only reserved for more than 15 minutes and never sent is failed (`not_dispatched`) so its
+  key can no longer send.
+- **Facts.** A refund is recorded from a `ProviderFact` of kind `FactKind::REFUND`, from the provider answer, a
+  notification, the recovery or a refund made in the provider dashboard: one `refund` row in `afina_transactions`
+  naming the capture as parent, `refunded_minor` on the payment and one `PaymentRefunded` through the outbox. A
+  notification that arrives before the answer confirms the same refund; a dashboard refund gets its own confirmed
+  row without an operation. A refund over the captured amount is quarantined (`over_refund`), never applied.
+  `FactKind::REFUND_FAILED` releases a pending refund. The payment status stays `captured`.
+- **Event.** `PaymentRefunded` carries `refund_id`, `payment_id`, `fact_id`, `parent_fact_id`, `provider`,
+  `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
+  `refunded_at`, `reason`, `ledger_kind`, `method_code`, `environment` and `allocations`; no customer data. An
+  observer sees only id, status, amount, currency and time.
 
 ### Internal payment sources
 
@@ -358,8 +394,8 @@ DB::transaction(function () use ($redemption, $order) {
   `giftcard`.
 - The sCommerce ledger consumer writes the row as provider `<source>-<environment>` (e.g. `giftcard-live`) with the
   reference as `providerRef`. A source that already wrote that row in its own transaction gets no second row.
-- Refunds back to a source are not recorded yet, because Finance has no refund event. The result's `factId` is the
-  parent a future refund fact will name.
+- Refunds back to a source are not recorded through Finance: `PaymentRefunder` refuses internal payments, and the
+  source refunds through its own package.
 
 ## Optional transport
 
@@ -451,13 +487,14 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
   value is refused with the connector's translated reason (and a suggested value where it found one), a value it
   cannot check is not saved (the validator throws `MappingCheckFailed` with the reason `unavailable`,
   `permission_denied` or `failed`, which picks the message), and a normalized value is stored instead of the typed one.
-- **Payments**: by order and status, with amounts, the pending stage, provider facts, environment and the ids
-  connected services hold for the order; no customer data.
+- **Payments**: by order and status, with amounts, the pending stage, provider facts, refunds with their status
+  (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
+  customer data.
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
 
-`afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refund and capture are not
-offered. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
+`afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refunds are shown, not
+started: they start from the sCommerce order screen. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
 checks, field allowlist, reasons and audit trail, recorded as `manager:<user id>` (pages) or `mcp:<user id>` (tools).
 
 ## AI agents (MCP)
@@ -521,7 +558,8 @@ tools refuse.
 
 The migrations register the manager permissions `afina_view`, `afina_manage`, `afina_refund` and `afina_capture`
 in an `aFina` group. The Administrator role gets view and manage. Refund and capture are not part of manage and
-are not assigned to any role by default.
+are not assigned to any role by default. A refund from the sCommerce order screen needs both sCommerce's
+`scommerce_payment_refund` and `afina_refund`.
 
 ## No guarantees
 
@@ -684,3 +722,14 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   overpayment and a warning with the code `AFINA_SCOMMERCE_OVERPAID` is logged, so a manager can refund it. Another currency than the order's, another environment and a ledger conflict fail permanently;
   an order not found yet is retried. The consumer installs an allowlist minimisation policy unless one is configured
   for its id.
+- **Refunds.** On sCommerce 1.5 and later, the order screen offers *Refund* on a captured aFina row when the
+  provider declares `refund`; capture and cancel are not offered. sCommerce checks `scommerce_payment_refund`,
+  aFina checks `afina_refund`. The refund goes through `PaymentRefunder` against that capture. A confirmed refund is
+  written to the ledger at once as a `refund` row (provider `<aFina provider>-<environment>`, reference = the
+  provider refund id, parent = the capture row), and sCommerce sets the order to partially refunded (7) or refunded
+  (6). The ledger consumer takes `PaymentRefunded` too, so a refund from a notification or the provider dashboard
+  gets the same row, and a row already written is not repeated. An unclear outcome answers *pending* and keeps the
+  amount reserved until it is resolved (see **Refunds** under Finance). Rows aFina did not write, such as a gift
+  card, are refused. On an older sCommerce the method loads without refunds. Known limit: sCommerce picks the
+  order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
+  button.

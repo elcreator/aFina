@@ -66,4 +66,10 @@ final readonly class ExecutionContext
     {
         return new self($this->environment, $this->connectionId, $this->accountKey, $this->correlationId, $this->actorId, $causationId, $this->collectionOwner);
     }
+
+    /** The same attempt context with the actor of a later instruction, e.g. the manager who refunded. */
+    public function withActor(?string $actorId): self
+    {
+        return new self($this->environment, $this->connectionId, $this->accountKey, $this->correlationId, $actorId, $this->causationId, $this->collectionOwner);
+    }
 }
