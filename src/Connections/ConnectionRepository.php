@@ -383,7 +383,12 @@ final class ConnectionRepository
         return is_array($decoded) ? $decoded : null;
     }
 
-    /** Removes the connection and its credentials if the config revision still matches. */
+    /**
+     * Removes the connection, its credentials and its checkpoints (poll cursors no other connection
+     * can use) if the config revision still matches. Its mappings stay, as mappings are never deleted
+     * (MappingRepository), and so do its webhook receipts, the raw evidence kept under the retention
+     * policy; nothing reaches either through a connection id that is gone.
+     */
     public function delete(string $id, int $expectedRevision): void
     {
         $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision) {
@@ -391,6 +396,7 @@ final class ConnectionRepository
                 throw new ConnectionException("Connection {$id} changed: revision conflict.");
             }
 
+            $this->db()->table('afina_checkpoints')->where('connection_id', $id)->delete();
             $this->db()->table(self::TABLE)->where('id', $id)->delete();
         });
     }
@@ -445,7 +451,8 @@ final class ConnectionRepository
         return SecretMask::redact(SecretMask::scrub($reason, $secrets), self::STATUS_REASON_BYTES);
     }
 
-    private function hasLivePollLease(string $id): bool
+    /** Whether a local poller holds a checkpoint lease of the connection that has not run out. */
+    public function hasLivePollLease(string $id): bool
     {
         return $this->db()->table('afina_checkpoints')
             ->where('connection_id', $id)

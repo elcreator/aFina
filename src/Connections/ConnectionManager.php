@@ -154,16 +154,13 @@ final class ConnectionManager
     /**
      * Stops the connection's use; disabling a disabled connection changes nothing. A status move
      * only: the config revision stays, and the reason (scrubbed of secrets) is shown with the status.
+     * An expected revision is compared under the row lock of the move.
      */
     public function disable(string $id, ?int $expectedRevision = null, ?string $reason = null): Connection
     {
         $connection = $this->editable($id);
 
-        if ($expectedRevision !== null && $expectedRevision !== $connection->configRevision()) {
-            throw $this->conflict($connection);
-        }
-
-        return $this->connections->transitionStatus($id, 'disabled', $reason === '' ? null : $reason);
+        return $this->atRevision($connection, $expectedRevision, fn () => $this->connections->transitionStatus($id, 'disabled', $reason === '' ? null : $reason));
     }
 
     /** Takes a disabled or paused connection back into use, then checks it. */
@@ -171,23 +168,22 @@ final class ConnectionManager
     {
         $connection = $this->editable($id);
 
-        if ($expectedRevision !== null && $expectedRevision !== $connection->configRevision()) {
-            throw $this->conflict($connection);
-        }
-
-        try {
-            $this->connections->transitionStatus($id, 'pending_auth', null, ['disabled', 'paused']);
-        } catch (StatusTransitionException) {
-            // Not disabled or paused (any more): the check below is all enabling does then.
-        }
+        $this->atRevision($connection, $expectedRevision, function () use ($id) {
+            try {
+                $this->connections->transitionStatus($id, 'pending_auth', null, ['disabled', 'paused']);
+            } catch (StatusTransitionException) {
+                // Not disabled or paused (any more): the check below is all enabling does then.
+            }
+        });
 
         return $this->test($id, $actorId);
     }
 
     /**
      * Deletes a connection nothing depends on any more: no waiting deliveries, no unsettled
-     * operations and nothing a source holds on to (Finance: payments). Otherwise refused with
-     * the reasons; disabling is the alternative.
+     * operations, no external references, no poller at work and nothing a source holds on to
+     * (Finance: payments). Otherwise refused with the reasons; disabling is the alternative.
+     * Its checkpoints go with it; its mappings and webhook receipts stay (ConnectionRepository::delete()).
      */
     public function delete(string $id, ?int $expectedRevision = null): void
     {
@@ -274,6 +270,16 @@ final class ConnectionManager
 
         if ($operations > 0) {
             $out[] = "{$operations} operations on it are not settled.";
+        }
+
+        $references = DB::connection()->table('afina_external_refs')->where('connection_id', $connection->id())->count();
+
+        if ($references > 0) {
+            $out[] = "{$references} external references link its records to records at the service; a new connection would not find them and could create duplicates.";
+        }
+
+        if ($this->connections->hasLivePollLease($connection->id())) {
+            $out[] = 'A poller holds its checkpoint lease right now.';
         }
 
         return [...$out, ...$this->sources->deleteBlockers($connection)];
@@ -504,6 +510,25 @@ final class ConnectionManager
         } catch (ConnectionException $e) {
             throw str_contains($e->getMessage(), 'revision') ? $this->conflict($connection) : $e;
         }
+    }
+
+    /**
+     * Runs a status move with the expected config revision compared under the connection's row lock,
+     * so a settings save between the read and the move is not missed.
+     *
+     * @template T
+     * @param \Closure(): T $move
+     * @return T
+     */
+    private function atRevision(Connection $connection, ?int $expectedRevision, \Closure $move): mixed
+    {
+        if ($expectedRevision === null) {
+            return $move();
+        }
+
+        return $this->connections->withLock($connection->id(), fn (Connection $current) => $expectedRevision === $current->configRevision()
+            ? $move()
+            : throw $this->conflict($connection));
     }
 
     private function conflict(Connection $connection): ConnectionRefused

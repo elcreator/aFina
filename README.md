@@ -748,9 +748,15 @@ so the rules are the same everywhere:
   or paused connection.
 - Settings a package stored itself outside its schema are kept as they are by every update.
 - Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
-  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then.
-- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled
-  or payments refer to it; disable it instead.
+  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then. An
+  `expected_revision` given to disable or enable is compared under the same row lock as the status move.
+- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled,
+  payments refer to it, external references link its records to the service's, or a poller holds its checkpoint
+  lease; disable it instead. External references are never removed by a delete, so a connection that has synced
+  records cannot be deleted at all: a new connection would not find them and could create the records again. A
+  delete removes the connection's checkpoints with it. Its mappings stay (mappings are never deleted, only
+  tombstoned) and so do its webhook receipts (raw evidence under `retention`; a queued one is quarantined as
+  `no_connection`); nothing reaches either through the deleted id.
 - Connections managed in config are read-only in the manager, the console and the agent tools.
 
 Packages that are neither connectors nor payment providers declare their connection kinds with a
@@ -773,7 +779,9 @@ disables, enables or deletes. Needs `afina_manage`.
 
 Secrets are named by environment variable only and read when the sync runs; an unset variable keeps the stored
 secret and is reported by name. A new key creates the connection, a changed entry or secret updates it, an entry
-that is gone disables its connection with the reason `removed_from_config` (never deletes it). A run without changes writes nothing. A key keeps its
+that is gone disables its connection with the reason `removed_from_config` (never deletes it), and an entry that
+returns takes it back by a status move, `config_revision` unchanged. A status set meanwhile by a connector or a
+worker is never overwritten by a settings change. A run without changes writes nothing. A key keeps its
 binding: for another account or environment give the entry a new key.
 
 **Console.** `afina:connection:create <provider> [--environment=] [--account=] [--config=key=value ...]`,

@@ -81,6 +81,38 @@ it('disables a connection whose entry is gone, and takes it back when the entry 
         ->and(DB::table('afina_connections')->count())->toBe(1);
 });
 
+it('never writes back a status read before a settings change, and takes a connection back only through a status move', function () {
+    ($this->sync)([$this->entry]);
+    $c = $this->repo->getByConfigKey('erp-main');
+    $moved = false;
+    // A connector pauses the connection after the sync read it and before the sync writes.
+    DB::listen(function ($query) use (&$moved, $c) {
+        if (!$moved && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"config_key" = ?')) {
+            $moved = true;
+            $this->repo->transitionStatus($c->id(), 'paused', 'rate_limited');
+        }
+    });
+
+    $report = ($this->sync)([['config' => ['base_url' => 'https://erp2.example.test']] + $this->entry]);
+    $paused = $this->repo->get($c->id());
+
+    ($this->sync)([]);
+    $disabled = $this->repo->get($c->id());
+    $back = ($this->sync)([['config' => ['base_url' => 'https://erp2.example.test']] + $this->entry]);
+    $enabled = $this->repo->get($c->id());
+
+    expect($moved)->toBeTrue()
+        ->and($report['updated'])->toBe(['erp-main'])
+        ->and($paused->status())->toBe('paused')
+        ->and($paused->statusReason())->toBe('rate_limited')
+        ->and($paused->config()['base_url'])->toBe('https://erp2.example.test')
+        ->and($disabled->status())->toBe('disabled')
+        ->and($back['updated'])->toBe(['erp-main'])
+        ->and($enabled->status())->toBe('active')
+        // Taking it back is a status move: the config revision stays.
+        ->and($enabled->configRevision())->toBe($disabled->configRevision());
+});
+
 it('keeps the stored secret when its variable is unset and warns by name only', function () {
     ($this->sync)([$this->entry]);
     unset($this->env['ERP_KEY']);
