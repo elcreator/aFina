@@ -1,11 +1,16 @@
 <?php
 
 namespace AfinaTests\Connections {
+    use Elcreator\aFina\Connections\Connection;
     use Elcreator\aFina\Connections\ConnectionInterface;
     use Elcreator\aFina\Connectors\ConnectorInterface;
     use Elcreator\aFina\Connectors\ConnectorManifest;
 
-    /** A connector whose health answer the test sets; it talks to nothing. */
+    /**
+     * A connector whose health answer the test sets; it talks to nothing. Like aDolibarr it takes
+     * its key from the environment variable named by the undeclared setting `api_key_env`, and
+     * fails without any key.
+     */
     final class FakeConnector implements ConnectorInterface
     {
         public const ID = 'fakeerp';
@@ -31,6 +36,7 @@ namespace AfinaTests\Connections {
                     ['key' => 'verify_tls', 'type' => 'bool', 'label' => 'Verify TLS'],
                     ['key' => 'timeout', 'type' => 'int', 'label' => 'Timeout'],
                     ['key' => 'mode', 'type' => 'select', 'label' => 'Mode', 'options' => ['orders', 'invoices']],
+                    ['key' => 'notes', 'type' => 'text', 'label' => 'Notes'],
                 ],
                 secretSettings: [['key' => 'api_key', 'type' => 'string', 'label' => 'API key', 'required' => true]],
                 operations: [],
@@ -57,6 +63,10 @@ namespace AfinaTests\Connections {
 
             if (self::$throw !== null) {
                 throw self::$throw;
+            }
+
+            if ($connection instanceof Connection && !$connection->hasCredentials() && !isset($connection->config()['api_key_env'])) {
+                return ['status' => 'error', 'message' => 'No API key.'];
             }
 
             return self::$health;

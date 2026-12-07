@@ -502,8 +502,11 @@ so the rules are the same everywhere:
   credentials only; one passed as a setting is refused. A secret is never shown again, logged or answered.
 - After each change the connection is checked where its provider can (a payment provider's `health()` through
   `ConnectionTester`, a connector's `health()`; its `status` or `ok` decides) and the outcome sets the status:
-  `active`, `degraded`, `needs_reauth` or `error` with the reason. Missing a required setting or secret, it stays
-  `pending_auth` without calling the service. A check never changes a disabled or paused connection.
+  `active`, `degraded`, `needs_reauth` or `error` with the reason. While a required setting or secret is not stored
+  and the check fails, it is `pending_auth` with what is missing (the check still runs: a package may take a secret
+  from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
+  or paused connection.
+- Settings a package stored itself outside its schema are kept as they are by every update.
 - Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled
   or payments refer to it; disable it instead.
 - Connections managed in config are read-only in the manager, the console and the agent tools.

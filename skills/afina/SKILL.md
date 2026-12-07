@@ -44,7 +44,8 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
   `afina.mapping.delete` and `afina.subject.erase` also destructive tools and
-  `mcp:destructive`.
+  `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
+  secrets.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
   `afina.health` shows its last heartbeat.

@@ -70,7 +70,14 @@ final class ConnectionManager
         $connection = $this->connections->upsert(new ConnectionChange($provider, $type, $environment, $accountKey, 'pending_auth', $config));
 
         if ($credentials !== []) {
-            $this->connections->replaceCredentials($connection->id(), 0, $credentials);
+            try {
+                $this->connections->replaceCredentials($connection->id(), 0, $credentials);
+            } catch (\Throwable $e) {
+                // No half-made connection (one without its secrets would block a retry as "exists").
+                $this->connections->delete($connection->id(), $connection->configRevision());
+
+                throw $e;
+            }
         }
 
         return $this->test($connection->id(), $actorId);
@@ -78,7 +85,8 @@ final class ConnectionManager
 
     /**
      * Replaces the public settings (settings left out are removed) and sets the given secrets,
-     * then checks the connection once.
+     * then checks the connection once. Stored settings the schema does not declare (written by
+     * the provider's package itself, such as an env variable name) are kept as they are.
      *
      * @param array<string, mixed> $config
      * @param array<string, mixed> $credentials empty values keep the stored secret
@@ -87,7 +95,17 @@ final class ConnectionManager
     {
         $connection = $this->editable($id);
         $schema = $this->schema($connection->provider());
-        $config = $this->normalizeConfig($schema, $config);
+        $declared = array_flip(array_map(static fn (ConnectionField $f) => $f->key, $schema->publicFields()));
+        $kept = array_diff_key($connection->config(), $declared);
+
+        foreach ($kept as $key => $value) {
+            // Passed back unchanged (an agent or the console merges the stored settings first) is fine.
+            if (array_key_exists($key, $config) && $config[$key] === $value) {
+                unset($config[$key]);
+            }
+        }
+
+        $config = $this->normalizeConfig($schema, $config) + $kept;
         $credentials = $this->normalizeCredentials($schema, $credentials);
 
         if ($connection->configRevision() !== $expectedRevision) {
@@ -188,9 +206,11 @@ final class ConnectionManager
     }
 
     /**
-     * Checks the connection and records the outcome. A missing required setting or secret keeps
-     * it `pending_auth` without calling the service; the status of a disabled or paused
-     * connection is never changed by a check.
+     * Checks the connection and records the outcome. A required setting or secret that is not
+     * stored does not skip the check: the provider's package may take it from elsewhere (such
+     * as an environment variable it names in the settings). If the check then fails, the status
+     * is `pending_auth` with what is missing rather than `error`. The status of a disabled or
+     * paused connection never changes here.
      */
     public function test(string $id, ?string $actorId = null): ConnectionSaved
     {
@@ -205,7 +225,14 @@ final class ConnectionManager
             try {
                 $secrets = $connection->hasCredentials() ? $this->connections->credentials($id) : [];
                 $missing = $this->missing($schema, $connection->config(), $secrets);
-                $check = $missing === [] ? $this->check($connection, $actorId, $secrets) : new ConnectionCheck('pending_auth', 'Missing: ' . implode(', ', $missing) . '.', checked: false);
+                $check = $this->check($connection, $actorId, $secrets);
+
+                if ($missing !== [] && (!$check->checked || !in_array($check->status, ['active', 'degraded'], true))) {
+                    $check = new ConnectionCheck('pending_auth', trim('Missing: ' . implode(', ', $missing) . '. ' . $check->message), $check->checks, $check->checked);
+                } else {
+                    // The service accepted the connection: whatever is not stored, its package found elsewhere.
+                    $missing = [];
+                }
             } catch (CryptException) {
                 $check = ConnectionCheck::failed('The stored credentials cannot be decrypted; check AFINA_SECRET or enter them again.');
             }

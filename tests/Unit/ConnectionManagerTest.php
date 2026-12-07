@@ -49,7 +49,7 @@ it('lists connector and payment provider schemas, secrets marked', function () {
     expect(array_keys($schemas))->toBe([FakeConnector::ID, MockPaymentProvider::ID])
         ->and($schemas['fakeerp']['type'])->toBe('erp')
         ->and($schemas['fakeerp']['environments'])->toBe(['live', 'test'])
-        ->and(array_column($schemas['fakeerp']['fields'], 'secret', 'key'))->toBe(['base_url' => false, 'verify_tls' => false, 'timeout' => false, 'mode' => false, 'api_key' => true])
+        ->and(array_column($schemas['fakeerp']['fields'], 'secret', 'key'))->toBe(['base_url' => false, 'verify_tls' => false, 'timeout' => false, 'mode' => false, 'notes' => false, 'api_key' => true])
         ->and($schemas['fakeerp']['fields'][3])->toMatchArray(['type' => 'enum', 'options' => ['orders', 'invoices']])
         ->and($schemas['mock'])->toMatchArray(['type' => 'payment', 'environments' => ['live', 'test']])
         ->and($schemas['mock']['fields'])->toBe([['key' => 'webhook_secret', 'type' => 'string', 'required' => true, 'secret' => true, 'options' => [], 'label' => 'webhook_secret', 'help' => '']]);
@@ -100,17 +100,35 @@ it('refuses unknown providers, fields, wrong types, secrets in config and missin
         ->and(FakeConnector::$calls)->toBe(0);
 });
 
-it('keeps a connection without its required secret pending_auth without calling the service', function () {
+it('keeps a connection pending_auth while its required secret is missing and the service refuses it', function () {
     $saved = afinaConnections()->create('fakeerp', '', 'test', '', ['base_url' => 'https://erp.example.test']);
 
     expect($saved->connection->status())->toBe('pending_auth')
         ->and($saved->missing)->toBe(['api_key'])
-        ->and($saved->check->message)->toBe('Missing: api_key.')
-        ->and(FakeConnector::$calls)->toBe(0);
+        ->and($saved->check->message)->toBe('Missing: api_key. No API key.')
+        ->and(FakeConnector::$calls)->toBe(1);
 
     $after = afinaConnections()->setCredentials($saved->connection->id(), ['api_key' => AFINA_MCP_MARKER]);
 
-    expect($after->connection->status())->toBe('active')->and($after->missing)->toBe([])->and(FakeConnector::$calls)->toBe(1);
+    expect($after->connection->status())->toBe('active')->and($after->missing)->toBe([])->and(FakeConnector::$calls)->toBe(2);
+});
+
+it('keeps settings its package stored outside the schema, and lets the provider find a secret elsewhere', function () {
+    // As aDolibarr writes them: the key comes from the environment variable named in api_key_env.
+    $c = $this->repo->upsert(new ConnectionChange('fakeerp', 'erp', 'live', 'legacy', 'active',
+        ['base_url' => 'https://erp.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']]));
+
+    $tested = afinaConnections()->test($c->id());
+    $replaced = afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test']);
+    $merged = afinaConnections()->update($c->id(), $replaced->connection->configRevision(), $replaced->connection->config() + ['timeout' => 5]);
+    $changed = afinaRefusal(fn () => afinaConnections()->update($c->id(), $merged->connection->configRevision(), ['base_url' => 'x', 'api_key_env' => 'OTHER']));
+
+    expect($tested->connection->status())->toBe('active')
+        ->and($tested->missing)->toBe([])
+        ->and($replaced->connection->config())->toBe(['base_url' => 'https://erp2.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
+        ->and($merged->connection->config())->toBe(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
+        ->and($merged->connection->status())->toBe('active')
+        ->and($changed->field)->toBe('config.api_key_env');
 });
 
 it('sets the status the check reports and keeps known secrets out of its reason', function () {

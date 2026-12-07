@@ -71,7 +71,8 @@ final class ConnectionAdmin
         foreach ($schema?->fields ?? [] as $field) {
             $value = $field->secret ? null : ($config[$field->key] ?? null);
             $fields[] = $this->fieldView($field) + [
-                'value' => is_string($value) ? SecretMask::redact($value, ConnectionField::MAX_LENGTH) : $value,
+                // Raw: the form posts it back, so a masked value would be saved. Public settings only, for afina_manage.
+                'value' => $value,
                 'stored' => $field->secret ? in_array($field->key, $stored, true) : null,
             ];
         }

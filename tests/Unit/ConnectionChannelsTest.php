@@ -14,7 +14,14 @@ use Elcreator\aFina\Console\ConnectionDisableCommand;
 use Elcreator\aFina\Console\ConnectionEnableCommand;
 use Elcreator\aFina\Console\ConnectionTestCommand;
 use Elcreator\aFina\Console\ConnectionUpdateCommand;
+use Elcreator\aFina\Connections\ConnectionConfigSync;
+use Elcreator\aFina\Connections\ConnectionManager;
+use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Mcp\Compat;
+use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Mcp\Tools\ConnectionSaveTool;
 use Elcreator\aFina\Mcp\Tools\ConnectionsTool;
 use Elcreator\aFina\Mcp\Tools\ConnectionTestTool;
@@ -315,4 +322,70 @@ it('checks a connection for an agent with afina_manage only', function () {
         ->and($viewer['data']['error'])->toBe('forbidden')
         ->and($viewerSave['data']['error'])->toBe('forbidden')
         ->and($this->repo->get($c->id())->status())->toBe('needs_reauth');
+});
+
+// ---------------------------------------------------------------- shared rules
+
+it('keeps settings a package stored outside the schema through the form, the console and the agent tools', function () {
+    $c = $this->repo->upsert(new ConnectionChange('fakeerp', 'erp', 'live', 'legacy', 'active',
+        ['base_url' => 'https://erp.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']]));
+    $kept = ['api_key_env' => 'ERP_KEY', 'domains' => ['product']];
+
+    $form = afinaManagerPost('connectionSave', ['action' => 'update', 'connection' => $c->id(), 'expected_revision' => '0',
+        'config' => ['base_url' => 'https://erp2.example.test', 'verify_tls' => '0', 'timeout' => '', 'mode' => '', 'notes' => '']]);
+    $afterForm = $this->repo->get($c->id())->config();
+    [$cli] = afinaRunCommand(new ConnectionUpdateCommand(), ['connection' => $c->id(), '--config' => ['timeout=12']], afinaConnections());
+    $afterCli = $this->repo->get($c->id())->config();
+    $mcp = afinaMcpCall(ConnectionSaveTool::class, ['action' => 'update', 'connection' => $c->id(), 'expected_revision' => 2, 'config' => ['mode' => 'orders'], 'reason' => 'x']);
+
+    expect($form->getStatusCode())->toBe(303)
+        ->and($afterForm)->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false] + $kept)
+        ->and($cli)->toBe(0)
+        ->and($afterCli)->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12] + $kept)
+        ->and($mcp['ok'])->toBeTrue()
+        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12, 'mode' => 'orders'] + $kept)
+        ->and($this->repo->get($c->id())->status())->toBe('active');
+});
+
+it('fills the edit form with the stored settings as they are, so saving it unchanged changes nothing', function () {
+    $notes = "Line one\n  token=abcdef0123456789abcdef0123456789 & <b>";
+    $c = afinaConnections()->create('fakeerp', '', 'live', 'acme', ['base_url' => 'https://user:pw@erp.example.test', 'notes' => $notes], ['api_key' => AFINA_MCP_MARKER])->connection;
+
+    $fields = array_column(afinaMcpOps()->connectionAdmin()->edit(['connection' => $c->id()])['fields'], 'value', 'key');
+    $html = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $c->id()])->getContent();
+    afinaManagerPost('connectionSave', ['action' => 'update', 'connection' => $c->id(), 'expected_revision' => (string) $c->configRevision(),
+        'config' => ['base_url' => $fields['base_url'], 'verify_tls' => '0', 'timeout' => '', 'mode' => '', 'notes' => $fields['notes']], 'credentials' => ['api_key' => '']]);
+
+    expect($fields)->toMatchArray(['base_url' => 'https://user:pw@erp.example.test', 'notes' => $notes, 'api_key' => null])
+        ->and($html)->toContain(htmlspecialchars($notes, ENT_QUOTES))
+        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://user:pw@erp.example.test', 'verify_tls' => false, 'notes' => $notes]);
+
+    afinaNoMarker($html, 'edit form');
+});
+
+it('refuses connection writes on an eMCP that cannot gate writes', function () {
+    $c = afinaFakeConnection();
+    Compat::$missing = ['WritesSite'];
+
+    $save = afinaMcpCall(ConnectionSaveTool::class, ['action' => 'disable', 'connection' => $c->id(), 'reason' => 'x']);
+    $test = afinaMcpCall(ConnectionTestTool::class, ['connection' => $c->id()]);
+
+    expect($save['data']['message'])->toContain('too old to gate write')
+        ->and($test['data']['message'])->toContain('too old to gate write')
+        ->and($this->repo->get($c->id())->status())->toBe('active');
+});
+
+it('wires the connection services and the Finance kinds as the service providers register them', function () {
+    $app = afinaMcpBoot();
+    (new aFinaServiceProvider($app))->register();
+    (new FinanceServiceProvider($app))->register();
+    // The provider binds the key from the environment; the test has none.
+    $app->instance(\Elcreator\aFina\Security\Crypt::class, new \Elcreator\aFina\Security\Crypt(\Elcreator\aFina\Security\Crypt::generateKey()));
+    $app->make(ProviderRegistry::class)->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
+
+    $providers = array_map(static fn ($s) => $s->provider, $app->make(ConnectionSources::class)->schemas());
+
+    expect($providers)->toBe(['mock'])
+        ->and($app->make(ConnectionManager::class))->toBeInstanceOf(ConnectionManager::class)
+        ->and($app->make(ConnectionConfigSync::class))->toBeInstanceOf(ConnectionConfigSync::class);
 });
