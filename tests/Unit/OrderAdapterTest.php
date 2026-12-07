@@ -156,6 +156,87 @@ it('maps an order row to a snapshot with line identity and minor-unit money', fu
         ->and($c->requiresShipping)->toBeTrue();
 });
 
+/** A sCommerce 1.5 row whose tax listener stored line tax data, totals and a business number. */
+function afinaTaxedOrderRow(): array
+{
+    $products = json_decode(afinaOrderRow()['products'], true);
+    $products[0] += ['tax_rate' => 23.0, 'tax_code' => 'VAT23', 'tax_amount' => 3.9268, 'prices_include_tax' => true, 'unit_price_net' => 8.54];
+    $products[1] += ['tax_rate' => 8.5, 'tax_code' => str_repeat('X', 33), 'tax_amount' => 'n/a', 'prices_include_tax' => 1];
+    $products[2] += ['tax_rate' => 0, 'prices_include_tax' => 'yes'];
+
+    return afinaOrderRow(['reference' => ' DEMO-1001 ', 'products' => json_encode($products), 'totals' => json_encode([
+        'subtotal_net' => 24.39, 'subtotal_gross' => 30.999, 'shipping_net' => 4.07, 'shipping_gross' => 5.0, 'shipping_tax_rate' => 23,
+        'discount_gross' => 1.0, 'tax_total' => 5.6, 'grand_total' => 30.0, 'retail_excise_total' => 0.5, 'prices_include_tax' => true,
+    ])]);
+}
+
+/** Pinned output of OrderSnapshot::fingerprint() before K22 for afinaOrderRow(): what existing stores hold. */
+const AFINA_PRE_K22_FINGERPRINT = 'sha256:d929bcdb02a5dc0cca8ba6a6fc522513d50572b702585ece4e44ee172e4adcaa';
+
+it('maps the business number, totals and line tax data in minor units', function () {
+    $snapshot = (new OrderMapper())->snapshot(afinaTaxedOrderRow());
+    [$a, $b, $c] = $snapshot->lines;
+
+    expect($snapshot->reference)->toBe('DEMO-1001')
+        ->and($snapshot->totals->toArray())->toBe([
+            'subtotal_net' => ['amount_minor' => 2439, 'currency' => 'EUR'],
+            'subtotal_gross' => ['amount_minor' => 3100, 'currency' => 'EUR'],
+            'shipping_net' => ['amount_minor' => 407, 'currency' => 'EUR'],
+            'shipping_gross' => ['amount_minor' => 500, 'currency' => 'EUR'],
+            'shipping_tax_rate' => '23',
+            'discount_gross' => ['amount_minor' => 100, 'currency' => 'EUR'],
+            'tax_total' => ['amount_minor' => 560, 'currency' => 'EUR'],
+            'grand_total' => ['amount_minor' => 3000, 'currency' => 'EUR'],
+            'prices_include_tax' => true,
+        ])
+        ->and([$a->taxRate, $a->taxCode, $a->taxAmount?->toArray(), $a->pricesIncludeTax, $a->discountAmount])
+        ->toBe(['23', 'VAT23', ['amount_minor' => 393, 'currency' => 'EUR'], true, null])
+        ->and([$b->taxRate, $b->taxCode, $b->taxAmount, $b->pricesIncludeTax])->toBe(['8.5', null, null, true])
+        ->and([$c->taxRate, $c->taxCode, $c->taxAmount, $c->pricesIncludeTax])->toBe(['0', null, null, null])
+        ->and($snapshot->toArray()['lines'][0])->toMatchArray(['tax_rate' => '23', 'tax_code' => 'VAT23', 'prices_include_tax' => true])
+        ->and($snapshot->toArray()['reference'])->toBe('DEMO-1001');
+});
+
+it('leaves tax data, totals and the number null when the order has none', function () {
+    $snapshot = (new OrderMapper())->snapshot(afinaOrderRow(['identifier' => 'id0123456789abcdef', 'totals' => '{"grand_total":"n/a"}']));
+    $line = $snapshot->toArray()['lines'][0];
+
+    expect($snapshot->reference)->toBeNull()
+        ->and($snapshot->totals)->toBeNull()
+        ->and($snapshot->toArray())->toHaveKeys(['reference', 'totals'])
+        ->and($snapshot->toArray()['totals'])->toBeNull()
+        ->and([$line['tax_rate'], $line['tax_code'], $line['tax_amount'], $line['prices_include_tax'], $line['discount_amount']])->toBe([null, null, null, null, null])
+        ->and(json_encode($snapshot->toArray()))->not->toContain('id0123456789abcdef');
+});
+
+it('keeps the pre-K22 fingerprint as the legacy fingerprint, whatever tax data the order gained', function () {
+    $mapper = new OrderMapper();
+
+    expect($mapper->snapshot(afinaOrderRow())->legacyFingerprint())->toBe(AFINA_PRE_K22_FINGERPRINT)
+        ->and($mapper->snapshot(afinaTaxedOrderRow())->legacyFingerprint())->toBe(AFINA_PRE_K22_FINGERPRINT)
+        ->and($mapper->snapshot(afinaOrderRow())->fingerprint())->not->toBe(AFINA_PRE_K22_FINGERPRINT);
+});
+
+it('moves orders stored before K22 to the new fingerprint without events, and still publishes real changes', function () {
+    $ingest = $this->app->make(OrderIngest::class);
+    $ingest->ingest(afinaOrderRow());
+    $ingest->ingest(afinaOrderRow(['id' => 16]));
+    // As a pre-K22 store left them.
+    DB::table('afina_source_state')->update(['last_fingerprint' => AFINA_PRE_K22_FINGERPRINT]);
+    $state = static fn (string $id) => DB::table('afina_source_state')->where('local_id', $id)->first();
+
+    expect($ingest->ingest(afinaTaxedOrderRow()))->toBeNull()
+        ->and($ingest->ingest(afinaOrderRow(['id' => 16, 'status' => 5]))?->record->event->event_type)->toBe('OrderUpdated')
+        ->and($state('15')->last_fingerprint)->toBe((new OrderMapper())->snapshot(afinaTaxedOrderRow())->fingerprint())
+        ->and((int) $state('15')->revision)->toBe(1)
+        ->and(json_decode($state('15')->last_snapshot, true)['reference'])->toBe('DEMO-1001')
+        ->and($ingest->ingest(afinaTaxedOrderRow()))->toBeNull()
+        ->and((int) $state('16')->revision)->toBe(2)
+        ->and(afinaEventTypes())->toBe(['OrderCreated', 'OrderCreated', 'OrderUpdated']);
+
+    expect($ingest->ingest(array_replace(afinaTaxedOrderRow(), ['status' => 4]))?->record->event->payload['revision'])->toBe(2);
+});
+
 it('marks test-context orders and registered customers', function () {
     $snapshot = (new OrderMapper())->snapshot(afinaOrderRow([
         'user_id' => 4,

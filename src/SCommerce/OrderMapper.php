@@ -5,12 +5,16 @@ namespace Elcreator\aFina\SCommerce;
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\OrderTotals;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 
 /**
  * Maps a raw `s_orders` row (attributes, JSON columns encoded or decoded) to a snapshot.
  * Works on arrays so it needs no sCommerce class.
+ *
+ * Tax data comes only from what sCommerce stored (`sCommerce.ResolveOrderTaxes` listeners:
+ * line `tax_*` keys and `s_orders.totals`); a missing or malformed value stays null.
  */
 final class OrderMapper
 {
@@ -43,6 +47,9 @@ final class OrderMapper
             self::money($row['cost'] ?? 0, $currency),
             $this->lines(self::json($row['products'] ?? null), $currency),
             ($row['deleted_at'] ?? null) !== null || (int) ($row['status'] ?? 1) === 0,
+            // The stored business number as is; never the `identifier`, which opens the pay link.
+            is_scalar($row['reference'] ?? null) && trim((string) $row['reference']) !== '' ? trim((string) $row['reference']) : null,
+            self::totals(self::json($row['totals'] ?? null), $currency),
         );
     }
 
@@ -83,10 +90,61 @@ final class OrderMapper
                 self::money($line['sumAsFloat'] ?? 0, $currency),
                 (bool) ($line['requires_shipping'] ?? true),
                 (bool) ($line['tracks_inventory'] ?? true),
+                self::rate($line['tax_rate'] ?? null),
+                self::code($line['tax_code'] ?? null),
+                self::optionalMoney($line['tax_amount'] ?? null, $currency),
+                self::flag($line['prices_include_tax'] ?? null),
+                null, // sCommerce keeps no per-line discount
             );
         }
 
         return $lines;
+    }
+
+    private static function totals(array $totals, string $currency): ?OrderTotals
+    {
+        $out = new OrderTotals(
+            self::optionalMoney($totals['subtotal_net'] ?? null, $currency),
+            self::optionalMoney($totals['subtotal_gross'] ?? null, $currency),
+            self::optionalMoney($totals['shipping_net'] ?? null, $currency),
+            self::optionalMoney($totals['shipping_gross'] ?? null, $currency),
+            self::rate($totals['shipping_tax_rate'] ?? null),
+            self::optionalMoney($totals['discount_gross'] ?? null, $currency),
+            self::optionalMoney($totals['tax_total'] ?? null, $currency),
+            self::optionalMoney($totals['grand_total'] ?? null, $currency),
+            self::flag($totals['prices_include_tax'] ?? null),
+        );
+
+        return array_filter($out->toArray(), static fn ($v) => $v !== null) === [] ? null : $out;
+    }
+
+    private static function optionalMoney(mixed $amount, string $currency): ?Money
+    {
+        return is_numeric($amount) && is_finite((float) $amount) ? self::money($amount, $currency) : null;
+    }
+
+    /** A percent as the shortest decimal string with at most 4 places, as sCommerce rounds it. */
+    private static function rate(mixed $rate): ?string
+    {
+        if (!is_numeric($rate) || !is_finite((float) $rate)) {
+            return null;
+        }
+
+        $decimal = rtrim(rtrim(number_format((float) $rate, 4, '.', ''), '0'), '.');
+
+        return $decimal === '-0' ? '0' : $decimal;
+    }
+
+    private static function code(mixed $code): ?string
+    {
+        $code = is_string($code) || is_int($code) ? trim((string) $code) : '';
+
+        return $code !== '' && mb_strlen($code) <= 32 ? $code : null;
+    }
+
+    private static function flag(mixed $value): ?bool
+    {
+        return is_bool($value) ? $value : (in_array($value, [0, 1, '0', '1'], true) ? (bool) $value : null);
     }
 
     /** Decimal source amounts are rounded half up to the currency's minor unit. */
