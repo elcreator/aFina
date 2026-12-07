@@ -6,6 +6,8 @@ connections and recoverable operations between a site and external accounting, E
 > **Status: early development.** This is the package scaffold. The kernel services are added step by step and
 > nothing here is ready for production use yet.
 
+Integrating a package: [docs/integration.md](docs/integration.md).
+
 ## Requirements
 
 - PHP 8.3+ with `ext-json`, `ext-mbstring`, `ext-openssl` and `ext-pdo`
