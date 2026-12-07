@@ -138,6 +138,7 @@ final class PaymentJournal
             'status' => PaymentStatus::FAILED,
             'remote_payment_id' => $payment->remote_payment_id ?? $fact->remotePaymentId,
             'failure_code' => $reason,
+            'failure_outcome' => $fact->kind->value,
             'failure_fact_id' => $fact->providerFactId,
             'failed_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
             'version' => (int) $payment->version + 1,

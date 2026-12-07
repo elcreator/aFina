@@ -10,6 +10,7 @@ use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
+use Elcreator\aFina\Finance\Payments\TooManyAttemptsException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
@@ -41,6 +42,7 @@ final class CheckoutPayments
     public const FAILED = 'AFINA_PAYMENT_FAILED';
     public const DECLINED = 'AFINA_PAYMENT_DECLINED';
     public const CURRENCY_UNSUPPORTED = 'AFINA_CURRENCY_NOT_SUPPORTED';
+    public const TOO_MANY_ATTEMPTS = TooManyAttemptsException::CODE;
 
     private const KINDS = ['deposit', 'final'];
 
@@ -208,6 +210,8 @@ final class CheckoutPayments
                 $availability['method'],
                 ['order_ref' => self::opaqueRef($order)] + ($this->returnUrls?->for((string) $order->getAttribute('identifier')) ?? []),
             ));
+        } catch (TooManyAttemptsException) {
+            return self::refusal(self::TOO_MANY_ATTEMPTS, 'scommerce_too_many_attempts');
         } catch (\Throwable $e) {
             $this->logger->warning('aFina could not open a sCommerce payment.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
 

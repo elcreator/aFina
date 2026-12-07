@@ -4,6 +4,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
@@ -13,13 +14,18 @@ use Elcreator\aFina\Finance\Data\PaymentResult;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\InitiatedPayment;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
+use Elcreator\aFina\Finance\Payments\TooManyAttemptsException;
 use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Outbox\EventStore;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
@@ -201,6 +207,129 @@ it('opens the next attempt of an intent once its create was refused, and keeps u
     expect(afinaFinancePayment(afinaFinanceRetry()->paymentId)->create_operation_key)->toBe($key . ':attempt-3');
 });
 
+it('publishes one minimised PaymentFailed with outcome rejected for a refused create', function () {
+    afinaFinanceMock()->nextOutcome = OutcomeStatus::REJECTED;
+    $uuid = afinaFinancePay();
+    $payment = afinaFinancePayment($uuid);
+    $events = (new EventStore())->after(0);
+    $event = $events[0]->event;
+
+    expect($events)->toHaveCount(1)
+        ->and($event->event_type)->toBe('PaymentFailed')
+        ->and($event->source_entity_id)->toBe($uuid)
+        ->and($event->occurred_at)->toBe('2026-12-06T10:00:00.000Z')
+        ->and($event->correlation_id)->toBe(AFINA_FINANCE_CORRELATION)
+        ->and($event->causation_id)->toBe($payment->create_operation_id)
+        ->and($event->payload)->toEqual([
+            'payment_id' => $uuid, 'status' => 'failed', 'outcome' => 'rejected', 'reason' => 'declined', 'provider' => 'mock',
+            'provider_ref' => null, 'amount_minor' => 12500, 'currency' => 'EUR', 'failed_at' => '2026-12-06T10:00:00.000Z',
+            'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'test',
+            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']],
+        ])
+        ->and(json_encode($event->payload))->not->toContain('acct_demo')
+        ->and(json_encode($event->payload))->not->toContain('evo-web-user');
+});
+
+it('refuses the attempt after five failed ones without a payment row or a provider call', function () {
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::REJECTED;
+    afinaFinancePay();
+
+    for ($i = 2; $i <= 5; $i++) {
+        afinaFinanceRetry();
+    }
+
+    expect(fn () => afinaFinanceRetry())->toThrow(TooManyAttemptsException::class, 'failed 5 times')
+        ->and(TooManyAttemptsException::CODE)->toBe('AFINA_TOO_MANY_ATTEMPTS')
+        ->and(DB::table('afina_payments')->count())->toBe(5)
+        ->and($mock->created)->toHaveCount(5)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentFailed')->count())->toBe(5);
+
+    // Another intent is not affected.
+    $mock->nextOutcome = OutcomeStatus::PENDING;
+
+    expect(afinaFinancePayment(afinaFinancePay(order: '814'))->status)->toBe('pending');
+});
+
+/** Opens the next attempt of order 813 and lets the provider report it failed with the given notification type. */
+function afinaFinanceFailedAttempt(int $n, string $type): string
+{
+    $uuid = $n === 1 ? afinaFinancePay() : afinaFinanceRetry()->paymentId;
+    afinaFinanceDeliver(afinaFinanceBody('evt_attempt_' . $n, $type, $uuid));
+
+    return $uuid;
+}
+
+it('never locks an order for expired or canceled checkouts', function () {
+    $types = ['payment.expired', 'payment.canceled'];
+    $failed = array_map(static fn (int $n) => afinaFinanceFailedAttempt($n, $types[$n % 2]), range(1, 6));
+    $next = afinaFinanceRetry();
+
+    expect(DB::table('afina_payments')->whereIn('uuid', $failed)->pluck('failure_outcome')->unique()->sort()->values()->all())->toBe(['canceled', 'expired'])
+        ->and(DB::table('afina_payments')->whereIn('uuid', $failed)->pluck('status')->unique()->all())->toBe(['failed'])
+        ->and($next->status)->toBe('pending')
+        ->and(DB::table('afina_payments')->count())->toBe(7);
+});
+
+it('locks after five provider failures within the window', function () {
+    foreach (range(1, 5) as $n) {
+        afinaFinanceFailedAttempt($n, 'payment.failed');
+    }
+
+    expect(fn () => afinaFinanceRetry())->toThrow(TooManyAttemptsException::class, 'failed 5 times in 1440 minutes')
+        ->and(DB::table('afina_payments')->pluck('failure_outcome')->unique()->all())->toBe(['failure'])
+        ->and(afinaFinanceMock()->created)->toHaveCount(5);
+});
+
+it('counts only failures within the window', function () {
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::REJECTED;
+    afinaFinancePay();
+
+    foreach (range(2, 4) as $n) {
+        afinaFinanceRetry();
+    }
+
+    // Four failures a day and a minute ago no longer count; the fifth and sixth do not reach the limit.
+    Carbon::setTestNow(Carbon::now()->addMinutes(1441));
+    afinaFinanceRetry();
+    $mock->nextOutcome = OutcomeStatus::PENDING;
+
+    expect(afinaFinanceRetry()->status)->toBe('pending')
+        ->and(DB::table('afina_payments')->where('failure_outcome', 'rejected')->count())->toBe(5);
+});
+
+it('takes the failed attempts limit and window from config, where 0 means no limit', function (int $limit, int $window, int $opened) {
+    (new FinanceServiceProvider($this->app))->register();
+    $this->app['config']->set('cms.settings.aFina.finance.max_failed_attempts', $limit);
+    $this->app['config']->set('cms.settings.aFina.finance.failed_attempts_window_minutes', $window);
+    $this->app->make(ProviderRegistry::class)->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
+    afinaFinanceMock()->nextOutcome = OutcomeStatus::REJECTED;
+    afinaFinancePay();
+
+    for ($i = 1; $i < 7; $i++) {
+        // Each attempt fails ten minutes after the one before.
+        Carbon::setTestNow(Carbon::now()->addMinutes(10));
+
+        try {
+            afinaFinanceRetry();
+        } catch (TooManyAttemptsException) {
+        }
+    }
+
+    $initiator = fn (int $max, int $minutes) => new PaymentInitiator($this->app->make(ConnectionRepository::class), $this->app->make(ProviderRegistry::class),
+        $this->app->make(OperationRunner::class), $this->app->make(EventPublisher::class), $max, $minutes);
+
+    expect(DB::table('afina_payments')->count())->toBe($opened)
+        ->and(fn () => $initiator(-1, 60))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => $initiator(5, 0))->toThrow(InvalidArgumentException::class);
+})->with([
+    'two' => [2, 1440, 2],
+    'no limit' => [0, 1440, 7],
+    // Only the failures of the last 15 minutes count, so two never pile up.
+    'two in 15 minutes' => [2, 15, 7],
+]);
+
 it('keeps only a bare provider code as the failure reason, never message text', function () {
     $this->app->make(ProviderRegistry::class)->registerProvider(AfinaChattyPaymentProvider::manifestDefinition(), AfinaChattyPaymentProvider::class);
     $connection = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('chatty', 'payment', 'test', 'acct_chatty', 'active'));
@@ -323,7 +452,8 @@ it('fails the payment when recovery finds the remote payment rejected', function
         ->and($retry->result)->toBeNull()
         ->and(DB::table('afina_operations')->value('state'))->toBe('failed')
         ->and(DB::table('afina_operations')->value('last_error'))->toBe('expired')
-        ->and($mock->created)->toHaveCount(1);
+        ->and($mock->created)->toHaveCount(1)
+        ->and(array_map(static fn ($r) => [$r->event->payload['outcome'], $r->event->payload['reason']], (new EventStore())->after(0)))->toBe([['rejected', 'expired']]);
 });
 
 it('stays unknown when recovery finds a remote payment whose outcome is itself unknown', function () {

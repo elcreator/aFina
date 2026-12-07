@@ -5,6 +5,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\DeliveryAnswer;
 use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryException;
 use Elcreator\aFina\Delivery\DeliveryLane;
@@ -21,6 +22,7 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Transport\EventBatch;
 use Elcreator\aFina\Transport\EventReceipt;
+use Elcreator\aFina\Transport\HistoryAlreadyDecidedException;
 use Elcreator\aFina\Transport\HistoryDecision;
 use Elcreator\aFina\Transport\RemoteBackfill;
 use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
@@ -550,6 +552,111 @@ it('stops a running catch-up on a none decision and starts again on a later days
     expect($backfill->catchUp())->toBe(4)
         ->and(afinaLaneCounts())->toBe(['history' => ['queued' => 4]])
         ->and(afinaLaneRow($ids[0])->status)->toBe(DeliveryStatus::QUEUED);
+});
+
+it('keeps the late answer and receipt of a history delivery that none cancelled in flight', function () {
+    $ids = ($this->old)(1, 3, 1);
+    $backfill = ($this->backfill)();
+    $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'));
+    $backfill->catchUp();
+    $worker = ($this->worker)($backfill);
+    $leases = [$worker->claimNext(), $worker->claimNext(), $worker->claimNext()];
+    $byEvent = array_combine(array_map(static fn ($l) => $l->eventId, $leases), $leases);
+
+    afinaAdvance(5);
+    $backfill->decideHistory(HistoryDecision::none('operator:7'));
+    $cancelledAt = afinaLaneRow($ids[0])->completed_at;
+
+    // In flight: cancelled, but the lease still runs.
+    expect(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'sends' => 1, 'answer' => DeliveryAnswer::UNKNOWN])
+        ->and(afinaLaneRow($ids[0])->lease_token)->toBe($byEvent[$ids[0]]->token)
+        ->and(Carbon::parse(afinaLaneRow($ids[0])->lease_until)->isFuture())->toBeTrue();
+
+    afinaAdvance(5);
+
+    expect($worker->complete($byEvent[$ids[0]], DeliveryOutcome::succeeded(['status' => 'accepted'], 41, 'sha256:ab')))->toBe(DeliveryWorker::FENCED)
+        ->and($worker->complete($byEvent[$ids[1]], DeliveryOutcome::permanent('Rejected by the service: schema', '', 'rejected')))->toBe(DeliveryWorker::FENCED)
+        ->and($worker->complete($byEvent[$ids[2]], DeliveryOutcome::retry('timeout')))->toBe(DeliveryWorker::FENCED)
+        ->and(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::HELD, 'ledger_index' => 41,
+            'entry_hash' => 'sha256:ab', 'remote_receipt' => '{"status":"accepted"}', 'lease_token' => null, 'lease_until' => null, 'completed_at' => $cancelledAt])
+        ->and(afinaLaneRow($ids[1]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::NOT_HELD, 'ledger_index' => null, 'lease_token' => null])
+        ->and(afinaLaneRow($ids[2]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::UNKNOWN, 'last_error' => 'timeout', 'lease_token' => null])
+        // A second answer under the same lease changes nothing.
+        ->and($worker->complete($byEvent[$ids[1]], DeliveryOutcome::succeeded(null, 9)))->toBe(DeliveryWorker::FENCED)
+        ->and(afinaLaneRow($ids[1])->answer)->toBe(DeliveryAnswer::NOT_HELD);
+
+    // A later period sends again only what the service does not hold.
+    $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'));
+
+    expect($backfill->catchUp())->toBe(2)
+        ->and(afinaLaneRow($ids[0])->status)->toBe(DeliveryStatus::CANCELLED)
+        ->and(afinaLaneRow($ids[1]))->toMatchArray(['status' => DeliveryStatus::QUEUED, 'lease_token' => null, 'sends' => 1])
+        ->and(afinaLaneRow($ids[2])->status)->toBe(DeliveryStatus::QUEUED);
+});
+
+it('counts sends apart from attempts: a wait gives the attempt back, not the send', function () {
+    $answers = [EventReceipt::DEFERRED, EventReceipt::DEFERRED, EventReceipt::ACCEPTED];
+    $this->transport->answer = function (EventBatch $batch) use (&$answers) {
+        $status = array_shift($answers);
+
+        return new TransportAcknowledgement(true, [new EventReceipt($batch->eventIds()[0], $status, $status === EventReceipt::ACCEPTED ? '' : 'busy', 1, 'sha256:a')]);
+    };
+    $id = ($this->live)(1);
+    $worker = ($this->worker)();
+    $worker->run();
+    $deferred = afinaLaneRow($id);
+    afinaAdvance(3600);
+    $worker->run();
+    afinaAdvance(3600);
+    $worker->run();
+
+    expect($deferred)->toMatchArray(['status' => DeliveryStatus::RETRY, 'attempts' => 0, 'sends' => 1, 'answer' => DeliveryAnswer::NOT_HELD])
+        ->and(afinaLaneRow($id))->toMatchArray(['status' => DeliveryStatus::SUCCEEDED, 'attempts' => 1, 'sends' => 3, 'answer' => DeliveryAnswer::HELD]);
+});
+
+it('maps each outcome to the answer of its send', function () {
+    expect(array_map(DeliveryAnswer::of(...), [
+        DeliveryOutcome::succeeded(),
+        DeliveryOutcome::permanent('rejected'),
+        DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'busy'),
+        DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, 'off'),
+        DeliveryOutcome::wait(DeliveryOutcome::NO_RECEIPT, 'no receipt'),
+        DeliveryOutcome::retry('timeout'),
+    ]))->toBe(['held', 'not_held', 'not_held', 'not_held', 'unknown', 'unknown']);
+});
+
+it('never creates history at or below the floor, keeping the highest floor of all decisions', function () {
+    $ids = ($this->old)(1, 10, 1);
+    $backfill = ($this->backfill)();
+
+    expect(fn () => $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'), -1))->toThrow(InvalidArgumentException::class, 'floor')
+        ->and($backfill->decideHistory(HistoryDecision::days(7, 'operator:7'), 6))->toBe(['from_seq' => 6, 'to_seq' => 10, 'events' => 4])
+        ->and($backfill->history())->toMatchArray(['floor' => 6, 'watermark' => 6])
+        ->and($backfill->catchUp())->toBe(4)
+        ->and(DB::table('afina_deliveries')->where('lane', DeliveryLane::HISTORY)->orderBy('event_id')->pluck('event_id')->all())->toBe(array_slice($ids, 6));
+
+    $backfill->decideHistory(HistoryDecision::none('operator:7'));
+
+    // Without a floor of its own, a later period still stops at the earlier one.
+    expect($backfill->decideHistory(HistoryDecision::days(3, 'operator:7')))->toBe(['from_seq' => 6, 'to_seq' => 10, 'events' => 4])
+        ->and($backfill->history())->toMatchArray(['floor' => 6, 'watermark' => 6])
+        // A floor past the head stops at the head.
+        ->and($backfill->decideHistory(HistoryDecision::days(3, 'operator:7'), 99))->toBe(['from_seq' => 10, 'to_seq' => 10, 'events' => 0])
+        ->and($backfill->history()['floor'])->toBe(10);
+});
+
+it('takes a period only as the first decision when asked to, and none always', function () {
+    ($this->old)(1, 3, 1);
+    $backfill = ($this->backfill)();
+
+    expect($backfill->decideHistory(HistoryDecision::days(7, 'operator:7'), firstOnly: true))->toMatchArray(['events' => 3])
+        ->and(fn () => $backfill->decideHistory(HistoryDecision::days(3, 'operator:7'), firstOnly: true))->toThrow(HistoryAlreadyDecidedException::class)
+        ->and($backfill->history())->toMatchArray(['decision' => 'days', 'days' => 7])
+        ->and(DB::table('afina_delivery_actions')->count())->toBe(1)
+        ->and($backfill->decideHistory(HistoryDecision::none('operator:7'), firstOnly: true))->toMatchArray(['events' => 0])
+        ->and(fn () => $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'), firstOnly: true))->toThrow(HistoryAlreadyDecidedException::class)
+        ->and($backfill->history()['decision'])->toBe('none')
+        ->and(DB::table('afina_delivery_actions')->count())->toBe(2);
 });
 
 it('logs catch-up progress at most once per log interval', function () {

@@ -112,7 +112,12 @@ through MCP), or for creating payments.
    (e.g. `invalid_return_url`: the shop's return pages in `scommerce.return_urls`
    or its site URL need fixing), `fact` means the provider reported the failure
    later (e.g. `insufficient_funds`, `expired`).
-2. The customer can simply pay again: a new attempt opens a new payment.
+2. The customer can simply pay again: a new attempt opens a new payment. After
+   five declined or refused attempts within a day for the same order payment and
+   method (`finance.max_failed_attempts`, `finance.failed_attempts_window_minutes`;
+   expired or canceled checkouts never count) checkout refuses with
+   `AFINA_TOO_MANY_ATTEMPTS`; the customer can choose another method, or the
+   owner checks the provider.
 
 ## Tools
 

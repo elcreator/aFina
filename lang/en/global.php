@@ -28,6 +28,7 @@ return [
     'scommerce_payment_failed' => 'The payment could not be opened. Please try again later.',
     'scommerce_payment_declined' => 'The payment provider declined the payment.',
     'scommerce_currency_not_supported' => 'This payment method does not accept the order currency. Please choose another one.',
+    'scommerce_too_many_attempts' => 'This payment has failed too many times. Please choose another payment method or contact the shop.',
     'scommerce_ledger_currency_mismatch' => 'The captured currency differs from the order currency. Record the payment manually after checking the provider account.',
     'scommerce_ledger_conflict' => 'The sCommerce payments ledger already has this provider reference with other values. Check the order payments.',
     'scommerce_ledger_rejected' => 'The sCommerce payments ledger rejected the capture. Check the order and the payment.',

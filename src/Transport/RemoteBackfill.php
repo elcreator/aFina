@@ -7,6 +7,7 @@ use Elcreator\aFina\Checkpoints\Checkpoint;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Delivery\CatchUpInterface;
+use Elcreator\aFina\Delivery\DeliveryAnswer;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\IntegrationEvent;
@@ -97,22 +98,35 @@ final class RemoteBackfill implements CatchUpInterface
      * Records the owner's history decision with its actor in afina_delivery_actions, in the
      * transaction that moves the cursor. A later decision replaces it: none() also stops a
      * running catch-up and cancels its unsent and running history deliveries; days() starts from the
-     * new period, requeueing history deliveries an earlier none() cancelled.
+     * new period, requeueing history deliveries an earlier none() cancelled, except those the
+     * service took while being cancelled (answer `held`).
      *
+     * A running delivery that none() cancels keeps its lease, so its worker's late answer and
+     * receipt are still recorded on the cancelled row (DeliveryWorker): in flight while
+     * lease_until lies ahead, then `answer` tells whether the service holds it.
+     *
+     * @param int $floor no history at or below this stream position, e.g. what was already reported
+     *                   elsewhere; the highest floor of all decisions is kept
+     * @param bool $firstOnly refuse days() once any decision is recorded; none() always passes
      * @return array{from_seq: int, to_seq: int, events: int} the stream range the history covers
-     * @throws \InvalidArgumentException when the period is longer than historyMaxDays()
+     * @throws \InvalidArgumentException when the period is longer than historyMaxDays() or the floor is negative
+     * @throws HistoryAlreadyDecidedException with $firstOnly, for days() after a recorded decision
      */
-    public function decideHistory(HistoryDecision $decision): array
+    public function decideHistory(HistoryDecision $decision, int $floor = 0, bool $firstOnly = false): array
     {
         if ($decision->days > $this->historyMaxDays) {
             throw new \InvalidArgumentException("History goes back at most {$this->historyMaxDays} days.");
+        }
+
+        if ($floor < 0) {
+            throw new \InvalidArgumentException('The history floor is 0 or more.');
         }
 
         $db = $this->db();
         $logs = [];
         $result = [];
 
-        $this->checkpoints->locked(self::scope(), function (Checkpoint $current) use ($db, $decision, &$logs, &$result) {
+        $this->checkpoints->locked(self::scope(), function (Checkpoint $current) use ($db, $decision, $floor, $firstOnly, &$logs, &$result) {
             $logs = [];
             $now = Carbon::now();
             $head = (int) $db->table('afina_events')->max('stream_seq');
@@ -121,6 +135,12 @@ final class RemoteBackfill implements CatchUpInterface
             $since = null;
             $cancelled = 0;
 
+            if ($firstOnly && $previous !== null && $decision->mode === HistoryDecision::DAYS) {
+                throw new HistoryAlreadyDecidedException('The history decision is already recorded.');
+            }
+
+            $floor = min($head, max($floor, (int) ($cursor['history']['floor'] ?? 0)));
+
             if ($decision->mode === HistoryDecision::NONE) {
                 $from = $head;
                 $watermark = $head;
@@ -128,8 +148,8 @@ final class RemoteBackfill implements CatchUpInterface
                     ->where('consumer_id', RemoteDeliverySubscriber::CONSUMER)
                     ->where('lane', DeliveryLane::HISTORY)
                     ->whereIn('status', [...DeliveryStatus::DUE, DeliveryStatus::RUNNING])
-                    // A running one is cancelled too: its worker's completion is then fenced.
-                    ->update(['status' => DeliveryStatus::CANCELLED, 'lease_token' => null, 'lease_until' => null, 'completed_at' => $now, 'updated_at' => $now]);
+                    // A running one is cancelled too, keeping its lease for the worker's late answer.
+                    ->update(['status' => DeliveryStatus::CANCELLED, 'completed_at' => $now, 'updated_at' => $now]);
 
                 if (is_array($cursor['run'] ?? null)) {
                     $logs[] = $this->finished($cursor['run'], $now, true);
@@ -138,8 +158,8 @@ final class RemoteBackfill implements CatchUpInterface
             } else {
                 $since = $now->copy()->subDays($decision->days)->format(self::DATE);
                 $first = (int) $db->table('afina_events')->where('stream_seq', '<=', $head)->where('created_at', '>=', $since)->min('stream_seq');
-                $from = $first > 0 ? $first - 1 : $head;
-                $watermark = $previous === null ? $from : min($current->watermark(), $from);
+                $from = max($floor, $first > 0 ? $first - 1 : $head);
+                $watermark = max($floor, $previous === null ? $from : min($current->watermark(), $from));
             }
 
             $events = $from >= $head ? 0 : $db->table('afina_events')->where('stream_seq', '>', $from)->where('stream_seq', '<=', $head)
@@ -151,6 +171,7 @@ final class RemoteBackfill implements CatchUpInterface
                 'days' => $decision->mode === HistoryDecision::DAYS ? $decision->days : null,
                 'since' => $since,
                 'to_seq' => $head,
+                'floor' => $floor,
                 'decided_at' => $now->format(self::DATE),
                 'decided_by' => $decision->actorId,
             ];
@@ -188,7 +209,7 @@ final class RemoteBackfill implements CatchUpInterface
     /**
      * The recorded decision and catch-up state, for the connection screen and health pages.
      *
-     * @return array{decision: string, days: int|null, since: string|null, to_seq: int, decided_at: string, decided_by: string, watermark: int, running: bool, created: int}|null
+     * @return array{decision: string, days: int|null, since: string|null, to_seq: int, floor: int, decided_at: string, decided_by: string, watermark: int, running: bool, created: int}|null
      *         null while no decision is recorded
      */
     public function history(): ?array
@@ -207,6 +228,7 @@ final class RemoteBackfill implements CatchUpInterface
             'days' => isset($history['days']) ? (int) $history['days'] : null,
             'since' => isset($history['since']) ? (string) $history['since'] : null,
             'to_seq' => (int) ($history['to_seq'] ?? 0),
+            'floor' => (int) ($history['floor'] ?? 0),
             'decided_at' => (string) ($history['decided_at'] ?? ''),
             'decided_by' => (string) ($history['decided_by'] ?? ''),
             'watermark' => $stored->watermark(),
@@ -350,7 +372,7 @@ final class RemoteBackfill implements CatchUpInterface
             $existing = [];
 
             foreach ($db->table('afina_deliveries')->where('consumer_id', RemoteDeliverySubscriber::CONSUMER)
-                ->whereIn('event_id', $rows->pluck('event_id')->all())->get(['event_id', 'lane', 'status']) as $row) {
+                ->whereIn('event_id', $rows->pluck('event_id')->all())->get(['event_id', 'lane', 'status', 'answer']) as $row) {
                 $existing[(string) $row->event_id] = $row;
             }
 
@@ -369,7 +391,8 @@ final class RemoteBackfill implements CatchUpInterface
                 $eventId = (string) $row->event_id;
 
                 if (isset($existing[$eventId])) {
-                    if ($existing[$eventId]->lane === DeliveryLane::HISTORY && $existing[$eventId]->status === DeliveryStatus::CANCELLED) {
+                    if ($existing[$eventId]->lane === DeliveryLane::HISTORY && $existing[$eventId]->status === DeliveryStatus::CANCELLED
+                        && $existing[$eventId]->answer !== DeliveryAnswer::HELD) {
                         $requeue[] = $eventId;
                     }
 
@@ -403,7 +426,9 @@ final class RemoteBackfill implements CatchUpInterface
                     ->where('lane', DeliveryLane::HISTORY)
                     ->where('status', DeliveryStatus::CANCELLED)
                     ->whereIn('event_id', $requeue)
-                    ->update(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'next_at' => $now, 'completed_at' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'updated_at' => $now]);
+                    // A late answer of the cancelled lease no longer applies.
+                    ->update(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'next_at' => $now, 'completed_at' => null, 'last_error' => null,
+                        'remedy' => null, 'error_code' => null, 'lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
             }
 
             if (!$full && $rows->count() < self::PAGE) {

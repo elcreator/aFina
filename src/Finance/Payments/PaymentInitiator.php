@@ -4,13 +4,18 @@ namespace Elcreator\aFina\Finance\Payments;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
+use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
+use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Operations\OperationClass;
@@ -35,7 +40,13 @@ use Illuminate\Support\Str;
  *
  * An intent has one live attempt. Once that payment has failed (refused by
  * create() or failed by a provider fact), the same intent opens the next attempt
- * under the key `<intent key>:attempt-<n>`; the first keeps the plain key.
+ * under the key `<intent key>:attempt-<n>`; the first keeps the plain key. After
+ * $maxFailedAttempts declined or refused attempts (outcome `failure` or `rejected`, never an
+ * expired or canceled checkout) within the last $windowMinutes, the intent opens no more
+ * (TooManyAttemptsException).
+ *
+ * A create the provider refuses fails the payment with its error code and publishes
+ * one PaymentFailed with outcome `rejected`, like a failure fact does.
  */
 final class PaymentInitiator
 {
@@ -43,13 +54,27 @@ final class PaymentInitiator
     public const ATTEMPT = ':attempt-';
     private const LEDGER_KINDS = ['deposit', 'final', 'manual'];
 
+    /** Failure outcomes the attempts limit counts: declines and refusals, not abandoned checkouts. */
+    public const COUNTED_OUTCOMES = ['failure', PaymentFailed::REJECTED];
+
+    /**
+     * @param int $maxFailedAttempts counted failures after which an intent opens no more; 0: no limit
+     * @param int $windowMinutes how far back failures count, by their failed_at
+     */
     public function __construct(
         private ConnectionRepository $connections,
         private ProviderRegistry $providers,
         private OperationRunner $runner,
+        private EventPublisher $publisher,
+        private int $maxFailedAttempts = 5,
+        private int $windowMinutes = 1440,
     ) {
+        if ($maxFailedAttempts < 0 || $windowMinutes < 1) {
+            throw new \InvalidArgumentException('The failed attempts limit is 0 or more and its window at least a minute.');
+        }
     }
 
+    /** @throws TooManyAttemptsException when the intent has failed $maxFailedAttempts times */
     public function initiate(PaymentInitiation $in): InitiatedPayment
     {
         $context = $in->context;
@@ -174,6 +199,19 @@ final class PaymentInitiator
             return $this->sameIntent($latest, $in);
         }
 
+        if ($latest !== null && $this->maxFailedAttempts > 0) {
+            $failed = DB::table('afina_payments')
+                ->where(static fn ($q) => $q->where('create_operation_key', $key)->orWhere('create_operation_key', 'like', $key . self::ATTEMPT . '%'))
+                ->where('status', PaymentStatus::FAILED)
+                ->whereIn('failure_outcome', self::COUNTED_OUTCOMES)
+                ->where('failed_at', '>=', Carbon::now()->subMinutes($this->windowMinutes)->setTimezone('UTC')->format('Y-m-d H:i:s.v'))
+                ->count();
+
+            if ($failed >= $this->maxFailedAttempts) {
+                throw new TooManyAttemptsException("This payment intent failed {$failed} times in {$this->windowMinutes} minutes; no further attempt is opened.");
+            }
+        }
+
         $attempt = $latest === null ? 1 : self::attempt($key, $latest->create_operation_key) + 1;
         $key = $attempt === 1 ? $key : $key . self::ATTEMPT . $attempt;
         $now = Carbon::now();
@@ -229,8 +267,11 @@ final class PaymentInitiator
             $remote = $payment->remote_payment_id ?? $result?->remotePaymentId;
             $now = Carbon::now();
             $failure = $next === PaymentStatus::FAILED && $payment->failure_code === null
-                ? ['failure_code' => self::failureCode($error), 'failed_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v')]
+                ? ['failure_code' => self::failureCode($error), 'failure_outcome' => PaymentFailed::REJECTED, 'failed_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v')]
                 : [];
+            $event = $failure === [] ? null : PaymentFailed::rejected($payment, $failure['failure_code'],
+                ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))->withCausation($operationId),
+                IntegrationEvent::newId(), Timestamp::format($now));
 
             DB::table('afina_payments')->where('id', $paymentId)->update([
                 'status' => $next,
@@ -239,6 +280,10 @@ final class PaymentInitiator
                 'version' => (int) $payment->version + ($next !== $payment->status || $remote !== $payment->remote_payment_id ? 1 : 0),
                 'updated_at' => $now,
             ] + $failure);
+
+            if ($event !== null) {
+                $this->publisher->publish($event);
+            }
 
             return $next;
         });
