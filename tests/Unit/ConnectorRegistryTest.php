@@ -30,7 +30,7 @@ function afinaConnectorManifest(array $override = []): ConnectorManifest
         'domains' => ['orders', 'invoices'],
         'publicSettings' => [['key' => 'url', 'type' => 'string', 'label' => 'k', 'required' => true]],
         'secretSettings' => [['key' => 'api_key', 'type' => 'string', 'label' => 'k', 'required' => true]],
-        'operations' => ['export_order' => ['class' => stdClass::class, 'scopes' => ['orders.write']]],
+        'operations' => ['export_order' => ['class' => 'normal_write', 'scopes' => ['erp.order.create']]],
         'environments' => ['live', 'sandbox'],
         'connectorClass' => AfinaFakeConnector::class,
     ];
@@ -68,5 +68,7 @@ it('rejects invalid manifests', function (array $override) {
     'class without interface' => [['connectorClass' => stdClass::class]],
     'duplicate key across public and secret' => [['secretSettings' => [['key' => 'url', 'type' => 'string']]]],
     'unknown field type' => [['publicSettings' => [['key' => 'url', 'type' => 'eval']]]],
-    'operation without scopes' => [['operations' => ['x' => ['class' => stdClass::class]]]],
+    'operation without scopes' => [['operations' => ['x' => ['class' => 'read']]]],
+    'operation with empty scopes' => [['operations' => ['x' => ['class' => 'read', 'scopes' => []]]]],
+    'operation with a PHP class instead of an operation class' => [['operations' => ['x' => ['class' => stdClass::class, 'scopes' => ['erp.order.read']]]]],
 ]);

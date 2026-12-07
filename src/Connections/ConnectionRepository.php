@@ -131,6 +131,53 @@ final class ConnectionRepository
     }
 
     /**
+     * Moves a connection between direct and hosted mode, or hands polling between the
+     * instance and the service, in one locked write. Any change needs the hosted side's
+     * acknowledgement for this exact target and revision, and polling leaves the
+     * instance only while no local poller holds a live checkpoint lease, so two pollers
+     * are never active at once. Requesting the current state changes nothing.
+     *
+     * Account, environment and financial authority stay as they are; no effect is rerun.
+     *
+     * @throws SyncModeException when refused; the connection is then unchanged
+     */
+    public function switchSyncMode(SyncModeSwitch $switch, ?HandoverAcknowledgement $acknowledgement): Connection
+    {
+        return $this->withLock($switch->connectionId, function (Connection $connection) use ($switch, $acknowledgement) {
+            $id = $connection->id();
+
+            if ($connection->configRevision() !== $switch->expectedRevision) {
+                throw new SyncModeException("Connection {$id} changed: revision conflict.");
+            }
+
+            if ($connection->syncMode() === $switch->syncMode && $connection->pollingOwner() === $switch->pollingOwner) {
+                return $connection;
+            }
+
+            if ($acknowledgement === null) {
+                throw new SyncModeException("Connection {$id}: the switch was not acknowledged by the hosted side.");
+            }
+
+            if (!$acknowledgement->matches($switch)) {
+                throw new SyncModeException("Connection {$id}: the acknowledgement is for another switch or revision.");
+            }
+
+            if ($connection->pollsLocally() && $switch->pollingOwner !== Connection::POLL_INSTANCE && $this->hasLivePollLease($id)) {
+                throw new SyncModeException("Connection {$id}: a local poller is still running; retry after it finishes.");
+            }
+
+            $this->db()->table(self::TABLE)->where('id', $id)->update([
+                'sync_mode' => $switch->syncMode,
+                'polling_owner' => $switch->pollingOwner,
+                'config_revision' => $connection->configRevision() + 1,
+                'updated_at' => Carbon::now(),
+            ]);
+
+            return $this->get($id);
+        });
+    }
+
+    /**
      * Merges secret values into the stored credentials (a null value removes a key)
      * if the credentials revision still matches.
      *
@@ -220,6 +267,15 @@ final class ConnectionRepository
         return json_decode($this->crypt->decrypt($stored, $this->context($id)), true, 512, JSON_THROW_ON_ERROR);
     }
 
+    private function hasLivePollLease(string $id): bool
+    {
+        return $this->db()->table('afina_checkpoints')
+            ->where('connection_id', $id)
+            ->whereNotNull('lease_token')
+            ->where(static fn ($q) => $q->whereNull('lease_until')->orWhere('lease_until', '>=', Carbon::now()))
+            ->exists();
+    }
+
     private function context(string $id): string
     {
         return 'connection:' . $id;
@@ -241,6 +297,9 @@ final class ConnectionRepository
             $row->credentials !== null,
             $row->public_id,
             $row->managed_by,
+            [],
+            (string) ($row->sync_mode ?? Connection::SYNC_DIRECT),
+            (string) ($row->polling_owner ?? Connection::POLL_INSTANCE),
         );
     }
 

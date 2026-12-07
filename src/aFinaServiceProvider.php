@@ -31,6 +31,11 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Operations\OperationRegistry;
+use Elcreator\aFina\Operations\OperationSourceInterface;
+use Elcreator\aFina\Transport\NullRemoteTransport;
+use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
+use Elcreator\aFina\Transport\RemoteTransportInterface;
 use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
 use Elcreator\aFina\Webhooks\QueuedWebhookHandoff;
 use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
@@ -112,6 +117,20 @@ class aFinaServiceProvider extends ServiceProvider
                 (int) ($config['batch_size'] ?? 50),
             );
         });
+        // Optional transport: never replace one an adapter bound first. The `remote` consumer exists
+        // only while the bound transport reports itself enabled, in every process that fans out.
+        if (!$this->app->bound(RemoteTransportInterface::class)) {
+            $this->app->singleton(RemoteTransportInterface::class, NullRemoteTransport::class);
+        }
+        $this->app->afterResolving(SubscriptionRegistry::class, static function (SubscriptionRegistry $registry, $app) {
+            $transport = $app->make(RemoteTransportInterface::class);
+
+            if ($transport->capabilities()->enabled) {
+                $registry->register(new RemoteDeliverySubscriber($transport));
+            }
+        });
+        $this->app->singleton(OperationRegistry::class);
+        $this->app->alias(OperationRegistry::class, OperationSourceInterface::class);
 
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
         $this->app->singleton(WebhookRegistry::class);
