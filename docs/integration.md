@@ -677,9 +677,9 @@ Never read `s_orders` or other shop tables yourself. When sCommerce is installed
 orders as `Commerce\OrderSnapshot` through `OrderProviderInterface::get($localId)`, with stable line keys, SKUs, money
 in minor units and the tax fields the shop stored.
 
-aFina binds the concrete adapter class, not the interface, and only when sCommerce is present. The example packages
-look for a bound interface first, so another shop engine can provide one, then for the adapter, and fail clearly when
-neither exists:
+When sCommerce is present, aFina binds `OrderProviderInterface` to its adapter, unless another shop engine bound it
+first. Without an order source the interface is not bound. The example packages look for the interface first, then
+for the adapter (aFina versions before the interface binding), and fail clearly when neither exists:
 
 ```php
 <?php
@@ -699,6 +699,80 @@ $order = $shop->get($orderId);
 Name the adapter as a string: it is never loaded on a site without sCommerce. Order changes reach consumers as
 `OrderCreated` and `OrderUpdated` events. See [sCommerce adapter](../README.md#scommerce-adapter) and [Order snapshot
 fields](../README.md#order-snapshot-fields).
+
+### Reading orders
+
+Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
+`OrderProviderInterface` has only `get()`. A source that can enumerate orders also implements
+`OrderQueryProviderInterface`, which extends it with `list()`, `openOrders()` and `changes()`. The sCommerce adapter
+does, and aFina binds both interfaces to it. Another engine may implement only `get()`, so resolve
+`OrderProviderInterface` and check `instanceof`. That way you query the same source you read single orders from:
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\ChangeQuery;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderQuery;
+use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
+
+$shop = $app->make(OrderProviderInterface::class);
+
+if (!$shop instanceof OrderQueryProviderInterface) {
+    // This source reads single orders only: reconcile by the ids you already know.
+    return;
+}
+
+$cursor = null;
+
+do {
+    $page = $shop->openOrders(new OrderQuery(environment: 'live', cursor: $cursor, limit: 200));
+
+    foreach ($page->items as $order) {
+        // $order->revision, $order->customer?->vatId, $order->billingAddress?->country, ...
+    }
+
+    $cursor = $page->nextCursor;
+} while ($cursor !== null);
+
+// Keep the returned cursor after every call, also when the page is empty.
+$changes = $shop->changes(new ChangeQuery(cursor: $savedCursor, limit: 100));
+$savedCursor = $changes->nextCursor;
+```
+
+- `list(OrderQuery)`: all orders, cancelled and soft-deleted ones included, by id. Filters: `environment` (`live` or
+  `test`), the creation period `[createdFrom, createdBefore)`, `statuses`, `paymentStatuses` (the shop's own codes)
+  and `ids` (at most 1,000). An empty list means no filter.
+- `openOrders(OrderQuery)`: the same filters, limited to orders not paid in full that are not deleted, cancelled,
+  returned or failed.
+- `changes(ChangeQuery)`: orders changed after the cursor, oldest change first, by `(updated_at, id)`, the keyset of
+  aFina's own scan. Orders with the same `updated_at` are neither skipped nor repeated.
+- Pages hold 1 to 200 orders (`limit`, default 50). Items are `OrderSnapshot` with the revision aFina stored for them
+  (0 for an order no event has carried yet). Cursors are opaque strings. `OrderPage::$nextCursor` is `null` on the
+  last page. `ChangePage::$nextCursor` is never `null`, and `hasMore` tells that more changes are waiting now. A
+  `changes` cursor and a `list`/`openOrders` cursor are not interchangeable.
+- What `changes()` cannot see: a write that does not move `updated_at`, a transaction that commits after a later
+  change was already read, intermediate states between two calls, and hard deletions. Unlike the scan, it has no
+  baseline: orders from before aFina are returned when they change. Reconcile with `list()` over a period now and then.
+
+Snapshots also carry these fields. Each is `null` when the source did not store it or stored it in a wrong type,
+never guessed:
+
+- `customer` (`OrderCustomer`: `type` person or company, `name`, `company`, `vatId`, `vatValidated`, `email`,
+  `phone`) and `billingAddress` (`PostalAddress`: `name`, `company`, `line1`, `line2`, `city`, `postcode`, `region`,
+  `country`, `countryText`). Personal data: observe-only consumers never get them, so list the JSON Pointers you need
+  (`/customer/vat_id`, `/billing_address/country`) in your allowlist. `country` is ISO 3166-1 alpha-2 or `null`;
+  `countryText` keeps what the buyer entered. `vatValidated` is only a flag the site stored; aFina validates nothing.
+- `deliveryRequired`: whether anything is shipped; `null` when the source cannot tell.
+- `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order
+  paid in one payment.
+- `meta` (allowlisted, non-personal keys only), `lang` and `domain`.
+- On lines: `variantSku` (the effective SKU when it differs from the product SKU), `unitPriceNet`, `unitPriceGross`,
+  `taxNet` and `taxGross`.
+
+Where each field comes from in sCommerce, and which ones it never stores, is in [Order snapshot
+fields](../README.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
+otherwise unchanged publishes no `OrderUpdated` after aFina is updated.
 
 ## 11. Manager and AI agents (MCP)
 

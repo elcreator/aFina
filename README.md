@@ -925,7 +925,8 @@ Later changes of such an order are ordinary `OrderUpdated` events without the ma
 
 For backfill and reconcile the adapter also implements `Commerce\OrderQueryProviderInterface`, which extends
 `OrderProviderInterface`. It is a separate interface so an order provider that implements only `get()` keeps
-working. Check `instanceof OrderQueryProviderInterface` before using it. All three methods return snapshots with
+working. Check `instanceof OrderQueryProviderInterface` before using it. The kernel binds `OrderQueryProviderInterface`
+to the adapter too, by the same rule: an order source bound to it first keeps it. All three methods return snapshots with
 their stored revisions. Pages hold at most 200 orders (`limit`, default 50). Cursors are opaque. A `changes` cursor
 and a `list`/`openOrders` cursor are not interchangeable: each is refused by the other.
 
@@ -940,7 +941,8 @@ and a `list`/`openOrders` cursor are not interchangeable: each is refused by the
   with equal `updated_at` are neither skipped nor repeated. `ChangePage::$nextCursor` always holds the position to
   continue from, also when nothing changed, and `hasMore` tells that more changes are already waiting. Like the
   scan, it sees only the current state. A write that does not move `updated_at` is not seen, and neither is a
-  transaction that commits after a later change was read. Reconcile such cases with `list` over a period.
+  transaction that commits after a later change was read. Reconcile such cases with `list` over a period. Unlike the
+  scan, it has no baseline: an order from before aFina is returned when it changes.
 
 ### Order snapshot fields
 
