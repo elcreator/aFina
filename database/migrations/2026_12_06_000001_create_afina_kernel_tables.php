@@ -285,8 +285,11 @@ return new class extends Migration {
             Schema::create('afina_jobs', function (Blueprint $table) {
                 $table->char('id', 36)->primary();
                 $table->string('job_type', 128);
+                $table->unsignedInteger('schema_version')->default(1);
                 $table->json('payload')->nullable();
-                $table->json('context')->nullable();
+                $table->json('context')->nullable(); // source, connection_id, environment, correlation_id
+                $table->string('principal', 191)->default(''); // type:id
+                $table->json('retry_policy')->nullable(); // backoff base and max seconds; attempts in max_attempts
                 $table->string('deduplication_key', 191)->default('');
                 $table->string('active_key', 191)->nullable()->unique(); // set only while active
                 $table->unsignedBigInteger('generation')->default(0);

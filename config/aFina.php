@@ -32,6 +32,14 @@ return [
         'lease_seconds' => 300,
     ],
 
+    // afina:jobs:drain, scheduled every minute. Attempts and backoff are set per job.
+    'jobs' => [
+        // How long a claim lasts unless the handler sends a heartbeat.
+        'lease_seconds' => 300,
+        // Rows read per claim round.
+        'batch_size' => 50,
+    ],
+
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).
     'scommerce' => [
         'enabled' => true,
@@ -47,6 +55,8 @@ return [
         'replay_tolerance_seconds' => 300,
         // Keep the raw body in the receipt. Off: only its hash and size are kept.
         'store_body' => false,
+        // sync: process within the request. queued: on afina:jobs:drain; needs store_body.
+        'handoff' => 'sync',
     ],
 
     // Per-consumer payload minimisation, applied before a subscriber sees an event.
