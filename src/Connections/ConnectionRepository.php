@@ -26,11 +26,11 @@ final class ConnectionRepository
 
     /**
      * Whether the kernel tables exist: false on a fresh install before the migrations ran, for registration code that
-     * runs on every request.
+     * runs on every request. Static, so it needs no encryption key either.
      */
-    public function installed(): bool
+    public static function installed(): bool
     {
-        return $this->db()->getSchemaBuilder()->hasTable(self::TABLE);
+        return DB::connection()->getSchemaBuilder()->hasTable(self::TABLE);
     }
 
     public function get(string $id): Connection

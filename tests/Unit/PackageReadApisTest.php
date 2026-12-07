@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryFilter;
@@ -397,12 +398,10 @@ it('lists the payments of an order in one environment, newest first, and none wi
     expect($payments->forOrder('813', 'live'))->toBe([]);
 });
 
-it('tells whether the kernel tables are installed', function () {
-    $connections = new Elcreator\aFina\Connections\ConnectionRepository(new Elcreator\aFina\Security\Crypt(Elcreator\aFina\Security\Crypt::generateKey()));
-
-    expect($connections->installed())->toBeTrue();
+it('tells whether the kernel tables are installed without an encryption key, as registration code asks', function () {
+    expect(ConnectionRepository::installed())->toBeTrue();
 
     Schema::drop('afina_connections');
 
-    expect($connections->installed())->toBeFalse();
+    expect(ConnectionRepository::installed())->toBeFalse();
 });

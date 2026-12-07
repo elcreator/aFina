@@ -665,8 +665,14 @@ $ledger = $deliveries->statusOf('afina/scommerce/ledger.v1', $eventId);
 ```php
 <?php
 
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Facts\FactQueries;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+
+// In register(), before anything reads the kernel: a fresh install has no tables yet. Needs no encryption key.
+if (!ConnectionRepository::installed()) {
+    return;
+}
 
 // The capture a refund belongs to: provider, account, environment, kind and receipt id, as FactCandidate names them.
 $captured = app(FactQueries::class)->find('example', $connection->accountKey(), $connection->environment(), 'captured', $receiptId);
