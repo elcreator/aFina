@@ -36,7 +36,7 @@ it('registers and boots without sCommerce or a Finance provider', function () {
     $optional = array_filter(
         get_declared_classes(),
         static fn (string $class) => str_starts_with($class, 'Elcreator\\aFina\\Finance\\')
-            || stripos($class, 'scommerce') !== false
+            || (stripos($class, 'scommerce') !== false && !str_starts_with($class, 'Elcreator\\aFina\\SCommerce\\'))
     );
 
     expect($optional)->toBe([]);

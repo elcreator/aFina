@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
 const AFINA_KERNEL_TABLES = [
     'afina_connections', 'afina_events', 'afina_deliveries', 'afina_external_refs',
     'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs', 'afina_sequences',
-    'afina_delivery_actions', 'afina_heartbeats',
+    'afina_delivery_actions', 'afina_heartbeats', 'afina_source_journal', 'afina_source_state',
 ];
 
 beforeEach(function () {

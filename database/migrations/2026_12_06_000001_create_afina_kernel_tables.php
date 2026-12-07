@@ -239,6 +239,48 @@ return new class extends Migration {
             });
         }
 
+        // Source-side change log of an adapter: mutation_key is the normalized mutation identity that
+        // makes dual capture paths (observer, hook, scan) publish once. Holds no credentials.
+        if (!Schema::hasTable('afina_source_journal')) {
+            Schema::create('afina_source_journal', function (Blueprint $table) use ($identity) {
+                $table->id();
+                $table->string('source', 64);
+                $table->string('environment', 32)->default('');
+                $identity($table, 'aggregate_key', 191);
+                $table->unsignedBigInteger('revision');
+                $identity($table, 'mutation_key', 191)->unique();
+                $table->char('event_id', 36)->nullable();
+                $table->json('before')->nullable();
+                $table->json('after')->nullable();
+                $table->char('fingerprint', 71);
+                $table->unsignedBigInteger('committed_sequence')->nullable();
+                $table->timestamp('relayed_at', 3)->nullable();
+                $table->timestamp('created_at', 3)->nullable();
+
+                $table->unique(['source', 'environment', 'aggregate_key', 'revision'], 'afina_source_journal_revision_unique');
+                $table->index('relayed_at');
+            });
+        }
+
+        // Last seen state per source entity; a retained tombstone (deleted_at) prevents silent recreation.
+        if (!Schema::hasTable('afina_source_state')) {
+            Schema::create('afina_source_state', function (Blueprint $table) use ($identity) {
+                $table->id();
+                $table->string('source', 64);
+                $table->string('environment', 32)->default('');
+                $table->string('local_type', 32);
+                $identity($table, 'local_id', 191);
+                $table->unsignedBigInteger('revision');
+                $table->char('last_fingerprint', 71);
+                $table->json('last_snapshot')->nullable();
+                $table->timestamp('deleted_at', 3)->nullable();
+                $table->unsignedBigInteger('scan_generation')->default(0);
+                $table->timestamps(3);
+
+                $table->unique(['source', 'environment', 'local_type', 'local_id'], 'afina_source_state_identity_unique');
+            });
+        }
+
         if (!Schema::hasTable('afina_jobs')) {
             Schema::create('afina_jobs', function (Blueprint $table) {
                 $table->char('id', 36)->primary();

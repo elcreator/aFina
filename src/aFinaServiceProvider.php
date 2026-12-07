@@ -73,5 +73,14 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class]);
+
+        // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
+        if (
+            PHP_VERSION_ID >= 80400
+            && $this->app['config']->get('cms.settings.' . self::NAME . '.scommerce.enabled', true)
+            && class_exists('Seiger\sCommerce\Models\sOrder')
+        ) {
+            SCommerceBootstrap::register($this->app);
+        }
     }
 }
