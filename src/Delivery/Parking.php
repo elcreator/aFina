@@ -10,11 +10,12 @@ use Illuminate\Support\Facades\DB;
 /**
  * Parked deliveries (DeliveryOutcome::park()): their deadline, the safety recheck and the wake index.
  *
- * `afina_delivery_wakes` holds one row per subject a parked delivery waits on. OutboxPublisher wakes
- * them (`next_at = now`) in the transaction that stores a new event of the subject, so no worker
- * polls for it. A delivery still running when such an event commits is caught when it parks again:
- * an event of a wake subject after the stream position read at its claim makes it due at once. The
- * recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition
+ * `afina_delivery_wakes` holds one row per subject in a delivery's `wake_on`: while it is parked, and
+ * after it expired as dead `parked_expired`, so an operator finds it by the subject it waited on.
+ * OutboxPublisher wakes parked ones (`next_at = now`) in the transaction that stores a new event of
+ * the subject, so no worker polls for it. A delivery still running when such an event commits is
+ * caught when it parks again: an event of a wake subject after the stream position read at its claim
+ * makes it due at once (DeliveryWorker::syncWakes()). The recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition
  * that changes without an event, or a wake() call while the delivery was running.
  */
 final class Parking
@@ -152,6 +153,22 @@ final class Parking
 
         if ($new !== []) {
             $db->table('afina_delivery_wakes')->insertOrIgnore(array_map(static fn (string $key) => ['subject_key' => $key, 'delivery_id' => $deliveryId], $new));
+        }
+    }
+
+    /**
+     * The subjects of a stored `wake_on`; none when it is empty or unreadable.
+     *
+     * @return list<Subject>
+     */
+    public static function subjectsOf(mixed $wakeOn): array
+    {
+        $subjects = is_string($wakeOn) ? json_decode($wakeOn, true) : null;
+
+        try {
+            return is_array($subjects) ? Subject::list($subjects) : [];
+        } catch (\InvalidArgumentException) {
+            return [];
         }
     }
 

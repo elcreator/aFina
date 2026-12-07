@@ -208,7 +208,7 @@ return DeliveryOutcome::park(
   matches a prefix. A later park can bring the deadline forward, never push it back. The last check runs at the
   deadline. If the subscriber parks again then, the delivery goes `dead` with the error code `PARKED_EXPIRED`
   (logged as `parked_expired`) and a remedy. It keeps its park code, reason and subjects, so it does not disappear
-  quietly. Any other outcome ends the park. A later park counts from scratch.
+  quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
 - **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
   `park_checks`, and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
   `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them.

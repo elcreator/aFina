@@ -28,7 +28,7 @@ final readonly class Subject
 
         if (!is_string($source) || preg_match('/^[a-z][a-z0-9._-]{1,63}$/D', $source) !== 1
             || !is_string($type) || preg_match('/^(x_)?[a-z][a-z0-9_]{1,63}$/D', $type) !== 1
-            || !is_string($id) || $id === '' || strlen($id) > 191) {
+            || !EventValidator::boundedString($id, 1, 191)) {
             throw new \InvalidArgumentException('A subject is source, entity_type and entity_id as in an event envelope.');
         }
 

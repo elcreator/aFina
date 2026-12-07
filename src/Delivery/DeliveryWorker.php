@@ -734,7 +734,7 @@ final class DeliveryWorker
         }
 
         if ($outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null) {
-            $this->syncWakes($db, $lease, $outcome, $status, $now);
+            $this->syncWakes($db, $lease, $status, $now);
         }
 
         if ($lease->deliveryId === $this->probing) {
@@ -819,26 +819,58 @@ final class DeliveryWorker
     }
 
     /**
-     * The wake index after a completion that parked the delivery or ended its park. It runs after the
-     * delivery row is written, never holding that row while it locks wake rows, which a publisher locks in
-     * the other order. A stale row is harmless: a wake touches only parked deliveries. A park whose subject
-     * had an event since the claim is due at once: that event found the delivery running, so its wake
-     * missed it, and a publisher that read the wake rows before they were written has committed by now
-     * (its locking read holds back the insert).
+     * The wake index after a completion that parked the delivery or ended its park. It is made to match
+     * the delivery's wake_on as stored now, not this outcome: another worker may have claimed and completed
+     * the delivery since. The row is read again after the write and the sync repeats if wake_on changed, so
+     * the last write follows the last completion. It never locks the delivery row while it writes wake rows,
+     * which a publisher locks in the other order. A stale row is harmless: a wake touches only parked deliveries.
+     *
+     * A park whose subject had an event since the claim is due at once: that event found the delivery
+     * running, so its wake missed it. The check first waits on the stream counter row, which a publisher
+     * holds from its first statement to its commit, so one that read the wake rows before they were written
+     * has committed by then and its event is visible.
      */
-    private function syncWakes(DbConnection $db, Lease $lease, DeliveryOutcome $outcome, string $status, Carbon $now): void
+    private function syncWakes(DbConnection $db, Lease $lease, string $status, Carbon $now): void
     {
-        if ($status !== DeliveryStatus::PARKED) {
-            Parking::forget($db, $lease->deliveryId);
+        $read = static fn () => $db->table('afina_deliveries')->where('id', $lease->deliveryId)->first(['status', 'wake_on']);
+        $row = $read();
 
+        for ($round = 0; $row !== null && $round < 5; $round++) {
+            Parking::remember($db, $lease->deliveryId, Parking::subjectsOf($row->wake_on));
+            $synced = $row;
+            $row = $read();
+
+            if ($row?->wake_on === $synced->wake_on) {
+                break;
+            }
+        }
+
+        $subjects = Parking::subjectsOf($row?->wake_on);
+
+        if ($status !== DeliveryStatus::PARKED || $row?->status !== DeliveryStatus::PARKED || $subjects === [] || $lease->streamSeq === null) {
             return;
         }
 
-        Parking::remember($db, $lease->deliveryId, $outcome->wakeOn);
-
-        if ($lease->streamSeq !== null && Parking::publishedAfter($db, $outcome->wakeOn, $lease->streamSeq)) {
+        // An older stream position than a newer claim's only wakes a delivery that need not have been woken.
+        if (!$this->publishersSettled($db) || Parking::publishedAfter($db, $subjects, $lease->streamSeq)) {
             $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
                 ->update(['next_at' => $now]);
+        }
+    }
+
+    /** Waits until publishers in flight have committed; false when the wait failed, so the caller assumes one published. */
+    private function publishersSettled(DbConnection $db): bool
+    {
+        try {
+            $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value');
+
+            return true;
+        } catch (QueryException $e) {
+            if ($this->causedByConcurrencyError($e)) {
+                return false;
+            }
+
+            throw $e;
         }
     }
 

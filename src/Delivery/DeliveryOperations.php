@@ -277,7 +277,7 @@ final class DeliveryOperations
             }
         }
 
-        return substr(implode(' ', $parts), 0, 500);
+        return mb_substr(implode(' ', $parts), 0, 500, 'UTF-8');
     }
 
     /**
