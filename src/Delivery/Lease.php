@@ -13,6 +13,9 @@ final readonly class Lease
         public int $attempts,
         public \DateTimeInterface $until,
         public string $lane = DeliveryLane::LIVE,
+        /** Counted waits of the delivery before this send and the time of the first, for its wait limit. */
+        public int $waits = 0,
+        public ?\DateTimeInterface $firstWaitAt = null,
     ) {
     }
 }

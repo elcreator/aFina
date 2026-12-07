@@ -11,6 +11,7 @@ use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Delivery\ServiceUnavailableException;
 use Elcreator\aFina\Events\IntegrationEvent;
@@ -98,6 +99,35 @@ final class AfinaRecordingLogger extends AbstractLogger
     }
 }
 
+/** A connector whose answer per event comes from the test's callback. */
+final class AfinaScriptedSubscriber implements EventSubscriberInterface
+{
+    /** @var list<string> source entity ids in call order */
+    public array $calls = [];
+
+    /** @param \Closure(IntegrationEvent): DeliveryOutcome $answer may throw */
+    public function __construct(public \Closure $answer)
+    {
+    }
+
+    public function id(): string
+    {
+        return 'erp';
+    }
+
+    public function eventTypes(): array
+    {
+        return [SubscriptionRegistry::ALL];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        $this->calls[] = $event->source_entity_id;
+
+        return ($this->answer)($event);
+    }
+}
+
 function afinaOutageEvent(int $n, string $entityId): IntegrationEvent
 {
     return IntegrationEvent::fromArray([
@@ -130,7 +160,7 @@ beforeEach(function () {
     $this->heartbeat = new Heartbeat();
     $this->pauses = fn (int $afterWaits = 3) => new ConsumerPauses($afterWaits, 300, 300, $this->logger);
     // Three attempts: a delivery that spent them on waits would go dead quickly.
-    $this->worker = fn (?ConsumerPauses $pauses = null) => new DeliveryWorker(
+    $this->worker = fn (?ConsumerPauses $pauses = null, int $maxWaits = 50, int $maxWaitSeconds = 86400) => new DeliveryWorker(
         $this->subscriptions,
         new EventStore(),
         new Backoff(3, 30, 3600, static fn (int $min, int $max) => $max),
@@ -141,6 +171,9 @@ beforeEach(function () {
         null,
         null,
         $pauses ?? ($this->pauses)(),
+        null,
+        $maxWaits,
+        $maxWaitSeconds,
     );
     $this->publish = fn (int $n, string $entity = '1001') => $this->publisher->publish(afinaOutageEvent($n, $entity))->record->event->event_id;
 });
@@ -151,7 +184,7 @@ afterEach(function () {
 
 it('keeps a delivery pending through 100 inactive and deferred answers without using attempts, then delivers it', function () {
     $id = ($this->publish)(1);
-    $worker = ($this->worker)();
+    $worker = ($this->worker)(null, 0);
 
     for ($i = 0; $i < 100; $i++) {
         $this->transport->mode = $i % 2 === 0 ? 'inactive' : 'deferred';
@@ -534,6 +567,238 @@ it('records the consumer with operator actions on a delivery', function () {
     (new DeliveryOperations())->redeliver(afinaOutageRow($id)->id, 'operator:7', 'Schema fixed');
 
     expect(DB::table('afina_delivery_actions')->value('consumer_id'))->toBe('remote');
+});
+
+/** An ERP connector whose service is down while $state['down'], and otherwise answers $up for event A. */
+function afinaScriptedErp(object $test, ArrayObject $state, \Closure $up): AfinaScriptedSubscriber
+{
+    $erp = new AfinaScriptedSubscriber(static function (IntegrationEvent $event) use ($state, $up): DeliveryOutcome {
+        if ($state['down']) {
+            throw new ServiceUnavailableException('TIMEOUT: the ERP did not answer in time.');
+        }
+
+        return $event->source_entity_id === 'A' ? $up() : DeliveryOutcome::succeeded();
+    });
+    $test->subscriptions->register($erp, '', SubscriptionRegistry::ALL);
+    $test->transport->mode = 'accepted';
+
+    return $erp;
+}
+
+function afinaErpPausedAt(): ?string
+{
+    return DB::table('afina_consumer_pauses')->where('consumer_id', 'erp')->value('paused_at');
+}
+
+it('lifts the pause when a probe reaches the service but fails on its own event, and the other deliveries go on', function (string $kind, string $status) {
+    $state = new ArrayObject(['down' => true]);
+    $erp = afinaScriptedErp($this, $state, static fn () => throw ($kind === 'permanent'
+        ? new PermanentIntegrationException('UNMAPPED_PRODUCT: HOME-VASE is not mapped.')
+        : new RetryableIntegrationException('UNMAPPED_PRODUCT: HOME-VASE is not mapped.')));
+    $ids = [($this->publish)(1, 'A'), ($this->publish)(2, 'B'), ($this->publish)(3, 'C')];
+    $worker = ($this->worker)();
+
+    $worker->run();
+    expect(afinaErpPausedAt())->not->toBeNull()->and($erp->calls)->toBe(['A']);
+
+    $state['down'] = false;
+    afinaAdvance(300);
+    $worker->run();
+    $row = afinaOutageRow($ids[0], 'erp');
+    $probes = $this->logger->matching('aFina delivery probe');
+
+    // The probe delivery settles with the normal attempt accounting; the rest goes in the same run.
+    expect($erp->calls)->toBe(['A', 'A', 'B', 'C'])
+        ->and([$row->status, (int) $row->attempts, $row->error_code])->toBe([$status, 1, 'UNMAPPED_PRODUCT'])
+        ->and(afinaOutageRow($ids[1], 'erp')->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaOutageRow($ids[2], 'erp')->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaErpPausedAt())->toBeNull()
+        ->and($probes)->toHaveCount(1)
+        ->and($probes[0]['context'])->toMatchArray(['consumer_id' => 'erp', 'event_id' => $ids[0], 'result' => $status])
+        ->and(array_column($this->logger->matching('aFina delivery consumer resumed'), 'context'))
+        ->toBe([['consumer_id' => 'erp', 'reason' => 'inactive', 'paused_seconds' => 300, 'via' => 'probe']]);
+})->with([
+    'a retryable error' => ['retryable', DeliveryStatus::RETRY],
+    'a permanent error' => ['permanent', DeliveryStatus::DEAD],
+]);
+
+it('keeps the pause when the probe finds the service still unavailable', function (\Closure $answer, string $code, int $waits) {
+    $state = new ArrayObject(['down' => true]);
+    $erp = afinaScriptedErp($this, $state, $answer);
+    $ids = [($this->publish)(1, 'A'), ($this->publish)(2, 'B')];
+    $worker = ($this->worker)();
+
+    $worker->run();
+    $state['down'] = false;
+    afinaAdvance(300);
+    $worker->run();
+    $row = afinaOutageRow($ids[0], 'erp');
+
+    // Only a wait of this one delivery counts for its wait limit, never an outage.
+    expect($erp->calls)->toBe(['A', 'A'])
+        ->and([$row->status, (int) $row->attempts, (int) $row->waits])->toBe([DeliveryStatus::RETRY, 0, $waits])
+        ->and(afinaOutageRow($ids[1], 'erp')->status)->toBe(DeliveryStatus::QUEUED)
+        ->and(afinaErpPausedAt())->not->toBeNull()
+        ->and($this->logger->matching('aFina delivery probe')[0]['context'])->toMatchArray(['result' => DeliveryStatus::RETRY, 'code' => $code])
+        ->and($this->logger->matching('aFina delivery consumer resumed'))->toBe([]);
+})->with([
+    'unavailable' => [static fn () => throw new ServiceUnavailableException('CONNECTION_UNREACHABLE: no route.'), 'inactive', 0],
+    'deferred' => [static fn () => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'busy', 60), 'deferred', 1],
+]);
+
+it('never buries a delivery nor spends its attempts through a three-day outage with many probes', function () {
+    $state = new ArrayObject(['down' => true]);
+    $erp = afinaScriptedErp($this, $state, static fn () => DeliveryOutcome::succeeded());
+    $ids = [($this->publish)(1, 'A'), ($this->publish)(2, 'B'), ($this->publish)(3, 'C')];
+    // The default wait limit: 50 waits and 24 hours.
+    $worker = ($this->worker)();
+
+    for ($elapsed = 0; $elapsed < 3 * 86400; $elapsed += 300) {
+        $worker->run();
+        afinaAdvance(300);
+    }
+
+    $rows = DB::table('afina_deliveries')->where('consumer_id', 'erp')->orderBy('event_id')->get();
+
+    expect(count($erp->calls))->toBe(864)
+        ->and($rows->map(static fn ($r) => [$r->status, (int) $r->attempts, (int) $r->waits])->all())
+        ->toBe([[DeliveryStatus::RETRY, 0, 0], [DeliveryStatus::QUEUED, 0, 0], [DeliveryStatus::QUEUED, 0, 0]])
+        ->and((int) $rows[0]->sends)->toBe(864)
+        ->and($this->logger->matching('aFina delivery dead'))->toBe([])
+        ->and(afinaErpPausedAt())->not->toBeNull();
+
+    $state['down'] = false;
+    $worker->run();
+
+    expect(DB::table('afina_deliveries')->where('consumer_id', 'erp')->pluck('status')->unique()->all())->toBe([DeliveryStatus::SUCCEEDED])
+        ->and(DB::table('afina_deliveries')->where('consumer_id', 'erp')->pluck('attempts')->map(static fn ($a) => (int) $a)->all())->toBe([1, 1, 1])
+        ->and($ids)->toHaveCount(3);
+});
+
+it('spends attempts once a delivery used up its waits while the others succeed, and buries it as waits_exhausted', function () {
+    $erp = afinaScriptedErp($this, new ArrayObject(['down' => false]), static fn () => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'busy', 60));
+    $ids = [($this->publish)(1, 'A'), ($this->publish)(2, 'B')];
+    $worker = ($this->worker)(null, 2, 0);
+    $state = static fn () => [afinaOutageRow($ids[0], 'erp')->status, (int) afinaOutageRow($ids[0], 'erp')->attempts, (int) afinaOutageRow($ids[0], 'erp')->waits];
+    $start = Carbon::now()->getTimestamp();
+
+    // Two free waits; the others go meanwhile, so the consumer never pauses.
+    $worker->run();
+    afinaAdvance(60);
+    ($this->publish)(3, 'C');
+    $worker->run();
+
+    expect($state())->toBe([DeliveryStatus::RETRY, 0, 2])
+        ->and(Carbon::parse(afinaOutageRow($ids[0], 'erp')->first_wait_at)->getTimestamp())->toBe($start)
+        ->and($erp->calls)->toBe(['A', 'B', 'A', 'C']);
+
+    // Past the limit each wait is a plain retry after its Retry-After, until the attempts run out.
+    $seen = [];
+
+    for ($i = 0; $i < 3; $i++) {
+        afinaAdvance(60);
+        $report = $worker->run();
+        $seen[] = $state();
+    }
+    $row = afinaOutageRow($ids[0], 'erp');
+
+    expect($seen)->toBe([[DeliveryStatus::RETRY, 1, 3], [DeliveryStatus::RETRY, 2, 4], [DeliveryStatus::DEAD, 3, 5]])
+        ->and($report->dead)->toBe(1)
+        ->and($row->last_error)->toEndWith('Gave up after 3 attempts and 5 waits.')
+        ->and(array_column($this->logger->matching('aFina delivery dead'), 'context'))->toBe([[
+            'consumer_id' => 'erp', 'delivery_id' => $row->id, 'event_id' => $ids[0], 'code' => 'waits_exhausted', 'attempts' => 3,
+        ]])
+        ->and(DB::table('afina_deliveries')->where('consumer_id', 'erp')->where('status', DeliveryStatus::SUCCEEDED)->count())->toBe(2)
+        ->and(DB::table('afina_consumer_pauses')->whereNotNull('paused_at')->count())->toBe(0);
+
+    // A redelivery restores the wait limit with the attempts.
+    (new DeliveryOperations())->redeliver($row->id, 'operator:7', 'Order fixed in the ERP');
+    expect([(int) afinaOutageRow($ids[0], 'erp')->waits, afinaOutageRow($ids[0], 'erp')->first_wait_at])->toBe([0, null]);
+
+    $worker->run();
+    expect($state())->toBe([DeliveryStatus::RETRY, 0, 1]);
+});
+
+it('lifts the pause when the probe gets a wait past the limit', function () {
+    $state = new ArrayObject(['down' => true]);
+    $erp = afinaScriptedErp($this, $state, static fn () => DeliveryOutcome::wait(DeliveryOutcome::NO_RECEIPT, 'no receipt'));
+    $ids = [($this->publish)(1, 'A'), ($this->publish)(2, 'B')];
+    DB::table('afina_deliveries')->where('consumer_id', 'erp')->update(['waits' => 2]);
+    $worker = ($this->worker)(null, 2, 0);
+
+    $worker->run();
+    $state['down'] = false;
+    afinaAdvance(300);
+    $worker->run();
+
+    expect([afinaOutageRow($ids[0], 'erp')->status, (int) afinaOutageRow($ids[0], 'erp')->attempts, (int) afinaOutageRow($ids[0], 'erp')->waits])
+        ->toBe([DeliveryStatus::RETRY, 1, 3])
+        ->and(afinaOutageRow($ids[1], 'erp')->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaErpPausedAt())->toBeNull()
+        ->and($erp->calls)->toBe(['A', 'A', 'B']);
+});
+
+it('spends attempts once the wait time since the first counted wait has passed', function () {
+    afinaScriptedErp($this, new ArrayObject(['down' => false]), static fn () => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'busy', 300));
+    $id = ($this->publish)(1, 'A');
+    $worker = ($this->worker)(null, 0, 600);
+    $firstWait = Carbon::now()->getTimestamp();
+
+    $worker->run();
+    afinaAdvance(300);
+    $worker->run();
+    $row = afinaOutageRow($id, 'erp');
+
+    expect([(int) $row->attempts, (int) $row->waits, Carbon::parse($row->first_wait_at)->getTimestamp()])->toBe([0, 2, $firstWait]);
+
+    afinaAdvance(300);
+    $worker->run();
+    $row = afinaOutageRow($id, 'erp');
+
+    expect([$row->status, (int) $row->attempts, (int) $row->waits, Carbon::parse($row->first_wait_at)->getTimestamp()])->toBe([DeliveryStatus::RETRY, 1, 3, $firstWait])
+        ->and(afinaErpPausedAt())->toBeNull();
+});
+
+it('counts no wait for the pause when a batch push waits past the wait limit, and never limits an outage', function () {
+    $this->subscriptions->register(new RemoteDeliverySubscriber($this->transport, 10), '', SubscriptionRegistry::ALL);
+    $ids = array_map(fn (int $n) => ($this->publish)($n, "order-{$n}"), [1, 2, 3]);
+    DB::table('afina_deliveries')->update(['waits' => 2]);
+    $this->transport->mode = 'deferred';
+    $worker = ($this->worker)(null, 2, 0);
+    $rows = static fn () => DB::table('afina_deliveries')->orderBy('event_id')->get(['attempts', 'waits', 'status'])
+        ->map(static fn ($r) => [(int) $r->attempts, (int) $r->waits, $r->status])->all();
+
+    $worker->run();
+
+    expect($this->transport->pushed)->toBe([$ids])
+        ->and($rows())->toBe(array_fill(0, 3, [1, 3, DeliveryStatus::RETRY]))
+        ->and(DB::table('afina_consumer_pauses')->whereNotNull('paused_at')->count())->toBe(0)
+        ->and($this->heartbeat->last(DeliveryWorker::WORKER)['stats']['waiting'])->toBe(0);
+
+    // An inactive push past the limit still waits for free and pauses the consumer.
+    $this->transport->mode = 'inactive';
+    afinaAdvance(3600);
+    $worker->run();
+
+    expect($rows())->toBe(array_fill(0, 3, [1, 3, DeliveryStatus::RETRY]))
+        ->and(DB::table('afina_consumer_pauses')->whereNotNull('paused_at')->count())->toBe(1);
+});
+
+it('reads the wait limit from the delivery settings', function () {
+    $limits = static fn (DeliveryWorker $w) => [
+        (new ReflectionProperty(DeliveryWorker::class, 'maxWaits'))->getValue($w),
+        (new ReflectionProperty(DeliveryWorker::class, 'maxWaitSeconds'))->getValue($w),
+    ];
+    (new aFinaServiceProvider($this->app))->register();
+
+    expect($limits($this->app->make(DeliveryWorker::class)))->toBe([50, 86400]);
+
+    $this->app->forgetInstance(DeliveryWorker::class);
+    $this->app['config']->set('cms.settings.aFina.delivery.wait_limit', ['waits' => 0, 'hours' => 0.5]);
+
+    expect($limits($this->app->make(DeliveryWorker::class)))->toBe([0, 1800])
+        ->and(fn () => new DeliveryWorker($this->subscriptions, new EventStore(), new Backoff(), $this->heartbeat, maxWaits: -1))
+        ->toThrow(InvalidArgumentException::class);
 });
 
 it('validates the wait code and the pause settings', function () {

@@ -542,7 +542,7 @@ final class Operations
         [$consumer, $reason] = $this->consumerWrite($a);
 
         if ($this->lane($a, DeliveryLane::HISTORY) === DeliveryLane::LIVE) {
-            throw AdminFailure::refused('Live deliveries pause by themselves while the service is down and resume after a successful probe; an operator pause applies to the history lane only (lane=history).');
+            throw AdminFailure::refused('Live deliveries pause by themselves while the service is down and resume once a probe gets any other answer; an operator pause applies to the history lane only (lane=history).');
         }
 
         $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->pauseHistory($consumer, $this->access->actorId(), $reason));

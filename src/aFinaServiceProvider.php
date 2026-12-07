@@ -110,6 +110,7 @@ class aFinaServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(DeliveryWorker::class, static function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery', []);
+            $waitLimit = (array) ($config['wait_limit'] ?? []);
 
             return new DeliveryWorker(
                 $app->make(SubscriptionRegistry::class),
@@ -123,6 +124,8 @@ class aFinaServiceProvider extends ServiceProvider
                 $app->make(RemoteBackfill::class),
                 $app->make(ConsumerPauses::class),
                 $app->make(HistoryLane::class),
+                max(0, (int) ($waitLimit['waits'] ?? 50)),
+                max(0, (int) round(3600 * (float) ($waitLimit['hours'] ?? 24))),
             );
         });
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
