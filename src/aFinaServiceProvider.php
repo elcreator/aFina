@@ -6,6 +6,7 @@ use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Console\DeliverCommand;
+use Elcreator\aFina\Console\DeliveriesCommand;
 use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Console\SubjectEraseCommand;
@@ -17,6 +18,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\HistoryLane;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
@@ -105,6 +107,9 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.transport.history', []),
             $app->make(ConsumerPauses::class)->logger(),
         ));
+        $this->app->singleton(Parking::class, static fn ($app) => Parking::fromConfig(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery.park', []),
+        ));
         $this->app->singleton(DeliveryOperations::class, static fn ($app) => new DeliveryOperations(
             null,
             $app->make(ConsumerPauses::class),
@@ -128,6 +133,7 @@ class aFinaServiceProvider extends ServiceProvider
                 $app->make(HistoryLane::class),
                 max(0, (int) ($waitLimit['waits'] ?? 50)),
                 max(0, (int) round(3600 * (float) ($waitLimit['hours'] ?? 24))),
+                $app->make(Parking::class),
             );
         });
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
@@ -241,7 +247,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
+        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class,
+            DeliveriesCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.

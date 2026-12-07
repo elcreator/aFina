@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Outbox;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
@@ -29,6 +30,9 @@ use Illuminate\Support\Str;
  * in later. The cost is that publishers serialize until commit, so publish late
  * in the source transaction. A post-commit journal drain would avoid that wait,
  * but needs a relay process and could not return stream_seq to the caller.
+ *
+ * A new event also wakes the parked deliveries waiting on its subject (Parking), in the same
+ * transaction: a rollback wakes nobody.
  */
 final class OutboxPublisher implements EventPublisher
 {
@@ -139,6 +143,8 @@ final class OutboxPublisher implements EventPublisher
                 'updated_at' => $now,
             ], $consumers));
         }
+
+        Parking::wakeKey($db, $record->aggregate_key, $now);
 
         return new PublishResult($record, $consumers, false, $joined);
     }

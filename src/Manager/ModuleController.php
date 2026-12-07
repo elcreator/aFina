@@ -41,7 +41,7 @@ final class ModuleController
 
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
-        'backfill_started', 'backfill_cancelled'];
+        'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled'];
 
     public function index(Request $request): HttpResponse
     {
@@ -60,6 +60,33 @@ final class ModuleController
         return $this->change($request, 'deliveries', static fn (Operations $o, array $in) => [
             $o->ignore(self::pick($in, ['delivery', 'reason', 'confirm'])), 'ignored',
         ]);
+    }
+
+    public function retryNow(Request $request): HttpResponse
+    {
+        return $this->change($request, 'deliveries', static function (Operations $o, array $in) {
+            $result = $o->deliveryRetryNow(self::pick($in, ['delivery', 'reason']));
+
+            return [$result, $result['changed'] ? 'retried_now' : 'already_due'];
+        });
+    }
+
+    public function retryCode(Request $request): HttpResponse
+    {
+        return $this->change($request, 'deliveries', static function (Operations $o, array $in) {
+            $result = $o->deliveriesRetry(self::pick($in, ['code', 'consumer', 'subject', 'reason']));
+
+            return [$result, 'retried', $result['retried']];
+        });
+    }
+
+    public function wake(Request $request): HttpResponse
+    {
+        return $this->change($request, 'deliveries', static function (Operations $o, array $in) {
+            $result = $o->deliveriesWake(self::pick($in, ['subject', 'consumer', 'reason']));
+
+            return [$result, 'woken', $result['woken']];
+        });
     }
 
     public function mappingSave(Request $request): HttpResponse

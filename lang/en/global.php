@@ -187,6 +187,27 @@ return [
     'status_ignored' => 'Closed without delivery',
     'status_cancelled' => 'Cancelled',
 
+    // Parked deliveries: waiting for a known condition, such as a payment recorded by another service.
+    'status_parked' => 'Waiting for a condition',
+    'ui_queue_parked' => 'Waiting for a condition',
+    'ui_parked_title' => 'Waiting for a condition:',
+    'ui_parked_waits_for' => 'Wakes on news about: :subjects',
+    'ui_parked_since' => 'Waiting since :time',
+    'ui_parked_until' => 'Gives up :time',
+    'ui_next_check' => 'next check :time',
+    'ui_retry_now' => 'Retry now',
+    'ui_retry_code' => 'Retry all with code :code',
+    'ui_retry_code_hint' => 'Failed deliveries with this code are queued again with a fresh attempt budget; waiting ones run at the next pass. Deliveries closed without delivery are left alone. Fix the cause first.',
+    'ui_wake' => 'Wake by order or payment',
+    'ui_wake_hint' => 'Deliveries waiting for news about this record, and its own waiting deliveries, run at the next pass. Failed ones are not touched.',
+    'ui_subject' => 'Record (source:type:id)',
+    'notice_retried_now' => 'The delivery runs at the next pass.',
+    'notice_already_due' => 'The delivery was already due; nothing changed.',
+    'notice_retried' => 'Deliveries retried: :n.',
+    'notice_woken' => 'Deliveries woken: :n.',
+    'invalid_subject' => 'Enter the record as source:type:id, such as scommerce:order:42.',
+    'remedy_parked_expired' => 'The delivery waited for its condition until its deadline. Check why the awaited change (see what it waited for) never happened, fix it, then retry the delivery.',
+
     // Mappings.
     'ui_mappings_intro' => 'Mappings tie site values (a SKU, a tax rate) to the values of the connected service. Saving a missing mapping retries the deliveries that failed on it.',
     'ui_missing_title' => 'Missing mappings',

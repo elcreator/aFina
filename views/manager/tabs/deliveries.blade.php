@@ -1,7 +1,7 @@
 @php
     $list = $data['list'] ?? null;
-    $statuses = ['queued', 'running', 'retry', 'succeeded', 'dead', 'ignored', 'cancelled'];
-    $badge = ['succeeded' => 'is-ok', 'dead' => 'is-bad', 'retry' => 'is-warn', 'ignored' => '', 'cancelled' => ''];
+    $statuses = ['queued', 'running', 'retry', 'parked', 'succeeded', 'dead', 'ignored', 'cancelled'];
+    $badge = ['succeeded' => 'is-ok', 'dead' => 'is-bad', 'retry' => 'is-warn', 'parked' => 'is-warn', 'ignored' => '', 'cancelled' => ''];
 @endphp
 <form class="af-filters" method="get" action="{{ $ui->moduleUrl }}">
     <input type="hidden" name="tab" value="deliveries">
@@ -21,6 +21,31 @@
     <a href="{{ $ui->url(['tab' => 'deliveries']) }}">{{ $ui->t('ui_reset') }}</a>
 </form>
 
+@if($canManage)
+    @if(($filters['code'] ?? '') !== '')
+        <details class="af-act"><summary>{{ $ui->t('ui_retry_code', ['code' => strtoupper($filters['code'])]) }}</summary>
+            <form class="af-form" method="post" action="{{ $ui->action('deliveries/retry') }}">
+                @include('aFina::manager.partials.form')
+                <input type="hidden" name="code" value="{{ $filters['code'] }}">
+                <input type="hidden" name="consumer" value="{{ $filters['consumer'] ?? '' }}">
+                <p class="af-small">{{ $ui->t('ui_retry_code_hint') }}</p>
+                <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                <button type="submit" class="af-btn">{{ $ui->t('ui_retry_code', ['code' => strtoupper($filters['code'])]) }}</button>
+            </form>
+        </details>
+    @endif
+    <details class="af-act"><summary>{{ $ui->t('ui_wake') }}</summary>
+        <form class="af-form" method="post" action="{{ $ui->action('deliveries/wake') }}">
+            @include('aFina::manager.partials.form')
+            <input type="hidden" name="consumer" value="{{ $filters['consumer'] ?? '' }}">
+            <p class="af-small">{{ $ui->t('ui_wake_hint') }}</p>
+            <label>{{ $ui->t('ui_subject') }}<input type="text" name="subject" required maxlength="400" placeholder="scommerce:order:42"></label>
+            <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+            <button type="submit" class="af-btn">{{ $ui->t('ui_wake') }}</button>
+        </form>
+    </details>
+@endif
+
 @if(($data['show_failure'] ?? null) !== null)
     @php($problem = $ui->failure($data['show_failure']))
     <div class="af-alert af-error" role="alert"><strong>{{ $problem['title'] }}</strong> {{ $problem['detail'] }}</div>
@@ -31,6 +56,13 @@
         <h3>{{ $ui->t('ui_delivery_details') }} <a class="af-small" href="{{ $ui->url(['delivery' => null]) }}">{{ $ui->t('ui_close') }}</a></h3>
         <p><code>{{ $d['id'] }}</code> · {{ $d['consumer'] }} · <span class="af-badge {{ $badge[$d['status']] ?? '' }}">{{ $ui->t('status_' . $d['status']) }}</span> · {{ $ui->t('ui_attempts', ['n' => $d['attempts']]) }}</p>
         <p>{{ $d['event']['type'] }} · {{ $d['event']['entity'] }} · {{ $ui->t('ui_occurred_at', ['time' => $ui->time($d['event']['occurred_at'])]) }}</p>
+        @if($d['park'] !== null)
+            <div class="af-alert af-warn">
+                <strong>{{ $ui->t('ui_parked_title') }}</strong> <code>{{ $d['park']['code'] }}</code> {{ $d['park']['reason'] }}
+                <div class="af-small">{{ $ui->t('ui_parked_waits_for', ['subjects' => implode(', ', $d['park']['waits_for'])]) }}</div>
+                <div class="af-small">{{ $ui->t('ui_parked_since', ['time' => $ui->time($d['park']['since'])]) }} · {{ $ui->t('ui_parked_until', ['time' => $ui->time($d['park']['until'])]) }}@if($d['next_at']) · {{ $ui->t('ui_next_check', ['time' => $ui->time($d['next_at'])]) }}@endif</div>
+            </div>
+        @endif
         @if($d['remedy'])<div class="af-alert af-warn"><strong>{{ $ui->t('ui_what_to_do') }}</strong> {{ $d['remedy'] }}</div>@endif
         @if($d['error'])<pre>{{ $d['error'] }}</pre>@endif
         @if($d['event']['view'] !== null)
@@ -60,9 +92,16 @@
                     <td class="af-small">{{ $ui->time($d['updated_at']) }}</td>
                     <td>{{ $d['consumer'] }}@if($d['lane'] === 'history')<div class="af-small af-muted">{{ $ui->t('ui_lane_history') }}</div>@endif</td>
                     <td>{{ $d['event']['type'] }}<div class="af-small af-muted">{{ $d['event']['entity'] }}</div></td>
-                    <td><span class="af-badge {{ $badge[$d['status']] ?? '' }}">{{ $ui->t('status_' . $d['status']) }}</span><div class="af-small af-muted">{{ $ui->t('ui_attempts', ['n' => $d['attempts']]) }}</div></td>
+                    <td><span class="af-badge {{ $badge[$d['status']] ?? '' }}">{{ $ui->t('status_' . $d['status']) }}</span><div class="af-small af-muted">{{ $ui->t('ui_attempts', ['n' => $d['attempts']]) }}</div>
+                        @if($d['status'] === 'parked' && $d['park'] !== null)
+                            <div class="af-small af-muted">{{ $ui->t('ui_parked_waits_for', ['subjects' => implode(', ', $d['park']['waits_for'])]) }}</div>
+                            <div class="af-small af-muted">{{ $ui->t('ui_parked_since', ['time' => $ui->time($d['park']['since'])]) }}</div>
+                            <div class="af-small af-muted">{{ $ui->t('ui_parked_until', ['time' => $ui->time($d['park']['until'])]) }}</div>
+                        @endif
+                    </td>
                     <td>@if($d['error_code'])<code>{{ $d['error_code'] }}</code>@endif</td>
                     <td>
+                        @if($d['status'] === 'parked' && $d['park'] !== null)<div>{{ $d['park']['reason'] }}</div>@endif
                         {{ $d['remedy'] }}
                         @if($d['error'])<details><summary class="af-small">{{ $ui->t('ui_error') }}</summary><pre>{{ $d['error'] }}</pre></details>@endif
                     </td>
@@ -78,7 +117,17 @@
                                 </form>
                             </details>
                         @endif
-                        @if($canManage && in_array($d['status'], ['queued', 'retry', 'dead'], true))
+                        @if($canManage && in_array($d['status'], ['queued', 'retry', 'parked'], true))
+                            <details class="af-act"><summary>{{ $ui->t('ui_retry_now') }}</summary>
+                                <form class="af-form" method="post" action="{{ $ui->action('deliveries/retry-now') }}">
+                                    @include('aFina::manager.partials.form')
+                                    <input type="hidden" name="delivery" value="{{ $d['id'] }}">
+                                    <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                                    <button type="submit" class="af-btn">{{ $ui->t('ui_retry_now') }}</button>
+                                </form>
+                            </details>
+                        @endif
+                        @if($canManage && in_array($d['status'], ['queued', 'retry', 'parked', 'dead'], true))
                             <details class="af-act"><summary>{{ $ui->t('ui_ignore') }}</summary>
                                 <form class="af-form" method="post" action="{{ $ui->action('deliveries/ignore') }}">
                                     @include('aFina::manager.partials.form')

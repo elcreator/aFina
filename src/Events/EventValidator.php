@@ -218,9 +218,9 @@ final class EventValidator
         return $err;
     }
 
-    private static function boundedString(mixed $v, int $min, int $max): bool
+    /** A valid UTF-8 string of $min to $max characters: schema length counts characters, not bytes. */
+    public static function boundedString(mixed $v, int $min, int $max): bool
     {
-        // Schema length counts characters, not bytes.
         return is_string($v) && preg_match('//u', $v) && mb_strlen($v, 'UTF-8') >= $min && mb_strlen($v, 'UTF-8') <= $max;
     }
 

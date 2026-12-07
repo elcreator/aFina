@@ -72,7 +72,8 @@ afterEach(function () {
 });
 
 const AFINA_MCP_READS = ['health', 'connections', 'deliveries', 'consumers', 'payments', 'operations'];
-const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'mappingDelete', 'operationRun'];
+const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'mappingDelete', 'operationRun',
+    'deliveryRetryNow', 'deliveriesRetry', 'deliveriesWake'];
 
 it('refuses every tool without a manager identity, whatever the arguments say', function () {
     afinaMcpAs(0, [Permissions::VIEW, Permissions::MANAGE]);
@@ -115,6 +116,9 @@ it('requires a reason for every change', function () {
         ['mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '17']],
         ['mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'expected_revision' => 1, 'confirm' => true]],
         ['operationRun', ['operation' => 'refund']],
+        ['deliveryRetryNow', ['delivery' => $dead]],
+        ['deliveriesRetry', ['code' => 'UNMAPPED_PRODUCT']],
+        ['deliveriesWake', ['subject' => 'shop:order:1']],
     ] as [$operation, $args]) {
         $e = afinaMcpError($operation, $args + ['reason' => '   ']);
         expect($e->error)->toBe('invalid', $operation)->and($e->extra['errors'])->toHaveKey('reason');
@@ -538,9 +542,9 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
-        'MappingDeleteTool', 'ScommerceBackfillTool'];
+        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'ScommerceBackfillTool'];
     $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool'];
-    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool'];
+    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool'];
     $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
     $names = [];
 
@@ -576,7 +580,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(22)
+    expect(count(array_unique($names)))->toBe(25)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

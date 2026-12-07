@@ -8,6 +8,7 @@ final readonly class DeliveryOutcome
     public const SUCCEEDED = 'succeeded';
     public const RETRY = 'retry';
     public const PERMANENT = 'permanent';
+    public const PARKED = 'parked';
 
     /** Wait codes: the service is not taking events now; see wait(). */
     public const INACTIVE = 'inactive';
@@ -18,6 +19,7 @@ final readonly class DeliveryOutcome
      * @param array<string, mixed>|null $receipt
      * @param string $code short machine code for logs, never free text
      * @param bool $waits a retry that costs no attempt
+     * @param list<Subject> $wakeOn subjects whose new events wake a parked delivery
      */
     private function __construct(
         public string $kind,
@@ -29,6 +31,8 @@ final readonly class DeliveryOutcome
         public ?string $entryHash = null,
         public string $code = '',
         public bool $waits = false,
+        public array $wakeOn = [],
+        public ?\DateTimeImmutable $until = null,
     ) {
     }
 
@@ -64,6 +68,34 @@ final readonly class DeliveryOutcome
         }
 
         return new self(self::RETRY, $reason, $retryAfterSeconds, code: $code, waits: true);
+    }
+
+    /**
+     * The delivery waits for a known business condition, such as a payment another consumer has not
+     * recorded yet: it costs no attempt, does not count for the wait limit, never pauses the consumer
+     * and holds back only later events of its own aggregate for this consumer. It runs again as soon
+     * as an event of a $wakeOn subject is published (or DeliveryWorker's safety recheck comes, after
+     * 1 minute, doubling up to `delivery.park.recheck_max_minutes`). It goes dead with the code
+     * `parked_expired` at $until, or `delivery.park.max_days` after it was first parked if that is
+     * sooner. Parking again can bring that deadline forward, never move it later.
+     *
+     * @param string $code machine code such as `AWAITING_PAYMENT_RECORD` (ErrorCode syntax), filterable like an error code
+     * @param string $reason what it waits for, for the operator; no secrets
+     * @param array<mixed> $wakeOn one subject or a list of them: `['source' => 'scommerce', 'entity_type' => 'order',
+     *                             'entity_id' => '42']`; an empty list wakes only on the recheck
+     */
+    public static function park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null): self
+    {
+        if (preg_match('/^[A-Z][A-Z0-9_]{2,63}$/D', $code) !== 1) {
+            throw new \InvalidArgumentException('A park code is 3 to 64 upper-case letters, digits and underscores, such as AWAITING_PAYMENT_RECORD.');
+        }
+
+        if (trim($reason) === '') {
+            throw new \InvalidArgumentException('A park reason is required.');
+        }
+
+        return new self(self::PARKED, trim($reason), code: $code, wakeOn: Subject::list($wakeOn),
+            until: $until === null ? null : \DateTimeImmutable::createFromInterface($until));
     }
 
     /** @param string $code short machine code for logs, such as `rejected` */

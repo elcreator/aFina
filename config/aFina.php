@@ -41,6 +41,17 @@ return [
             'waits' => 50,
             'hours' => 24,
         ],
+        // Parked deliveries (DeliveryOutcome::park()): waiting for a known business condition, such as a payment
+        // another consumer has not recorded yet. They cost no attempt, never count for the wait limit or the pause, and
+        // wake when an event of a subject they wait on is published. A safety recheck runs after 1 minute, doubling up
+        // to `recheck_max_minutes`. A delivery parked longer than `max_days` (or the consumer's own deadline, if sooner)
+        // goes dead with the code `parked_expired`. `max_days_by_consumer` overrides it per consumer id; a key ending
+        // in `*` matches a prefix, e.g. 'azoho:*' => 120.
+        'park' => [
+            'max_days' => 90,
+            'recheck_max_minutes' => 360,
+            'max_days_by_consumer' => [],
+        ],
         // Log channel for delivery logs (pauses, probes, dead deliveries); empty uses the site's default logger.
         'log_channel' => '',
     ],

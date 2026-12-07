@@ -118,6 +118,22 @@ through MCP), or for creating payments.
 3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
    `lane=history`, and `afina.consumer.resume` `lane=history` later.
 
+### "The order waits in the ERP" (parked deliveries)
+
+1. `afina.deliveries` `{"status": "parked"}` (or `{"order": "813"}`): a `parked`
+   delivery waits for a known condition, not an error. `park` says the `code`
+   (such as `AWAITING_PAYMENT_RECORD`), the `reason`, what it wakes on
+   (`waits_for`, such as `scommerce/payment/p-1`), `since` and `until`. It costs
+   no attempts, and later events of the same order wait behind it.
+2. It wakes by itself when an event of a `waits_for` subject is published, and it
+   is rechecked every few hours. Tell the owner what it waits for. Usually the
+   fix is to make that happen, for example record the payment in the shop.
+3. If the condition is met without a new event, `afina.deliveries.wake`
+   `{"subject": "scommerce:payment:p-1"}` or `afina.delivery.retry_now` runs it at
+   the next pass. Past `until` it goes `dead` as `PARKED_EXPIRED`. Once the cause
+   is fixed, `afina.deliveries.retry` `{"code": "PARKED_EXPIRED"}` (or its park
+   code) retries all of them.
+
 ### "The customer could not pay"
 
 1. `afina.payments` `{"order": "813"}`: a `failed` payment has `failure` with a
@@ -165,6 +181,9 @@ through MCP), or for creating payments.
 | `afina.consumer.pause` | write | `consumer`*, `lane` (`history`), `reason`* |
 | `afina.consumer.resume` | write | `consumer`*, `lane` (`live` or `history`), `reason`* |
 | `afina.delivery.redeliver` | write | `delivery`*, `reason`* |
+| `afina.delivery.retry_now` | write | `delivery`*, `reason`* |
+| `afina.deliveries.retry` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
+| `afina.deliveries.wake` | write | `subject`* (`source:entity_type:entity_id`), `consumer`, `reason`* |
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
