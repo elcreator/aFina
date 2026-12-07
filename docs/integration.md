@@ -110,15 +110,16 @@ The same pattern registers a payment provider on `Finance\ProviderRegistry`, con
 `Webhooks\WebhookRegistry` and job handlers on `Jobs\JobHandlerRegistry`.
 
 Keep `register()` cheap and safe. It runs on every request, so build clients, read credentials and call services only
-on first use (aDolibarr passes a closure that builds its exporter lazily). If your registration reads kernel tables,
-check that they exist first: on a fresh install the migrations have not run yet. aDolibarr wraps its subscription in a
+on first use (aDolibarr passes a closure that builds its exporter lazily). If your registration uses kernel services,
+ask `ConnectionRepository::installed()` first: on a fresh install the migrations have not run yet. aDolibarr wraps its subscription in a
 `try` and reports errors, so a broken integration never takes the site down.
 
 ### Database, permissions and translations
 
-- **Migrations** create your own tables only, under your own prefix (aVoucher uses `avoucher_*`). Guard each one
-  with `Schema::hasTable()` so a re-run is harmless. Never alter or write to aFina's `afina_*` tables; use the
-  repositories and services described below.
+- **Migrations** create your own tables only, named with your package's prefix (`bmc_`, `avoucher_`, `adolibarr_`).
+  Guard each one with `Schema::hasTable()` so a re-run is harmless. The `afina_` prefix is reserved for the kernel:
+  never create, alter, read or write `afina_*` tables; use the repositories and services described below, and the
+  [read APIs](#reading-kernel-state) for what you show or decide on.
 - **Permissions.** aFina registers `afina_view`, `afina_manage`, `afina_refund` and `afina_capture`
   (`Elcreator\aFina\Security\Permissions`). The example packages add no permissions of their own: their manager and
   MCP features check `Permissions::VIEW` for reading and `Permissions::MANAGE` for changes. Money moves need the
@@ -374,6 +375,7 @@ foreach ($app->make(ConnectionRepository::class)->list(ExampleConnector::ID, 'ac
 | A transient error of this event | throw `RetryableIntegrationException`, or return `DeliveryOutcome::retry($reason, $retryAfter)` | Retries with backoff until the attempts run out, then `dead`. |
 | The service is down (unreachable, timeout, 503) | throw `ServiceUnavailableException`, or return `DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason)` | Waits without using an attempt and pauses the consumer; one probe delivery finds out when it is back. |
 | The service is up but not taking this event yet | `DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, $retryAfter)` | Waits without using an attempt, up to the wait limit. |
+| It waits for a known business condition, such as a payment another consumer has not recorded | `DeliveryOutcome::park($code, $reason, $wakeOn, remedy: $remedy)` | Parks it without using an attempt until an event of a `$wakeOn` subject or a recheck; the optional remedy tells the operator what to do meanwhile. See [Parked deliveries](../README.md#parked-deliveries). |
 | A retry cannot fix it | throw `PermanentIntegrationException($message, $remedy)`, or return `DeliveryOutcome::permanent($reason, $remedy)` | Goes `dead` at once and shows the remedy to the operator. |
 | Any other throwable | | Counts as transient. |
 
@@ -534,7 +536,8 @@ is missing.
 `References\ExternalReferenceRepository` remembers which remote object belongs to which local one (this shop customer is
 that ERP thirdparty). `find(ReferenceQuery)` looks up the binding, `attach(ReferenceBinding)` stores it (idempotent for
 the same remote id; a different remote id on an existing binding is a conflict), and `reverse(ExternalIdentity)` finds
-the local side of a remote id. An erased data subject cannot be linked again.
+the local side of a remote id; `reverseMany()` and `existsForConnection()` are in
+[Reading kernel state](#reading-kernel-state). An erased data subject cannot be linked again.
 
 ### Facts
 
@@ -588,7 +591,96 @@ DB::transaction(function () use ($connection, $receiptId, $occurredAt) {
 
 `EventPublisher::publish()` is a transactional outbox: inside an open transaction it joins it, so a rollback leaves
 nothing behind. See [Events](../README.md#events) and [Facts and connector
-webhooks](../README.md#facts-and-connector-webhooks).
+webhooks](../README.md#facts-and-connector-webhooks). To find a recorded fact later, such as the capture a refund
+belongs to, use `FactQueries` ([Reading kernel state](#reading-kernel-state)).
+
+### Reading kernel state
+
+Packages never query `afina_*` tables, not even to read them: the columns are the kernel's to change. Everything a
+package needs to show or decide comes from these services. Resolve them from the container or take them in your
+constructor; they return read-only objects and change nothing.
+
+| What you need | Call |
+| --- | --- |
+| Deliveries of your consumer by status | `Delivery\DeliveryQueries::statusCounts($consumerId)`: every `DeliveryStatus` value, 0 when none |
+| Your delivery of one event | `DeliveryQueries::find($consumerId, $eventId, $withPayload)`: a `DeliveryRecord` or null |
+| Whether another consumer has done its part for an event | `DeliveryQueries::statusOf($consumerId, $eventId)`: the status only, or null |
+| Your deliveries by status, event type, source, entity or error text | `DeliveryQueries::list(DeliveryFilter, $limit, $offset)` |
+| Whether your consumer is paused | `DeliveryQueries::pause($consumerId)`: a `ConsumerPauseState` |
+| A fact recorded earlier | `Facts\FactQueries::find(...)` or `findByAlias(...)`: a `StoredFact` or null |
+| The local side of many remote ids | `References\ExternalReferenceRepository::reverseMany(...)` |
+| Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)` |
+| The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`: none without Finance |
+| Whether the kernel tables exist yet | `Connections\ConnectionRepository::installed()` |
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryFilter;
+use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\Remedy;
+use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+
+$deliveries = app(DeliveryQueries::class);
+$counts = $deliveries->statusCounts($consumerId); // ['queued' => 0, 'running' => 0, 'retry' => 2, ...]
+$pause = $deliveries->pause($consumerId);         // ->paused, ->reason, ->pausedAt, ->nextProbeAt, ->waits
+
+// This consumer's deliveries of one order: the captures of the order's payments, newest first.
+$payments = app(PaymentQueries::class)->forOrder($orderId, $connection->environment());
+$captures = $deliveries->list(new DeliveryFilter(
+    consumerId: $consumerId,
+    eventType: PaymentCaptured::TYPE,
+    entityType: PaymentCaptured::ENTITY,
+    entityIds: array_map(static fn ($payment) => $payment->id, $payments),
+    withPayload: true,
+), limit: 50);
+
+foreach ($captures as $delivery) {
+    // $delivery->status, ->attempts, ->errorCode, ->error, ->receipt, ->nextAt, ->park?->code, ->payload['allocations']
+    $whatToDo = Remedy::text($delivery->remedy);
+}
+
+// Dead deliveries that failed on one mapping key, for a redelivery after the mapping was saved.
+$failed = $deliveries->list(new DeliveryFilter(consumerId: $consumerId, statuses: [DeliveryStatus::DEAD], errorContains: '[product:A-1]'), limit: 500);
+
+// Has the shop ledger recorded this payment event yet? Only the status of another consumer's delivery.
+$ledger = $deliveries->statusOf('afina/scommerce/ledger.v1', $eventId);
+```
+
+- **Deliveries.** `list()` returns at most `DeliveryQueries::MAX_LIMIT` (500) records, newest first (last change,
+  then creation, then id); page with `$offset`. Every set criterion of the `DeliveryFilter` must match: `statuses`,
+  `eventType`, `source`, `exceptSource` (leave out your own events), `entityType`, `entityIds` (an empty list
+  matches nothing) and `errorContains` (literal text; the database may ignore case). For a bulk action, such as
+  redelivering every match, collect the ids page by page before you change anything.
+- **What a record holds.** Event identity (`eventType`, `source`, `entityType`, `entityId`), `status`,
+  `attempts`, `errorCode`, the redacted `error`, the stored `remedy` (a key or text: show it with `Remedy::text()`),
+  your `receipt`, `nextAt` while it waits, the times in UTC and, for a parked delivery or one that expired parked,
+  `park` (code, reason, the subjects it waits for, since, until, rechecks).
+- **Payload.** Only with `withPayload: true`, and only as your consumer's minimisation policy shows it, exactly as
+  your subscriber got it; null when the event cannot be read. Another package's deliveries are not yours to read:
+  ask `statusOf()` for the status and nothing else.
+
+```php
+<?php
+
+use Elcreator\aFina\Facts\FactQueries;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+
+// The capture a refund belongs to: provider, account, environment, kind and receipt id, as FactCandidate names them.
+$captured = app(FactQueries::class)->find('example', $connection->accountKey(), $connection->environment(), 'captured', $receiptId);
+$refundOf = $captured?->factId;
+
+$references = app(ExternalReferenceRepository::class);
+$bound = $references->reverseMany('dolibarr', 'customer', $thirdpartyIds, $connection->id(), $connection->environment());
+$inUse = $references->existsForConnection($connection->id());
+```
+
+`FactQueries` answers accepted facts only, never a quarantined record. `findByAlias()` takes the alias type and value
+a candidate declared (`receipt` for the receipt id). `reverseMany()` is `reverse()` for many remote ids of one scope
+in one call, oldest binding first. `PaymentQueries` lives in Finance, so only packages that require Finance use it;
+`PaymentRecord::$id` is the payment uuid that its `PaymentCaptured` events name as `source_entity_id`.
 
 ### Connector webhooks
 
@@ -928,8 +1020,8 @@ See [Development](../README.md#development).
 - [ ] Your consumer installs the smallest minimisation policy that works and fails clearly when a field is missing.
 - [ ] Subscribers and handlers are registered in `register()`, in every process, and registration survives missing
       kernel tables and a site without your service configured.
-- [ ] You never write to aFina's `afina_*` tables; use the repositories and services. Your own tables have your own
-      prefix.
+- [ ] You never read or write aFina's `afina_*` tables; use the repositories, services and
+      [read APIs](#reading-kernel-state). Your own tables have your package's prefix, never `afina_`.
 - [ ] Shop data comes from `OrderProviderInterface`, never from `s_orders`.
 - [ ] Code that needs the client's IP address asks the request (`request()->ip()`; aVoucher resolves the `request`
       service and calls `ip()`), so the site's trusted proxy settings apply, never `$_SERVER['REMOTE_ADDR']` directly.
