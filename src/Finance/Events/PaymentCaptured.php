@@ -68,8 +68,8 @@ final class PaymentCaptured
         );
     }
 
-    /** Name-based UUID (v5 layout) so derived ids are stable. */
-    private static function uuidFrom(string $name): string
+    /** @internal Name-based UUID (v5 layout) so derived ids are stable. */
+    public static function uuidFrom(string $name): string
     {
         $hash = substr(sha1('afina.finance:' . $name), 0, 32);
         $hash[12] = '5';

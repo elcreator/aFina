@@ -20,9 +20,14 @@ final readonly class ProviderManifest
 
     public const CAPABILITY_CREATE = 'create';
     public const CAPABILITY_WEBHOOKS = 'webhooks';
+    /** The provider implements Contracts\Refundable. */
+    public const CAPABILITY_REFUND = 'refund';
 
-    /** Capabilities of this SDK version; Gate B ones (capture, refund, ...) are not offered yet. */
-    public const CAPABILITIES = [self::CAPABILITY_CREATE, self::CAPABILITY_WEBHOOKS];
+    /** Capabilities of this SDK version; the other Gate B ones (capture, cancel, ...) are not offered yet. */
+    public const CAPABILITIES = [self::CAPABILITY_CREATE, self::CAPABILITY_WEBHOOKS, self::CAPABILITY_REFUND];
+
+    /** Limit flag: a refund may return less than the capture, and several refunds may follow one capture. */
+    public const LIMIT_PARTIAL_REFUND = 'partial_refund';
 
     public const WEBHOOK_AUTH = ['none', 'signature', 'status_fetch'];
 
@@ -68,6 +73,16 @@ final readonly class ProviderManifest
     public function has(string $capability): bool
     {
         return in_array($capability, $this->capabilities, true);
+    }
+
+    public function supportsRefund(): bool
+    {
+        return $this->has(self::CAPABILITY_REFUND);
+    }
+
+    public function supportsPartialRefund(): bool
+    {
+        return $this->supportsRefund() && ($this->limits[self::LIMIT_PARTIAL_REFUND] ?? false) === true;
     }
 
     /** @return list<string> the currencies a method takes; empty means not restricted */
@@ -135,6 +150,10 @@ final readonly class ProviderManifest
             if (!in_array($capability, self::CAPABILITIES, true)) {
                 $fail('capability ' . (is_string($capability) ? $capability : '?') . ' is not offered by SDK ' . self::SDK_MAJOR . '.');
             }
+        }
+
+        if (($this->limits[self::LIMIT_PARTIAL_REFUND] ?? false) !== false && !$this->has(self::CAPABILITY_REFUND)) {
+            $fail('partial_refund needs the refund capability.');
         }
 
         if (!in_array($this->webhookAuth, self::WEBHOOK_AUTH, true)) {

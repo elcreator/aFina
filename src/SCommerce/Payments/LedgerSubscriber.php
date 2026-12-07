@@ -11,26 +11,29 @@ use Elcreator\aFina\Events\MoneyException;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Finance\Events\PaymentRefunded;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Illuminate\Contracts\Config\Repository as Config;
+use Illuminate\Database\Eloquent\Model;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 /**
  * Records each `PaymentCaptured` allocated to a sCommerce order as a `captured` row of the
- * sCommerce payments ledger, which derives the order payment status. Takes test and live
- * events: the ledger itself refuses an environment other than the order's.
+ * sCommerce payments ledger, and each `PaymentRefunded` as a `refund` row linked to that capture
+ * row; the ledger derives the order payment status (sCommerce: 6 refunded, 7 partially refunded).
+ * Takes test and live events: the ledger itself refuses an environment other than the order's.
  */
 final class LedgerSubscriber implements EventSubscriberInterface
 {
     public const ID = 'afina/scommerce/ledger.v1';
 
-    /** Minimisation policy: the capture and its order link, no execution context or provider account. */
+    /** Minimisation policy: the money movement and its order link, no execution context, provider account or reason. */
     public const MINIMISATION = [
         'mode' => 'allowlist',
         'allow' => ['/payment_id', '/fact_id', '/provider', '/provider_ref', '/amount_minor', '/currency', '/captured_at',
-            '/ledger_kind', '/method_code', '/environment',
+            '/ledger_kind', '/method_code', '/environment', '/refund_id', '/parent_provider_ref', '/refunded_at',
             '/allocations/*/commerce_source', '/allocations/*/order_local_id', '/allocations/*/amount_minor'],
         'mask' => [],
     ];
@@ -51,7 +54,7 @@ final class LedgerSubscriber implements EventSubscriberInterface
 
     public function eventTypes(): array
     {
-        return [PaymentCaptured::TYPE];
+        return [PaymentCaptured::TYPE, PaymentRefunded::TYPE];
     }
 
     /** Subscribes for every environment and installs the policy unless the operator configured one for this id. */
@@ -76,16 +79,19 @@ final class LedgerSubscriber implements EventSubscriberInterface
     {
         $p = $event->payload;
 
+        if ($event->event_type === PaymentRefunded::TYPE) {
+            return $this->refunded($p);
+        }
+
         if ($event->event_type !== PaymentCaptured::TYPE) {
             return DeliveryOutcome::succeeded(['skipped' => 'not_handled']);
         }
 
         if (!isset($p['provider_ref'], $p['provider'], $p['currency'], $p['ledger_kind'], $p['environment'])) {
-            return DeliveryOutcome::permanent('MINIMISATION_POLICY_MISSING: the view lacks the capture fields.', 'aFina::global.scommerce_minimisation_policy_missing', 'minimisation_policy_missing');
+            return self::policyMissing('capture');
         }
 
-        $allocations = array_values(array_filter((array) ($p['allocations'] ?? []), static fn ($a) => is_array($a)
-            && ($a['commerce_source'] ?? null) === OrderMapper::SOURCE && (string) ($a['order_local_id'] ?? '') !== ''));
+        $allocations = self::allocations($p);
 
         if ($allocations === []) {
             return DeliveryOutcome::succeeded(['skipped' => 'no_scommerce_allocation']);
@@ -98,28 +104,14 @@ final class LedgerSubscriber implements EventSubscriberInterface
         $recorded = [];
 
         foreach ($allocations as $index => $allocation) {
+            $order = $this->order($allocation, $p, 'capture');
+
+            if ($order instanceof DeliveryOutcome) {
+                return $order;
+            }
+
             $orderId = (string) $allocation['order_local_id'];
-            $order = ctype_digit($orderId) ? $this->adapter->orders()->whereKey((int) $orderId)->first() : null;
-
-            if ($order === null) {
-                // The capture may arrive before the order is visible to this process.
-                throw new RetryableIntegrationException("ORDER_NOT_FOUND: sCommerce order {$orderId}.");
-            }
-
-            $currency = strtoupper((string) $order->getAttribute('currency'));
-
-            if ($currency !== $p['currency']) {
-                return DeliveryOutcome::permanent("CURRENCY_MISMATCH: captured {$p['currency']}, order {$orderId} is in {$currency}.",
-                    'aFina::global.scommerce_ledger_currency_mismatch', 'currency_mismatch');
-            }
-
-            if (CheckoutPayments::context($order)[0] !== $p['environment']) {
-                return DeliveryOutcome::permanent("ENVIRONMENT_MISMATCH: a {$p['environment']} capture for order {$orderId}.",
-                    'aFina::global.scommerce_ledger_rejected', 'environment_mismatch');
-            }
-
-            // Several allocations of one fact need distinct references in the ledger.
-            $ref = count($allocations) > 1 ? $p['provider_ref'] . '#' . $index : (string) $p['provider_ref'];
+            $ref = self::ref((string) $p['provider_ref'], $index, count($allocations));
             $at = Timestamp::parse((string) ($p['captured_at'] ?? ''));
 
             try {
@@ -129,12 +121,7 @@ final class LedgerSubscriber implements EventSubscriberInterface
                     new Money((int) ($allocation['amount_minor'] ?? $p['amount_minor'] ?? 0), $p['currency']),
                     SCommerceLedger::provider((string) $p['provider'], (string) $p['environment']),
                     $ref,
-                    array_filter([
-                        'environment' => $p['environment'],
-                        'afina_payment_id' => $p['payment_id'] ?? null,
-                        'afina_fact_id' => $p['fact_id'] ?? null,
-                        'method_code' => $p['method_code'] ?? null,
-                    ], static fn ($v) => is_string($v) && $v !== ''),
+                    self::metadata($p, ['method_code' => $p['method_code'] ?? null]),
                     $at,
                 );
             } catch (\Seiger\sCommerce\Payment\LedgerConflictException $e) {
@@ -153,5 +140,112 @@ final class LedgerSubscriber implements EventSubscriberInterface
         }
 
         return DeliveryOutcome::succeeded(['ledger' => $recorded]);
+    }
+
+    /** A refund row per allocation, after the capture row it returns; a bridge that already wrote it gets no second one. */
+    private function refunded(array $p): DeliveryOutcome
+    {
+        if (!isset($p['provider_ref'], $p['parent_provider_ref'], $p['provider'], $p['currency'], $p['environment'])) {
+            return self::policyMissing('refund');
+        }
+
+        $allocations = self::allocations($p);
+
+        if ($allocations === []) {
+            return DeliveryOutcome::succeeded(['skipped' => 'no_scommerce_allocation']);
+        }
+
+        $recorded = [];
+
+        foreach ($allocations as $index => $allocation) {
+            $order = $this->order($allocation, $p, 'refund');
+
+            if ($order instanceof DeliveryOutcome) {
+                return $order;
+            }
+
+            $orderId = (string) $allocation['order_local_id'];
+            $parent = self::ref((string) $p['parent_provider_ref'], $index, count($allocations));
+
+            try {
+                $provider = SCommerceLedger::provider((string) $p['provider'], (string) $p['environment']);
+
+                if (!$this->ledger->has($provider, $parent)) {
+                    // Deliveries keep the order of a payment, so the capture row is only late, e.g. a replay.
+                    throw new RetryableIntegrationException("PARENT_NOT_FOUND: capture {$parent} of order {$orderId} is not in the ledger yet.");
+                }
+
+                $written = $this->ledger->refunded(
+                    $order,
+                    new Money((int) ($allocation['amount_minor'] ?? $p['amount_minor'] ?? 0), $p['currency']),
+                    $provider,
+                    self::ref((string) $p['provider_ref'], $index, count($allocations)),
+                    $parent,
+                    self::metadata($p, ['afina_refund_id' => $p['refund_id'] ?? null]),
+                );
+            } catch (\Seiger\sCommerce\Payment\LedgerConflictException $e) {
+                return DeliveryOutcome::permanent('LEDGER_CONFLICT: ' . $e->getMessage(), 'aFina::global.scommerce_ledger_conflict', 'ledger_conflict');
+            } catch (\InvalidArgumentException|MoneyException $e) {
+                return DeliveryOutcome::permanent('LEDGER_REJECTED: ' . $e->getMessage(), 'aFina::global.scommerce_ledger_rejected', 'ledger_rejected');
+            }
+
+            $recorded[] = ['order' => $orderId, 'created' => $written['created']];
+        }
+
+        return DeliveryOutcome::succeeded(['ledger' => $recorded]);
+    }
+
+    /** The order of an allocation in the event's currency and environment, or why it cannot take the row. */
+    private function order(array $allocation, array $p, string $what): Model|DeliveryOutcome
+    {
+        $orderId = (string) $allocation['order_local_id'];
+        $order = ctype_digit($orderId) ? $this->adapter->orders()->whereKey((int) $orderId)->first() : null;
+
+        if ($order === null) {
+            // The event may arrive before the order is visible to this process.
+            throw new RetryableIntegrationException("ORDER_NOT_FOUND: sCommerce order {$orderId}.");
+        }
+
+        $currency = strtoupper((string) $order->getAttribute('currency'));
+
+        if ($currency !== $p['currency']) {
+            return DeliveryOutcome::permanent("CURRENCY_MISMATCH: {$what} in {$p['currency']}, order {$orderId} is in {$currency}.",
+                'aFina::global.scommerce_ledger_currency_mismatch', 'currency_mismatch');
+        }
+
+        if (CheckoutPayments::context($order)[0] !== $p['environment']) {
+            return DeliveryOutcome::permanent("ENVIRONMENT_MISMATCH: a {$p['environment']} {$what} for order {$orderId}.",
+                'aFina::global.scommerce_ledger_rejected', 'environment_mismatch');
+        }
+
+        return $order;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function allocations(array $p): array
+    {
+        return array_values(array_filter((array) ($p['allocations'] ?? []), static fn ($a) => is_array($a)
+            && ($a['commerce_source'] ?? null) === OrderMapper::SOURCE && (string) ($a['order_local_id'] ?? '') !== ''));
+    }
+
+    /** Several allocations of one fact need distinct references in the ledger. */
+    private static function ref(string $ref, int $index, int $count): string
+    {
+        return $count > 1 ? $ref . '#' . $index : $ref;
+    }
+
+    /** @return array<string, string> */
+    private static function metadata(array $p, array $extra): array
+    {
+        return array_filter([
+            'environment' => $p['environment'],
+            'afina_payment_id' => $p['payment_id'] ?? null,
+            'afina_fact_id' => $p['fact_id'] ?? null,
+        ] + $extra, static fn ($v) => is_string($v) && $v !== '');
+    }
+
+    private static function policyMissing(string $what): DeliveryOutcome
+    {
+        return DeliveryOutcome::permanent("MINIMISATION_POLICY_MISSING: the view lacks the {$what} fields.", 'aFina::global.scommerce_minimisation_policy_missing', 'minimisation_policy_missing');
     }
 }

@@ -8,6 +8,9 @@
  *
  * Deliberately absent: `Seiger\sCommerce\Models\sOrder` and the `sCommerce` facade, whose
  * presence is the service provider's capability guard. Orders use the injected test model.
+ *
+ * The delegated payment operations of sCommerce 1.5 (SCommerceDelegatedStubs.php) load too, unless
+ * AFINA_STUBS_WITHOUT_DELEGATED_OPERATIONS is defined, as for an older sCommerce.
  */
 
 namespace Seiger\sCommerce\Interfaces {
@@ -201,17 +204,23 @@ namespace Seiger\sCommerce\Payment {
             public int $pendingMinor,
             public int $status,
             public ?array $nextInstallment,
+            public int $refundedMinor = 0,
         ) {
+        }
+
+        public function netMinor(): int
+        {
+            return max(0, $this->capturedMinor - $this->refundedMinor);
         }
 
         public function outstandingMinor(): int
         {
-            return max(0, $this->totalMinor - $this->capturedMinor);
+            return max(0, $this->totalMinor - $this->netMinor());
         }
 
         public function overpaidMinor(): int
         {
-            return max(0, $this->capturedMinor - $this->totalMinor);
+            return max(0, $this->netMinor() - $this->totalMinor);
         }
 
         public function allocatedMinor(): int
@@ -224,6 +233,7 @@ namespace Seiger\sCommerce\Payment {
     {
         private const FAILURES = ['failed', 'rejected', 'expired', 'canceled'];
         private const RECEIVED = ['captured', 'disputed', 'refunded', 'partially_refunded'];
+        private const REFUNDS = ['refunded', 'partially_refunded'];
 
         public function record(Model $order, LedgerEntry $entry): LedgerResult
         {
@@ -251,15 +261,30 @@ namespace Seiger\sCommerce\Payment {
                 $existing = $entry->providerRef === null ? null : $this->findByProviderRef($entry->provider, $entry->providerRef);
 
                 if ($existing !== null) {
+                    $parent = (json_decode((string) $existing->metadata, true) ?: [])['_ledger']['parent_provider_ref'] ?? null;
+
                     if ((int) $existing->order_id !== (int) $order->getKey() || $existing->kind !== $entry->kind
-                        || self::toMinor((string) $existing->amount) !== self::toMinor($entry->amount) || $existing->currency !== $currency) {
+                        || self::toMinor((string) $existing->amount) !== self::toMinor($entry->amount) || $existing->currency !== $currency
+                        || ($entry->parentProviderRef !== null && $parent !== $entry->parentProviderRef)) {
                         throw new LedgerConflictException("Provider reference {$entry->provider}/{$entry->providerRef} was recorded with a different kind, amount, currency or parent.");
                     }
 
                     return $this->apply($order, $existing, $entry->status, $entry->metadata);
                 }
 
+                if ($entry->parentProviderRef !== null) {
+                    $parent = $this->findByProviderRef($entry->provider, $entry->parentProviderRef)
+                        ?? throw new \InvalidArgumentException("Unknown parent payment {$entry->provider}/{$entry->parentProviderRef}.");
+
+                    if ((int) $parent->order_id !== (int) $order->getKey() || $parent->kind === 'refund') {
+                        throw new LedgerConflictException('Parent payment belongs to another order or kind.');
+                    }
+                }
+
                 $metadata = $entry->metadata;
+                if ($entry->parentProviderRef !== null) {
+                    $metadata['_ledger'] = ['parent_provider_ref' => $entry->parentProviderRef];
+                }
                 $id = DB::table('s_order_payments')->insertGetId([
                     'order_id' => $order->getKey(),
                     'sequence' => (int) DB::table('s_order_payments')->where('order_id', $order->getKey())->max('sequence') + 1,
@@ -278,6 +303,11 @@ namespace Seiger\sCommerce\Payment {
             });
         }
 
+        public function recordRefunded(Model $o, float $amount, string $currency, string $provider, string $refundRef, ?string $parentProviderRef = null, array $metadata = []): LedgerResult
+        {
+            return $this->record($o, new LedgerEntry('refund', 'refunded', $amount, $currency, $provider, $refundRef, $parentProviderRef, $metadata));
+        }
+
         public function recordCanceled(Model $order, string $provider, string $providerRef, array $metadata = []): LedgerResult
         {
             $existing = $this->findByProviderRef($provider, $providerRef) ?? throw new \OutOfBoundsException('No ledger entry.');
@@ -292,11 +322,18 @@ namespace Seiger\sCommerce\Payment {
 
         public function summary(Model $order): PaymentSummary
         {
-            $captured = $authorized = $pending = 0;
+            $captured = $refunded = $authorized = $pending = 0;
             $last = null;
 
             foreach (DB::table('s_order_payments')->where('order_id', $order->getKey())->orderBy('sequence')->get() as $row) {
                 $amount = self::toMinor((string) $row->amount);
+
+                if ($row->kind === 'refund') {
+                    $refunded += in_array($row->status, self::REFUNDS, true) ? $amount : 0;
+                    $last = $row->status;
+                    continue;
+                }
+
                 $captured += in_array($row->status, self::RECEIVED, true) ? $amount : 0;
                 $authorized += $row->status === 'authorized' ? $amount : 0;
                 $pending += $row->status === 'pending' ? $amount : 0;
@@ -304,9 +341,12 @@ namespace Seiger\sCommerce\Payment {
             }
 
             $total = self::toMinor((string) $order->cost);
+            $net = max(0, $captured - $refunded);
             $status = match (true) {
-                $captured >= $total && $total > 0 => 3,
-                $captured > 0 => 2,
+                $captured > 0 && $refunded > 0 && $net <= 0 => 6,
+                $captured > 0 && $refunded > 0 && $net < $total => 7,
+                $net >= $total && $total > 0 => 3,
+                $net > 0 => 2,
                 $last === 'pending' => 1,
                 $last === 'canceled' => 9,
                 default => 0,
@@ -314,7 +354,7 @@ namespace Seiger\sCommerce\Payment {
             $schedule = PaymentSchedule::of($order);
 
             return new PaymentSummary(strtoupper((string) $order->currency), $total, $captured, $authorized, $pending, $status,
-                $schedule ? PaymentSchedule::next($schedule, $captured + $authorized + $pending, max(0, $total - $captured), $total) : null);
+                $schedule ? PaymentSchedule::next($schedule, $captured + $authorized + $pending, max(0, $total - $net), $total) : null, $refunded);
         }
 
         public static function toMinor(mixed $amount): int
@@ -325,7 +365,7 @@ namespace Seiger\sCommerce\Payment {
         private function apply(Model $order, object $row, string $status, array $metadata): LedgerResult
         {
             $from = (string) $row->status;
-            $allowed = match (true) {
+            $allowed = $row->kind === 'refund' ? $from === 'pending' && in_array($status, [...self::REFUNDS, ...self::FAILURES], true) : match (true) {
                 $from === 'pending' => in_array($status, ['authorized', 'captured', ...self::FAILURES], true),
                 $from === 'authorized' => in_array($status, ['captured', ...self::FAILURES], true),
                 $from === 'captured' => $status === 'disputed',
@@ -436,5 +476,11 @@ namespace Seiger\sCommerce\Payment {
         {
             return $method instanceof InstallmentPaymentMethodInterface;
         }
+    }
+}
+
+namespace {
+    if (!defined('AFINA_STUBS_WITHOUT_DELEGATED_OPERATIONS')) {
+        require_once __DIR__ . '/SCommerceDelegatedStubs.php';
     }
 }

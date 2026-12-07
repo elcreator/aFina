@@ -1,0 +1,83 @@
+<?php
+
+namespace Elcreator\aFina\Finance\Data;
+
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\FinanceException;
+
+/** Provider answer to refund() or findRefund(); ambiguity is UNKNOWN, never a boolean failure. */
+final readonly class RefundResult
+{
+    /**
+     * @param string|null $providerRefundId required for CONFIRMED; for PENDING when the provider gave one
+     * @param string|null $refundedAt required for CONFIRMED: provider time, RFC 3339 UTC with milliseconds
+     * @param string|null $errorCode for REJECTED: a lowercase code such as `charge_already_refunded`, never message text
+     * @param array<string, scalar|null> $evidence normalized, without secrets or card data
+     */
+    public function __construct(
+        public OutcomeStatus $status,
+        public ?string $providerRefundId = null,
+        public ?string $refundedAt = null,
+        public ?string $errorCode = null,
+        public array $evidence = [],
+    ) {
+        if ($providerRefundId !== null && ($providerRefundId === '' || strlen($providerRefundId) > 191)) {
+            throw new FinanceException('A provider refund id is 1 to 191 bytes.');
+        }
+
+        if ($status === OutcomeStatus::CONFIRMED && ($providerRefundId === null || $refundedAt === null)) {
+            throw new FinanceException('A confirmed refund carries the provider refund id and its time.');
+        }
+
+        if ($refundedAt !== null && Timestamp::parse($refundedAt) === null) {
+            throw new FinanceException('A refund time is RFC 3339 UTC with milliseconds.');
+        }
+
+        if ($errorCode !== null && !preg_match(ProviderFact::REASON, $errorCode)) {
+            throw new FinanceException('A refund error code is a lowercase code of at most 64 bytes.');
+        }
+    }
+
+    public static function confirmed(string $providerRefundId, string $refundedAt, array $evidence = []): self
+    {
+        return new self(OutcomeStatus::CONFIRMED, $providerRefundId, $refundedAt, null, $evidence);
+    }
+
+    public static function pending(?string $providerRefundId = null, array $evidence = []): self
+    {
+        return new self(OutcomeStatus::PENDING, $providerRefundId, null, null, $evidence);
+    }
+
+    public static function rejected(string $errorCode, array $evidence = []): self
+    {
+        return new self(OutcomeStatus::REJECTED, null, null, $errorCode, $evidence);
+    }
+
+    public static function unknown(): self
+    {
+        return new self(OutcomeStatus::UNKNOWN);
+    }
+
+    /** @param array<string, mixed> $data the toArray() form */
+    public static function fromArray(array $data): self
+    {
+        return new self(
+            OutcomeStatus::from((string) ($data['status'] ?? '')),
+            isset($data['provider_refund_id']) ? (string) $data['provider_refund_id'] : null,
+            isset($data['refunded_at']) ? (string) $data['refunded_at'] : null,
+            isset($data['error_code']) ? (string) $data['error_code'] : null,
+            (array) ($data['evidence'] ?? []),
+        );
+    }
+
+    public function toArray(): array
+    {
+        return [
+            'status' => $this->status->value,
+            'provider_refund_id' => $this->providerRefundId,
+            'refunded_at' => $this->refundedAt,
+            'error_code' => $this->errorCode,
+            'evidence' => $this->evidence,
+        ];
+    }
+}

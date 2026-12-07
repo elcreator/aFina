@@ -14,7 +14,9 @@ use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Events\PaymentFailed;
+use Elcreator\aFina\Finance\Events\PaymentRefunded;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -30,6 +32,14 @@ use Illuminate\Support\Str;
  * A failure fact (failure, expired, canceled) fails a pending payment once, records
  * its reason on the payment and publishes one PaymentFailed; it writes no journal
  * row, because no money moved. A capture after it still records the money.
+ *
+ * A refund fact appends one `refund` row linked to its capture, raises refunded_minor,
+ * confirms its afina_refunds row (found by the echoed refund uuid or the provider refund id;
+ * a refund made in the provider's dashboard gets a row of its own) and publishes one
+ * PaymentRefunded. Whether it comes from the refund() answer, a webhook, a recovery lookup or
+ * the dashboard, the provider refund id deduplicates it. It never takes a capture or the
+ * payment below zero: such a fact is quarantined. A refund failure fact fails its row and so
+ * releases the reservation; it writes no journal row.
  */
 final class PaymentJournal
 {
@@ -59,6 +69,8 @@ final class PaymentJournal
             FactKind::PENDING => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact, self::processing($payment)),
             FactKind::CAPTURE => $this->capture($payment, $connection, $fact, $causationId),
             FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED => $this->fail($payment, $fact, $causationId),
+            FactKind::REFUND => $this->refund($payment, $connection, $fact, $causationId),
+            FactKind::REFUND_FAILED => $this->refundFailed($payment, $fact),
         };
     }
 
@@ -236,5 +248,179 @@ final class PaymentJournal
         $this->publisher->publish($event);
 
         return self::APPLIED;
+    }
+
+    private function refund(object $payment, ConnectionInterface $connection, ProviderFact $fact, string $causationId): string
+    {
+        $money = $fact->money;
+
+        if ($money->currency !== $payment->currency) {
+            throw new QuarantineException('currency_mismatch');
+        }
+
+        $row = $this->refundRow($payment, $fact);
+
+        if ($row !== null && ((int) $row->amount_minor !== $money->amount_minor
+            || ($row->provider_refund_id !== null && $row->provider_refund_id !== $fact->providerFactId))) {
+            throw new QuarantineException('refund_mismatch');
+        }
+
+        $now = Carbon::now();
+        $existing = DB::table('afina_transactions')
+            ->where('provider', $payment->provider)
+            ->where('account_key', $payment->account_key)
+            ->where('environment', $payment->environment)
+            ->where('provider_fact_id', $fact->providerFactId)
+            ->where('type', FactKind::REFUND->value)
+            ->first();
+
+        if ($existing !== null) {
+            // The journal has it; a row the fact names but that missed it (a crash, a second path) is linked now.
+            if ($row !== null && $row->status !== RefundStatus::CONFIRMED) {
+                DB::table('afina_refunds')->where('id', $row->id)->update(['status' => RefundStatus::CONFIRMED,
+                    'provider_refund_id' => $fact->providerFactId, 'fact_id' => $existing->fact_id, 'error_code' => null, 'updated_at' => $now]);
+            }
+
+            return self::DUPLICATE;
+        }
+
+        $capture = $this->parentCapture($payment, $row, $fact);
+        $ofCapture = (int) DB::table('afina_transactions')->where('payment_id', $payment->id)
+            ->where('type', FactKind::REFUND->value)->where('parent_fact_id', $capture->fact_id)->sum('amount_minor');
+
+        // Money facts are truth, but never more back than came in: an operator looks at it.
+        if ($ofCapture + $money->amount_minor > (int) $capture->amount_minor
+            || (int) $payment->refunded_minor + $money->amount_minor > (int) $payment->captured_minor) {
+            throw new QuarantineException('over_refund');
+        }
+
+        $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))
+            ->withCausation($causationId)->withActor($row?->actor);
+        $refundId = $row?->uuid ?? (string) Str::uuid();
+        $transaction = (object) [
+            'uuid' => (string) Str::uuid(),
+            'fact_id' => IntegrationEvent::newId(),
+            'parent_fact_id' => $capture->fact_id,
+            'provider_fact_id' => $fact->providerFactId,
+            'parent_provider_ref' => $capture->provider_fact_id,
+            'amount_minor' => $money->amount_minor,
+            'currency' => $money->currency,
+            'method_code' => $payment->method_code,
+            'refund_id' => $refundId,
+            'reason' => $row !== null ? (string) $row->reason : $fact->reason,
+        ];
+        $eventId = IntegrationEvent::newId();
+
+        try {
+            $event = PaymentRefunded::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now));
+        } catch (InvalidEventException) {
+            throw new QuarantineException('invalid_event');
+        }
+
+        DB::table('afina_transactions')->insert([
+            'uuid' => $transaction->uuid,
+            'fact_id' => $transaction->fact_id,
+            'payment_id' => $payment->id,
+            'connection_id' => $connection->id(),
+            'provider' => $payment->provider,
+            'account_key' => $payment->account_key,
+            'environment' => $payment->environment,
+            'type' => FactKind::REFUND->value,
+            'amount_minor' => $money->amount_minor,
+            'currency' => $money->currency,
+            'provider_fact_id' => $fact->providerFactId,
+            'parent_fact_id' => $capture->fact_id,
+            'effect_code' => 'refunded',
+            'occurred_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
+            'recorded_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v'),
+            'evidence_hash' => Jcs::hash($fact->evidence === [] ? new \stdClass() : $fact->evidence),
+            'metadata' => Jcs::encode(['refund_id' => $refundId]),
+            'correlation_id' => $context->correlationId,
+            'causation_id' => $causationId,
+            'event_id' => $eventId,
+        ]);
+
+        DB::table('afina_payments')->where('id', $payment->id)->update([
+            'refunded_minor' => (int) $payment->refunded_minor + $money->amount_minor,
+            'version' => (int) $payment->version + 1,
+            'updated_at' => $now,
+        ]);
+
+        $confirmed = ['status' => RefundStatus::CONFIRMED, 'provider_refund_id' => $fact->providerFactId, 'fact_id' => $transaction->fact_id,
+            'error_code' => null, 'updated_at' => $now];
+
+        if ($row !== null) {
+            DB::table('afina_refunds')->where('id', $row->id)->update($confirmed);
+        } else {
+            DB::table('afina_refunds')->insert($confirmed + [
+                'uuid' => $refundId,
+                'payment_id' => $payment->id,
+                'parent_fact_id' => $capture->fact_id,
+                'amount_minor' => $money->amount_minor,
+                'currency' => $money->currency,
+                'reason' => $fact->reason,
+                'created_at' => $now,
+            ]);
+        }
+
+        $this->publisher->publish($event);
+
+        return self::APPLIED;
+    }
+
+    private function refundFailed(object $payment, ProviderFact $fact): string
+    {
+        $row = $this->refundRow($payment, $fact);
+
+        if ($row === null) {
+            return self::UNCHANGED; // nothing was reserved for it here
+        }
+
+        if ($row->status === RefundStatus::FAILED) {
+            return self::DUPLICATE;
+        }
+
+        if ($row->status === RefundStatus::CONFIRMED) {
+            // Money that went back and came back again needs a compensating entry an operator decides on.
+            throw new QuarantineException('refund_reversed');
+        }
+
+        DB::table('afina_refunds')->where('id', $row->id)->update([
+            'status' => RefundStatus::FAILED,
+            'provider_refund_id' => $row->provider_refund_id ?? $fact->providerFactId,
+            'error_code' => $fact->reason !== '' ? $fact->reason : $fact->kind->defaultReason(),
+            'updated_at' => Carbon::now(),
+        ]);
+
+        return self::APPLIED;
+    }
+
+    /** The refund row the fact names by the echoed refund uuid, else by the provider refund id; locked. */
+    private function refundRow(object $payment, ProviderFact $fact): ?object
+    {
+        if ($fact->refundRef !== null) {
+            $row = DB::table('afina_refunds')->where('uuid', $fact->refundRef)->lockForUpdate()->first();
+
+            if ($row === null || (int) $row->payment_id !== (int) $payment->id) {
+                throw new QuarantineException('unknown_refund');
+            }
+
+            return $row;
+        }
+
+        return DB::table('afina_refunds')->where('payment_id', $payment->id)->where('provider_refund_id', $fact->providerFactId)->lockForUpdate()->first();
+    }
+
+    /** The capture a refund returns: its row's, the one the provider names, or the payment's only capture. */
+    private function parentCapture(object $payment, ?object $row, ProviderFact $fact): object
+    {
+        $captures = DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', FactKind::CAPTURE->value);
+        $capture = match (true) {
+            $row !== null => (clone $captures)->where('fact_id', $row->parent_fact_id)->first(),
+            $fact->captureRef !== null => (clone $captures)->where('provider_fact_id', $fact->captureRef)->first(),
+            default => (clone $captures)->count() === 1 ? (clone $captures)->first() : null,
+        };
+
+        return $capture ?? throw new QuarantineException('refund_parent_unknown');
     }
 }

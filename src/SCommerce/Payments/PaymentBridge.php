@@ -6,6 +6,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Console\Application as Artisan;
@@ -40,6 +41,11 @@ final class PaymentBridge
             static fn (): ?string => is_callable([SCommerceBootstrap::FACADE, 'currentCurrency']) ? (string) call_user_func([SCommerceBootstrap::FACADE, 'currentCurrency']) : null,
         ));
         $app->singleton(LedgerSubscriber::class, static fn ($app) => new LedgerSubscriber($app->make(SCommerceAdapter::class), $app->make(SCommerceLedger::class), self::logger($app)));
+
+        if ($app->bound(PaymentRefunder::class)) {
+            $app->singleton(PaymentOperations::class, static fn ($app) => new PaymentOperations($app->make(ConnectionRepository::class),
+                $app->make(ProviderRegistry::class), $app->make(PaymentRefunder::class), $app->make(SCommerceLedger::class), self::logger($app)));
+        }
 
         // Before any Minimiser is built from the config.
         LedgerSubscriber::installPolicy($app->make('config'));

@@ -14,7 +14,7 @@ use Seiger\sCommerce\Payment\PaymentFlow;
  * deduplicates by `(provider, providerRef)` and derives the order payment status.
  *
  * Provider namespace is `<aFina provider>-<environment>`; each capture is a `captured` row keyed
- * by the provider fact id. Opened payments write no row: a `pending` row counts as allocated
+ * by the provider fact id, each refund a `refund` row keyed by the provider refund id. Opened payments write no row: a `pending` row counts as allocated
  * money in sCommerce, so an abandoned attempt would block paying with another method.
  */
 final class SCommerceLedger
@@ -72,5 +72,25 @@ final class SCommerceLedger
         $result = $flow->record($order, new LedgerEntry($kind, 'captured', self::amount($money), $money->currency, $provider, $providerRef, null, $metadata, $occurredAt));
 
         return ['created' => $result->created, 'overpaid_minor' => $flow->summary($order)->overpaidMinor()];
+    }
+
+    /**
+     * A `refund` row keyed by the provider refund id, linked to the capture row it returns. The bridge
+     * (right after the provider confirmed) and the ledger consumer (on PaymentRefunded) both write it
+     * with the same values, so the second finds it and adds nothing.
+     *
+     * @param array<string, scalar> $metadata no personal data
+     * @return array{created: bool}
+     */
+    public function refunded(Model $order, Money $money, string $provider, string $refundRef, string $parentRef, array $metadata): array
+    {
+        $result = (new PaymentFlow())->recordRefunded($order, self::amount($money), $money->currency, $provider, $refundRef, $parentRef, $metadata);
+
+        return ['created' => $result->created];
+    }
+
+    public function has(string $provider, string $providerRef): bool
+    {
+        return (new PaymentFlow())->findByProviderRef($provider, $providerRef) !== null;
     }
 }

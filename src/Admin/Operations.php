@@ -427,6 +427,11 @@ final class Operations
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
         $references = $this->orderReferences($rows->all());
+        // By table name: the kernel reads Finance tables but never imports Finance.
+        $refunds = $rows->isEmpty() || !Schema::hasTable('afina_refunds') ? collect() : $this->db()->table('afina_refunds')
+            ->whereIn('payment_id', $rows->pluck('id')->all())->orderBy('id')
+            ->get(['payment_id', 'uuid', 'status', 'amount_minor', 'currency', 'provider_refund_id', 'idempotency_key', 'error_code', 'created_at', 'updated_at'])
+            ->groupBy('payment_id');
 
         return [
             'total' => $total,
@@ -466,6 +471,18 @@ final class Operations
                     'effect' => (string) $t->effect_code,
                     'occurred_at' => (string) $t->occurred_at,
                     'event_id' => $t->event_id === null ? null : (string) $t->event_id,
+                ])->values()->all(),
+                // requested, pending, unknown and confirmed hold their amount; `source` provider: made in the provider's dashboard.
+                'refunds' => ($refunds->get($p->id) ?? collect())->map(static fn (object $r) => [
+                    'id' => (string) $r->uuid,
+                    'status' => (string) $r->status,
+                    'amount_minor' => (int) $r->amount_minor,
+                    'currency' => (string) $r->currency,
+                    'provider_refund_id' => $r->provider_refund_id === null ? null : (string) $r->provider_refund_id,
+                    'source' => $r->idempotency_key === null ? 'provider' : 'afina',
+                    'error' => $r->error_code === null ? null : (string) $r->error_code,
+                    'created_at' => self::time($r->created_at),
+                    'updated_at' => self::time($r->updated_at),
                 ])->values()->all(),
                 'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),
             ])->all(),

@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.payments')]
-#[Description('Read-only. Payments recorded by aFina Finance, newest first, at most 50 per page: provider, environment, order link, amounts (authorized, captured, refunded, disputed in minor units), status, for a pending payment its stage (awaiting_customer: the payment page was opened; processing: the customer finished, e.g. submitted a SEPA mandate, and the money is on its way), for a failed payment the failure (reason code, source create or fact, time) and the provider facts (captures and so on). No customer data.')]
+#[Description('Read-only. Payments recorded by aFina Finance, newest first, at most 50 per page: provider, environment, order link, amounts (authorized, captured, refunded, disputed in minor units), status, for a pending payment its stage (awaiting_customer: the payment page was opened; processing: the customer finished, e.g. submitted a SEPA mandate, and the money is on its way), for a failed payment the failure (reason code, source create or fact, time), the provider facts (captures, refunds and so on) and the refunds with their status (requested, pending, unknown: the provider did not answer clearly and the amount stays reserved, confirmed, failed; source provider: made in the provider dashboard). No customer data. Read-only: refunds are started from the sCommerce order screen.')]
 #[IsReadOnly]
 class PaymentsTool extends AfinaTool
 {

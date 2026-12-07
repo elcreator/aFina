@@ -1,0 +1,52 @@
+<?php
+
+namespace Elcreator\aFina\Finance\Data;
+
+use Elcreator\aFina\Connections\ConnectionInterface;
+use Elcreator\aFina\Events\Money;
+
+/**
+ * What a provider gets to return captured money. Pass idempotencyKey on as the provider's
+ * idempotency key and refundId as metadata, so notifications of the refund link back.
+ */
+final readonly class RefundRequest
+{
+    /**
+     * @param string $refundId aFina refund uuid
+     * @param string $paymentId aFina payment uuid
+     * @param string $remotePaymentId the provider's payment id
+     * @param string $captureRef providerFactId of the capture being returned (e.g. the charge id)
+     * @param string $reason manager-entered, at most 255 characters; may be empty
+     */
+    public function __construct(
+        public string $refundId,
+        public string $paymentId,
+        public ConnectionInterface $connection,
+        public ExecutionContext $context,
+        public string $operationId,
+        public string $idempotencyKey,
+        public string $remotePaymentId,
+        public string $captureRef,
+        public Money $money,
+        public string $reason,
+        public ScopedCredentials $credentials,
+    ) {
+    }
+
+    /** Serializable view; credentials are never part of it. */
+    public function toArray(): array
+    {
+        return [
+            'refund_id' => $this->refundId,
+            'payment_id' => $this->paymentId,
+            'connection_id' => $this->connection->id(),
+            'context' => $this->context->toArray(),
+            'operation_id' => $this->operationId,
+            'idempotency_key' => $this->idempotencyKey,
+            'remote_payment_id' => $this->remotePaymentId,
+            'capture_ref' => $this->captureRef,
+            'money' => $this->money->toArray(),
+            'reason' => $this->reason,
+        ];
+    }
+}
