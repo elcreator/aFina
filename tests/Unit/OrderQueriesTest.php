@@ -495,7 +495,7 @@ it('keeps the new personal fields away from observe-only and narrow allowlist co
     $leaks = static fn (array $payload, array $values) => array_values(array_filter($values, static fn ($v) => str_contains(json_encode($payload), $v)));
     $personal = ['ACME', 'SK2020123456', 'Peter', 'Horvath', 'Kosice', 'Hlavna', '04001', 'Slovensko'];
 
-    expect($observe)->not->toHaveKeys(['customer', 'billing_address', 'contact'])
+    expect(array_keys($observe))->toBe(['id', 'status', 'occurred_at', 'environment'])
         ->and($leaks($observe, [...$personal, 'billing@acme.example']))->toBe([])
         ->and($contact->event->payload['contact'])->toBe(['email' => 'billing@acme.example'])
         ->and($leaks($contact->event->payload, $personal))->toBe([])

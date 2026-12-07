@@ -640,8 +640,8 @@ state and the journal live in kernel tables.
 For backfill and reconcile the adapter also implements `Commerce\OrderQueryProviderInterface`, which extends
 `OrderProviderInterface`. It is a separate interface so an order provider that implements only `get()` keeps
 working. Check `instanceof OrderQueryProviderInterface` before using it. All three methods return snapshots with
-their stored revisions. Pages hold at most 200 orders (`limit`, default 50). Cursors are opaque, and a cursor from
-one method is refused by another.
+their stored revisions. Pages hold at most 200 orders (`limit`, default 50). Cursors are opaque. A `changes` cursor
+and a `list`/`openOrders` cursor are not interchangeable: each is refused by the other.
 
 - `list(OrderQuery)`: every order, deleted and cancelled ones included, by id. `OrderQuery` filters by `environment`
   (`live`/`test`, as the snapshot tells them), a creation period `[createdFrom, createdBefore)`, order `statuses`,
@@ -711,7 +711,9 @@ checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null`
 allowlist consumer gets only the JSON Pointers it lists, such as `/customer/vat_id`. Erasure and subject export
 cover them with the rest of the stored snapshot. The fingerprint covers the new fields, so a changed billing address
 is an `OrderUpdated`. An order stored before them (`OrderSnapshot::priorFingerprints()`) whose content is otherwise
-unchanged takes the new fingerprint on its next ingest without a revision or an event.
+unchanged takes the new fingerprint on its next ingest without a revision or an event. So for such an order, a first
+change after the deploy that touches only the new fields (billing address, schedule, `lang`, `domain`) is taken
+without an event too. It reaches consumers with the order's next change.
 
 ### Payment methods
 
