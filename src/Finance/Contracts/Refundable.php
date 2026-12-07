@@ -26,7 +26,9 @@ interface Refundable
      * idempotency key or refund id. Null only when the provider certainly never received the
      * request; throw (or answer UNKNOWN) when it cannot tell. A lookup that finds nothing proves that only
      * once a request sent at $request->operationLastDispatchedAt (else $request->operationCreatedAt) can no
-     * longer be in flight; before that, or with both null, it is UNKNOWN.
+     * longer be in flight; before that, or with both null, it is UNKNOWN. operationLastDispatchedAt is null
+     * only for an operation the runner never dispatched: one left unfinished by the upgrade that added it
+     * carries the upgrade time instead, as its real dispatch may have been later than its creation.
      */
     public function findRefund(RefundRequest $request): ?RefundResult;
 }

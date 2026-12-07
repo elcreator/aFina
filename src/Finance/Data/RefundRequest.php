@@ -21,7 +21,8 @@ final readonly class RefundRequest
      * @param \DateTimeImmutable|null $operationCreatedAt when the refund operation was first recorded (OperationContext::$createdAt)
      * @param \DateTimeImmutable|null $operationLastDispatchedAt when refund() was last called for it (OperationContext::$lastDispatchedAt;
      *        in refund() itself, now). findRefund() counts the time a request may still be in flight from this one, or from
-     *        $operationCreatedAt when it is null; with both null it cannot conclude "never received". Both may be up
+     *        $operationCreatedAt when it is null (never dispatched; an operation left unfinished by the upgrade that
+     *        added it carries the upgrade time); with both null it cannot conclude "never received". Both may be up
      *        to a second early (stored precision), so keep a clock margin.
      */
     public function __construct(

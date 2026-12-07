@@ -401,7 +401,7 @@ it('stamps each dispatch to the effect, and gives a recovery both the creation a
         ]);
 })->with(['UTC', 'Europe/Bratislava']);
 
-it('gives a recovery a null lastDispatchedAt for a row from before it was recorded, and keeps the old constructor', function () {
+it('gives a recovery a null lastDispatchedAt for a row without one, and keeps the old constructor', function () {
     $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
     DB::table('afina_operations')->update(['last_dispatched_at' => null]);
     $seen = false;

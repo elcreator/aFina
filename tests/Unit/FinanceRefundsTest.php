@@ -623,6 +623,34 @@ it('counts the window from the last dispatch, not from when the operation was re
         ->and(DB::table('afina_refunds')->first())->toMatchObject(['status' => RefundStatus::FAILED, 'error_code' => PaymentRefunder::NOT_RECEIVED]);
 });
 
+it('never counts the window of an operation sent before last_dispatched_at existed from when it was recorded', function () {
+    $payment = afinaRefundsCaptured();
+    afinaRefund($payment, 2500, 'k-done');
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $outcome = afinaRefund($payment, 10000, 'k-1');
+    $this->mock->remoteRefunds = [];
+    // Recorded an hour ago and sent by code that did not stamp the dispatch; the column comes with the upgrade.
+    DB::table('afina_operations')->where('id', $outcome->operationId)->update(['created_at' => Carbon::now()->subHour()]);
+    DB::connection()->getSchemaBuilder()->table('afina_operations', fn ($table) => $table->dropColumn('last_dispatched_at'));
+    afinaAdvance(30);
+    $migrated = Timestamp::format(Carbon::now());
+    (require afinaPath('database/migrations/2026_12_14_000341_add_afina_operation_last_dispatched.php'))->up();
+    $refunder = $this->app->make(PaymentRefunder::class);
+
+    expect(DB::table('afina_operations')->whereNotNull('last_dispatched_at')->pluck('id')->all())->toBe([$outcome->operationId]);
+
+    afinaAdvance(90);
+
+    expect($refunder->recover())->toBe(0)
+        ->and(DB::table('afina_refunds')->where('uuid', $outcome->refundId)->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refundLookupRequests[0]['operation_last_dispatched_at'])->toBe($migrated);
+
+    afinaAdvance(360);
+
+    expect($refunder->recover())->toBe(1)
+        ->and(DB::table('afina_refunds')->where('uuid', $outcome->refundId)->value('error_code'))->toBe(PaymentRefunder::NOT_RECEIVED);
+});
+
 it('gives the lookup of a pending refund the times of its operation', function () {
     $payment = afinaRefundsCaptured();
     $this->mock->nextRefund = OutcomeStatus::PENDING;

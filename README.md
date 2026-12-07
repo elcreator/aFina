@@ -218,7 +218,10 @@ unknown.
   `afina_operations.last_dispatched_at`, in the same write that claims the row. `OperationContext::$lastDispatchedAt`
   carries it: the current dispatch in the effect, the latest one in a recovery. A request sent then may still be in
   flight for a while, so a provider that concludes "the remote never got it" from an empty search counts that window
-  from `lastDispatchedAt`, or from `createdAt` when it is null (rows from before this column), never from now.
+  from `lastDispatchedAt`, or from `createdAt` when it is null (never dispatched), never from now. The migration
+  that adds the column stamps every unfinished operation (`pending`, `running`, `unknown`) with the migration time:
+  such a row may have been sent shortly before the upgrade, long after it was recorded, so its window starts at the
+  upgrade, not at `createdAt`.
 
 The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
 slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
@@ -398,7 +401,8 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   recorded, and `operationLastDispatchedAt`, when `refund()` was last called for it (in `refund()` itself: now). Both
   come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund). Read back from
   the database they may be up to a second earlier than in `refund()`, so a provider keeps a clock margin. Both are
-  null for a request built by older code.
+  null for a request built by older code. A refund operation left unfinished by the upgrade that added
+  `last_dispatched_at` gets the upgrade time as its last dispatch, so its window is never counted from creation.
 - **When `unknown` becomes `not_received`.** Only when `findRefund()` returns null, which a provider does only once
   it is certain the request never arrived: its search found nothing, and a request sent at `operationLastDispatchedAt`
   (else `operationCreatedAt`) can no longer be in flight, that is the provider's own timeout and lease plus a clock
