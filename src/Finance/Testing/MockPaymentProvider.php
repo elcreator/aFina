@@ -27,7 +27,8 @@ use Elcreator\aFina\Operations\Recovery;
  * never registered automatically.
  *
  * Notifications are JSON `{id, type, livemode, account, data: {payment_id,
- * payment_ref, capture_id, amount_minor, currency, method, occurred_at}}`
+ * payment_ref, capture_id, amount_minor, currency, method, occurred_at, failure_code?}}`
+ * of type payment.pending, payment.captured, payment.failed, payment.expired or payment.canceled,
  * signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
  * under the connection secret `webhook_secret`.
  *
@@ -150,6 +151,9 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         $kind = match ($notification->eventType) {
             'payment.pending' => FactKind::PENDING,
             'payment.captured', 'charge.succeeded' => FactKind::CAPTURE,
+            'payment.failed' => FactKind::FAILURE,
+            'payment.expired' => FactKind::EXPIRED,
+            'payment.canceled' => FactKind::CANCELED,
             default => null,
         };
 
@@ -159,13 +163,14 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
 
         return new ProviderFacts(new ProviderFact(
             $kind,
-            $kind === FactKind::CAPTURE ? (string) $data['capture_id'] : 'pending:' . $data['payment_id'],
+            $kind === FactKind::CAPTURE ? (string) $data['capture_id'] : $kind->value . ':' . $data['payment_id'],
             (string) $data['payment_id'],
             isset($data['payment_ref']) ? (string) $data['payment_ref'] : null,
             $kind === FactKind::CAPTURE ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
             (string) $data['occurred_at'],
             (string) ($data['method'] ?? ''),
             ['event_id' => $notification->providerEventId, 'type' => $notification->eventType],
+            is_string($data['failure_code'] ?? null) && preg_match(ProviderFact::REASON, $data['failure_code']) ? $data['failure_code'] : '',
         ));
     }
 

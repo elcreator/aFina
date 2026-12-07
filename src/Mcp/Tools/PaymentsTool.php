@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.payments')]
-#[Description('Read-only. Payments recorded by aFina Finance, newest first, at most 50 per page: provider, environment, order link, amounts (authorized, captured, refunded, disputed in minor units), status and the provider facts (captures and so on). No customer data.')]
+#[Description('Read-only. Payments recorded by aFina Finance, newest first, at most 50 per page: provider, environment, order link, amounts (authorized, captured, refunded, disputed in minor units), status, for a failed payment the failure (reason code, source create or fact, time) and the provider facts (captures and so on). No customer data.')]
 #[IsReadOnly]
 class PaymentsTool extends AfinaTool
 {
@@ -26,7 +26,7 @@ class PaymentsTool extends AfinaTool
     {
         return [
             'order' => $schema->string()->description('Only payments of this order id'),
-            'status' => $schema->string()->description('Only this status, such as pending or captured'),
+            'status' => $schema->string()->description('Only this status, such as pending, failed or captured'),
             'provider' => $schema->string()->description('Only this provider id'),
             'environment' => $schema->string()->description('test or live'),
             'connection' => $schema->string()->description('Only this connection id'),

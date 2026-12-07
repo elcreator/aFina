@@ -4,7 +4,8 @@ namespace Elcreator\aFina\Finance\Payments;
 
 /**
  * Values of afina_payments.status, ranked. Status only moves to a higher rank,
- * so a late or replayed notification never overwrites newer state.
+ * so a late or replayed notification never overwrites newer state. The one
+ * exception is a failure the provider proved: see fail().
  */
 final class PaymentStatus
 {
@@ -30,5 +31,14 @@ final class PaymentStatus
     public static function advance(string $current, string $next): string
     {
         return (self::RANK[$next] ?? -1) > (self::RANK[$current] ?? -1) ? $next : $current;
+    }
+
+    /**
+     * The status to store when the provider proves the payment failed: only a pending payment
+     * fails. Captured money stays captured, and an unsettled create is settled by its recovery.
+     */
+    public static function fail(string $current): string
+    {
+        return $current === self::PENDING ? self::FAILED : $current;
     }
 }

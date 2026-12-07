@@ -27,6 +27,7 @@ return [
     'scommerce_test_refused' => 'Test payments need a signed-in user with a test connection; no payment was opened.',
     'scommerce_payment_failed' => 'The payment could not be opened. Please try again later.',
     'scommerce_payment_declined' => 'The payment provider declined the payment.',
+    'scommerce_currency_not_supported' => 'This payment method does not accept the order currency. Please choose another one.',
     'scommerce_ledger_currency_mismatch' => 'The captured currency differs from the order currency. Record the payment manually after checking the provider account.',
     'scommerce_ledger_conflict' => 'The sCommerce payments ledger already has this provider reference with other values. Check the order payments.',
     'scommerce_ledger_rejected' => 'The sCommerce payments ledger rejected the capture. Check the order and the payment.',
@@ -142,6 +143,7 @@ return [
     'availability_connection_without_credentials' => 'Its connection has no credentials',
     'availability_provider_unavailable' => 'The payment provider package is not installed',
     'availability_method_not_offered' => 'The provider does not offer this method',
+    'availability_currency_not_supported' => 'The method does not accept this currency',
 
     // Deliveries.
     'ui_delivery_details' => 'Delivery',
@@ -192,6 +194,7 @@ return [
     'ui_fact' => 'Fact',
     'ui_amount' => 'Amount',
     'ui_effect' => 'Effect',
+    'ui_failure' => 'Failed',
     'ui_references' => 'In connected services',
     'ui_entity' => 'Record',
     'ui_external_id' => 'Their id',

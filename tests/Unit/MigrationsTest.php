@@ -146,7 +146,7 @@ it('stores every envelope member and the record metadata as event columns', func
     $record = ['stream_seq', 'aggregate_key', 'aggregate_seq', 'payload_hash', 'residency', 'redactions'];
 
     expect($columns)->toContain(...$envelope, ...$record, ...['canonical_bytes', 'canonical_hash', 'published_at'])
-        ->and($columns)->not->toContain('environment', 'provider', 'account_key', 'aggregate_type', 'actor_id');
+        ->and(array_intersect(['environment', 'provider', 'account_key', 'aggregate_type', 'actor_id'], $columns))->toBe([]);
 });
 
 it('enforces one event per stream position and per aggregate position', function () {

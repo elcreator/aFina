@@ -249,12 +249,16 @@ deposit operations come later.
   `app(ProviderRegistry::class)->registerProvider($manifest, $class)`. Registration checks the id, the SDK major
   version, the declared capabilities and the configuration schema. It makes no network call and enables no
   connection. `Finance\Testing\MockPaymentProvider` is a simulated provider for tests. It is never registered
-  automatically.
+  automatically. A manifest may restrict currencies per method with `methodCurrencies`, e.g.
+  `['sepa_debit' => ['EUR']]`; a method it does not list takes the manifest's `currencies` (empty: any).
+  `PaymentInitiator` refuses a currency the method does not take before anything is stored.
 - **Payments.** `PaymentInitiator::initiate()` stores the payment and its immutable test/live context, then calls the
   provider through the `OperationRunner`. The idempotency key comes from the order and the business intent, so a
   retry never opens a second payment. A provider that also implements `RecoversCreate` gives a recovery callback, so
   a create that timed out is looked up on the next attempt instead of staying `unknown`. Money is recorded only from
-  verified provider facts.
+  verified provider facts. Once the intent's payment has `failed` (its create was refused, or the provider failed
+  it), the same intent opens a new payment under the key `<intent key>:attempt-<n>`; an `unknown` or `pending` one is
+  never replaced. A refused create stores the provider's error code as the payment's `failure_code`.
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
   session and CSRF middleware, and its token only selects the connection. The provider verifies the raw body. A
   request that fails verification is rejected and nothing is stored. A verified one is stored, encrypted, as a
@@ -265,7 +269,20 @@ deposit operations come later.
 - **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
-  event. Payment status never moves back. `php artisan afina:finance-receipts` retries receipts that are due.
+  event. Payment status never moves back, except that a provider failure fails a `pending` payment.
+  `php artisan afina:finance-receipts` retries receipts that are due.
+- **Failure facts.** A provider reports that an opened payment failed for good with a `ProviderFact` of kind
+  `FactKind::FAILURE` (e.g. a declined or returned debit), `EXPIRED` (e.g. an expired checkout session) or
+  `CANCELED`. It gives a stable `providerFactId` (one per failure, e.g. `<event kind>:<session id>`), the remote
+  payment id and/or the payment reference, the provider time and, as `reason`, a lowercase code of at most 64 bytes
+  such as `insufficient_funds`, never message text (empty: `payment_failed`, `expired` or `canceled`). Money is not
+  needed. Only a `pending` payment fails: a captured one, or one whose create is still `unknown` or `created`, stays
+  as it is. The payment keeps `failure_code`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
+  revive it, and money that arrives after all is still captured. Each failure publishes one `PaymentFailed`
+  through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind), `reason`, `provider`,
+  `provider_ref`, `amount_minor`, `currency`, `failed_at`, `ledger_kind`, `method_code`, `environment` and
+  `allocations` (`commerce_source`, `order_local_id`); no execution context, provider account or customer data.
+  No journal row is written, because no money moved.
 - **Test payments.** Fan-out follows `payload.environment`. A consumer that declares no environment counts as live,
   so test payments reach only consumers subscribed with `environment: 'test'`, or with
   `environment: SubscriptionRegistry::ALL`, which explicitly takes every environment.
@@ -541,6 +558,9 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   installed. The reason is logged once per process. Unlike a method the admin switched off, which sCommerce leaves
   out by itself, such a method stays in `getPayments()` with `available: false` (sCommerce 1.4.2 lists every active
   row and does not ask `isActive()`). Checkout refuses it; themes should filter it out, as the partial below does.
+  A method whose provider declares it for other currencies only (`methodCurrencies`, e.g. SEPA in euro) is
+  unavailable for the storefront's current currency (reason `currency_not_supported`), refused at checkout for an
+  order in another currency (`AFINA_CURRENCY_NOT_SUPPORTED`) before any payment is opened, and shows no pay button.
 - **Styling the list.** Besides `id`, `key`, `name`, `title` and `description`, each entry of `sCheckout::getPayments()`
   carries `provider`, `method_code`, `icon`, `css_class`, `brand` and `available`. The administrator can override
   `icon`, `css_class` and `brand` in the method settings. A theme partial, for example:
@@ -562,10 +582,19 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   same request is computed from the stored order. Client fields never set the amount. The order is found by its
   identifier. `PaymentInitiator::initiate()` runs with the intent
   `scommerce:<order>:<kind>:<installment>:<method key>:<amount minor><currency>`: the same method and amount reach the
-  same payment, while another method or a changed total opens a new one. The answer is `{success: true, afina_payment_id, redirectTo?}`, or
+  same payment, while another method or a changed total opens a new one, and so does the same method after the
+  payment failed or expired. The answer is `{success: true, afina_payment_id, redirectTo?}`, or
   `{success: false, message, error_code}`; sCommerce stores it in `payment_info`. The provider gets only an opaque order
   reference (the order uuid), never a name or email. `payButton()` renders a form that posts the order identifier to
   the sCommerce pay link and shows the server-side amount.
+- **Return URLs.** Hosted payment pages (Stripe Checkout and the like) need to know where to send the customer
+  back. The provider gets `success_url` and `cancel_url` in the payment metadata: absolute URLs on this site from
+  `scommerce.return_urls` in `config/aFina.php`, a path or an absolute URL on the site's host where `{identifier}`
+  becomes the order identifier. sCommerce has no storefront order page of its own (its pay link takes only POST), so
+  point `success` at the theme's thank-you page and `cancel` at a page that shows the order's pay buttons. Empty
+  values use the start page with `?order=<identifier>&payment=success` (or `cancel`). Paths are resolved against
+  `scommerce.site_url`, else the `site_url` of Evolution CMS. A URL on another host is ignored with a warning; without
+  an absolute site URL no return URLs are sent, and a provider that needs them refuses the payment.
 - **Test mode.** The environment comes from the order's stored checkout context (`meta.integration`). A test order is
   paid only through an active test connection of the same provider, never a live one. Guest test orders and
   providers without a test connection are refused with a message.

@@ -79,6 +79,44 @@ final class AfinaBridgePalProvider implements PaymentProviderInterface
     }
 }
 
+/** A hosted-page provider like Stripe Checkout: needs return URLs on the site, SEPA only in euro. */
+final class AfinaBridgeHostedProvider implements PaymentProviderInterface
+{
+    /** @var list<array<string, mixed>> */
+    public static array $created = [];
+
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'hosted', name: 'Hosted', sdkVersion: '1.0', package: 'tests', version: '0.0.0',
+            paymentMethods: ['card', 'sepa_debit'], methodCurrencies: ['sepa_debit' => ['EUR']]);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        self::$created[] = $request->toArray();
+
+        foreach (['success_url', 'cancel_url'] as $key) {
+            if (!preg_match('~^https://shop\.example\.test/\S+$~i', (string) ($request->metadata[$key] ?? ''))) {
+                return new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'invalid_return_url');
+            }
+        }
+
+        $id = 'cs_' . substr(hash('sha256', $request->idempotencyKey), 0, 12);
+
+        return new PaymentResult(OutcomeStatus::PENDING, $id, 'https://pay.example.test/' . $id);
+    }
+}
+
 final class AfinaBridgeLog extends AbstractLogger
 {
     /** @var list<array{level: string, message: string, context: array}> */
@@ -259,6 +297,7 @@ beforeEach(function () {
     $this->app->make(ProviderRegistry::class)->registerProvider(AfinaBridgePalProvider::manifestDefinition(), AfinaBridgePalProvider::class);
     $pal = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('mockpal', 'payment', 'live', 'pal_demo', 'active'));
     $this->app->make(ConnectionRepository::class)->replaceCredentials($pal->id(), 0, ['client_secret' => 'demo_fixture']);
+    $this->app['config']->set('cms.settings.aFina.scommerce.site_url', 'https://shop.example.test/');
 
     SCommerceBootstrap::register($this->app, FakeOrder::class, FakeOrderPayment::class);
 });
@@ -375,7 +414,9 @@ it('charges the server-side amount, never client fields, and opens one payment f
     expect([$derived['afina_payment_id'], $again['afina_payment_id']])->toBe([$payment->uuid, $payment->uuid])
         ->and(DB::table('afina_payments')->count())->toBe(1)
         ->and(afinaFinanceMock()->created)->toHaveCount(1)
-        ->and(afinaFinanceMock()->created[0]['metadata'])->toBe(['order_ref' => $order->uuid]);
+        ->and(afinaFinanceMock()->created[0]['metadata'])->toBe(['order_ref' => $order->uuid,
+            'success_url' => 'https://shop.example.test/?order=' . $order->identifier . '&payment=success',
+            'cancel_url' => 'https://shop.example.test/?order=' . $order->identifier . '&payment=cancel']);
 });
 
 it('opens a new payment when the order total changes', function () {
@@ -630,4 +671,130 @@ it('loads no bridge class on a site without sCommerce', function () {
 
     expect($code)->toBe(0)
         ->and(implode("\n", $out))->toBe('[]');
+});
+
+/** Registers the hosted provider with an active live connection and adds its method; returns the method key. */
+function afinaBridgeHosted(string $method = 'card'): string
+{
+    $app = Container::getInstance();
+    $registry = $app->make(ProviderRegistry::class);
+
+    if (!$registry->has('hosted')) {
+        AfinaBridgeHostedProvider::$created = [];
+        $registry->registerProvider(AfinaBridgeHostedProvider::manifestDefinition(), AfinaBridgeHostedProvider::class);
+        $repo = $app->make(ConnectionRepository::class);
+        $connection = $repo->upsert(new ConnectionChange('hosted', 'payment', 'live', 'hosted_demo', 'active'));
+        $repo->replaceCredentials($connection->id(), 0, ['api_key' => 'demo_fixture']);
+    }
+
+    return afinaBridgeAdd('live', $method, [], 'hosted')['key'];
+}
+
+it('sends a provider that needs them absolute return URLs on the site, from the configured pages', function () {
+    $card = afinaBridgeHosted();
+    $order = afinaBridgeOrder();
+    $this->app['config']->set('cms.settings.aFina.scommerce.return_urls', ['success' => '/checkout/thanks?order={identifier}', 'cancel' => 'https://SHOP.example.test/pay/{identifier}']);
+
+    $paid = afinaCheckoutPay($card, $order);
+
+    expect($paid)->toMatchArray(['success' => true])
+        ->and($paid['redirectTo'])->toStartWith('https://pay.example.test/cs_')
+        ->and(AfinaBridgeHostedProvider::$created[0]['metadata'])->toBe(['order_ref' => $order->uuid,
+            'success_url' => 'https://shop.example.test/checkout/thanks?order=' . $order->identifier,
+            'cancel_url' => 'https://SHOP.example.test/pay/' . $order->identifier]);
+});
+
+it('ignores a return URL on another host and uses the default page', function (string $foreign) {
+    $card = afinaBridgeHosted();
+    $order = afinaBridgeOrder();
+    $this->app['config']->set('cms.settings.aFina.scommerce.return_urls', ['success' => $foreign]);
+
+    expect(afinaCheckoutPay($card, $order)['success'])->toBeTrue()
+        ->and(AfinaBridgeHostedProvider::$created[0]['metadata']['success_url'])->toBe('https://shop.example.test/?order=' . $order->identifier . '&payment=success')
+        ->and(collect($this->log->records)->pluck('context.return_url')->filter()->values()->all())->toBe(['success']);
+})->with([
+    'another host' => ['https://evil.example.com/thanks/{identifier}'],
+    'protocol relative' => ['//evil.example.com/thanks'],
+    'another scheme' => ['javascript:alert(1)'],
+    'another port' => ['https://shop.example.test:8443/thanks'],
+]);
+
+it('records the provider reason when no site URL is known, and opens a new attempt that pays once it is set', function () {
+    $card = afinaBridgeHosted();
+    $order = afinaBridgeOrder();
+    $this->app['config']->set('cms.settings.aFina.scommerce.site_url', '');
+
+    $refused = afinaCheckoutPay($card, $order);
+    $failed = DB::table('afina_payments')->first();
+
+    expect($refused)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::DECLINED])
+        ->and(AfinaBridgeHostedProvider::$created[0]['metadata'])->toBe(['order_ref' => $order->uuid])
+        ->and([$failed->status, $failed->failure_code, $failed->failure_fact_id])->toBe(['failed', 'invalid_return_url', null]);
+
+    $this->app['config']->set('cms.settings.aFina.scommerce.site_url', 'https://shop.example.test');
+    $paid = afinaCheckoutPay($card, $order);
+    $again = afinaCheckoutPay($card, $order);
+    $payments = DB::table('afina_payments')->orderBy('id')->get();
+
+    expect($paid['success'])->toBeTrue()
+        ->and($paid['afina_payment_id'])->not->toBe($failed->uuid)
+        ->and($again['afina_payment_id'])->toBe($paid['afina_payment_id'])
+        ->and($payments->pluck('status')->all())->toBe(['failed', 'pending'])
+        ->and($payments[1]->create_operation_key)->toBe($failed->create_operation_key . ':attempt-2')
+        ->and(AfinaBridgeHostedProvider::$created)->toHaveCount(2);
+});
+
+it('offers SEPA only for euro orders and refuses it for a CZK order before any payment is opened', function () {
+    $sepa = afinaBridgeHosted('sepa_debit');
+    $card = afinaBridgeHosted('card');
+    $czk = afinaBridgeOrder('live', 42, '1250.00', ['currency' => 'CZK']);
+    $method = afinaCheckoutMethods()[$sepa];
+
+    expect($method->processPayment($czk->fresh()->toArray()))->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::CURRENCY_UNSUPPORTED])
+        ->and($method->validatePayment(['currency' => 'CZK']))->toBeFalse()
+        ->and($method->validatePayment(['currency' => 'eur']))->toBeTrue()
+        ->and($method->payButton($czk->identifier))->toBe('')
+        ->and(DB::table('afina_payments')->count())->toBe(0)
+        ->and(AfinaBridgeHostedProvider::$created)->toBe([])
+        ->and(collect($this->log->records)->pluck('context.reason')->filter()->all())->toBe([]);
+
+    // Card takes any currency; SEPA pays a euro order.
+    expect(afinaCheckoutPay($card, $czk)['success'])->toBeTrue()
+        ->and(afinaCheckoutPay($sepa, afinaBridgeOrder())['success'])->toBeTrue()
+        ->and(DB::table('afina_payments')->orderBy('id')->pluck('method_code')->all())->toBe(['card', 'sepa_debit']);
+});
+
+it('lists SEPA as unavailable while the storefront shows another currency', function () {
+    $sepa = afinaBridgeHosted('sepa_debit');
+    $currency = 'CZK';
+    $this->app->instance(CheckoutPayments::class, new CheckoutPayments($this->app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class),
+        $this->app->make(ConnectionRepository::class), $this->app->make(ProviderRegistry::class), $this->app->make(PaymentInitiator::class), $this->log,
+        currentCurrency: function () use (&$currency) {
+            return $currency;
+        }));
+
+    $czk = array_column(afinaCheckoutList(), 'available', 'key');
+    $currency = 'EUR';
+    $eur = array_column(afinaCheckoutList(), 'available', 'key');
+
+    expect($czk[$sepa])->toBeFalse()->and($eur[$sepa])->toBeTrue();
+});
+
+it('opens a new payment after the provider reported the first one failed', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+    $first = afinaCheckoutPay($card['key'], $order);
+    $payment = afinaFinancePayment($first['afina_payment_id']);
+    $body = json_encode(['id' => 'evt_fail_1', 'type' => 'payment.failed', 'livemode' => true, 'account' => 'acct_demo', 'data' => [
+        'payment_id' => $payment->remote_payment_id, 'payment_ref' => $payment->uuid, 'failure_code' => 'insufficient_funds', 'occurred_at' => '2026-12-06T09:59:00.000Z']]);
+
+    expect(afinaFinanceDeliver($body, 'live')->status)->toBe(200);
+
+    $retry = afinaCheckoutPay($card['key'], $order);
+
+    expect(afinaFinancePayment($first['afina_payment_id'])->status)->toBe('failed')
+        ->and($retry['success'])->toBeTrue()
+        ->and($retry['afina_payment_id'])->not->toBe($first['afina_payment_id'])
+        ->and(afinaFinanceMock()->created)->toHaveCount(2)
+        ->and(afinaBridgeLedger($order->id))->toBe([]);
 });

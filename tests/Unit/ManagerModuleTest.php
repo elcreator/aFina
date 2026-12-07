@@ -64,10 +64,9 @@ it('renders every tab for a viewer without a secret or personal data on any of t
     }
 
     foreach ($pages as $tab => $html) {
-        expect($html)->not->toContain(AFINA_MCP_MARKER, $tab)
-            ->and($html)->not->toContain('erp.example.test', $tab)
-            ->and($html)->not->toContain('aFina::global.', $tab)
-            ->and($html)->not->toContain('{{', $tab);
+        foreach ([AFINA_MCP_MARKER, 'erp.example.test', 'aFina::global.', '{{'] as $needle) {
+            expect(str_contains($html, $needle))->toBeFalse("{$tab}: {$needle}");
+        }
     }
 
     expect($pages['connections'])->toContain('dolibarr')->toContain('Present')
@@ -84,7 +83,7 @@ it('shows a viewer no action and refuses every change from them with nothing cha
 
     foreach (afinaManagerTabs() as $query) {
         $html = (string) afinaManagerGet($query)->getContent();
-        expect($html)->not->toContain('method="post"', $query['tab'])
+        expect(str_contains($html, 'method="post"'))->toBeFalse($query['tab'])
             ->and($html)->toContain('Read only');
     }
 
@@ -308,6 +307,26 @@ it('lists what services hold for an order with a payment, never the binding meta
     expect($payment['references'])->toBe([[
         'provider' => 'dolibarr', 'connection_id' => $this->connection->id(), 'environment' => 'live', 'entity_type' => 'order', 'external_id' => '4711', 'role' => '',
     ]])->and(json_encode(afinaMcpOps()->payments([])))->not->toContain(AFINA_MCP_MARKER);
+});
+
+it('shows a failed payment with its reason to the agent tools and on the payments tab', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $refused = afinaMcpPayment($this->connection, '815');
+    $failed = afinaMcpPayment($this->connection, '814');
+    DB::table('afina_payments')->where('uuid', $failed)->update(['status' => 'failed', 'captured_minor' => 0, 'failure_code' => 'insufficient_funds',
+        'failure_fact_id' => 'failure:pi_demo_1', 'failed_at' => '2026-12-06 09:59:00.000']);
+    DB::table('afina_payments')->where('uuid', $refused)->update(['status' => 'failed', 'captured_minor' => 0, 'failure_code' => 'invalid_return_url',
+        'failed_at' => '2026-12-06 10:00:00.000']);
+
+    $byOrder = static fn (string $order) => afinaMcpOps()->payments(['order' => $order])['payments'][0];
+    $html = (string) afinaManagerGet(['tab' => 'payments', 'status' => 'failed'])->getContent();
+
+    expect($byOrder('814')['failure'])->toBe(['reason' => 'insufficient_funds', 'source' => 'fact', 'at' => '2026-12-06T09:59:00.000Z'])
+        ->and($byOrder('815')['failure'])->toBe(['reason' => 'invalid_return_url', 'source' => 'create', 'at' => '2026-12-06T10:00:00.000Z'])
+        ->and($byOrder('813')['failure'])->toBeNull()
+        ->and(DB::table('afina_payments')->where('order_local_id', '813')->update(['failure_code' => 'expired']) && $byOrder('813')['failure'] === null)->toBeTrue()
+        ->and(afinaMcpOps()->payments(['status' => 'failed'])['total'])->toBe(2)
+        ->and($html)->toContain('insufficient_funds')->toContain('invalid_return_url')->toContain('af-badge is-bad');
 });
 
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {
