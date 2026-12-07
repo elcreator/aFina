@@ -1,5 +1,6 @@
 <?php
 
+use Elcreator\aFina\Database\IdentityCollation;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -25,21 +26,28 @@ use Illuminate\Support\Facades\Schema;
  *    "unique when present".
  *  - indexed strings stay short so composite keys fit the 3072-byte InnoDB limit
  *    under utf8mb4.
+ *  - identity columns (source_entity_id, aggregate_key, external_id, mapping source_key) are
+ *    case-sensitive: binary collation on MySQL/MariaDB only, see IdentityCollation.
  *  - down() is a no-op: production rollback never drops event or operation
  *    records; destructive removal is an explicit, backed-up operational step.
  */
 return new class extends Migration {
     public function up(): void
     {
+        $driver = Schema::getConnection()->getDriverName();
+        $identity = static fn (Blueprint $table, string $name, int $length) => IdentityCollation::apply($table->string($name, $length), $driver);
+
         if (!Schema::hasTable('afina_connections')) {
             Schema::create('afina_connections', function (Blueprint $table) {
                 $table->char('id', 36)->primary();
+                $table->char('public_id', 36)->unique(); // random uuid for webhook URLs, never the internal id
                 $table->string('provider', 64);
                 $table->string('type', 64);
                 $table->string('environment', 32)->default('');
                 $table->string('account_key', 191)->default('');
                 $table->longText('credentials')->nullable(); // encrypted
-                $table->string('status', 32);
+                $table->string('status', 32); // pending_auth|active|degraded|needs_reauth|paused|disabled|error
+                $table->string('managed_by', 16)->default('ui'); // ui|config
                 $table->json('config')->nullable();
                 $table->unsignedBigInteger('config_revision')->default(0);
                 $table->string('config_key', 191)->nullable()->unique();
@@ -57,14 +65,14 @@ return new class extends Migration {
         }
 
         if (!Schema::hasTable('afina_events')) {
-            Schema::create('afina_events', function (Blueprint $table) {
+            Schema::create('afina_events', function (Blueprint $table) use ($identity) {
                 // Envelope (IntegrationEvent). The columns serve queries; canonical_bytes is the source of truth.
                 $table->char('event_id', 36)->primary();
                 $table->string('event_type', 64);
                 $table->unsignedInteger('schema_version');
                 $table->string('source', 64);
                 $table->string('source_entity_type', 66);
-                $table->string('source_entity_id', 191);
+                $identity($table, 'source_entity_id', 191);
                 $table->string('connection_id', 191)->nullable(); // mirrors the envelope: null is "no connection"
                 $table->dateTime('occurred_at', 3); // UTC
                 $table->dateTime('recorded_at', 3); // UTC
@@ -73,7 +81,7 @@ return new class extends Migration {
                 $table->json('payload');
                 // Record (EventRecord) metadata, outside the envelope.
                 $table->unsignedBigInteger('stream_seq')->unique();
-                $table->string('aggregate_key', 323); // source/source_entity_type/source_entity_id
+                $identity($table, 'aggregate_key', 323); // source/source_entity_type/source_entity_id
                 $table->unsignedBigInteger('aggregate_seq');
                 $table->char('payload_hash', 71); // sha256:<hex> of JCS(payload)
                 $table->string('residency', 32);
@@ -127,7 +135,7 @@ return new class extends Migration {
         }
 
         if (!Schema::hasTable('afina_external_refs')) {
-            Schema::create('afina_external_refs', function (Blueprint $table) {
+            Schema::create('afina_external_refs', function (Blueprint $table) use ($identity) {
                 $table->char('id', 36)->primary();
                 $table->string('provider', 64);
                 $table->char('connection_id', 36)->default('');
@@ -136,7 +144,7 @@ return new class extends Migration {
                 $table->string('entity_type', 64);
                 $table->string('local_type', 64);
                 $table->string('local_id', 64);
-                $table->string('external_id', 191);
+                $identity($table, 'external_id', 191);
                 $table->string('role', 64)->default('');
                 $table->json('metadata')->nullable();
                 $table->unsignedBigInteger('revision')->default(1);
@@ -155,10 +163,10 @@ return new class extends Migration {
         }
 
         if (!Schema::hasTable('afina_mappings')) {
-            Schema::create('afina_mappings', function (Blueprint $table) {
+            Schema::create('afina_mappings', function (Blueprint $table) use ($identity) {
                 $table->char('id', 36)->primary();
                 $table->string('domain', 64);
-                $table->string('source_key', 191);
+                $identity($table, 'source_key', 191);
                 $table->json('target_value')->nullable();
                 $table->char('connection_id', 36)->default('');
                 $table->string('environment', 32)->default('');
