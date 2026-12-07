@@ -20,7 +20,8 @@ use Illuminate\Support\Str;
  * 2. A conditional UPDATE on state, attempts and lease token claims it: `running`
  *    with a fresh lease. Exactly one caller gets the row; a lock wait or deadlock
  *    counts as not acquired, as in the delivery worker.
- * 3. The effect runs outside any transaction. Its outcome is written by an UPDATE
+ * 3. The claim that hands the row to the effect stamps last_dispatched_at. The
+ *    effect runs outside any transaction. Its outcome is written by an UPDATE
  *    fenced on the lease token, so a caller whose lease was taken over cannot
  *    record anything.
  *
@@ -168,7 +169,8 @@ final class DatabaseOperationRunner implements OperationRunner
         }
 
         try {
-            $outcome = $recover(new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, self::createdAt($row)));
+            $outcome = $recover(new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, self::createdAt($row),
+                self::time($row->last_dispatched_at ?? null)));
 
             if (!$outcome instanceof Recovery) {
                 throw new \UnexpectedValueException('A recovery callback returns a ' . Recovery::class . '.');
@@ -200,6 +202,7 @@ final class DatabaseOperationRunner implements OperationRunner
                 'attempts' => $lease->attempts + 1,
                 'lease_until' => $until,
                 'last_error' => null,
+                'last_dispatched_at' => $now,
                 'updated_at' => $now,
             ],
         );
@@ -208,12 +211,12 @@ final class DatabaseOperationRunner implements OperationRunner
             return $this->current($row, fenced: true);
         }
 
-        return $this->invoke(new OperationLease($lease->operationId, $lease->token, $lease->attempts + 1, $until), $request, $effect, self::createdAt($row));
+        return $this->invoke(new OperationLease($lease->operationId, $lease->token, $lease->attempts + 1, $until, $now->toDateTimeImmutable()), $request, $effect, self::createdAt($row));
     }
 
     private function invoke(OperationLease $lease, OperationRequest $request, callable $effect, ?\DateTimeImmutable $createdAt): OperationResult
     {
-        $context = new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, $createdAt);
+        $context = new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, $createdAt, $lease->dispatchedAt);
 
         try {
             $value = $effect($context);
@@ -271,12 +274,16 @@ final class DatabaseOperationRunner implements OperationRunner
         return $this->result($row, $executed, $updated === 1 && $recovered, $updated !== 1);
     }
 
-    /** Takes a lease on the row as read, or null when another caller changed it first. */
+    /**
+     * Takes a lease on the row as read, or null when another caller changed it first. A claim to
+     * running hands the row to the effect, so it stamps last_dispatched_at in the same write.
+     */
     private function claim(object $row, OperationState $to, int $attempts): ?OperationLease
     {
         $now = Carbon::now();
         $token = bin2hex(random_bytes(16));
         $until = $now->copy()->addSeconds($this->leaseSeconds);
+        $dispatch = $to === OperationState::RUNNING;
 
         $updated = $this->update($this->guard($row), [
             'state' => $to->value,
@@ -284,9 +291,9 @@ final class DatabaseOperationRunner implements OperationRunner
             'lease_until' => $until,
             'attempts' => $attempts,
             'updated_at' => $now,
-        ]);
+        ] + ($dispatch ? ['last_dispatched_at' => $now] : []));
 
-        return $updated === 1 ? new OperationLease((string) $row->id, $token, $attempts, $until) : null;
+        return $updated === 1 ? new OperationLease((string) $row->id, $token, $attempts, $until, $dispatch ? $now->toDateTimeImmutable() : null) : null;
     }
 
     /** Matches the row only while state, attempts and lease token are as read. */
@@ -344,7 +351,12 @@ final class DatabaseOperationRunner implements OperationRunner
     /** When the row was first recorded, read in the timezone it was written in (the application's). */
     private static function createdAt(object $row): ?\DateTimeImmutable
     {
-        return $row->created_at === null || $row->created_at === '' ? null : Carbon::parse((string) $row->created_at)->toDateTimeImmutable();
+        return self::time($row->created_at);
+    }
+
+    private static function time(mixed $value): ?\DateTimeImmutable
+    {
+        return $value === null || $value === '' ? null : Carbon::parse((string) $value)->toDateTimeImmutable();
     }
 
     private static function leaseLive(object $row): bool

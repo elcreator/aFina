@@ -41,6 +41,17 @@ return [
             'waits' => 50,
             'hours' => 24,
         ],
+        // Parked deliveries (DeliveryOutcome::park()): waiting for a known business condition, such as a payment
+        // another consumer has not recorded yet. They cost no attempt, never count for the wait limit or the pause, and
+        // wake when an event of a subject they wait on is published. A safety recheck runs after 1 minute, doubling up
+        // to `recheck_max_minutes`. A delivery parked longer than `max_days` (or the consumer's own deadline, if sooner)
+        // goes dead with the code `parked_expired`. `max_days_by_consumer` overrides it per consumer id; a key ending
+        // in `*` matches a prefix, e.g. 'azoho:*' => 120.
+        'park' => [
+            'max_days' => 90,
+            'recheck_max_minutes' => 360,
+            'max_days_by_consumer' => [],
+        ],
         // Log channel for delivery logs (pauses, probes, dead deliveries); empty uses the site's default logger.
         'log_channel' => '',
     ],
@@ -94,6 +105,9 @@ return [
         // checkout). 0: no limit.
         'max_failed_attempts' => 5,
         'failed_attempts_window_minutes' => 1440,
+        // afina:finance:recover looks up an unclear refund again 1 minute after a lookup that settled nothing, then
+        // twice as long each time, up to this many minutes.
+        'recover_max_minutes' => 360,
     ],
 
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).
@@ -144,11 +158,19 @@ return [
     'minimisation' => [
         // observe: opaque id, status, amount, currency, time. allowlist: only `allow` JSON Pointers
         // (`*` matches one segment; `mask` keeps the last 4 characters). full: the whole payload.
+        // analytics: observe plus method_code and allocations[].commerce_source|order_local_id.
         'default' => ['mode' => 'observe'],
         // 'consumer-id' => ['mode' => 'allowlist', 'allow' => ['/amount_minor', '/currency'], 'mask' => []],
         'recipients' => [],
         // Payload keys an erased event keeps; everything else is replaced by a tombstone.
         'erase_keep' => ['amount_minor', 'currency', 'status'],
+    ],
+
+    // Data subject requests across packages (the string event evo.SubjectData).
+    'privacy' => [
+        // afina:subject:export and afina:subject:erase also ask every package that listens to export or
+        // erase its data about the subject. Off: only afina:subject:find asks them (counts only).
+        'shared_subject' => false,
     ],
 
     // Retention per data category. `days` are proposals, not legal advice; null keeps the data until

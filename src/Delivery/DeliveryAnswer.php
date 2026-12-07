@@ -11,7 +11,7 @@ final class DeliveryAnswer
     /** The consumer took the event for good (a succeeded outcome). */
     public const HELD = 'held';
 
-    /** The consumer answered without taking it (rejected, deferred), or nothing was sent (inactive). */
+    /** The consumer answered without taking it (rejected, deferred, parked), or nothing was sent (inactive). */
     public const NOT_HELD = 'not_held';
 
     /** Sent or being sent without a conclusive answer: in flight, a thrown push, no receipt, or a lost worker. */
@@ -21,7 +21,7 @@ final class DeliveryAnswer
     {
         return match (true) {
             $outcome->kind === DeliveryOutcome::SUCCEEDED => self::HELD,
-            $outcome->kind === DeliveryOutcome::PERMANENT => self::NOT_HELD,
+            $outcome->kind === DeliveryOutcome::PERMANENT, $outcome->kind === DeliveryOutcome::PARKED => self::NOT_HELD,
             $outcome->waits && $outcome->code !== DeliveryOutcome::NO_RECEIPT => self::NOT_HELD,
             default => self::UNKNOWN,
         };

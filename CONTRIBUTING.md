@@ -24,6 +24,8 @@ Signed-off-by: Your Name <you@example.com>
 - The kernel must install and run without sCommerce, any Finance provider or the hosted service. Optional
   integrations load only after a capability check.
 - Production code must run on PHP 8.3. Pest 4 runs the suite on PHP 8.3 and 8.4.
+- A client IP comes from `request()->ip()` only, never from `ClientIp::fromServer()` or forwarded headers read
+  directly. Events for other packages carry no request bodies, secrets or card data.
 
 ## Tests
 

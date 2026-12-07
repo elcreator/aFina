@@ -41,7 +41,7 @@ through MCP), or for creating payments.
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
-  `afina.mapping.delete` and `afina.subject.erase` also destructive tools and
+  `afina.mapping.delete`, `afina.scommerce.backfill` and `afina.subject.erase` also destructive tools and
   `mcp:destructive`.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
@@ -94,7 +94,10 @@ through MCP), or for creating payments.
    `active` with `has_credentials: true` in the right environment (test or live).
 2. `needs_reauth`, `degraded` or no credentials: the owner reconnects on the
    connector's page and checks the webhook URL and secret in the provider's
-   dashboard. You never see or send the secret.
+   dashboard. You never see or send the secret. `status_reason` says why the
+   connector changed the status (such as `invalid_grant`); a `throttled_until`
+   in the future means the provider rate-limits the account until then, and
+   nothing needs fixing.
 
 ### "The payment gateway is down"
 
@@ -115,6 +118,22 @@ through MCP), or for creating payments.
 3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
    `lane=history`, and `afina.consumer.resume` `lane=history` later.
 
+### "The order waits in the ERP" (parked deliveries)
+
+1. `afina.deliveries` `{"status": "parked"}` (or `{"order": "813"}`): a `parked`
+   delivery waits for a known condition, not an error. `park` says the `code`
+   (such as `AWAITING_PAYMENT_RECORD`), the `reason`, what it wakes on
+   (`waits_for`, such as `scommerce/payment/p-1`), `since` and `until`. It costs
+   no attempts, and later events of the same order wait behind it.
+2. It wakes by itself when an event of a `waits_for` subject is published, and it
+   is rechecked every few hours. Tell the owner what it waits for. Usually the
+   fix is to make that happen, for example record the payment in the shop.
+3. If the condition is met without a new event, `afina.deliveries.wake`
+   `{"subject": "scommerce:payment:p-1"}` or `afina.delivery.retry_now` runs it at
+   the next pass. Past `until` it goes `dead` as `PARKED_EXPIRED`. Once the cause
+   is fixed, `afina.deliveries.retry` `{"code": "PARKED_EXPIRED"}` (or its park
+   code) retries all of them.
+
 ### "The customer could not pay"
 
 1. `afina.payments` `{"order": "813"}`: a `failed` payment has `failure` with a
@@ -132,6 +151,19 @@ through MCP), or for creating payments.
    `AFINA_TOO_MANY_ATTEMPTS`; the customer can choose another method, or the
    owner checks the provider.
 
+### "Old orders are not in the ERP"
+
+1. aFina sends only orders created or changed after it was installed; older ones
+   are sent only on request. `afina.scommerce.backfill_status` shows whether a
+   backfill ran and the status codes of the orders it can reach.
+2. `afina.scommerce.backfill` with `dry_run=true` and the owner's period or
+   status codes (`from`, `to`, `status`) counts the orders and lists the services
+   that would get them. Tell the owner both; every listed service receives them
+   and that cannot be taken back.
+3. Only after the owner's explicit yes: the same call without `dry_run`, with
+   `reason` and `confirm=true`. It runs in the background; check progress with
+   `afina.scommerce.backfill_status`, stop it with `cancel=true` and a `reason`.
+
 ## Tools
 
 | Tool | Kind | Key arguments |
@@ -145,14 +177,19 @@ through MCP), or for creating payments.
 | `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
 | `afina.operations` | read | none |
 | `afina.scommerce.payment_methods` | read | none (sCommerce only) |
+| `afina.scommerce.backfill_status` | read | none (sCommerce only) |
 | `afina.consumer.pause` | write | `consumer`*, `lane` (`history`), `reason`* |
 | `afina.consumer.resume` | write | `consumer`*, `lane` (`live` or `history`), `reason`* |
 | `afina.delivery.redeliver` | write | `delivery`*, `reason`* |
+| `afina.delivery.retry_now` | write | `delivery`*, `reason`* |
+| `afina.deliveries.retry` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
+| `afina.deliveries.wake` | write | `subject`* (`source:entity_type:entity_id`), `consumer`, `reason`* |
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
+| `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
 | `afina.subject.export` | personal data | same, `reason`* (off by default) |
 | `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |

@@ -18,6 +18,7 @@ use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationRejectedException;
@@ -43,7 +44,7 @@ use Illuminate\Support\Str;
  * under the key `<intent key>:attempt-<n>`; the first keeps the plain key. After
  * $maxFailedAttempts declined or refused attempts (outcome `failure` or `rejected`, never an
  * expired or canceled checkout) within the last $windowMinutes, the intent opens no more
- * (TooManyAttemptsException).
+ * (TooManyAttemptsException) and fires `afina.PaymentAttemptRefused` (too_many_attempts).
  *
  * A create the provider refuses fails the payment with its error code and publishes
  * one PaymentFailed with outcome `rejected`, like a failure fact does.
@@ -208,6 +209,8 @@ final class PaymentInitiator
                 ->count();
 
             if ($failed >= $this->maxFailedAttempts) {
+                SoftEvents::paymentAttemptRefused('too_many_attempts', $in->orderLocalId, $in->methodCode);
+
                 throw new TooManyAttemptsException("This payment intent failed {$failed} times in {$this->windowMinutes} minutes; no further attempt is opened.");
             }
         }

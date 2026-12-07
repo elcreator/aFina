@@ -14,8 +14,13 @@ Route::get('/', [ModuleController::class, 'index'])->name('afina.manager.index')
 
 Route::post('/deliveries/redeliver', [ModuleController::class, 'redeliver'])->name('afina.manager.redeliver');
 Route::post('/deliveries/ignore', [ModuleController::class, 'ignore'])->name('afina.manager.ignore');
+Route::post('/deliveries/retry-now', [ModuleController::class, 'retryNow'])->name('afina.manager.retry_now');
+Route::post('/deliveries/retry', [ModuleController::class, 'retryCode'])->name('afina.manager.retry_code');
+Route::post('/deliveries/wake', [ModuleController::class, 'wake'])->name('afina.manager.wake');
 Route::post('/mappings/save', [ModuleController::class, 'mappingSave'])->name('afina.manager.mapping_save');
 Route::post('/mappings/delete', [ModuleController::class, 'mappingDelete'])->name('afina.manager.mapping_delete');
 Route::post('/consumers/pause', [ModuleController::class, 'consumerPause'])->name('afina.manager.consumer_pause');
 Route::post('/consumers/resume', [ModuleController::class, 'consumerResume'])->name('afina.manager.consumer_resume');
 Route::post('/payment-methods/add', [ModuleController::class, 'paymentMethodAdd'])->name('afina.manager.payment_method_add');
+Route::post('/scommerce/backfill', [ModuleController::class, 'backfillStart'])->name('afina.manager.backfill_start');
+Route::post('/scommerce/backfill/cancel', [ModuleController::class, 'backfillCancel'])->name('afina.manager.backfill_cancel');
