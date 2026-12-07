@@ -30,6 +30,11 @@ use Psr\Log\LogLevel;
  *
  * Every outcome write is fenced: it matches the lease token and `running`, so a
  * worker whose lease was taken over cannot complete, retry or bury the delivery.
+ * A delivery cancelled while its lease ran (a history `none`) keeps that token, so its
+ * worker's late completion still records the answer and receipt; the status stays cancelled.
+ *
+ * Each claim counts a send (`sends`) and marks the answer unknown until the outcome is
+ * recorded (DeliveryAnswer); unlike `attempts`, a wait outcome gives no send back.
  *
  * Ordering: a consumer gets event n+1 of an aggregate only after its live delivery of
  * every earlier event of that aggregate is succeeded, ignored or cancelled. A dead
@@ -597,7 +602,7 @@ final class DeliveryWorker
     {
         $now = Carbon::now();
         // Only a dead-on-arrival outcome keeps a remedy; any other outcome replaces the last one.
-        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null];
+        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
         $code = $outcome->code;
 
         if ($outcome->kind === DeliveryOutcome::SUCCEEDED) {
@@ -674,6 +679,8 @@ final class DeliveryWorker
         }
 
         if ($updated !== 1) {
+            $this->settleCancelled($lease, $status, $values);
+
             return self::FENCED;
         }
 
@@ -692,6 +699,27 @@ final class DeliveryWorker
         $this->pauses->log($logs);
 
         return $status;
+    }
+
+    /**
+     * The late completion of a delivery cancelled under this lease: records the answer, the
+     * receipt of a success and the error, and releases the lease; status and completed_at stay.
+     *
+     * @param array<string, mixed> $values what settle() would have written
+     */
+    private function settleCancelled(Lease $lease, string $status, array $values): void
+    {
+        $keep = ['answer', 'last_error', 'error_code', 'lease_token', 'lease_until', 'updated_at'];
+
+        if ($status === DeliveryStatus::SUCCEEDED) {
+            array_push($keep, 'remote_receipt', 'ledger_index', 'entry_hash');
+        }
+
+        $this->db()->table('afina_deliveries')
+            ->where('id', $lease->deliveryId)
+            ->where('lease_token', $lease->token)
+            ->where('status', DeliveryStatus::CANCELLED)
+            ->update(array_intersect_key($values, array_flip($keep)));
     }
 
     /** @return array{0: string, 1: string, 2: array<string, mixed>} */
@@ -831,6 +859,8 @@ final class DeliveryWorker
             'lease_token' => $token,
             'lease_until' => $until,
             'attempts' => $attempts + 1,
+            'sends' => $db->raw('sends + 1'),
+            'answer' => DeliveryAnswer::UNKNOWN,
             'updated_at' => $now,
         ]);
 

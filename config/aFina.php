@@ -77,6 +77,16 @@ return [
         'batch_size' => 50,
     ],
 
+    // Payments opened through Finance.
+    'finance' => [
+        // Declined or refused attempts (PaymentFailed outcome failure or rejected; an expired or canceled checkout
+        // never counts) within the last `failed_attempts_window_minutes` after which one payment intent, such as one
+        // order installment with one method and amount, opens no further payment (AFINA_TOO_MANY_ATTEMPTS at
+        // checkout). 0: no limit.
+        'max_failed_attempts' => 5,
+        'failed_attempts_window_minutes' => 1440,
+    ],
+
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).
     'scommerce' => [
         'enabled' => true,

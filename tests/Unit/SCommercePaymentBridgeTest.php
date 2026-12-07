@@ -780,6 +780,21 @@ it('lists SEPA as unavailable while the storefront shows another currency', func
     expect($czk[$sepa])->toBeFalse()->and($eur[$sepa])->toBeTrue();
 });
 
+it('refuses AFINA_TOO_MANY_ATTEMPTS after five declined attempts of one order payment, before any provider call', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::REJECTED;
+    $declined = array_map(static fn () => afinaCheckoutPay($card['key'], $order)['error_code'], range(1, 5));
+    $refused = afinaCheckoutPay($card['key'], $order);
+
+    expect($declined)->toBe(array_fill(0, 5, CheckoutPayments::DECLINED))
+        ->and($refused)->toMatchArray(['success' => false, 'error_code' => 'AFINA_TOO_MANY_ATTEMPTS'])
+        ->and($refused['message'])->toBe(__('aFina::global.scommerce_too_many_attempts'))
+        ->and(DB::table('afina_payments')->count())->toBe(5)
+        ->and($mock->created)->toHaveCount(5);
+});
+
 it('opens a new payment after the provider reported the first one failed', function () {
     $card = afinaBridgeAdd('live', 'card');
     $order = afinaBridgeOrder();

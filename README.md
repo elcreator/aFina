@@ -85,6 +85,10 @@ transient. A delivery can run more than once, so subscriber effects must be idem
 - **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
   event id, with a fresh attempt budget. `ignore()` settles a `queued`, `retry` or `dead` delivery without running
   it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
+- **Sends and answers.** Each claim counts one send in `afina_deliveries.sends`; unlike `attempts`, a wait gives
+  none back, so `sends > 0` means the event was handed out at least once. `answer` (`DeliveryAnswer`) says what the
+  last send got: `held` (succeeded), `not_held` (rejected, deferred, or nothing sent because the service was
+  inactive) or `unknown` (being sent, a push that threw, no receipt, or a worker that died); null means never sent.
 - **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
   `waiting` (deliveries that waited in this run), `probes`, `history` (history deliveries claimed), `paused` (paused
   consumers handled by the process) and `paused_pending` (their queued or retrying deliveries).
@@ -258,7 +262,13 @@ deposit operations come later.
   a create that timed out is looked up on the next attempt instead of staying `unknown`. Money is recorded only from
   verified provider facts. Once the intent's payment has `failed` (its create was refused, or the provider failed
   it), the same intent opens a new payment under the key `<intent key>:attempt-<n>`; an `unknown` or `pending` one is
-  never replaced. A refused create stores the provider's error code as the payment's `failure_code`.
+  never replaced. A refused create stores the provider's error code as the payment's `failure_code` and publishes
+  one `PaymentFailed` with `outcome` `rejected` (see **Failure facts**; `provider_ref` is null). After
+  `finance.max_failed_attempts` declined or refused attempts (5 by default; 0: no limit) within the last
+  `finance.failed_attempts_window_minutes` (1440) the intent opens no more: `initiate()` throws
+  `TooManyAttemptsException` (`AFINA_TOO_MANY_ATTEMPTS`) before storing anything or calling the provider, so a
+  checkout cannot be used to try card after card. Only outcomes `failure` and `rejected` count (kept in
+  `afina_payments.failure_outcome`); an expired or canceled checkout never locks an order.
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
   session and CSRF middleware, and its token only selects the connection. The provider verifies the raw body. A
   request that fails verification is rejected and nothing is stored. A verified one is stored, encrypted, as a
@@ -277,11 +287,11 @@ deposit operations come later.
   payment id and/or the payment reference, the provider time and, as `reason`, a lowercase code of at most 64 bytes
   such as `insufficient_funds`, never message text (empty: `payment_failed`, `expired` or `canceled`). Money is not
   needed. Only a `pending` payment fails: a captured one, or one whose create is still `unknown` or `created`, stays
-  as it is. The payment keeps `failure_code`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
+  as it is. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
   revive it, and money that arrives after all is still captured. Each failure publishes one `PaymentFailed`
-  through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind), `reason`, `provider`,
-  `provider_ref`, `amount_minor`, `currency`, `failed_at`, `ledger_kind`, `method_code`, `environment` and
-  `allocations` (`commerce_source`, `order_local_id`); no execution context, provider account or customer data.
+  through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused
+  create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
+  `failed_at`, `ledger_kind`, `method_code`, `environment` and `allocations` (`commerce_source`, `order_local_id`); no execution context, provider account or customer data.
   No journal row is written, because no money moved.
 - **Test payments.** Fan-out follows `payload.environment`. A consumer that declares no environment counts as live,
   so test payments reach only consumers subscribed with `environment: 'test'`, or with
@@ -373,7 +383,16 @@ else: no wire format, signatures or HTTP.
 - **Stopping a catch-up.** `DeliveryOperations::pauseHistory('remote', $actorId, $reason)` holds it, and
   `resumeHistory()` lets it go on. To stop for good, record `HistoryDecision::none()` again: this moves the start
   mark to the stream head and cancels the history deliveries not yet acknowledged, including any being sent at that
-  moment. A later `days()` decision starts over and queues the cancelled ones again.
+  moment. A later `days()` decision starts over and queues the cancelled ones again, except those the service took.
+- **In-flight cancel.** A delivery being sent when `none()` cancels it keeps its lease token and `lease_until`, so
+  while the lease runs it is still in flight. Its worker's late completion keeps the status `cancelled` and its
+  `completed_at`, but records `answer`, the receipt (`remote_receipt`, `ledger_index`, `entry_hash`) of a success and
+  the error, and releases the lease. An adapter that reports counts to its service reads the cancelled row: `held`
+  is with the service, `not_held` or no send is not, `unknown` may be.
+- **Floor and first decision.** `decideHistory($decision, floor: $n)` creates no history at or below stream
+  position `$n`, for example what an agent already reported to its service; the highest floor of all decisions is
+  kept and shown by `history()['floor']`. `firstOnly: true` refuses a `days()` decision once any decision is
+  recorded, with `HistoryAlreadyDecidedException`, checked under the checkpoint lock; `none()` always passes.
 - **`Transport\RemoteManagementTransportInterface`**: `enroll()`, `hello()` and `disconnect()`. It is not bound by
   default.
 - **Operation registry.** `Operations\OperationRegistry` lists every operation from the registered connector

@@ -2,12 +2,15 @@
 
 namespace Elcreator\aFina\Finance;
 
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
+use Elcreator\aFina\Operations\OperationRunner;
 use EvolutionCMS\ServiceProvider;
 
 /**
@@ -25,7 +28,14 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(PaymentJournal::class);
         $this->app->singleton(ReceiptProcessor::class);
         $this->app->singleton(WebhookReceiver::class);
-        $this->app->singleton(PaymentInitiator::class);
+        $this->app->singleton(PaymentInitiator::class, static fn ($app) => new PaymentInitiator(
+            $app->make(ConnectionRepository::class),
+            $app->make(ProviderRegistry::class),
+            $app->make(OperationRunner::class),
+            $app->make(EventPublisher::class),
+            (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.max_failed_attempts', 5) : 5),
+            (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.failed_attempts_window_minutes', 1440) : 1440),
+        ));
         $this->app->singleton(ConnectionTester::class);
         $this->app->singleton(InternalPayments::class);
     }
