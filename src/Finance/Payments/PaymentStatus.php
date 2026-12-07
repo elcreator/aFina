@@ -16,6 +16,15 @@ final class PaymentStatus
     public const PARTIALLY_CAPTURED = 'partially_captured';
     public const CAPTURED = 'captured';
 
+    /**
+     * Values of afina_payments.pending_stage, meaningful only while the status is pending. Opened:
+     * the customer has the payment page but has not finished it. Processing: the provider reported
+     * the customer finished (e.g. a submitted SEPA mandate) and the money has not arrived yet.
+     * Stored before the column existed: null.
+     */
+    public const AWAITING_CUSTOMER = 'awaiting_customer';
+    public const PROCESSING = 'processing';
+
     private const RANK = [
         self::CREATED => 0,
         // Outcomes of create(); verified provider state still supersedes them.
@@ -31,6 +40,12 @@ final class PaymentStatus
     public static function advance(string $current, string $next): string
     {
         return (self::RANK[$next] ?? -1) > (self::RANK[$current] ?? -1) ? $next : $current;
+    }
+
+    /** The pending stage to show: only a pending payment has one. */
+    public static function stage(string $status, ?string $stage): ?string
+    {
+        return $status === self::PENDING && in_array($stage, [self::AWAITING_CUSTOMER, self::PROCESSING], true) ? $stage : null;
     }
 
     /**

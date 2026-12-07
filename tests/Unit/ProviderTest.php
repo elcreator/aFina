@@ -4,6 +4,8 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationRunner;
 use Illuminate\Console\Application as Artisan;
@@ -104,20 +106,50 @@ it('binds the operation runner with the configured lease', function () {
         ->and((new ReflectionProperty(DatabaseOperationRunner::class, 'leaseSeconds'))->getValue($runner))->toBe(90);
 });
 
-it('imports every class the provider names', function () {
-    $source = (string) file_get_contents(afinaPath('src/aFinaServiceProvider.php'));
+it('names only classes that exist, in every provider the package declares', function () {
     $bs = chr(92);
-    preg_match_all('/^use ([\w' . preg_quote($bs, '/') . ']+);/m', $source, $uses);
-    $imported = array_map(static fn (string $fqcn) => substr(strrchr($bs . $fqcn, $bs), 1), $uses[1]);
-    // Unqualified names only: not preceded by a namespace separator, variable or arrow.
-    preg_match_all('/(?<![\w' . preg_quote($bs, '/') . '$>])([A-Z]\w+)::(?:class|\w+\()/', $source, $refs);
+    $q = preg_quote($bs, '/');
+    $own = 'Elcreator' . $bs . 'aFina' . $bs;
+    // aFina's own classes by their file: loading one could need an optional package (eMCP, sCommerce).
+    $exists = static fn (string $name) => str_starts_with($name, $own)
+        ? is_file(afinaPath('src/' . str_replace($bs, '/', substr($name, strlen($own))) . '.php'))
+        : class_exists($name) || interface_exists($name) || trait_exists($name) || enum_exists($name);
+    $providers = json_decode((string) file_get_contents(afinaPath('composer.json')), true)['extra']['laravel']['providers'];
+    $seen = [];
 
-    expect($refs[1])->toContain('SCommerceBootstrap');
+    expect($providers)->toBe([aFinaServiceProvider::class, FinanceServiceProvider::class]);
 
-    foreach (array_unique($refs[1]) as $name) {
-        $local = 'Elcreator' . $bs . 'aFina' . $bs . $name;
+    foreach ($providers as $provider) {
+        $source = (string) file_get_contents((string) (new ReflectionClass($provider))->getFileName());
+        preg_match('/^namespace ([\w' . $q . ']+);/m', $source, $namespace);
+        preg_match_all('/^use ([\w' . $q . ']+)(?: as (\w+))?;/m', $source, $uses, PREG_SET_ORDER);
+        $imports = [];
 
-        expect(in_array($name, $imported, true) || class_exists($local) || interface_exists($local))
-            ->toBeTrue("{$name} is used without an import");
+        foreach ($uses as $use) {
+            $imports[($use[2] ?? '') !== '' ? $use[2] : substr(strrchr($bs . $use[1], $bs), 1)] = $use[1];
+            expect($exists($use[1]))->toBeTrue("{$provider} imports {$use[1]}, which does not exist");
+        }
+
+        // As PHP resolves a name that is not fully qualified: its first segment's import, else the file's own namespace.
+        preg_match_all('/(?<![\w' . $q . '$>])([A-Z]\w*(?:' . $q . '\w+)*)::(?:class\b|\w+\()/', $source, $refs);
+        preg_match_all('/\b(?:new|instanceof)\s+([A-Z]\w*(?:' . $q . '\w+)*)/', $source, $built);
+
+        foreach (array_unique([...$refs[1], ...$built[1]]) as $name) {
+            [$first, $rest] = array_pad(explode($bs, $name, 2), 2, null);
+            $resolved = isset($imports[$first]) ? $imports[$first] . ($rest === null ? '' : $bs . $rest) : $namespace[1] . $bs . $name;
+            $seen[] = $name;
+
+            expect($exists($resolved))->toBeTrue("{$provider} names {$name}, resolved to {$resolved}, which does not exist");
+        }
     }
+
+    expect($seen)->toContain('SCommerceBootstrap')->toContain('InternalPayments')->toContain('PaymentInitiator');
+});
+
+it('binds the internal payments recorder that internal payment sources look up', function () {
+    (new aFinaServiceProvider($this->app))->register();
+    (new FinanceServiceProvider($this->app))->register();
+
+    expect($this->app->bound(InternalPayments::class))->toBeTrue()
+        ->and($this->app->bound('Elcreator' . chr(92) . 'aFina' . chr(92) . 'Finance' . chr(92) . 'InternalPayments'))->toBeFalse();
 });

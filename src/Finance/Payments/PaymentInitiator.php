@@ -269,6 +269,10 @@ final class PaymentInitiator
             $failure = $next === PaymentStatus::FAILED && $payment->failure_code === null
                 ? ['failure_code' => self::failureCode($error), 'failure_outcome' => PaymentFailed::REJECTED, 'failed_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v')]
                 : [];
+            // Only when it becomes pending now: a pending fact that landed first already set processing,
+            // and a payment pending before the stage existed may have its mandate submitted already.
+            $stage = $next === PaymentStatus::PENDING && $payment->status !== PaymentStatus::PENDING && ($payment->pending_stage ?? null) === null
+                ? ['pending_stage' => PaymentStatus::AWAITING_CUSTOMER] : [];
             $event = $failure === [] ? null : PaymentFailed::rejected($payment, $failure['failure_code'],
                 ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))->withCausation($operationId),
                 IntegrationEvent::newId(), Timestamp::format($now));
@@ -277,9 +281,9 @@ final class PaymentInitiator
                 'status' => $next,
                 'remote_payment_id' => $remote,
                 'create_operation_id' => $operationId,
-                'version' => (int) $payment->version + ($next !== $payment->status || $remote !== $payment->remote_payment_id ? 1 : 0),
+                'version' => (int) $payment->version + ($next !== $payment->status || $remote !== $payment->remote_payment_id || $stage !== [] ? 1 : 0),
                 'updated_at' => $now,
-            ] + $failure);
+            ] + $failure + $stage);
 
             if ($event !== null) {
                 $this->publisher->publish($event);

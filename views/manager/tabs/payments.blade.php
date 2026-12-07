@@ -25,6 +25,7 @@
             <section class="af-card" style="margin-bottom:.75rem">
                 <h3>
                     {{ $ui->money($p['amount_minor'], $p['currency']) }} · <span class="af-badge {{ ['captured' => 'is-ok', 'failed' => 'is-bad'][$p['status']] ?? '' }}">{{ $p['status'] }}</span>
+                    @if($p['pending_stage'] ?? null)<span class="af-badge is-warn">{{ $ui->t('ui_stage_' . $p['pending_stage']) }}</span>@endif
                     @if($p['order'])
                         · {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $p['order']['id']]) }}">{{ $p['order']['id'] }}</a>
                         <a class="af-small" href="{{ $ui->url(['tab' => 'deliveries', 'order' => $p['order']['id']]) }}">{{ $ui->t('ui_order_deliveries') }}</a>

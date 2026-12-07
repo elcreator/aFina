@@ -20,6 +20,12 @@ final class OrderMapper
 {
     public const SOURCE = 'scommerce';
 
+    /**
+     * Address keys lifted from a nested sCommerce delivery address (`delivery_info.address` or
+     * `delivery_info.<method>`, also as `recipient_<key>`). Names, phones and carrier refs stay out.
+     */
+    public const ADDRESS_KEYS = ['address', 'street', 'house', 'build', 'flat', 'room', 'city', 'region', 'zip', 'postcode', 'country', 'warehouse'];
+
     /** @param array<string, mixed> $row */
     public function snapshot(array $row, int $revision = 0): OrderSnapshot
     {
@@ -38,7 +44,7 @@ final class OrderMapper
             $userId > 0 ? (string) $userId : null,
             $userId === 0 && $email !== '' ? self::guestIdentity($email, $environment) : null,
             self::scalars($user),
-            self::scalars(self::json($row['delivery_info'] ?? null)),
+            self::shipping(self::json($row['delivery_info'] ?? null)),
             (int) ($row['status'] ?? 0),
             (int) ($row['payment_status'] ?? 0),
             self::time($row['created_at'] ?? null),
@@ -178,6 +184,43 @@ final class OrderMapper
         }
 
         return is_array($value) ? $value : [];
+    }
+
+    /**
+     * The flat delivery fields, plus the address fields sCommerce nests under `address` or under the
+     * method's own key. A flat field always wins; a lifted street with a house number and no flat
+     * `address` also gives `address`, the street line consumers print.
+     *
+     * @return array<string, string|int|bool|null>
+     */
+    private static function shipping(array $delivery): array
+    {
+        $out = self::scalars($delivery);
+        $method = is_string($delivery['method'] ?? null) ? $delivery['method'] : '';
+        $lifted = [];
+
+        foreach ([$delivery['address'] ?? null, $method !== '' ? ($delivery[$method] ?? null) : null] as $nested) {
+            if (!is_array($nested)) {
+                continue;
+            }
+
+            foreach (self::ADDRESS_KEYS as $key) {
+                foreach ([$key, 'recipient_' . $key] as $source) {
+                    $value = $nested[$source] ?? null;
+
+                    if (($out[$key] ?? null) === null && (is_string($value) || is_int($value)) && trim((string) $value) !== '') {
+                        $out[$key] = is_string($value) ? trim($value) : $value;
+                        $lifted[$key] = true;
+                    }
+                }
+            }
+        }
+
+        if (($out['address'] ?? null) === null && isset($lifted['street'])) {
+            $out['address'] = trim($out['street'] . ' ' . ($out['house'] ?? $out['build'] ?? ''));
+        }
+
+        return $out;
     }
 
     /** @return array<string, string|int|bool|null> */

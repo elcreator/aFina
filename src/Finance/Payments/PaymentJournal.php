@@ -56,7 +56,7 @@ final class PaymentJournal
         // TODO(K12): also record the fact through the kernel CanonicalFactRegistry once it exists.
         return match ($fact->kind) {
             // A failure the provider proved is final: a late or replayed pending notice does not revive it.
-            FactKind::PENDING => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact),
+            FactKind::PENDING => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact, self::processing($payment)),
             FactKind::CAPTURE => $this->capture($payment, $connection, $fact, $causationId),
             FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED => $this->fail($payment, $fact, $causationId),
         };
@@ -112,6 +112,16 @@ final class PaymentJournal
         ] + $extra);
 
         return self::APPLIED;
+    }
+
+    /**
+     * A pending fact means the customer finished on the provider's side (e.g. submitted a SEPA mandate).
+     * Only a payment that stays pending records it; a replay finds it recorded and changes nothing.
+     */
+    private static function processing(object $payment): array
+    {
+        return PaymentStatus::advance($payment->status, PaymentStatus::PENDING) === PaymentStatus::PENDING
+            && ($payment->pending_stage ?? null) !== PaymentStatus::PROCESSING ? ['pending_stage' => PaymentStatus::PROCESSING] : [];
     }
 
     private function fail(object $payment, ProviderFact $fact, string $causationId): string

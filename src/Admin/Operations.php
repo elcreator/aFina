@@ -319,6 +319,10 @@ final class Operations
             $counts[(string) $row->consumer_id][(string) $row->status] = (int) $row->n;
         }
 
+        // Errors retry with backoff and never pause the lane; only an unavailable service does.
+        $retrying = $db->table('afina_deliveries')->where('lane', 'live')->where('status', 'retry')
+            ->selectRaw('consumer_id, count(*) as n')->groupBy('consumer_id')->pluck('n', 'consumer_id')->all();
+
         $ids = array_values(array_unique([...$registry->consumers(), ...array_map('strval', $state->keys()->all()), ...array_map('strval', array_keys($counts))]));
         sort($ids, SORT_STRING);
         $handled = $registry->handledConsumers();
@@ -340,6 +344,7 @@ final class Operations
                 'paused_at' => self::time($row?->paused_at),
                 'next_probe_at' => self::time($row?->probe_at),
                 'waits_in_row' => (int) ($row?->waits ?? 0),
+                'live_retrying' => (int) ($retrying[$id] ?? 0),
                 'history_lane' => [
                     'paused' => $row !== null && $row->history_paused_at !== null,
                     'paused_at' => self::time($row?->history_paused_at),
@@ -413,7 +418,7 @@ final class Operations
         $rows = $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get([
             'id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
             'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
-            'failure_code', 'failure_fact_id', 'failed_at', 'created_at', 'updated_at',
+            'failure_code', 'failure_fact_id', 'failed_at', 'pending_stage', 'created_at', 'updated_at',
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
@@ -435,6 +440,8 @@ final class Operations
                 'kind' => (string) $p->ledger_kind,
                 'method' => (string) $p->method_code,
                 'status' => (string) $p->status,
+                // Only while pending: awaiting_customer (payment page opened) or processing (the customer finished, money on its way).
+                'pending_stage' => $p->status === 'pending' && in_array($p->pending_stage, ['awaiting_customer', 'processing'], true) ? (string) $p->pending_stage : null,
                 'authorized_minor' => (int) $p->authorized_minor,
                 'captured_minor' => (int) $p->captured_minor,
                 'refunded_minor' => (int) $p->refunded_minor,

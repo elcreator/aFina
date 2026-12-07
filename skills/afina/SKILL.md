@@ -99,9 +99,11 @@ through MCP), or for creating payments.
 1. `afina.scommerce.payment_methods` shows each aFina method with `available`
    and the reason. Suggest the owner switch the method off in sCommerce until
    the provider is back (there is no tool for that switch); other methods keep working.
-2. A consumer whose service is down pauses by itself (`afina.consumers`:
-   `paused`, `next_probe_at`) and resumes after a successful probe. Once the
-   owner confirms the service is back, `afina.consumer.resume` resumes it at once.
+2. A consumer whose service reports itself down pauses by itself
+   (`afina.consumers`: `paused`, `next_probe_at`) and resumes after a successful
+   probe. Once the owner confirms the service is back, `afina.consumer.resume`
+   resumes it at once. Other errors only retry with backoff (`live_retrying`),
+   and use up attempts until the delivery is dead.
 3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
    `lane=history`, and `afina.consumer.resume` `lane=history` later.
 
@@ -111,7 +113,10 @@ through MCP), or for creating payments.
    `reason` code and a `source`: `create` means the provider refused to open it
    (e.g. `invalid_return_url`: the shop's return pages in `scommerce.return_urls`
    or its site URL need fixing), `fact` means the provider reported the failure
-   later (e.g. `insufficient_funds`, `expired`).
+   later (e.g. `insufficient_funds`, `expired`). A `pending` payment has a
+   `pending_stage`: `awaiting_customer` (the payment page was opened, nothing
+   submitted yet) or `processing` (the customer finished, e.g. a SEPA mandate,
+   and the money is on its way; nothing to do but wait).
 2. The customer can simply pay again: a new attempt opens a new payment. After
    five declined or refused attempts within a day for the same order payment and
    method (`finance.max_failed_attempts`, `finance.failed_attempts_window_minutes`;
@@ -157,7 +162,8 @@ be undone.
 
 ## Limitations
 
-- Live deliveries cannot be paused by hand; they pause themselves on outages.
+- Live deliveries cannot be paused by hand; they pause themselves when their
+  service reports an outage.
 - Operations run only when their package registered a runner; irreversible
   operations and money moves other than refunds and captures are refused.
 - No tool returns credentials, webhook secrets, raw payloads or customer data

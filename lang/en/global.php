@@ -84,6 +84,8 @@ return [
     'ui_lane_history' => 'History',
     'ui_paused' => 'Paused',
     'ui_running' => 'Running',
+    'ui_retrying' => 'Retrying',
+    'ui_live_retrying' => ':n waiting to retry with backoff. Errors do not pause the lane; only a service that reports itself down does.',
     'ui_next_probe' => 'Next probe',
     'ui_paused_at' => 'Paused at',
 
@@ -196,12 +198,14 @@ return [
     'ui_amount' => 'Amount',
     'ui_effect' => 'Effect',
     'ui_failure' => 'Failed',
+    'ui_stage_awaiting_customer' => 'awaiting customer',
+    'ui_stage_processing' => 'processing',
     'ui_references' => 'In connected services',
     'ui_entity' => 'Record',
     'ui_external_id' => 'Their id',
 
     // Consumers.
-    'ui_consumers_intro' => 'Consumers receive the site\'s events, one per connected service. Live deliveries pause by themselves while a service is down and resume after a successful probe; the history lane (older events) can be paused by hand.',
+    'ui_consumers_intro' => 'Consumers receive the site\'s events, one per connected service. Live deliveries pause by themselves when a service reports that it is down, and resume after a successful probe; other errors retry with backoff, without pausing; the history lane (older events) can be paused by hand.',
     'ui_consumers_none' => 'No consumer is registered.',
     'ui_not_subscribed' => 'Not subscribed',
     'ui_not_handled_here' => 'No handler in this process',
@@ -209,7 +213,7 @@ return [
     'ui_paused_since' => 'since :time',
     'ui_next_batch' => 'Next batch :time',
     'ui_resume' => 'Resume now',
-    'ui_live_pause_note' => 'Pauses by itself while the service is down.',
+    'ui_live_pause_note' => 'Pauses by itself when the service reports that it is down.',
     'ui_pause_history' => 'Pause history',
     'ui_resume_history' => 'Resume history',
 

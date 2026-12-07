@@ -53,8 +53,10 @@ Each record carries the residency label from the `residency` setting.
 `php artisan afina:deliver` hands queued deliveries to the subscribers registered in that process. A subscriber
 implements `Elcreator\aFina\Delivery\EventSubscriberInterface` and is added with `SubscriptionRegistry::register()`.
 Its `handle()` returns a `DeliveryOutcome`. It throws `RetryableIntegrationException` for transient failures and
-`PermanentIntegrationException`, with a remedy, for failures a retry cannot fix. Any other throwable counts as
-transient. A delivery can run more than once, so subscriber effects must be idempotent on the event id.
+`PermanentIntegrationException`, with a remedy, for failures a retry cannot fix. When its service is down (cannot be
+reached, timed out, answers that it is unavailable) it throws `ServiceUnavailableException`, a retryable exception
+that waits and pauses the consumer instead (see **Service outages**). Any other throwable counts as transient. A
+delivery can run more than once, so subscriber effects must be idempotent on the event id.
 
 - **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). With
   `--max-seconds=N` it keeps polling for N seconds. Schedule it with cron or keep it running under a supervisor.
@@ -92,19 +94,22 @@ transient. A delivery can run more than once, so subscriber effects must be idem
 - **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
   `waiting` (deliveries that waited in this run), `probes`, `history` (history deliveries claimed), `paused` (paused
   consumers handled by the process) and `paused_pending` (their queued or retrying deliveries).
-- **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`)
-  when its service is not taking events. The delivery stays `retry` without using up an attempt, and is due again
-  after the service's Retry-After or one probe interval. Only real errors (exceptions, invalid answers) use up
-  attempts, and only a permanent failure or running out of attempts makes a delivery `dead`. An `inactive` answer
-  pauses the consumer at once, and so do `delivery.pause.after_waits` waits in a row without a success. No worker
-  claims a paused consumer's deliveries, except one probe delivery every `delivery.pause.probe_minutes` (5 by
-  default), taken by exactly one worker. A success lifts the pause. The pause state lives in
-  `afina_consumer_pauses` and is shared by every worker. `ConsumerPauses::all()` shows it.
-  `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once and records it in
-  `afina_delivery_actions` with an empty `delivery_id` and the `consumer_id`. A delivery still waits for its own
-  due time. With batches, waits are counted per push: a push of ten deferred deliveries is one wait. When the
-  service takes part of a push and defers the rest, the consumer is not paused. Instead, none of its deliveries are
-  claimed until the longest Retry-After has passed. After a history push, only the history lane waits.
+- **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`) when
+  its service is not taking events. Throwing `ServiceUnavailableException` (with an optional Retry-After) is the same
+  as returning an `inactive` wait: connectors throw it for connection failures, timeouts and 503 answers of their
+  service, and keep plain `RetryableIntegrationException` for errors of one event, which must never stop the whole
+  consumer. The delivery stays `retry` without using up an attempt, and is due again after the service's Retry-After
+  or one probe interval. Only real errors (exceptions, invalid answers) use up attempts, and only a permanent failure
+  or running out of attempts makes a delivery `dead`, so a consumer that only throws retryable errors during an outage
+  keeps running and spends its attempts. An `inactive` answer pauses the consumer at once, and so do
+  `delivery.pause.after_waits` waits in a row without a success. No worker claims a paused consumer's deliveries,
+  except one probe delivery every `delivery.pause.probe_minutes` (5 by default), taken by exactly one worker. A
+  success lifts the pause. The pause state lives in `afina_consumer_pauses` and is shared by every worker.
+  `ConsumerPauses::all()` shows it. `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once
+  and records it in `afina_delivery_actions` with an empty `delivery_id` and the `consumer_id`. A delivery still waits
+  for its own due time. With batches, waits are counted per push: a push of ten deferred deliveries is one wait. When
+  the service takes part of a push and defers the rest, the consumer is not paused. Instead, none of its deliveries
+  are claimed until the longest Retry-After has passed. After a history push, only the history lane waits.
 - **Logs.** Delivery logs go to the site's PSR-3 logger, the `log` service in EVO, or to the channel named in
   `delivery.log_channel`. Without a logger nothing is logged. Each record is a fixed message with a context of
   ids, codes, counts and durations only. Service texts, errors and payloads are never logged:
@@ -281,6 +286,13 @@ deposit operations come later.
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. Payment status never moves back, except that a provider failure fails a `pending` payment.
   `php artisan afina:finance-receipts` retries receipts that are due.
+- **Pending stage.** A `pending` payment also has `pending_stage` (`afina_payments.pending_stage`, in
+  `afina.payments` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
+  customer may only have seen the payment page. A provider fact of kind `FactKind::PENDING` moves it to `processing`:
+  the customer finished on the provider's side and the money is on its way, such as a submitted SEPA mandate. A
+  provider sends that fact only then, never for a page that was merely opened. The stage never goes back, a replayed
+  fact changes nothing, and it is shown only while the status is `pending` (null for payments stored before it).
+  No event is published for it.
 - **Failure facts.** A provider reports that an opened payment failed for good with a `ProviderFact` of kind
   `FactKind::FAILURE` (e.g. a declined or returned debit), `EXPIRED` (e.g. an expired checkout session) or
   `CANCELED`. It gives a stable `providerFactId` (one per failure, e.g. `<event kind>:<session id>`), the remote
@@ -423,9 +435,10 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
   irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.
 - **Mappings**: per connection, the keys failed deliveries wait for, the mappings with their revision; save (a
   replacement needs the revision shown) and delete (confirmed).
-- **Payments**: by order and status, with amounts, provider facts, environment and the ids connected services hold
-  for the order; no customer data.
-- **Consumers**: subscriptions, live pauses (resume) and the history lane (pause, resume), with their history.
+- **Payments**: by order and status, with amounts, the pending stage, provider facts, environment and the ids
+  connected services hold for the order; no customer data.
+- **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
+  paused) and the history lane (pause, resume), with their history.
 
 `afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refund and capture are not
 offered. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
@@ -547,6 +560,13 @@ numbers and taxes. aFina computes no tax. A value the shop did not store, or sto
 Amounts are `{amount_minor, currency}` in the order currency. Rates are percents as decimal strings, such as `"21"`
 or `"8.5"`.
 
+- `shipping`: the flat fields of `s_orders.delivery_info` (`method`, `cost`, ...), plus the address fields sCommerce
+  nests under `delivery_info.address` or under the delivery method's own key (`delivery_info.courier`), also as
+  `recipient_<key>`: `address`, `street`, `house`, `build`, `flat`, `room`, `city`, `region`, `zip`, `postcode`,
+  `country` and `warehouse`. A flat field wins over a nested one. A nested street without a flat `address` also gives
+  `address` (street and house or building number), the line consumers such as aDolibarr print. Recipient names, phones
+  and carrier refs in the nested data are left out. An order whose nested address was not in its snapshot before gets
+  it in one `OrderUpdated` on its next ingest (any save); orders with flat fields only keep their fingerprint.
 - `reference`: the shop's business order number (`s_orders.reference`, without the integration prefix), or `null`.
   The pay link `identifier` is never sent.
 - `totals` (`s_orders.totals`, written by `sCommerce.ResolveOrderTaxes` listeners), or `null`: `subtotal_net`,
@@ -614,6 +634,27 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   values use the start page with `?order=<identifier>&payment=success` (or `cancel`). Paths are resolved against
   `scommerce.site_url`, else the `site_url` of Evolution CMS. A URL on another host is ignored with a warning; without
   an absolute site URL no return URLs are sent, and a provider that needs them refuses the payment.
+- **Thank-you page.** `CheckoutPayments::orderPayment($identifier)` gives the theme the latest aFina payment of the
+  order with that identifier (the one the return URL carries): `payment_id`, `method`, `kind`, `status` and
+  `pending_stage`, without amounts or customer data, or null. With it the page can tell a paid order (`captured`)
+  from one whose SEPA debit is on its way (`pending`, `processing`) and from a payment page left before the end
+  (`pending`, `awaiting_customer`):
+
+  ```blade
+  @php
+      $payments = \Elcreator\aFina\SCommerce\Payments\CheckoutPayments::class;
+      $payment = app()->bound($payments) ? app($payments)->orderPayment((string) request('order')) : null;
+  @endphp
+  @if(($payment['pending_stage'] ?? null) === 'processing')<p>Your payment is on its way.</p>@endif
+  ```
+
+- **Order list filter.** The sCommerce order list offers one payment method filter entry per method `name` and
+  compares it with `payment_info.method`, which stores the method key (`name` + `identifier`, e.g.
+  `afina_<connection>_card`). So every aFina row (one `name`, `afina`, many identifiers) appears as a single entry
+  under the title of the last row, and that entry matches no order. Another `name` per method code would only split
+  the titles: the stored key still carries the identifier, existing rows and orders would need a migration, and the
+  payment intent key would change. The fix belongs in sCommerce (list the methods by `key` and filter by it); until
+  then filter by order or use aFina's Payments tab.
 - **Test mode.** The environment comes from the order's stored checkout context (`meta.integration`). A test order is
   paid only through an active test connection of the same provider, never a live one. Guest test orders and
   providers without a test connection are refused with a message.

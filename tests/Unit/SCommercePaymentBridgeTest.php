@@ -795,6 +795,23 @@ it('refuses AFINA_TOO_MANY_ATTEMPTS after five declined attempts of one order pa
         ->and($mock->created)->toHaveCount(5);
 });
 
+it('tells the theme where the latest payment of an order stands, found by the order identifier only', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+    $payments = $this->app->make(CheckoutPayments::class);
+    $none = [$payments->orderPayment($order->identifier), $payments->orderPayment(''), $payments->orderPayment('id-unknown')];
+
+    $paid = afinaCheckoutPay($card['key'], $order);
+    $opened = $payments->orderPayment($order->identifier);
+    afinaFinanceDeliver(afinaFinanceBody('evt_theme_1', 'payment.pending', $paid['afina_payment_id'], livemode: true), 'live');
+
+    expect($none)->toBe([null, null, null])
+        ->and($opened)->toBe(['payment_id' => $paid['afina_payment_id'], 'method' => 'card', 'kind' => 'final', 'status' => 'pending',
+            'pending_stage' => 'awaiting_customer'])
+        ->and($payments->orderPayment(' ' . $order->identifier . ' ')['pending_stage'])->toBe('processing')
+        ->and($payments->orderPayment((string) $order->id))->toBeNull();
+});
+
 it('opens a new payment after the provider reported the first one failed', function () {
     $card = afinaBridgeAdd('live', 'card');
     $order = afinaBridgeOrder();

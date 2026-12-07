@@ -423,6 +423,63 @@ it('recovers a create that timed out on the next attempt, without a second creat
         ->and(afinaFinancePayment($uuid)->status)->toBe('captured');
 });
 
+it('tells a payment page merely opened from one the customer finished, and records that once', function () {
+    $uuid = afinaFinancePay();
+    $opened = afinaFinancePayment($uuid);
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_s1', 'payment.pending', $uuid));
+    $processing = afinaFinancePayment($uuid);
+    afinaFinanceDeliver(afinaFinanceBody('evt_s2', 'payment.pending', $uuid));
+    afinaFinanceRetry();
+    $repeated = afinaFinancePayment($uuid);
+    afinaFinanceDeliver(afinaFinanceBody('evt_s3', 'payment.captured', $uuid));
+    $captured = afinaFinancePayment($uuid);
+    afinaFinanceDeliver(afinaFinanceBody('evt_s4', 'payment.pending', $uuid));
+
+    expect([$opened->status, $opened->pending_stage])->toBe(['pending', PaymentStatus::AWAITING_CUSTOMER])
+        ->and([$processing->status, $processing->pending_stage])->toBe(['pending', PaymentStatus::PROCESSING])
+        ->and((int) $processing->version)->toBe((int) $opened->version + 1)
+        ->and([$repeated->pending_stage, (int) $repeated->version])->toBe([PaymentStatus::PROCESSING, (int) $processing->version])
+        ->and($captured->status)->toBe('captured')
+        ->and((int) afinaFinancePayment($uuid)->version)->toBe((int) $captured->version)
+        ->and(PaymentStatus::stage('captured', PaymentStatus::PROCESSING))->toBeNull()
+        ->and(PaymentStatus::stage('pending', PaymentStatus::PROCESSING))->toBe(PaymentStatus::PROCESSING)
+        ->and(PaymentStatus::stage('pending', null))->toBeNull()
+        ->and(PaymentStatus::stage('pending', 'other'))->toBeNull();
+});
+
+it('leaves the stage of a payment pending before stages existed unknown when the checkout repeats', function () {
+    $uuid = afinaFinancePay();
+    DB::table('afina_payments')->where('uuid', $uuid)->update(['pending_stage' => null]);
+
+    afinaFinanceRetry();
+
+    expect([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->pending_stage])->toBe(['pending', null]);
+});
+
+it('adds the pending stage column once, whatever the number of runs', function () {
+    $migration = require afinaPath('database/migrations/2026_12_11_000001_add_afina_finance_pending_stage.php');
+    $migration->up();
+    $migration->up();
+
+    expect(\Illuminate\Support\Facades\Schema::hasColumn('afina_payments', 'pending_stage'))->toBeTrue();
+});
+
+it('keeps processing when the pending fact lands before a recovered create is recorded', function () {
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::UNKNOWN;
+    $uuid = afinaFinancePay();
+    $remote = array_values($mock->remote)[0]['remote_payment_id'];
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_e1', 'payment.pending', $uuid, ['payment_id' => $remote]));
+    $early = afinaFinancePayment($uuid);
+    $mock->nextOutcome = OutcomeStatus::PENDING;
+    afinaFinanceRetry();
+
+    expect([$early->status, $early->pending_stage])->toBe(['pending', PaymentStatus::PROCESSING])
+        ->and([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->pending_stage])->toBe(['pending', PaymentStatus::PROCESSING]);
+});
+
 it('sends create again under the same key when recovery proves the first never arrived', function () {
     $mock = afinaFinanceMock();
     $mock->nextOutcome = OutcomeStatus::UNKNOWN;
