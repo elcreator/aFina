@@ -11,6 +11,7 @@ use Elcreator\aFina\Console\SubjectEraseCommand;
 use Elcreator\aFina\Console\SubjectExportCommand;
 use Elcreator\aFina\Console\SubjectFindCommand;
 use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
@@ -49,6 +50,8 @@ use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Console\Scheduling\Schedule;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Package composition.
@@ -87,7 +90,11 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation.erase_keep', ['amount_minor', 'currency', 'status']),
         ));
         $this->app->singleton(Heartbeat::class);
-        $this->app->singleton(DeliveryOperations::class);
+        $this->app->singleton(ConsumerPauses::class, static fn ($app) => ConsumerPauses::fromConfig(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery.pause', []),
+            self::logger($app),
+        ));
+        $this->app->singleton(DeliveryOperations::class, static fn ($app) => new DeliveryOperations(null, $app->make(ConsumerPauses::class)));
         $this->app->singleton(DeliveryWorker::class, static function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery', []);
 
@@ -101,6 +108,7 @@ class aFinaServiceProvider extends ServiceProvider
                 null,
                 $app->make(Minimiser::class),
                 $app->make(RemoteBackfill::class),
+                $app->make(ConsumerPauses::class),
             );
         });
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
@@ -181,6 +189,23 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(ConnectorWebhookIntake::class),
             (int) $app['config']->get('cms.settings.' . self::NAME . '.webhooks.max_seconds', 20),
         ));
+    }
+
+    /** The site's logger, or its `delivery.log_channel` channel; a NullLogger when none is usable. */
+    private static function logger($app): LoggerInterface
+    {
+        try {
+            $logger = $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null;
+            $channel = (string) $app['config']->get('cms.settings.' . self::NAME . '.delivery.log_channel', '');
+
+            if ($logger !== null && $channel !== '' && method_exists($logger, 'channel')) {
+                $logger = $logger->channel($channel);
+            }
+        } catch (\Throwable) {
+            $logger = null;
+        }
+
+        return $logger instanceof LoggerInterface ? $logger : new NullLogger();
     }
 
     public function boot(): void

@@ -16,6 +16,7 @@ use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LogLevel;
 
 /**
  * Drains afina_deliveries for the subscribers registered in this process.
@@ -38,6 +39,10 @@ use Illuminate\Support\Facades\DB;
  * Batching: a BatchRecordSubscriberInterface consumer gets its claimed deliveries of
  * one claim round in one call. A batch never holds two events of one aggregate,
  * since a later event stays blocked until the earlier one settles.
+ *
+ * Outages: a wait outcome keeps the delivery pending without using up an attempt, and
+ * repeated waits pause the consumer (ConsumerPauses). A paused consumer's deliveries are
+ * not claimed, except one probe delivery per probe interval, run on its own.
  */
 final class DeliveryWorker
 {
@@ -47,6 +52,16 @@ final class DeliveryWorker
 
     /** A completion the lease token no longer matches. */
     public const FENCED = 'fenced';
+
+    private ConsumerPauses $pauses;
+
+    /** @var array{waiting: int, probes: int} heartbeat counters of the current run */
+    private array $runStats = ['waiting' => 0, 'probes' => 0];
+
+    /** The probe delivery being processed, so its success is logged as the probe's. */
+    private ?string $probing = null;
+
+    private string $probeCode = '';
 
     public function __construct(
         private SubscriptionRegistry $subscriptions,
@@ -58,10 +73,13 @@ final class DeliveryWorker
         private ?string $connection = null,
         private ?Minimiser $minimiser = null,
         private ?CatchUpInterface $catchUp = null,
+        ?ConsumerPauses $pauses = null,
     ) {
         if ($leaseSeconds < 1 || $batchSize < 1) {
             throw new \InvalidArgumentException('Lease seconds and batch size are positive.');
         }
+
+        $this->pauses = $pauses ?? new ConsumerPauses(connection: $connection);
     }
 
     /**
@@ -73,12 +91,22 @@ final class DeliveryWorker
     {
         $report = new DeliveryReport();
         $seen = [];
-        $this->heartbeat->beat(self::WORKER, $report->toArray());
+        $this->runStats = ['waiting' => 0, 'probes' => 0];
+        $this->beat($report);
 
         while (count($seen) < $limit) {
             $this->catchUp?->catchUp();
-            $ids = $this->candidates(min($this->batchSize, $limit - count($seen)), $seen);
-            $claimedAny = false;
+            $handled = $this->subscriptions->handledConsumers();
+            $paused = $this->pauses->paused($handled);
+            $claimedAny = $this->probe($paused, $limit, $seen, $report);
+
+            if ($claimedAny) {
+                $paused = $this->pauses->paused($handled);
+            }
+
+            $ids = count($seen) < $limit
+                ? $this->candidates(min($this->batchSize, $limit - count($seen)), $seen, array_values(array_diff($handled, array_keys($paused))))
+                : [];
             $stopped = false;
             /** @var array<string, list<Lease>> $batches */
             $batches = [];
@@ -119,7 +147,7 @@ final class DeliveryWorker
                 $this->processBatch($leases, $report);
             }
 
-            $this->heartbeat->beat(self::WORKER, $report->toArray());
+            $this->beat($report);
 
             // Nothing claimable left: the rest is not due, blocked or taken by another worker.
             if ($stopped || !$claimedAny) {
@@ -127,19 +155,89 @@ final class DeliveryWorker
             }
         }
 
-        $this->heartbeat->beat(self::WORKER, $report->toArray());
+        $this->beat($report);
 
         return $report;
     }
 
-    /** Claims the next due delivery without running it. */
+    /** Claims the next due delivery of a consumer that is not paused, without running it. */
     public function claimNext(): ?Lease
     {
-        foreach ($this->candidates(1) as $id) {
+        $handled = $this->subscriptions->handledConsumers();
+
+        foreach ($this->candidates(1, [], array_values(array_diff($handled, array_keys($this->pauses->paused($handled))))) as $id) {
             return $this->claim($id);
         }
 
         return null;
+    }
+
+    /**
+     * One probe delivery for each paused consumer whose probe is due, if this worker wins its probe slot.
+     *
+     * @param array<string, Carbon|null> $paused
+     * @param list<string> $seen
+     * @return bool whether a probe delivery was claimed
+     */
+    private function probe(array $paused, int $limit, array &$seen, DeliveryReport $report): bool
+    {
+        $now = Carbon::now();
+        $claimed = false;
+
+        foreach ($paused as $consumerId => $probeAt) {
+            if (count($seen) >= $limit || ($probeAt !== null && $probeAt->greaterThan($now))) {
+                continue;
+            }
+
+            // The slot is taken only with a due delivery, so a pass between probes cannot waste it.
+            $ids = $this->candidates(1, $seen, [$consumerId]);
+
+            if ($ids === [] || !$this->pauses->takeProbe($consumerId, $now)) {
+                continue;
+            }
+
+            foreach ($ids as $id) {
+                $seen[] = $id;
+                $lease = $this->claim($id, $report, true);
+
+                if ($lease === null) {
+                    continue;
+                }
+
+                $claimed = true;
+                $report->claimed++;
+                $this->runStats['probes']++;
+                $this->probing = $lease->deliveryId;
+                $this->probeCode = '';
+
+                try {
+                    $result = $this->process($lease);
+                } finally {
+                    $this->probing = null;
+                }
+
+                $report->record($result);
+                $this->pauses->log([[LogLevel::DEBUG, 'aFina delivery probe', [
+                    'consumer_id' => $consumerId,
+                    'delivery_id' => $lease->deliveryId,
+                    'event_id' => $lease->eventId,
+                    'result' => $result,
+                    'code' => $this->probeCode,
+                ]]]);
+            }
+        }
+
+        return $claimed;
+    }
+
+    /** The run counters plus the pause counters: consumers paused and their pending deliveries. */
+    private function beat(DeliveryReport $report): void
+    {
+        $paused = $this->pauses->paused($this->subscriptions->handledConsumers());
+        $pending = $paused === [] ? 0 : $this->db()->table('afina_deliveries')
+            ->whereIn('consumer_id', array_keys($paused))->whereIn('status', DeliveryStatus::DUE)->count();
+
+        $this->heartbeat->beat(self::WORKER, $report->toArray() + $this->runStats + ['paused' => count($paused), 'paused_pending' => $pending]);
     }
 
     /** Runs the subscriber for a claimed delivery and records the outcome. */
@@ -189,19 +287,19 @@ final class DeliveryWorker
         try {
             $record = $this->events->find($lease->eventId);
         } catch (InvalidEventException|JcsException|\JsonException $e) {
-            return $this->complete($lease, DeliveryOutcome::permanent(self::describe($e), 'Restore the stored event or ignore the delivery.'));
+            return $this->complete($lease, DeliveryOutcome::permanent(self::describe($e), 'Restore the stored event or ignore the delivery.', 'event_unreadable'));
         } catch (\Throwable $e) {
             return $this->complete($lease, DeliveryOutcome::retry(self::describe($e)));
         }
 
         if ($record === null) {
-            return $this->complete($lease, DeliveryOutcome::permanent("Event {$lease->eventId} is missing.", 'Restore the event or ignore the delivery.'));
+            return $this->complete($lease, DeliveryOutcome::permanent("Event {$lease->eventId} is missing.", 'Restore the event or ignore the delivery.', 'event_missing'));
         }
 
         try {
             return $this->project($record, $lease->consumerId);
         } catch (ForbiddenDataException $e) {
-            return $this->complete($lease, DeliveryOutcome::permanent(self::describe($e), 'Remove the card data at the source; it is never sent.'));
+            return $this->complete($lease, DeliveryOutcome::permanent(self::describe($e), 'Remove the card data at the source; it is never sent.', 'card_data'));
         }
     }
 
@@ -278,7 +376,8 @@ final class DeliveryWorker
     }
 
     /**
-     * Records an outcome if the lease is still current.
+     * Records an outcome if the lease is still current. A wait outcome gives the attempt back
+     * and is due again after its hint, or one probe interval without one.
      *
      * @return string the new status, or self::FENCED when the lease was taken over
      */
@@ -286,6 +385,7 @@ final class DeliveryWorker
     {
         $now = Carbon::now();
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now];
+        $code = $outcome->code;
 
         if ($outcome->kind === DeliveryOutcome::SUCCEEDED) {
             $status = DeliveryStatus::SUCCEEDED;
@@ -306,12 +406,23 @@ final class DeliveryWorker
                 'completed_at' => $now,
                 'last_error' => SecretMask::redact($outcome->error . ($outcome->remedy === '' ? '' : ' Remedy: ' . $outcome->remedy)),
             ];
+            $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
+        } elseif ($outcome->waits) {
+            $status = DeliveryStatus::RETRY;
+            $values += [
+                'attempts' => max(0, $lease->attempts - 1),
+                'next_at' => $now->copy()->addSeconds($outcome->retryAfterSeconds === null
+                    ? $this->pauses->probeSeconds()
+                    : $this->backoff->delay($lease->attempts, $outcome->retryAfterSeconds)),
+                'last_error' => SecretMask::redact($outcome->error),
+            ];
         } elseif ($this->backoff->exhausted($lease->attempts)) {
             $status = DeliveryStatus::DEAD;
             $values += [
                 'completed_at' => $now,
                 'last_error' => SecretMask::redact("{$outcome->error} Gave up after {$lease->attempts} attempts."),
             ];
+            $code = 'attempts_exhausted';
         } else {
             $status = DeliveryStatus::RETRY;
             $values += [
@@ -320,25 +431,75 @@ final class DeliveryWorker
             ];
         }
 
-        $updated = $this->db()->table('afina_deliveries')
+        $db = $this->db();
+        $update = static fn () => $db->table('afina_deliveries')
             ->where('id', $lease->deliveryId)
             ->where('lease_token', $lease->token)
             ->where('status', DeliveryStatus::RUNNING)
             ->update(['status' => $status] + $values);
+        $logs = [];
 
-        return $updated === 1 ? $status : self::FENCED;
+        if ($outcome->waits || ($status === DeliveryStatus::SUCCEEDED && $this->pauses->tracks($lease->consumerId))) {
+            // Same transaction, delivery row first: pause state changes only with a completion that was not fenced.
+            $updated = $db->transaction(function () use ($db, $update, $lease, $outcome, $now, &$logs) {
+                $logs = [];
+                $updated = $update();
+
+                if ($updated === 1) {
+                    $logs = $outcome->waits
+                        ? $this->pauses->waited($db, $lease, $outcome, $now)
+                        : $this->pauses->succeeded($db, $lease->consumerId, $lease->deliveryId === $this->probing
+                            ? ConsumerPauses::VIA_PROBE : ConsumerPauses::VIA_DELIVERY, $now);
+                }
+
+                return $updated;
+            }, 3);
+        } else {
+            $updated = $update();
+        }
+
+        if ($updated !== 1) {
+            return self::FENCED;
+        }
+
+        if ($lease->deliveryId === $this->probing) {
+            $this->probeCode = $code;
+        }
+
+        if ($outcome->waits) {
+            $this->runStats['waiting']++;
+        }
+
+        if ($status === DeliveryStatus::DEAD) {
+            $logs[] = self::deadLog($lease->consumerId, $lease->deliveryId, $lease->eventId, $code, $lease->attempts);
+        }
+
+        $this->pauses->log($logs);
+
+        return $status;
+    }
+
+    /** @return array{0: string, 1: string, 2: array<string, mixed>} */
+    private static function deadLog(string $consumerId, string $deliveryId, string $eventId, string $code, int $attempts): array
+    {
+        return [LogLevel::WARNING, 'aFina delivery dead', [
+            'consumer_id' => $consumerId,
+            'delivery_id' => $deliveryId,
+            'event_id' => $eventId,
+            'code' => $code,
+            'attempts' => $attempts,
+        ]];
     }
 
     /**
      * Due, unblocked deliveries of registered subscribers, in stream order.
      *
-     * @param list<string> $exclude
+     * @param list<string> $exclude delivery ids
+     * @param list<string> $consumers consumer ids to take deliveries of
      * @return list<string>
      */
-    private function candidates(int $limit, array $exclude = []): array
+    private function candidates(int $limit, array $exclude, array $consumers): array
     {
-        $consumers = $this->subscriptions->handledConsumers();
-
         if ($consumers === []) {
             return [];
         }
@@ -373,12 +534,13 @@ final class DeliveryWorker
             ->pluck('d.id')->map(static fn ($id) => (string) $id)->all();
     }
 
-    private function claim(string $id, ?DeliveryReport $report = null): ?Lease
+    /** @param bool $probe the caller holds the consumer's probe slot, so a pause does not stop the claim */
+    private function claim(string $id, ?DeliveryReport $report = null, bool $probe = false): ?Lease
     {
         $db = $this->db();
 
         try {
-            return $db->transaction(fn () => $this->claimLocked($db, $id, Carbon::now(), $report));
+            return $db->transaction(fn () => $this->claimLocked($db, $id, Carbon::now(), $report, $probe));
         } catch (QueryException $e) {
             // A lock wait or deadlock against another claimer: that worker has it.
             if ($this->causedByConcurrencyError($e)) {
@@ -389,7 +551,7 @@ final class DeliveryWorker
         }
     }
 
-    private function claimLocked(DbConnection $db, string $id, Carbon $now, ?DeliveryReport $report): ?Lease
+    private function claimLocked(DbConnection $db, string $id, Carbon $now, ?DeliveryReport $report, bool $probe): ?Lease
     {
         $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first();
 
@@ -412,10 +574,19 @@ final class DeliveryWorker
                 'updated_at' => $now,
             ]);
 
-            if ($updated === 1 && $report !== null) {
-                $report->dead++;
+            if ($updated === 1) {
+                if ($report !== null) {
+                    $report->dead++;
+                }
+
+                $this->pauses->log([self::deadLog((string) $row->consumer_id, $id, (string) $row->event_id, 'lease_expired', $attempts)]);
             }
 
+            return null;
+        }
+
+        // Candidates are read before a pause may begin; this check is the one that counts. A bury above calls no service.
+        if (!$probe && $this->pauses->isPaused($db, (string) $row->consumer_id)) {
             return null;
         }
 

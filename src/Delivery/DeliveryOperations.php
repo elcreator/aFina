@@ -9,8 +9,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * Operator actions on single deliveries (R-12). Each one is a conditional update
- * plus an append-only row in afina_delivery_actions with the actor and reason.
+ * Operator actions on single deliveries (R-12), and resume of a paused consumer. Each
+ * one is a conditional update plus an append-only row in afina_delivery_actions with
+ * the actor and reason.
  *
  * Redelivery reuses the same row and event id, so subscriber idempotency on the
  * event id still holds; it never creates a new event.
@@ -19,9 +20,37 @@ final class DeliveryOperations
 {
     public const REDELIVER = 'redeliver';
     public const IGNORE = 'ignore';
+    public const RESUME = 'resume';
 
-    public function __construct(private ?string $connection = null)
+    private ConsumerPauses $pauses;
+
+    public function __construct(private ?string $connection = null, ?ConsumerPauses $pauses = null)
     {
+        $this->pauses = $pauses ?? new ConsumerPauses(connection: $connection);
+    }
+
+    /**
+     * Lifts a consumer's pause at once instead of waiting for the next successful probe.
+     * The row in afina_delivery_actions has an empty delivery_id and the consumer_id.
+     */
+    public function resume(string $consumerId, string $actorId, string $reason): void
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $db = $this->db();
+        $logs = [];
+
+        $db->transaction(function () use ($db, $consumerId, $actorId, $reason, &$logs) {
+            $now = Carbon::now();
+            $logs = $this->pauses->resumeLocked($db, $consumerId, $now);
+
+            if ($logs === null) {
+                throw new DeliveryException("Consumer {$consumerId} is not paused.");
+            }
+
+            $this->record($db, '', $consumerId, self::RESUME, 'paused', $actorId, $reason, $now);
+        });
+
+        $this->pauses->log($logs ?? []);
     }
 
     /** Queues a dead or ignored delivery again with a fresh attempt budget. */
@@ -55,17 +84,7 @@ final class DeliveryOperations
      */
     private function transition(string $id, string $actorId, string $reason, string $action, array $from, array $values): void
     {
-        $actorId = trim($actorId);
-        $reason = trim($reason);
-
-        if ($actorId === '' || strlen($actorId) > 64) {
-            throw new \InvalidArgumentException('An operator id is 1 to 64 bytes.');
-        }
-
-        if ($reason === '') {
-            throw new \InvalidArgumentException('A reason is required.');
-        }
-
+        [$actorId, $reason] = self::operator($actorId, $reason);
         $db = $this->db();
 
         $db->transaction(function () use ($db, $id, $actorId, $reason, $action, $from, $values) {
@@ -87,16 +106,39 @@ final class DeliveryOperations
                 throw new DeliveryException("Delivery {$id} changed concurrently; try again.");
             }
 
-            $db->table('afina_delivery_actions')->insert([
-                'id' => (string) Str::uuid(),
-                'delivery_id' => $id,
-                'action' => $action,
-                'from_status' => $row->status,
-                'actor_id' => $actorId,
-                'reason' => SecretMask::redact($reason, 500),
-                'created_at' => $now,
-            ]);
+            $this->record($db, $id, (string) $row->consumer_id, $action, (string) $row->status, $actorId, $reason, $now);
         });
+    }
+
+    /** @return array{0: string, 1: string} the trimmed operator id and reason */
+    private static function operator(string $actorId, string $reason): array
+    {
+        $actorId = trim($actorId);
+        $reason = trim($reason);
+
+        if ($actorId === '' || strlen($actorId) > 64) {
+            throw new \InvalidArgumentException('An operator id is 1 to 64 bytes.');
+        }
+
+        if ($reason === '') {
+            throw new \InvalidArgumentException('A reason is required.');
+        }
+
+        return [$actorId, $reason];
+    }
+
+    private function record(DbConnection $db, string $deliveryId, string $consumerId, string $action, string $from, string $actorId, string $reason, Carbon $now): void
+    {
+        $db->table('afina_delivery_actions')->insert([
+            'id' => (string) Str::uuid(),
+            'delivery_id' => $deliveryId,
+            'consumer_id' => $consumerId,
+            'action' => $action,
+            'from_status' => $from,
+            'actor_id' => $actorId,
+            'reason' => SecretMask::redact($reason, 500),
+            'created_at' => $now,
+        ]);
     }
 
     private function db(): DbConnection

@@ -23,6 +23,17 @@ return [
         'lease_seconds' => 300,
         // Rows read per claim round.
         'batch_size' => 50,
+        // Service outages. An inactive transport, a deferral or a missing receipt costs no attempt: the delivery
+        // waits. An inactive transport pauses its consumer at once; `after_waits` waits in a row without a success
+        // pause it too. A paused consumer gets one probe delivery every `probe_minutes`; a success lifts the pause.
+        // A deferral summary is logged at most every `log_minutes` per consumer.
+        'pause' => [
+            'after_waits' => 10,
+            'probe_minutes' => 5,
+            'log_minutes' => 5,
+        ],
+        // Log channel for delivery logs (pauses, probes, dead deliveries); empty uses the site's default logger.
+        'log_channel' => '',
     ],
 
     // Optional hosted transport; without one bound, nothing here has an effect.

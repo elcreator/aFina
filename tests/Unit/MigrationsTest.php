@@ -10,6 +10,7 @@ const AFINA_KERNEL_TABLES = [
     'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs', 'afina_sequences',
     'afina_delivery_actions', 'afina_heartbeats', 'afina_source_journal', 'afina_source_state',
     'afina_facts', 'afina_event_aliases', 'afina_webhook_receipts', 'afina_erasures', 'afina_erasure_marks',
+    'afina_consumer_pauses',
 ];
 
 beforeEach(function () {
@@ -30,9 +31,12 @@ it('creates the kernel tables', function () {
 it('is idempotent', function () {
     afinaMigration()->up();
     (require afinaPath('database/migrations/2026_12_06_000002_create_afina_delivery_worker_tables.php'))->up();
+    (require afinaPath('database/migrations/2026_12_07_000001_create_afina_consumer_pauses.php'))->up();
 
     expect(Schema::hasTable('afina_jobs'))->toBeTrue()
-        ->and(Schema::hasTable('afina_heartbeats'))->toBeTrue();
+        ->and(Schema::hasTable('afina_heartbeats'))->toBeTrue()
+        ->and(Schema::hasColumns('afina_delivery_actions', ['delivery_id', 'consumer_id']))->toBeTrue()
+        ->and(Schema::hasColumns('afina_consumer_pauses', ['consumer_id', 'waits', 'reason', 'paused_at', 'probe_at', 'deferred', 'deferred_logged_at']))->toBeTrue();
 });
 
 it('keeps data on down', function () {

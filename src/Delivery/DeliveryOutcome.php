@@ -9,7 +9,16 @@ final readonly class DeliveryOutcome
     public const RETRY = 'retry';
     public const PERMANENT = 'permanent';
 
-    /** @param array<string, mixed>|null $receipt */
+    /** Wait codes: the service is not taking events now; see wait(). */
+    public const INACTIVE = 'inactive';
+    public const DEFERRED = 'deferred';
+    public const NO_RECEIPT = 'no_receipt';
+
+    /**
+     * @param array<string, mixed>|null $receipt
+     * @param string $code short machine code for logs, never free text
+     * @param bool $waits a retry that costs no attempt
+     */
     private function __construct(
         public string $kind,
         public string $error = '',
@@ -18,6 +27,8 @@ final readonly class DeliveryOutcome
         public ?array $receipt = null,
         public ?int $ledgerIndex = null,
         public ?string $entryHash = null,
+        public string $code = '',
+        public bool $waits = false,
     ) {
     }
 
@@ -37,8 +48,25 @@ final readonly class DeliveryOutcome
         return new self(self::RETRY, $reason, $retryAfterSeconds);
     }
 
-    public static function permanent(string $reason, string $remedy = ''): self
+    /**
+     * A retry that does not use up an attempt: the delivery stays pending however long the
+     * service is unavailable. Repeated waits pause the consumer (see ConsumerPauses).
+     *
+     * @param string $code self::INACTIVE, self::DEFERRED or self::NO_RECEIPT
+     * @param int|null $retryAfterSeconds a remote hint such as Retry-After; null waits one probe interval
+     */
+    public static function wait(string $code, string $reason, ?int $retryAfterSeconds = null): self
     {
-        return new self(self::PERMANENT, $reason, remedy: $remedy);
+        if (!in_array($code, [self::INACTIVE, self::DEFERRED, self::NO_RECEIPT], true)) {
+            throw new \InvalidArgumentException('A wait code is inactive, deferred or no_receipt.');
+        }
+
+        return new self(self::RETRY, $reason, $retryAfterSeconds, code: $code, waits: true);
+    }
+
+    /** @param string $code short machine code for logs, such as `rejected` */
+    public static function permanent(string $reason, string $remedy = '', string $code = self::PERMANENT): self
+    {
+        return new self(self::PERMANENT, $reason, remedy: $remedy, code: $code);
     }
 }
