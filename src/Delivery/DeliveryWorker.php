@@ -596,7 +596,8 @@ final class DeliveryWorker
     private function settle(Lease $lease, DeliveryOutcome $outcome, bool $count): string
     {
         $now = Carbon::now();
-        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now];
+        // Only a dead-on-arrival outcome keeps a remedy; any other outcome replaces the last one.
+        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null];
         $code = $outcome->code;
 
         if ($outcome->kind === DeliveryOutcome::SUCCEEDED) {
@@ -614,10 +615,11 @@ final class DeliveryWorker
             ];
         } elseif ($outcome->kind === DeliveryOutcome::PERMANENT) {
             $status = DeliveryStatus::DEAD;
-            $values += [
+            $values = [
                 'completed_at' => $now,
-                'last_error' => SecretMask::redact($outcome->error . ($outcome->remedy === '' ? '' : ' Remedy: ' . $outcome->remedy)),
-            ];
+                'last_error' => SecretMask::redact($outcome->error),
+                'remedy' => Remedy::store($outcome->remedy),
+            ] + $values;
             $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
         } elseif ($outcome->waits) {
             $status = DeliveryStatus::RETRY;
@@ -796,6 +798,7 @@ final class DeliveryWorker
                 'lease_until' => null,
                 'completed_at' => $now,
                 'last_error' => "The lease expired during attempt {$attempts} of {$this->backoff->maxAttempts}; the subscriber may have stopped the worker.",
+                'remedy' => null,
                 'updated_at' => $now,
             ]);
 

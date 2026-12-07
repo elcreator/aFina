@@ -50,12 +50,16 @@ function afinaBoot(?string $file = null): Container
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     AfinaTestCore::$config = [];
+    AfinaTestCore::$loginUserId = 0;
+    AfinaTestCore::$permissions = [];
 
     $files = glob(afinaPath('database/migrations/*.php')) ?: [];
     sort($files);
+    // Each require of a migration declares a new anonymous class that is never freed: load each once.
+    static $migrations = [];
 
     foreach ($files as $file) {
-        (require $file)->up();
+        ($migrations[$file] ??= require $file)->up();
     }
 
     return $container;

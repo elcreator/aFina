@@ -69,3 +69,43 @@ it('never references the hosted sync package', function () {
 
     expect($offenders)->toBe([]);
 });
+
+it('keeps the MCP layer behind the eMCP guard: only the service provider names it or eMCP', function () {
+    $mcp = str_replace('\\', '/', afinaPath('src/Mcp')) . '/';
+    $guard = str_replace('\\', '/', afinaPath('src/aFinaServiceProvider.php'));
+    $offenders = [];
+    $checked = 0;
+
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS)) as $file) {
+        $path = str_replace('\\', '/', $file->getPathname());
+
+        if ($file->getExtension() !== 'php' || str_starts_with($path, $mcp)) {
+            continue;
+        }
+
+        $checked++;
+        $source = (string) file_get_contents($path);
+
+        if (preg_match('/Laravel\\\\{1,2}Mcp|aFina\\\\{1,2}Mcp\b/', $source)
+            || ($path !== $guard && preg_match('/eMCP\\\\{1,2}|\bMcp\\\\{1,2}/', $source))) {
+            $offenders[] = substr($path, strlen(str_replace('\\', '/', afinaPath())) + 1);
+        }
+    }
+
+    expect($checked)->toBeGreaterThan(50)
+        ->and($offenders)->toBe([]);
+});
+
+it('keeps sCommerce and Finance classes out of the MCP layer', function () {
+    $count = 0;
+
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src/Mcp'), FilesystemIterator::SKIP_DOTS)) as $file) {
+        $count++;
+        $source = (string) file_get_contents($file->getPathname());
+
+        expect($source)->not->toContain('Seiger')
+            ->and(preg_match('/aFina\\\\{1,2}Finance\b/', $source))->toBe(0, $file->getPathname());
+    }
+
+    expect($count)->toBeGreaterThan(20);
+});

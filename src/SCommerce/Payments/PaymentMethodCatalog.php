@@ -74,6 +74,45 @@ final class PaymentMethodCatalog
         return ['created' => $created, 'id' => (int) $row->getKey(), 'key' => CheckoutPayments::NAME . $identifier, 'active' => (bool) $row->active];
     }
 
+    /**
+     * The aFina rows of `s_payment_methods` by position, with the admin switch and whether
+     * checkout can use them now (CheckoutPayments::availability()). No credentials, titles or settings.
+     *
+     * @return list<array{id: int, method: string, provider: string, connection_id: string, position: int, active: bool, available: bool, reason: string}>
+     */
+    public function methods(CheckoutPayments $checkout): array
+    {
+        $out = [];
+
+        foreach (sPaymentMethod::query()->where('name', CheckoutPayments::NAME)->orderBy('position')->orderBy('id')->get() as $row) {
+            $identifier = (string) $row->identifier;
+            $parsed = CheckoutPayments::parse($identifier);
+            $availability = $checkout->availability((bool) $row->active, $identifier);
+            $connection = $availability['connection'];
+
+            if ($connection === null && $parsed !== null) {
+                try {
+                    $connection = $this->connections->getByPublicId($parsed[0]);
+                } catch (ConnectionException) {
+                    $connection = null;
+                }
+            }
+
+            $out[] = [
+                'id' => (int) $row->getKey(),
+                'method' => $parsed[1] ?? '',
+                'provider' => $connection?->provider() ?? '',
+                'connection_id' => $connection?->id() ?? '',
+                'position' => (int) $row->position,
+                'active' => (bool) $row->active,
+                'available' => $availability['available'],
+                'reason' => $availability['reason'],
+            ];
+        }
+
+        return $out;
+    }
+
     private function connection(string $reference): Connection
     {
         try {

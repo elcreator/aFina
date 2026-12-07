@@ -110,6 +110,15 @@ final class SubscriptionRegistry
         return $ids;
     }
 
+    /** @return list<string> every subscribed consumer id, handled here or not, in a stable order */
+    public function consumers(): array
+    {
+        $ids = array_map('strval', array_keys($this->subscriptions));
+        sort($ids, SORT_STRING);
+
+        return $ids;
+    }
+
     /** @return array{connection_id: string, event_types: list<string>}|null */
     public function get(string $consumerId): ?array
     {

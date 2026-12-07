@@ -1,0 +1,1094 @@
+<?php
+
+namespace Elcreator\aFina\Mcp;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Delivery\ConsumerPauses;
+use Elcreator\aFina\Delivery\DeliveryException;
+use Elcreator\aFina\Delivery\DeliveryLane;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\Remedy;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingException;
+use Elcreator\aFina\Mappings\MappingQuery;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Operations\LocalAuthorization;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationConflictException;
+use Elcreator\aFina\Operations\OperationDescriptor;
+use Elcreator\aFina\Operations\OperationHandlers;
+use Elcreator\aFina\Operations\OperationRegistry;
+use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\Privacy\SubjectSelector;
+use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Transport\RemoteBackfill;
+use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
+use Elcreator\aFina\Transport\RemoteTransportInterface;
+use Illuminate\Container\Container;
+use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+
+/**
+ * What every aFina MCP tool does, as plain methods over the services the commands use.
+ *
+ * Kept free of Laravel MCP and eMCP on purpose: the tool classes only map the protocol onto these
+ * methods, so permissions, argument checks, limits and the shape of every answer run in the
+ * ordinary test suite. Every method checks the manager's permission itself (eMCP's entry gate
+ * may be missing on an old eMCP) and answers from an allowlist of fields: no credentials, webhook
+ * secrets, connection config, raw payloads, receipts, payment context or customer data. Event
+ * payloads are shown only through the observe view of the minimisation policy.
+ */
+final class Operations
+{
+    public const PAGE_LIMIT = 50;
+
+    public const SUBJECT_SETTING = 'cms.settings.aFina.mcp.subject_tools';
+
+    private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
+
+    /** `ShortClass: CODE: message` as subscribers write it; the code leads the message. */
+    private const ERROR_CODE = '/^(?:[A-Za-z]\w*: )?([A-Z][A-Z0-9_]{2,63}):/';
+
+    /** `[domain:key]` that subscribers append when a mapping is missing. */
+    private const MAPPING_KEY = '/\[([a-z][a-z0-9_]{0,63}):([^\]\s]{1,191})\]/';
+
+    public function __construct(private Container $app, private Access $access)
+    {
+    }
+
+    public static function current(): self
+    {
+        return new self(Container::getInstance(), Access::current());
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    /** @param array<string, mixed> $a */
+    public function health(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $db = $this->db();
+        $now = Carbon::now();
+        $hours = $this->int($a, 'hours', 24, 1, 168);
+        $queue = array_fill_keys([DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::RUNNING, DeliveryStatus::DEAD], 0);
+        $history = 0;
+
+        foreach ($db->table('afina_deliveries')->selectRaw('status, lane, count(*) as n')
+            ->whereIn('status', array_keys($queue))->groupBy('status', 'lane')->get() as $row) {
+            $queue[(string) $row->status] += (int) $row->n;
+            $history += $row->lane === DeliveryLane::HISTORY && $row->status !== DeliveryStatus::DEAD ? (int) $row->n : 0;
+        }
+
+        $oldest = $db->table('afina_deliveries')->where('lane', DeliveryLane::LIVE)->whereIn('status', DeliveryStatus::DUE)
+            ->where(static fn (Builder $q) => $q->whereNull('next_at')->orWhere('next_at', '<=', $now))->min('created_at');
+
+        $workers = [];
+
+        foreach ($db->table('afina_heartbeats')->orderBy('worker')->get() as $row) {
+            $beat = $row->beat_at === null ? null : Carbon::parse($row->beat_at);
+            $stats = json_decode((string) $row->stats, true);
+            $workers[] = [
+                'worker' => (string) $row->worker,
+                'beat_at' => self::time($beat),
+                'age_seconds' => $beat === null ? null : (int) $beat->diffInSeconds($now, true),
+                'stats' => is_array($stats) ? array_filter($stats, 'is_int') : [],
+            ];
+        }
+
+        $since = $now->copy()->subHours($hours);
+        $dead = $db->table('afina_deliveries')->where('status', DeliveryStatus::DEAD)->where('completed_at', '>=', $since)
+            ->orderByDesc('completed_at')->limit(500)->get(['consumer_id', 'last_error']);
+        $codes = [];
+        $consumers = [];
+
+        foreach ($dead as $row) {
+            $code = self::errorCode(Remedy::fromRow($row->last_error, null)['error']) ?? 'unspecified';
+            $codes[$code] = ($codes[$code] ?? 0) + 1;
+            $consumers[(string) $row->consumer_id] = ($consumers[(string) $row->consumer_id] ?? 0) + 1;
+        }
+
+        arsort($codes);
+        arsort($consumers);
+
+        return [
+            'version' => self::version(),
+            'now' => self::time($now),
+            'workers' => $workers,
+            'queue' => $queue + ['history_pending' => $history],
+            'lag_seconds' => $oldest === null ? 0 : (int) Carbon::parse($oldest)->diffInSeconds($now, true),
+            'paused_consumers' => array_values(array_map(static fn (array $p) => [
+                'consumer_id' => $p['consumer_id'],
+                'reason' => $p['reason'],
+                'paused_at' => self::time($p['paused_at']),
+                'next_probe_at' => self::time($p['probe_at']),
+            ], array_filter($this->pauses()->all(), static fn (array $p) => $p['paused']))),
+            'history_paused' => $db->table('afina_consumer_pauses')->whereNotNull('history_paused_at')->orderBy('consumer_id')
+                ->pluck('consumer_id')->map(static fn ($id) => (string) $id)->all(),
+            'errors' => [
+                'hours' => $hours,
+                'dead' => count($dead),
+                'by_code' => array_slice($codes, 0, 10, true),
+                'by_consumer' => array_slice($consumers, 0, 10, true),
+            ],
+            'scommerce' => [
+                'adapter' => $this->app->bound(SCommerceAdapter::class),
+                'payment_methods' => self::scommerceActive(),
+            ],
+            'finance' => Schema::hasTable('afina_payments'),
+            'remote_transport' => $this->remoteEnabled(),
+        ];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function connections(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $provider = $this->text($a, 'provider', 64);
+        $status = $this->text($a, 'status', 32);
+
+        return ['connections' => array_map(static fn (Connection $c) => [
+            'id' => $c->id(),
+            'provider' => $c->provider(),
+            'type' => $c->type(),
+            'environment' => $c->environment(),
+            'account' => $c->accountKey(),
+            'status' => $c->status(),
+            'sync_mode' => $c->syncMode(),
+            'polling_owner' => $c->pollingOwner(),
+            'managed_by' => $c->managedBy(),
+            'has_credentials' => $c->hasCredentials(),
+        ], $this->connectionRepository()->list($provider === '' ? null : $provider, $status === '' ? null : $status))];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function deliveries(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        [$page, $limit] = $this->paging($a);
+        $query = $this->db()->table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id');
+
+        if (($consumer = $this->text($a, 'consumer', 128)) !== '') {
+            $query->where('d.consumer_id', $consumer);
+        }
+
+        if (($status = $this->text($a, 'status', 16)) !== '') {
+            if (!in_array($status, [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::SUCCEEDED,
+                DeliveryStatus::DEAD, DeliveryStatus::IGNORED, DeliveryStatus::CANCELLED], true)) {
+                throw McpFailure::invalid('status', 'Unknown status; use queued, running, retry, succeeded, dead, ignored or cancelled.');
+            }
+            $query->where('d.status', $status);
+        }
+
+        if (($lane = $this->text($a, 'lane', 8)) !== '') {
+            $query->where('d.lane', $lane === DeliveryLane::HISTORY ? DeliveryLane::HISTORY : DeliveryLane::LIVE);
+        }
+
+        if (($code = $this->text($a, 'code', 64)) !== '') {
+            if (preg_match('/^[A-Za-z][A-Za-z0-9_]{1,63}$/D', $code) !== 1) {
+                throw McpFailure::invalid('code', 'An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
+            }
+            $query->where(static fn (Builder $q) => $q->where('d.last_error', 'like', $code . ':%')->orWhere('d.last_error', 'like', '%: ' . $code . ':%'));
+        }
+
+        if (($event = $this->text($a, 'event', 64)) !== '') {
+            preg_match(self::UUID, $event) === 1 ? $query->where('d.event_id', $event) : $query->where('e.event_type', $event);
+        }
+
+        if (($order = $this->text($a, 'order', 64)) !== '') {
+            $payments = Schema::hasTable('afina_payments')
+                ? $this->db()->table('afina_payments')->where('order_local_id', $order)->limit(100)->pluck('uuid')->all() : [];
+            $query->where(static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->where('e.source_entity_type', 'order')->where('e.source_entity_id', $order))
+                ->when($payments !== [], static fn (Builder $q) => $q->orWhereIn('e.source_entity_id', $payments)));
+        }
+
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc('d.updated_at')->orderBy('d.id')->offset(($page - 1) * $limit)->limit($limit)
+            ->get(['d.id', 'd.event_id', 'd.consumer_id', 'd.status', 'd.lane', 'd.attempts', 'd.next_at', 'd.completed_at', 'd.created_at',
+                'd.updated_at', 'd.last_error', 'd.remedy', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id']);
+
+        return [
+            'total' => $total,
+            'page' => $page,
+            'limit' => $limit,
+            'has_more' => $page * $limit < $total,
+            'deliveries' => $rows->map(fn (object $row) => $this->deliveryView($row))->all(),
+        ];
+    }
+
+    /** One delivery as the list and show tools answer it: error, its code and the translated remedy. */
+    private function deliveryView(object $row): array
+    {
+        $failure = Remedy::fromRow($row->last_error, $row->remedy);
+
+        return [
+            'id' => (string) $row->id,
+            'consumer' => (string) $row->consumer_id,
+            'status' => (string) $row->status,
+            'lane' => (string) $row->lane,
+            'attempts' => (int) $row->attempts,
+            'event' => [
+                'id' => (string) $row->event_id,
+                'type' => (string) $row->event_type,
+                'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
+            ],
+            'error_code' => self::errorCode($failure['error']),
+            'error' => $failure['error'] === '' ? null : SecretMask::redact($failure['error']),
+            'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
+            'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
+            'created_at' => self::time($row->created_at),
+            'updated_at' => self::time($row->updated_at),
+            'next_at' => in_array($row->status, DeliveryStatus::DUE, true) ? self::time($row->next_at) : null,
+            'completed_at' => self::time($row->completed_at),
+        ];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function deliveryShow(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $id = $this->uuid($a, 'delivery');
+        $row = $this->db()->table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')->where('d.id', $id)
+            ->first(['d.*', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id', 'e.source', 'e.occurred_at']);
+
+        if ($row === null) {
+            throw McpFailure::notFound("Delivery {$id} does not exist.");
+        }
+
+        $out = $this->deliveryView($row) + ['lease_until' => $row->status === DeliveryStatus::RUNNING ? self::time($row->lease_until) : null];
+        $out['event'] += ['source' => (string) $row->source, 'occurred_at' => (string) $row->occurred_at, 'view' => null];
+
+        try {
+            $record = (new EventStore())->find((string) $row->event_id);
+
+            if ($record !== null) {
+                // Always the observe view: the consumer's own policy may be `full`.
+                $view = (new Minimiser())->project($record, '');
+                $out['event']['view'] = $view->event->payload;
+                $out['event']['redacted_paths'] = count($view->redactions);
+            }
+        } catch (\Throwable $e) {
+            $out['event']['view_error'] = (new \ReflectionClass($e))->getShortName();
+        }
+
+        $out['actions'] = $this->db()->table('afina_delivery_actions')->where('delivery_id', $id)->orderByDesc('created_at')->limit(20)
+            ->get()->map(static fn (object $r) => [
+                'action' => (string) $r->action,
+                'from_status' => (string) $r->from_status,
+                'actor' => (string) $r->actor_id,
+                'reason' => (string) $r->reason,
+                'at' => self::time($r->created_at),
+            ])->all();
+
+        return ['delivery' => $out];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function consumers(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $db = $this->db();
+        $registry = $this->app->make(SubscriptionRegistry::class);
+        $state = $db->table('afina_consumer_pauses')->get()->keyBy('consumer_id');
+        $counts = [];
+
+        foreach ($db->table('afina_deliveries')->selectRaw('consumer_id, status, count(*) as n')->groupBy('consumer_id', 'status')->get() as $row) {
+            $counts[(string) $row->consumer_id][(string) $row->status] = (int) $row->n;
+        }
+
+        $ids = array_values(array_unique([...$registry->consumers(), ...array_map('strval', $state->keys()->all()), ...array_map('strval', array_keys($counts))]));
+        sort($ids, SORT_STRING);
+        $handled = $registry->handledConsumers();
+        $history = $this->historyDecision();
+        $out = [];
+
+        foreach (array_slice($ids, 0, 200) as $id) {
+            $subscription = $registry->get($id);
+            $row = $state->get($id);
+            $out[] = [
+                'consumer' => $id,
+                'subscribed' => $subscription !== null,
+                'event_types' => $subscription['event_types'] ?? [],
+                'environment' => $subscription === null ? null : $registry->environment($id),
+                'connection_id' => ($subscription['connection_id'] ?? '') === '' ? null : $subscription['connection_id'],
+                'handled_here' => in_array($id, $handled, true),
+                'paused' => $row !== null && $row->paused_at !== null,
+                'pause_reason' => $row?->reason === null ? null : (string) $row->reason,
+                'paused_at' => self::time($row?->paused_at),
+                'next_probe_at' => self::time($row?->probe_at),
+                'waits_in_row' => (int) ($row?->waits ?? 0),
+                'history_lane' => [
+                    'paused' => $row !== null && $row->history_paused_at !== null,
+                    'paused_at' => self::time($row?->history_paused_at),
+                    'next_batch_at' => self::time($row?->history_next_at),
+                    'slowed_until' => self::time($row?->slow_until),
+                ],
+                'history_decision' => $id === RemoteDeliverySubscriber::CONSUMER ? $history : null,
+                'deliveries' => $counts[$id] ?? [],
+                'recent_actions' => $db->table('afina_delivery_actions')->where('consumer_id', $id)->where('delivery_id', '')
+                    ->orderByDesc('created_at')->limit(5)->get()->map(static fn (object $r) => [
+                        'action' => (string) $r->action, 'actor' => (string) $r->actor_id, 'reason' => (string) $r->reason, 'at' => self::time($r->created_at),
+                    ])->all(),
+            ];
+        }
+
+        return ['consumers' => $out, 'truncated' => count($ids) > 200];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function mappings(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $connection = $this->connection($this->required($a, 'connection', 64));
+        $repository = $this->app->make(MappingRepository::class);
+
+        $mappings = array_map(static fn ($m) => [
+            'domain' => $m->domain,
+            'key' => $m->sourceKey,
+            'source' => $m->source,
+            'value' => is_array($m->value) ? SecretMask::tree($m->value) : (is_string($m->value) ? SecretMask::redact($m->value) : $m->value),
+            'revision' => $m->revision,
+            'managed_by' => $m->managedBy,
+            'origin' => $m->origin,
+        ], $repository->list($connection->id(), $connection->environment()));
+
+        $missing = [];
+
+        foreach ($this->failedOnMapping($connection) as [$deliveryId, $domain, $key, $code]) {
+            $slot = $domain . ':' . $key;
+            $missing[$slot] ??= ['domain' => $domain, 'key' => $key, 'error_code' => $code, 'deliveries' => 0, 'sample' => [],
+                'mapped_now' => $repository->resolve(new MappingQuery($domain, $key, $connection->id(), $connection->environment())) !== null];
+            $missing[$slot]['deliveries']++;
+
+            if (count($missing[$slot]['sample']) < 5) {
+                $missing[$slot]['sample'][] = $deliveryId;
+            }
+        }
+
+        return ['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'mappings' => $mappings, 'missing' => array_values($missing)];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function payments(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        if (!Schema::hasTable('afina_payments')) {
+            throw McpFailure::refused('aFina Finance has no payments table on this site.');
+        }
+
+        [$page, $limit] = $this->paging($a);
+        $query = $this->db()->table('afina_payments');
+
+        foreach (['order' => 'order_local_id', 'status' => 'status', 'provider' => 'provider', 'environment' => 'environment', 'connection' => 'connection_id'] as $arg => $column) {
+            if (($value = $this->text($a, $arg, 64)) !== '') {
+                $query->where($column, $value);
+            }
+        }
+
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get([
+            'id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
+            'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
+            'created_at', 'updated_at',
+        ]);
+        $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
+            ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
+
+        return [
+            'total' => $total,
+            'page' => $page,
+            'limit' => $limit,
+            'has_more' => $page * $limit < $total,
+            'payments' => $rows->map(static fn (object $p) => [
+                'id' => (string) $p->uuid,
+                'connection_id' => (string) $p->connection_id,
+                'provider' => (string) $p->provider,
+                'environment' => (string) $p->environment,
+                'order' => $p->order_local_id === '' ? null : ['source' => (string) $p->commerce_source, 'type' => (string) $p->order_local_type, 'id' => (string) $p->order_local_id],
+                'amount_minor' => (int) $p->amount_minor,
+                'currency' => (string) $p->currency,
+                'kind' => (string) $p->ledger_kind,
+                'method' => (string) $p->method_code,
+                'status' => (string) $p->status,
+                'authorized_minor' => (int) $p->authorized_minor,
+                'captured_minor' => (int) $p->captured_minor,
+                'refunded_minor' => (int) $p->refunded_minor,
+                'disputed_minor' => (int) $p->disputed_minor,
+                'remote_payment_id' => $p->remote_payment_id === null ? null : (string) $p->remote_payment_id,
+                'created_at' => self::time($p->created_at),
+                'updated_at' => self::time($p->updated_at),
+                'facts' => ($facts->get($p->id) ?? collect())->map(static fn (object $t) => [
+                    'type' => (string) $t->type,
+                    'amount_minor' => (int) $t->amount_minor,
+                    'currency' => (string) $t->currency,
+                    'effect' => (string) $t->effect_code,
+                    'occurred_at' => (string) $t->occurred_at,
+                    'event_id' => $t->event_id === null ? null : (string) $t->event_id,
+                ])->values()->all(),
+            ])->all(),
+        ];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function operations(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $handlers = $this->handlers();
+
+        return ['operations' => array_map(fn (OperationDescriptor $d) => [
+            'connector' => $d->connector,
+            'operation' => $d->operation,
+            'scope' => $d->scope,
+            'class' => $d->class,
+            'schema_version' => $d->schemaVersion,
+            'permission' => self::permissionFor($d),
+            'runnable' => self::permissionFor($d) !== null && $handlers->has($d->connector, $d->operation),
+            'allowed_for_you' => self::permissionFor($d) !== null && $this->access->can((string) self::permissionFor($d)),
+        ], $this->app->make(OperationRegistry::class)->all())];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function paymentMethods(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $this->requireSCommerce();
+
+        return ['payment_methods' => $this->app->make(PaymentMethodCatalog::class)->methods($this->app->make(CheckoutPayments::class))];
+    }
+
+    // ---------------------------------------------------------------- writes
+
+    /** @param array<string, mixed> $a */
+    public function consumerPause(array $a): array
+    {
+        [$consumer, $reason] = $this->consumerWrite($a);
+
+        if ($this->lane($a, DeliveryLane::HISTORY) === DeliveryLane::LIVE) {
+            throw McpFailure::refused('Live deliveries pause by themselves while the service is down and resume after a successful probe; an operator pause applies to the history lane only (lane=history).');
+        }
+
+        $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->pauseHistory($consumer, $this->access->actorId(), $reason));
+
+        return ['consumer' => $consumer, 'lane' => DeliveryLane::HISTORY, 'paused' => true];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function consumerResume(array $a): array
+    {
+        [$consumer, $reason] = $this->consumerWrite($a);
+        $lane = $this->lane($a, DeliveryLane::LIVE);
+
+        $this->deliveryAction(fn (DeliveryOperations $ops) => $lane === DeliveryLane::HISTORY
+            ? $ops->resumeHistory($consumer, $this->access->actorId(), $reason)
+            : $ops->resume($consumer, $this->access->actorId(), $reason));
+
+        return ['consumer' => $consumer, 'lane' => $lane, 'paused' => false];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function redeliver(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $id = $this->uuid($a, 'delivery');
+        $reason = $this->reason($a);
+
+        $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->redeliver($id, $this->access->actorId(), $reason));
+
+        return ['delivery' => $id, 'status' => DeliveryStatus::QUEUED];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function ignore(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $id = $this->uuid($a, 'delivery');
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->ignore($id, $this->access->actorId(), $reason));
+
+        return ['delivery' => $id, 'status' => DeliveryStatus::IGNORED];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function mappingSave(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $connection = $this->connection($this->required($a, 'connection', 64));
+        $domain = $this->required($a, 'domain', 64);
+        $key = $this->required($a, 'key', 191);
+        $source = $this->text($a, 'source', 64);
+        $reason = $this->reason($a);
+
+        if (!array_key_exists('value', $a) || $a['value'] === null || $a['value'] === '' || $a['value'] === []) {
+            throw McpFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mappings.');
+        }
+
+        $value = $a['value'];
+
+        if ($this->flag($a, 'json') && is_string($value)) {
+            try {
+                $value = json_decode($value, true, 32, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                throw McpFailure::invalid('value', 'With json=true the value is valid JSON text.');
+            }
+        }
+
+        if (strlen((string) json_encode($value)) > 4096) {
+            throw McpFailure::invalid('value', 'A mapping value is at most 4 KiB of JSON.');
+        }
+
+        $repository = $this->app->make(MappingRepository::class);
+        $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
+        $expected = array_key_exists('expected_revision', $a) && $a['expected_revision'] !== null ? (int) $a['expected_revision'] : null;
+
+        if ($current !== null && !$current->tombstone && $expected === null) {
+            throw McpFailure::conflict("The mapping {$domain}:{$key} exists (revision {$current->revision}); call again with expected_revision to replace it.",
+                ['current_revision' => $current->revision]);
+        }
+
+        $before = $this->deadOn($connection, $domain, $key);
+
+        try {
+            $saved = $repository->put(new MappingChange($domain, $key, $value, $connection->id(), $connection->environment(), $source,
+                $current === null ? null : ($expected ?? $current->revision), metadata: ['saved_by' => $this->access->actorId(), 'reason' => SecretMask::redact($reason, 200)]));
+        } catch (MappingException $e) {
+            throw str_contains($e->getMessage(), 'revision')
+                ? McpFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision])
+                : McpFailure::refused($e->getMessage());
+        } catch (\Throwable $e) {
+            $now = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
+
+            // Listeners run after the commit: the mapping may be saved although one of them failed.
+            if ($now !== null && $now->revision !== ($current?->revision ?? 0)) {
+                throw new McpFailure('afina.requeue_failed', "The mapping {$domain}:{$key} was saved (revision {$now->revision}), but requeueing its deliveries failed ("
+                    . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries and redeliver by hand.', 500);
+            }
+
+            throw $e;
+        }
+
+        return [
+            'mapping' => ['domain' => $saved->domain, 'key' => $saved->sourceKey, 'source' => $saved->source, 'revision' => $saved->revision],
+            // Connectors requeue their dead deliveries on the saved key themselves (MappingRepository::onSaved).
+            'requeued' => max(0, $before - $this->deadOn($connection, $domain, $key)),
+            'still_dead' => $this->deadOn($connection, $domain, $key),
+        ];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function operationRun(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $connector = $this->text($a, 'connector', 64);
+        $name = $this->required($a, 'operation', 128);
+        $scope = $this->text($a, 'scope', 64);
+        $reason = $this->reason($a);
+        $arguments = $a['arguments'] ?? [];
+
+        if (!is_array($arguments)) {
+            throw McpFailure::invalid('arguments', 'Operation arguments are a JSON object.');
+        }
+
+        $registry = $this->app->make(OperationRegistry::class);
+        $found = array_values(array_filter($registry->find($connector, $name), static fn (OperationDescriptor $d) => $scope === '' || $d->scope === $scope));
+
+        if ($found === []) {
+            throw McpFailure::notFound("No registered operation {$connector}:{$name}" . ($scope === '' ? '' : " ({$scope})") . '.', ['candidates' => array_map(
+                static fn (OperationDescriptor $d) => ['id' => $d->connector . ':' . $d->operation . ':' . $d->scope, 'title' => $d->class],
+                array_slice($registry->all(), 0, 10),
+            )]);
+        }
+
+        if (count($found) > 1) {
+            throw new McpFailure('ambiguous', 'The operation has several scopes; call again with one of them as scope.', 409, ['candidates' => array_map(
+                static fn (OperationDescriptor $d) => ['id' => $d->scope, 'title' => $d->class],
+                $found,
+            )]);
+        }
+
+        $descriptor = $found[0];
+        $permission = self::permissionFor($descriptor);
+
+        if ($permission === null) {
+            throw McpFailure::refused(in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)
+                ? 'This operation runs only from the checkout.'
+                : "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.");
+        }
+
+        $this->access->require($permission);
+        $handler = $this->handlers()->get($descriptor->connector, $descriptor->operation);
+
+        if ($handler === null) {
+            throw McpFailure::refused("The operation {$connector}:{$name} has no runner on this site; it is listed but can only be run by its package.");
+        }
+
+        try {
+            $result = $handler->handle($descriptor, $arguments, new LocalAuthorization($this->access->actorId(), $reason));
+        } catch (\InvalidArgumentException $e) {
+            throw McpFailure::invalid('arguments', SecretMask::redact($e->getMessage(), 300));
+        } catch (OperationConflictException $e) {
+            throw McpFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        } catch (\Throwable $e) {
+            throw new McpFailure('afina.operation_failed', (new \ReflectionClass($e))->getShortName() . ': ' . SecretMask::redact($e->getMessage(), 300), 502);
+        }
+
+        return ['operation' => $descriptor->toArray() + ['connector' => $descriptor->connector], 'result' => SecretMask::tree($result, [], 500)];
+    }
+
+    /** @param array<string, mixed> $a */
+    public function paymentMethodAdd(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $this->requireSCommerce();
+        $connection = $this->connection($this->required($a, 'connection', 64));
+        $method = $this->required($a, 'method', 32);
+        $this->reason($a);
+
+        try {
+            $added = $this->app->make(PaymentMethodCatalog::class)->add($connection->id(), $method, array_key_exists('active', $a) ? ['active' => $this->flag($a, 'active')] : []);
+        } catch (\InvalidArgumentException $e) {
+            throw McpFailure::refused($e->getMessage(), 422);
+        }
+
+        return ['payment_method' => ['id' => $added['id'], 'created' => $added['created'], 'active' => $added['active'], 'method' => $method, 'connection_id' => $connection->id()]];
+    }
+
+    // ---------------------------------------------------------------- personal data (opt-in)
+
+    /** @param array<string, mixed> $a */
+    public function subjectFind(array $a): array
+    {
+        return $this->subject('afina.subject.find', $a, fn (SubjectSelector $s) => ['locations' => $this->subjects()->counts($s)]);
+    }
+
+    /** @param array<string, mixed> $a */
+    public function subjectExport(array $a): array
+    {
+        return $this->subject('afina.subject.export', $a, fn (SubjectSelector $s) => ['export' => SecretMask::tree($this->subjects()->export($s), [], 20000)], true);
+    }
+
+    /** @param array<string, mixed> $a */
+    public function subjectErase(array $a): array
+    {
+        return $this->subject('afina.subject.erase', $a, function (SubjectSelector $s, string $reason) use ($a) {
+            $this->writeGate(true);
+            $this->confirmed($a);
+
+            return ['erasure' => $this->subjects()->erase($s, $this->access->actorId(), $reason)];
+        }, true);
+    }
+
+    public static function subjectToolsEnabled(): bool
+    {
+        $app = Container::getInstance();
+
+        return $app->bound('config') && (bool) $app['config']->get(self::SUBJECT_SETTING, false);
+    }
+
+    /**
+     * Gate, run and audit one subject tool. The audit line names the actor, the tool, a hash of
+     * the subject reference, the reason and the outcome, never the data.
+     *
+     * @param array<string, mixed> $a
+     * @param callable(SubjectSelector, string): array<string, mixed> $run
+     */
+    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false): array
+    {
+        $outcome = 'refused';
+        $hash = null;
+        $reason = '';
+
+        try {
+            if (!self::subjectToolsEnabled()) {
+                throw McpFailure::refused('Personal data tools are off on this site; the owner enables them with the setting ' . self::SUBJECT_SETTING . '.');
+            }
+
+            $this->access->require(Permissions::MANAGE);
+            $subject = $this->selector($a);
+            $hash = self::subjectHash($subject);
+            $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
+
+            $result = $run($subject, $reason);
+            $outcome = 'ok';
+
+            return $result + ['subject' => $hash];
+        } catch (McpFailure $e) {
+            $outcome = $e->error;
+
+            throw $e;
+        } catch (\InvalidArgumentException $e) {
+            $outcome = 'invalid';
+
+            throw McpFailure::invalid('subject', $e->getMessage());
+        } finally {
+            $this->logger()->info('aFina MCP subject tool', [
+                'tool' => $tool,
+                'actor_id' => $this->access->actorId(),
+                'subject' => $hash,
+                'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
+                'outcome' => $outcome,
+            ]);
+        }
+    }
+
+    /** @param array<string, mixed> $a */
+    private function selector(array $a): SubjectSelector
+    {
+        $list = static fn (mixed $v): array => array_values(array_filter(array_map(
+            static fn ($i) => is_scalar($i) ? trim((string) $i) : '',
+            is_array($v) ? $v : (is_scalar($v) && trim((string) $v) !== '' ? [$v] : []),
+        ), static fn (string $i) => $i !== ''));
+
+        return SubjectSelector::parse(array_slice($list($a['local'] ?? []), 0, 20), array_slice($list($a['external'] ?? []), 0, 20), $this->text($a, 'provider', 64));
+    }
+
+    private static function subjectHash(SubjectSelector $s): string
+    {
+        $locals = array_map(static fn (array $l) => $l['type'] . ':' . $l['id'], $s->locals);
+        $externals = $s->externals;
+        sort($locals);
+        sort($externals);
+
+        return 'sha256:' . hash('sha256', json_encode([$locals, $externals, $s->provider]));
+    }
+
+    // ---------------------------------------------------------------- shared
+
+    /** The aFina payment methods are wired: sCommerce with payment methods and Finance (PaymentBridge). */
+    public static function scommerceActive(): bool
+    {
+        return Container::getInstance()->bound(CheckoutPayments::class);
+    }
+
+    /** Changes with the package version, so connected clients re-read the tool definitions after an update. */
+    public static function revision(): string
+    {
+        return 'afina-' . self::version();
+    }
+
+    public static function version(): string
+    {
+        static $version = null;
+
+        if ($version === null) {
+            try {
+                $version = class_exists(\Composer\InstalledVersions::class) && \Composer\InstalledVersions::isInstalled('elcreator/afina')
+                    ? (string) \Composer\InstalledVersions::getPrettyVersion('elcreator/afina') : 'dev';
+            } catch (\Throwable) {
+                $version = 'dev';
+            }
+        }
+
+        return $version;
+    }
+
+    /**
+     * The manager permission that lets an agent start an operation of this descriptor, null when
+     * no agent may: irreversible operations, local checkout scopes, and money moves that are
+     * neither a refund nor a capture.
+     */
+    public static function permissionFor(OperationDescriptor $d): ?string
+    {
+        if (in_array($d->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)) {
+            return null;
+        }
+
+        return match ($d->operationClass()) {
+            OperationClass::READ, OperationClass::NORMAL_WRITE => Permissions::MANAGE,
+            OperationClass::FINANCIAL_WRITE => match (true) {
+                str_contains($d->scope . ' ' . $d->operation, 'refund') => Permissions::REFUND,
+                str_contains($d->scope . ' ' . $d->operation, 'capture') => Permissions::CAPTURE,
+                default => null,
+            },
+            OperationClass::IRREVERSIBLE => null,
+        };
+    }
+
+    public static function errorCode(string $error): ?string
+    {
+        return preg_match(self::ERROR_CODE, $error, $m) === 1 ? $m[1] : null;
+    }
+
+    private static function time(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        try {
+            return ($value instanceof Carbon ? $value->copy() : Carbon::parse((string) $value))->utc()->format('Y-m-d\TH:i:s.v\Z');
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * A write tool on an eMCP that cannot gate writes (or destructive calls) is refused rather
+     * than run ungated (Compat).
+     */
+    private function writeGate(bool $destructive = false): void
+    {
+        if (!Compat::gatesWrites() || ($destructive && !Compat::gatesDestructive())) {
+            throw McpFailure::refused('This eMCP is too old to gate ' . ($destructive ? 'destructive' : 'write') . ' tools; update evolution-cms/emcp.');
+        }
+    }
+
+    /** @return array{0: string, 1: string} consumer id and reason */
+    private function consumerWrite(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+
+        return [$this->required($a, 'consumer', 128), $this->reason($a)];
+    }
+
+    /** @param callable(DeliveryOperations): void $action */
+    private function deliveryAction(callable $action): void
+    {
+        try {
+            $action($this->app->make(DeliveryOperations::class));
+        } catch (DeliveryException $e) {
+            throw str_contains($e->getMessage(), 'does not exist') ? McpFailure::notFound($e->getMessage()) : McpFailure::conflict($e->getMessage());
+        } catch (\InvalidArgumentException $e) {
+            throw McpFailure::invalid('reason', $e->getMessage());
+        }
+    }
+
+    /** @param array<string, mixed> $a */
+    private function lane(array $a, string $default): string
+    {
+        $lane = $this->text($a, 'lane', 8);
+
+        if ($lane !== '' && !in_array($lane, [DeliveryLane::LIVE, DeliveryLane::HISTORY], true)) {
+            throw McpFailure::invalid('lane', 'The lane is live or history.');
+        }
+
+        return $lane === '' ? $default : $lane;
+    }
+
+    /** @param array<string, mixed> $a */
+    private function confirmed(array $a): void
+    {
+        if (!$this->flag($a, 'confirm')) {
+            throw McpFailure::invalid('confirm', 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.');
+        }
+    }
+
+    private function requireSCommerce(): void
+    {
+        if (!self::scommerceActive()) {
+            throw McpFailure::refused('sCommerce payment methods are not active on this site (sCommerce with payment methods and aFina Finance are needed).');
+        }
+    }
+
+    private function connection(string $reference): Connection
+    {
+        $repository = $this->connectionRepository();
+
+        try {
+            return $repository->get($reference);
+        } catch (ConnectionException) {
+            try {
+                return $repository->getByPublicId($reference);
+            } catch (ConnectionException) {
+                throw McpFailure::notFound('No aFina connection has this id.', ['candidates' => array_map(
+                    static fn (Connection $c) => ['id' => $c->id(), 'title' => $c->provider() . ' ' . $c->environment() . ' ' . $c->accountKey()],
+                    array_slice($repository->list(), 0, 10),
+                )]);
+            }
+        }
+    }
+
+    /**
+     * Dead and retrying deliveries of the connection's consumers whose error names a missing mapping.
+     *
+     * @return list<array{0: string, 1: string, 2: string, 3: ?string}> delivery id, domain, key, error code
+     */
+    private function failedOnMapping(Connection $connection): array
+    {
+        $consumers = $this->consumersOf($connection);
+
+        if ($consumers === []) {
+            return [];
+        }
+
+        $out = [];
+
+        foreach ($this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)->whereIn('status', [DeliveryStatus::DEAD, DeliveryStatus::RETRY])
+            ->where('last_error', 'like', '%[%:%]%')->orderByDesc('updated_at')->limit(500)->get(['id', 'last_error']) as $row) {
+            $error = Remedy::fromRow($row->last_error, null)['error'];
+
+            if (preg_match_all(self::MAPPING_KEY, $error, $m, PREG_SET_ORDER) > 0) {
+                foreach ($m as $match) {
+                    $out[] = [(string) $row->id, $match[1], $match[2], self::errorCode($error)];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    private function deadOn(Connection $connection, string $domain, string $key): int
+    {
+        $consumers = $this->consumersOf($connection);
+
+        return $consumers === [] ? 0 : $this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)
+            ->where('status', DeliveryStatus::DEAD)->where('last_error', 'like', '%[' . $domain . ':' . $key . ']%')->count();
+    }
+
+    /** @return list<string> */
+    private function consumersOf(Connection $connection): array
+    {
+        $registry = $this->app->make(SubscriptionRegistry::class);
+
+        return array_values(array_filter($registry->consumers(), static fn (string $id) => ($registry->get($id)['connection_id'] ?? '') === $connection->id()));
+    }
+
+    private function historyDecision(): ?array
+    {
+        try {
+            return $this->app->bound(RemoteBackfill::class) ? $this->app->make(RemoteBackfill::class)->history() : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function remoteEnabled(): bool
+    {
+        try {
+            return $this->app->bound(RemoteTransportInterface::class) && $this->app->make(RemoteTransportInterface::class)->capabilities()->enabled;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function pauses(): ConsumerPauses
+    {
+        return $this->app->bound(ConsumerPauses::class) ? $this->app->make(ConsumerPauses::class) : new ConsumerPauses();
+    }
+
+    private function handlers(): OperationHandlers
+    {
+        return $this->app->bound(OperationHandlers::class) ? $this->app->make(OperationHandlers::class) : new OperationHandlers();
+    }
+
+    private function connectionRepository(): ConnectionRepository
+    {
+        return $this->app->make(ConnectionRepository::class);
+    }
+
+    private function subjects(): SubjectData
+    {
+        return $this->app->bound(SubjectData::class) ? $this->app->make(SubjectData::class) : new SubjectData();
+    }
+
+    private function logger(): LoggerInterface
+    {
+        try {
+            $logger = $this->app->bound(LoggerInterface::class) ? $this->app->make(LoggerInterface::class) : null;
+        } catch (\Throwable) {
+            $logger = null;
+        }
+
+        return $logger instanceof LoggerInterface ? $logger : new NullLogger();
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection();
+    }
+
+    // ---------------------------------------------------------------- arguments
+
+    /** @return array{0: int, 1: int} page and limit */
+    private function paging(array $a): array
+    {
+        return [$this->int($a, 'page', 1, 1, 100000), $this->int($a, 'limit', 20, 1, self::PAGE_LIMIT)];
+    }
+
+    private function int(array $a, string $key, int $default, int $min, int $max): int
+    {
+        $value = $a[$key] ?? null;
+
+        if ($value === null || $value === '') {
+            return $default;
+        }
+
+        if (!is_numeric($value)) {
+            throw McpFailure::invalid($key, "{$key} is a number.");
+        }
+
+        return max($min, min($max, (int) $value));
+    }
+
+    private function text(array $a, string $key, int $max): string
+    {
+        $value = $a[$key] ?? '';
+        $value = is_scalar($value) ? trim((string) $value) : '';
+
+        if (strlen($value) > $max) {
+            throw McpFailure::invalid($key, "{$key} is at most {$max} bytes.");
+        }
+
+        return $value;
+    }
+
+    private function required(array $a, string $key, int $max): string
+    {
+        $value = $this->text($a, $key, $max);
+
+        if ($value === '') {
+            throw McpFailure::invalid($key, "{$key} is required.");
+        }
+
+        return $value;
+    }
+
+    private function uuid(array $a, string $key): string
+    {
+        $value = strtolower($this->required($a, $key, 36));
+
+        if (preg_match(self::UUID, $value) !== 1) {
+            throw McpFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.deliveries.");
+        }
+
+        return $value;
+    }
+
+    private function reason(array $a): string
+    {
+        $reason = $this->text($a, 'reason', 500);
+
+        if ($reason === '') {
+            throw McpFailure::invalid('reason', 'A reason is required: say why, in the owner\'s words; it is kept in the audit trail.');
+        }
+
+        return $reason;
+    }
+
+    private function flag(array $a, string $key): bool
+    {
+        return filter_var($a[$key] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+}

@@ -1,0 +1,37 @@
+<?php
+
+namespace Elcreator\aFina\Mcp\Tools;
+
+use Elcreator\aFina\Mcp\AfinaTool;
+use Elcreator\aFina\Mcp\Operations;
+use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Laravel\Mcp\Server\Attributes\Description;
+use Laravel\Mcp\Server\Attributes\Name;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
+
+#[Name('afina.payments')]
+#[Description('Read-only. Payments recorded by aFina Finance, newest first, at most 50 per page: provider, environment, order link, amounts (authorized, captured, refunded, disputed in minor units), status and the provider facts (captures and so on). No customer data.')]
+#[IsReadOnly]
+class PaymentsTool extends AfinaTool
+{
+    protected function run(Operations $operations, array $args): array
+    {
+        return $operations->payments($args);
+    }
+
+    /**
+     * @return array<string, \Illuminate\Contracts\JsonSchema\JsonSchema>
+     */
+    public function schema(JsonSchema $schema): array
+    {
+        return [
+            'order' => $schema->string()->description('Only payments of this order id'),
+            'status' => $schema->string()->description('Only this status, such as pending or captured'),
+            'provider' => $schema->string()->description('Only this provider id'),
+            'environment' => $schema->string()->description('test or live'),
+            'connection' => $schema->string()->description('Only this connection id'),
+            'page' => $schema->integer()->min(1)->description('Page, from 1'),
+            'limit' => $schema->integer()->min(1)->max(50)->description('Items per page, at most 50 (default 20)'),
+        ];
+    }
+}

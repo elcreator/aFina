@@ -403,7 +403,7 @@ final class RemoteBackfill implements CatchUpInterface
                     ->where('lane', DeliveryLane::HISTORY)
                     ->where('status', DeliveryStatus::CANCELLED)
                     ->whereIn('event_id', $requeue)
-                    ->update(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'next_at' => $now, 'completed_at' => null, 'last_error' => null, 'updated_at' => $now]);
+                    ->update(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'next_at' => $now, 'completed_at' => null, 'last_error' => null, 'remedy' => null, 'updated_at' => $now]);
             }
 
             if (!$full && $rows->count() < self::PAGE) {
