@@ -24,6 +24,15 @@ aFina is a Composer package that you install into an Evolution CMS core. Its ser
 through Laravel package discovery. Public defaults live in `config/aFina.php`
 and are merged under `cms.settings.aFina`. Credentials never go into configuration files.
 
+## Secrets
+
+Connection credentials are encrypted with AES-256-GCM (`ext-openssl`). The key comes from the `AFINA_SECRET`
+environment variable, or else from `core/custom/afina.secret`: 32 random bytes encoded as base64 or hex. Keep that
+file out of version control and web-readable backups. A missing key fails closed. To rotate, set the new key in
+`AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
+under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
+restart of long-running workers.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or
@@ -34,14 +43,15 @@ The software is provided without warranty. See [LICENSE](LICENSE) for details.
 
 ## Development
 
-The test suite has no vendor directory of its own. It borrows the autoloader of an Evolution CMS core that has its
-dev dependencies installed. Never run Composer inside that CMS checkout.
+The test suite has no vendor directory of its own. It borrows the autoloader of an Evolution CMS 3.5.x checkout that
+has its dev dependencies installed, including Pest 4. Never run Composer inside that CMS checkout. The suite runs on
+PHP 8.3 and 8.4.
 
 ```sh
-# Pest 4, needs PHP 8.4+
+EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.4 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
 
-# Runtime smoke on the PHP 8.3 baseline
+# Optional runtime smoke on the PHP 8.3 baseline
 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 tests/smoke.php
 ```
 

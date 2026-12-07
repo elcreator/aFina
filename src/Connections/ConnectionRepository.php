@@ -1,0 +1,235 @@
+<?php
+
+namespace Elcreator\aFina\Connections;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Security\CryptException;
+use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Storage for `afina_connections`. Credentials are encrypted with {@see Crypt},
+ * bound to the connection id, and only ever leave through {@see credentials()}
+ * for the active connector; every other method returns credential-free models.
+ */
+final class ConnectionRepository
+{
+    private const TABLE = 'afina_connections';
+
+    public function __construct(private Crypt $crypt)
+    {
+    }
+
+    public function get(string $id): Connection
+    {
+        $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
+
+        return $row ? $this->hydrate($row) : throw new ConnectionException("Connection {$id} not found.");
+    }
+
+    /** @return list<Connection> */
+    public function list(?string $provider = null, ?string $status = null): array
+    {
+        $query = $this->db()->table(self::TABLE)->orderBy('created_at')->orderBy('id');
+
+        if ($provider !== null) {
+            $query->where('provider', $provider);
+        }
+
+        if ($status !== null) {
+            $query->where('status', $status);
+        }
+
+        return $query->get()->map(fn ($row) => $this->hydrate($row))->all();
+    }
+
+    public function upsert(ConnectionChange $change): Connection
+    {
+        if (!in_array($change->status, Connection::STATUSES, true)) {
+            throw new ConnectionException("Unknown connection status {$change->status}.");
+        }
+
+        return $this->db()->transaction(function (DbConnection $db) use ($change) {
+            $row = $db->table(self::TABLE)
+                ->where('provider', $change->provider)
+                ->where('account_key', $change->accountKey)
+                ->where('environment', $change->environment)
+                ->lockForUpdate()
+                ->first();
+
+            if ($row === null) {
+                $id = (string) Str::uuid();
+                $now = Carbon::now();
+                $db->table(self::TABLE)->insert([
+                    'id' => $id,
+                    'provider' => $change->provider,
+                    'type' => $change->type,
+                    'environment' => $change->environment,
+                    'account_key' => $change->accountKey,
+                    'status' => $change->status,
+                    'config' => $change->config === null ? null : json_encode($change->config, JSON_THROW_ON_ERROR),
+                    'config_key' => $change->configKey,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+                return $this->get($id);
+            }
+
+            if ($change->expectedRevision !== (int) $row->config_revision) {
+                throw new ConnectionException("Connection {$row->id} changed: revision conflict.");
+            }
+
+            if ($row->config_key !== null && $change->configKey !== $row->config_key) {
+                throw new ConnectionException("Connection {$row->id} is configuration-managed.");
+            }
+
+            $update = [
+                'status' => $change->status,
+                'config_revision' => (int) $row->config_revision + 1,
+                'updated_at' => Carbon::now(),
+            ];
+
+            if ($change->config !== null) {
+                $update['config'] = json_encode($change->config, JSON_THROW_ON_ERROR);
+            }
+
+            $db->table(self::TABLE)->where('id', $row->id)->update($update);
+
+            return $this->get($row->id);
+        });
+    }
+
+    /** Runs the effect inside a transaction holding a row lock on the connection. */
+    public function withLock(string $id, callable $effect): mixed
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($id, $effect) {
+            $row = $db->table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
+
+            if ($row === null) {
+                throw new ConnectionException("Connection {$id} not found.");
+            }
+
+            return $effect($this->hydrate($row));
+        });
+    }
+
+    /**
+     * Merges secret values into the stored credentials (a null value removes a key)
+     * if the credentials revision still matches.
+     *
+     * @param array<string, string|null> $update
+     */
+    public function replaceCredentials(string $id, int $expectedRevision, array $update): Connection
+    {
+        return $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision, $update) {
+            if ($connection->credentialsRevision() !== $expectedRevision) {
+                throw new ConnectionException("Connection {$id} credentials changed: revision conflict.");
+            }
+
+            $values = array_merge($this->readCredentials($id), $update);
+            $values = array_filter($values, static fn ($value) => $value !== null);
+
+            $this->db()->table(self::TABLE)->where('id', $id)->update([
+                'credentials' => $values === [] ? null : $this->crypt->encrypt(json_encode($values, JSON_THROW_ON_ERROR), $this->context($id)),
+                'credentials_revision' => $expectedRevision + 1,
+                'updated_at' => Carbon::now(),
+            ]);
+
+            return $this->get($id);
+        });
+    }
+
+    /**
+     * Decrypted credentials, for the active connector only. A value stored under
+     * an old key is rewritten under the current one.
+     *
+     * @return array<string, string>
+     */
+    public function credentials(string $id): array
+    {
+        return $this->withLock($id, function () use ($id) {
+            $values = $this->readCredentials($id);
+            $this->rewriteIfStale($id);
+
+            return $values;
+        });
+    }
+
+    /**
+     * Rewrites every row still encrypted under a previous key. Rows that cannot
+     * be read are reported by id and left untouched.
+     *
+     * @return array{rewritten: int, current: int, unreadable: list<string>}
+     */
+    public function rotateCredentials(): array
+    {
+        $report = ['rewritten' => 0, 'current' => 0, 'unreadable' => []];
+        $ids = $this->db()->table(self::TABLE)->whereNotNull('credentials')->orderBy('id')->pluck('id');
+
+        foreach ($ids as $id) {
+            try {
+                $rewritten = $this->withLock($id, fn () => $this->rewriteIfStale($id));
+                $report[$rewritten ? 'rewritten' : 'current']++;
+            } catch (CryptException) {
+                $report['unreadable'][] = $id;
+            }
+        }
+
+        return $report;
+    }
+
+    private function rewriteIfStale(string $id): bool
+    {
+        $stored = $this->db()->table(self::TABLE)->where('id', $id)->value('credentials');
+
+        if ($stored === null || !$this->crypt->needsRotation($stored, $this->context($id))) {
+            return false;
+        }
+
+        // Compare-and-swap on the old ciphertext so a concurrent replace is never overwritten.
+        return $this->db()->table(self::TABLE)->where('id', $id)->where('credentials', $stored)
+            ->update(['credentials' => $this->crypt->rotate($stored, $this->context($id))]) === 1;
+    }
+
+    /** @return array<string, string> */
+    private function readCredentials(string $id): array
+    {
+        $stored = $this->db()->table(self::TABLE)->where('id', $id)->value('credentials');
+
+        if ($stored === null) {
+            return [];
+        }
+
+        return json_decode($this->crypt->decrypt($stored, $this->context($id)), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    private function context(string $id): string
+    {
+        return 'connection:' . $id;
+    }
+
+    private function hydrate(object $row): Connection
+    {
+        return new Connection(
+            $row->id,
+            $row->provider,
+            $row->type,
+            $row->environment,
+            $row->account_key,
+            $row->status,
+            $row->config === null ? [] : json_decode($row->config, true, 512, JSON_THROW_ON_ERROR),
+            (int) $row->config_revision,
+            (int) $row->credentials_revision,
+            $row->config_key,
+            $row->credentials !== null,
+        );
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection();
+    }
+}
