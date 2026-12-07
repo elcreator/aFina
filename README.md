@@ -942,7 +942,8 @@ and a `list`/`openOrders` cursor are not interchangeable: each is refused by the
   continue from, also when nothing changed, and `hasMore` tells that more changes are already waiting. Like the
   scan, it sees only the current state. A write that does not move `updated_at` is not seen, and neither is a
   transaction that commits after a later change was read. Reconcile such cases with `list` over a period. Unlike the
-  scan, it has no baseline: an order from before aFina is returned when it changes.
+  scan, it has no baseline: without a cursor it starts at the oldest change and walks every order, history included
+  (revision 0 for orders aFina never sent).
 
 ### Order snapshot fields
 

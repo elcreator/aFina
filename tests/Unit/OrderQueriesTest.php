@@ -360,14 +360,25 @@ it('publishes nothing when the scan and a no-op save meet orders stored before K
         'products' => json_decode(afinaK40PersonRow()['products'], true), 'payment_info' => [], 'meta' => json_decode(afinaK40PersonRow()['meta'], true),
     ]), ['id' => 1, 'created_at' => 1, 'updated_at' => 1, 'deleted_at' => 1]));
     $draft = (new OrderMapper())->snapshot($this->adapter->row((string) $order->id));
-    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->priorFingerprints()[0]]);
+    $scanner = new OrderScanner($this->adapter, $this->app->make(OrderIngest::class));
+    // The first scan only records its baseline.
+    $scanner->scan();
     $events = DB::table('afina_events')->count();
+    $stored = static fn () => DB::table('afina_source_state')->value('last_fingerprint');
 
+    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->priorFingerprints()[0]]);
     $order->touch();
-    (new OrderScanner($this->adapter, $this->app->make(OrderIngest::class)))->scan();
 
     expect(DB::table('afina_events')->count())->toBe($events)
-        ->and(DB::table('afina_source_state')->value('last_fingerprint'))->toBe($draft->fingerprint());
+        ->and($stored())->toBe($draft->fingerprint());
+
+    // A query-builder write: only the scan sees it.
+    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->priorFingerprints()[0]]);
+    FakeOrder::query()->whereKey($order->id)->toBase()->update(['updated_at' => date('Y-m-d H:i:s', time() + 5)]);
+
+    expect($scanner->scan())->toBe(0)
+        ->and(DB::table('afina_events')->count())->toBe($events)
+        ->and($stored())->toBe($draft->fingerprint());
 });
 
 it('lists orders by filters with a cursor and a limit, deleted and cancelled ones included', function () {

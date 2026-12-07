@@ -752,8 +752,10 @@ $savedCursor = $changes->nextCursor;
   last page. `ChangePage::$nextCursor` is never `null`, and `hasMore` tells that more changes are waiting now. A
   `changes` cursor and a `list`/`openOrders` cursor are not interchangeable.
 - What `changes()` cannot see: a write that does not move `updated_at`, a transaction that commits after a later
-  change was already read, intermediate states between two calls, and hard deletions. Unlike the scan, it has no
-  baseline: orders from before aFina are returned when they change. Reconcile with `list()` over a period now and then.
+  change was already read, intermediate states between two calls, and hard deletions. Reconcile with `list()` over a
+  period now and then.
+- Unlike aFina's scan, `changes()` has no baseline. Without a cursor it starts at the oldest change and walks every
+  order in the shop, history included. To follow only new changes, page through to the end once and keep the cursor.
 
 Snapshots also carry these fields. Each is `null` when the source did not store it or stored it in a wrong type,
 never guessed:
