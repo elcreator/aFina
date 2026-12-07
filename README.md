@@ -740,13 +740,15 @@ so the rules are the same everywhere:
   from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
   or paused connection.
 - Settings a package stored itself outside its schema are kept as they are by every update.
+- Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
+  and `config_revision` stays. A settings change refuses to save when the status moved after the form was read.
 - Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled
   or payments refer to it; disable it instead.
 - Connections managed in config are read-only in the manager, the console and the agent tools.
 
 Packages that are neither connectors nor payment providers declare their connection kinds with a
-`Connections\ConnectionSource` (schemas, check, delete blockers), added in their service provider:
-`$app->afterResolving(ConnectionSources::class, fn ($sources) => $sources->add(new MySource()))`.
+`Connections\ConnectionSource` (schemas, check, delete blockers); see
+[Connection kinds of other packages](docs/integration.md#connection-kinds-of-other-packages) in the integration guide.
 
 **Manager.** Modules > aFina > Connections > *Add connection*: pick a provider, fill in its form, *Create and check*.
 *Edit* changes settings, replaces secrets (the field only says whether one is stored; empty keeps it), checks,
@@ -764,7 +766,7 @@ disables, enables or deletes. Needs `afina_manage`.
 
 Secrets are named by environment variable only and read when the sync runs; an unset variable keeps the stored
 secret and is reported by name. A new key creates the connection, a changed entry or secret updates it, an entry
-that is gone disables its connection (never deletes it). A run without changes writes nothing. A key keeps its
+that is gone disables its connection with the reason `removed_from_config` (never deletes it). A run without changes writes nothing. A key keeps its
 binding: for another account or environment give the entry a new key.
 
 **Console.** `afina:connection:create <provider> [--environment=] [--account=] [--config=key=value ...]`,

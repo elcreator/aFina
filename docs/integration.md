@@ -198,13 +198,85 @@ to read and change them.
 - `withLock($id, $effect)` runs `$effect` in a transaction holding the connection's row lock. `credentials()` and
   `replaceCredentials()` use it too, so never call a remote service inside it.
 
-aFina has no screen or command that creates a connection: the Connections tab only shows them. Your package provides
-the way in, for example a setup command or a form that calls `upsert()` and `replaceCredentials()`. The example
-packages' tests show both calls.
+You rarely call `upsert()` yourself. Owners create and change connections in the manager, in config
+(`afina:connections:sync`), with the `afina:connection:*` commands or through the `afina.connection.save` agent tool
+(see [Creating connections](../README.md#creating-connections)). All four go through
+`Connections\ConnectionManager`, which builds its form and checks from the fields your package declares: a
+connector's `publicSettings` and `secretSettings`, a payment provider's config schema, or a `ConnectionSource` (next
+section). Secret fields only ever reach the encrypted credentials. After each change the manager runs your check and
+stores the status it maps to. A connector's `health()` is that check: its `status` (`active`, `degraded`,
+`needs_reauth`, `error`) sets the status, otherwise `ok` decides. Its `message` is shown to the owner after known
+secret values are masked.
+
+When your connector finds out about a connection at run time, for example a revoked token, move the status with
+`ConnectionRepository::transitionStatus($id, $to, $reason, $expectFrom)` rather than `upsert()`. It leaves the
+settings and `config_revision` alone, so a form the owner has open still saves, and it keeps a short reason with the
+status (see [Connection status and throttling](../README.md#connection-status-and-throttling)).
 
 `Connection::STATUSES` lists the statuses: `pending_auth`, `active`, `degraded`, `needs_reauth`, `paused`, `disabled`
 and `error`. Decide which ones your package works with. aDolibarr subscribes for `active` and `degraded` connections;
 Finance takes payments only through `active` ones.
+
+### Connection kinds of other packages
+
+Connectors and payment providers need nothing more: aFina turns their manifests into connection kinds. A package
+that is neither, such as a feed or a shipping service, declares its kinds with a `Connections\ConnectionSource`:
+
+- `schemas()` returns one `ConnectionSchema` per provider id: the type, the environments (the first is the default
+  when `live` is not among them) and the fields. A `ConnectionField` has a key (lowercase, digits, `_`), a type
+  (`string`, `text`, `bool`, `int` or `enum` with `options`), `required`, a label and help (translation keys or plain
+  text). A field with `secret: true` must be `string` or `text`. It is write-only and lives in the encrypted
+  credentials.
+- `check()` checks the connection against the service, read-only, and answers a `ConnectionCheck`: a status
+  (`active`, `degraded`, `needs_reauth`, `error`, `pending_auth`) and a message without secrets. Return `null` when
+  there is nothing to check; the settings are then only checked against the schema. A thrown exception counts as
+  `error`. Read the secrets with `ConnectionRepository::credentials()` inside `check()`.
+- `deleteBlockers()` lists why a connection cannot be deleted yet, such as records that still refer to it. Return an
+  empty list when nothing does. aFina itself already refuses while deliveries wait or operations are unsettled.
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ConnectionSource;
+use Elcreator\aFina\Connections\ConnectionSources;
+
+final class FeedConnectionSource implements ConnectionSource
+{
+    public function schemas(): array
+    {
+        return [new ConnectionSchema(
+            provider: 'example_feed',
+            type: 'feed',
+            environments: ['live', 'test'],
+            fields: [
+                new ConnectionField(key: 'base_url', required: true, label: 'aExample::global.field_base_url'),
+                new ConnectionField(key: 'format', type: 'enum', options: ['json', 'xml']),
+                new ConnectionField(key: 'api_key', required: true, secret: true, label: 'aExample::global.field_api_key'),
+            ],
+            name: 'aExample::global.connection_feed',
+        )];
+    }
+
+    public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+    {
+        return FeedClient::for($connection)->ping()
+            ? new ConnectionCheck('active')
+            : ConnectionCheck::failed('The feed refused the API key.');
+    }
+
+    public function deleteBlockers(Connection $connection): array
+    {
+        return [];
+    }
+}
+
+// In your service provider's register(): the first source that declares a provider id answers for it.
+$this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources) => $sources->add(new FeedConnectionSource()));
+```
 
 ### Checking mapping values
 
