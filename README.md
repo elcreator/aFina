@@ -214,6 +214,11 @@ unknown.
   idempotency key, attempt number and `createdAt`, when the operation was first recorded (the same in every attempt;
   null only from a runner that does not know it). Pass the key on as the provider's idempotency key wherever the
   remote supports one, and let a recovery search the remote from `createdAt`, not from now.
+- **Last dispatch.** Each time the runner hands an operation to the effect, it first stores the time as
+  `afina_operations.last_dispatched_at`, in the same write that claims the row. `OperationContext::$lastDispatchedAt`
+  carries it: the current dispatch in the effect, the latest one in a recovery. A request sent then may still be in
+  flight for a while, so a provider that concludes "the remote never got it" from an empty search counts that window
+  from `lastDispatchedAt`, or from `createdAt` when it is null (rows from before this column), never from now.
 
 The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
 slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
