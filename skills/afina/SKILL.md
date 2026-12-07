@@ -41,7 +41,7 @@ through MCP), or for creating payments.
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
-  `afina.mapping.delete` and `afina.subject.erase` also destructive tools and
+  `afina.mapping.delete`, `afina.scommerce.backfill` and `afina.subject.erase` also destructive tools and
   `mcp:destructive`.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
@@ -94,7 +94,10 @@ through MCP), or for creating payments.
    `active` with `has_credentials: true` in the right environment (test or live).
 2. `needs_reauth`, `degraded` or no credentials: the owner reconnects on the
    connector's page and checks the webhook URL and secret in the provider's
-   dashboard. You never see or send the secret.
+   dashboard. You never see or send the secret. `status_reason` says why the
+   connector changed the status (such as `invalid_grant`); a `throttled_until`
+   in the future means the provider rate-limits the account until then, and
+   nothing needs fixing.
 
 ### "The payment gateway is down"
 
@@ -132,6 +135,19 @@ through MCP), or for creating payments.
    `AFINA_TOO_MANY_ATTEMPTS`; the customer can choose another method, or the
    owner checks the provider.
 
+### "Old orders are not in the ERP"
+
+1. aFina sends only orders created or changed after it was installed; older ones
+   are sent only on request. `afina.scommerce.backfill_status` shows whether a
+   backfill ran and the status codes of the orders it can reach.
+2. `afina.scommerce.backfill` with `dry_run=true` and the owner's period or
+   status codes (`from`, `to`, `status`) counts the orders and lists the services
+   that would get them. Tell the owner both; every listed service receives them
+   and that cannot be taken back.
+3. Only after the owner's explicit yes: the same call without `dry_run`, with
+   `reason` and `confirm=true`. It runs in the background; check progress with
+   `afina.scommerce.backfill_status`, stop it with `cancel=true` and a `reason`.
+
 ## Tools
 
 | Tool | Kind | Key arguments |
@@ -145,6 +161,7 @@ through MCP), or for creating payments.
 | `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
 | `afina.operations` | read | none |
 | `afina.scommerce.payment_methods` | read | none (sCommerce only) |
+| `afina.scommerce.backfill_status` | read | none (sCommerce only) |
 | `afina.consumer.pause` | write | `consumer`*, `lane` (`history`), `reason`* |
 | `afina.consumer.resume` | write | `consumer`*, `lane` (`live` or `history`), `reason`* |
 | `afina.delivery.redeliver` | write | `delivery`*, `reason`* |
@@ -153,6 +170,7 @@ through MCP), or for creating payments.
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
+| `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
 | `afina.subject.export` | personal data | same, `reason`* (off by default) |
 | `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |

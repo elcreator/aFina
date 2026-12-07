@@ -147,11 +147,19 @@ return [
     'minimisation' => [
         // observe: opaque id, status, amount, currency, time. allowlist: only `allow` JSON Pointers
         // (`*` matches one segment; `mask` keeps the last 4 characters). full: the whole payload.
+        // analytics: observe plus method_code and allocations[].commerce_source|order_local_id.
         'default' => ['mode' => 'observe'],
         // 'consumer-id' => ['mode' => 'allowlist', 'allow' => ['/amount_minor', '/currency'], 'mask' => []],
         'recipients' => [],
         // Payload keys an erased event keeps; everything else is replaced by a tombstone.
         'erase_keep' => ['amount_minor', 'currency', 'status'],
+    ],
+
+    // Data subject requests across packages (the string event evo.SubjectData).
+    'privacy' => [
+        // afina:subject:export and afina:subject:erase also ask every package that listens to export or
+        // erase its data about the subject. Off: only afina:subject:find asks them (counts only).
+        'shared_subject' => false,
     ],
 
     // Retention per data category. `days` are proposals, not legal advice; null keeps the data until

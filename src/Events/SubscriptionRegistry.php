@@ -88,8 +88,20 @@ final class SubscriptionRegistry
     /** @return list<string> consumer ids in a stable order */
     public function consumersFor(IntegrationEvent $event): array
     {
-        $ids = [];
         $environment = $event->payload['environment'] ?? null;
+
+        return $this->consumersOf($event->event_type, $environment === null ? null : (string) $environment);
+    }
+
+    /**
+     * The consumers an event of this type would reach, by the same rules as consumersFor().
+     *
+     * @param string|null $environment the event's `payload.environment`; null for an event without one
+     * @return list<string> consumer ids in a stable order
+     */
+    public function consumersOf(string $eventType, ?string $environment): array
+    {
+        $ids = [];
 
         foreach ($this->subscriptions as $id => $subscription) {
             $types = $subscription['event_types'];
@@ -100,7 +112,7 @@ final class SubscriptionRegistry
                 continue;
             }
 
-            if (in_array(self::ALL, $types, true) || in_array($event->event_type, $types, true)) {
+            if (in_array(self::ALL, $types, true) || in_array($eventType, $types, true)) {
                 $ids[] = (string) $id;
             }
         }
