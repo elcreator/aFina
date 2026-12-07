@@ -32,6 +32,9 @@ final class Parking
 
     private const FIRST_RECHECK_SECONDS = 60;
 
+    /** The longest lock wait of the wake index sync after a completion (withLockWait()). */
+    public const SYNC_LOCK_WAIT_SECONDS = 3;
+
     /**
      * @param array<string, int> $maxDaysByConsumer days by consumer id; a key ending in `*` matches ids with that prefix
      */
@@ -169,6 +172,45 @@ final class Parking
             return is_array($subjects) ? Subject::list($subjects) : [];
         } catch (\InvalidArgumentException) {
             return [];
+        }
+    }
+
+    /**
+     * Locks the wake rows of these deliveries. Code that changes both tables calls it before it locks
+     * the delivery rows: a publisher holds wake rows when it locks deliveries (wakeKey()), and the other
+     * order can deadlock on InnoDB.
+     *
+     * @param string|list<string> $deliveryIds
+     */
+    public static function lock(DbConnection $db, string|array $deliveryIds): void
+    {
+        foreach (array_chunk((array) $deliveryIds, 500) as $chunk) {
+            $db->table('afina_delivery_wakes')->whereIn('delivery_id', $chunk)->lockForUpdate()->pluck('delivery_id');
+        }
+    }
+
+    /**
+     * Runs the wake index sync with a lock wait of at most $seconds on MySQL and MariaDB, then restores
+     * the session's setting. Its waits are behind publishers that may sit in a long shop transaction;
+     * the caller treats a wait that gives up as a possibly missed wake. Other drivers run it as it is.
+     *
+     * @template T
+     * @param \Closure(): T $sync
+     * @return T
+     */
+    public static function withLockWait(DbConnection $db, int $seconds, \Closure $sync): mixed
+    {
+        if (!$db instanceof \Illuminate\Database\Connection || !in_array($db->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return $sync();
+        }
+
+        $previous = (int) ($db->selectOne('select @@session.innodb_lock_wait_timeout as wait')->wait ?? 50);
+        $db->statement('set session innodb_lock_wait_timeout = ' . max(1, $seconds));
+
+        try {
+            return $sync();
+        } finally {
+            $db->statement('set session innodb_lock_wait_timeout = ' . max(1, $previous));
         }
     }
 

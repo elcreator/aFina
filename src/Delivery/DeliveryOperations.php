@@ -137,6 +137,8 @@ final class DeliveryOperations
         $from = [...self::WAITING, DeliveryStatus::DEAD];
 
         return $db->transaction(function () use ($db, $deliveryId, $actorId, $reason, $from) {
+            // Wake rows first, like a publisher: a dead one drops them below.
+            Parking::lock($db, $deliveryId);
             $row = $db->table('afina_deliveries')->where('id', $deliveryId)->lockForUpdate()->first();
 
             if ($row === null) {
@@ -227,6 +229,8 @@ final class DeliveryOperations
         return $db->transaction(function () use ($db, $action, $actorId, $reason, $scope, $consumers, $subject, $match, $requeueDead) {
             $now = Carbon::now();
             $changed = 0;
+            // Plain reads pick the candidates and take no lock. The rows are then changed by id, conditions
+            // checked again, and the wake rows of dead ones are locked before them, in a publisher's order.
             $select = fn (array $statuses) => $match($db->table('afina_deliveries'))
                 ->whereIn('status', $statuses)
                 ->when($consumers !== null, static fn (Builder $q) => $q->whereIn('consumer_id', $consumers === [] ? [''] : $consumers))
@@ -234,19 +238,26 @@ final class DeliveryOperations
                     ->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
                         ->where('source', $subject->source)->where('source_entity_type', $subject->entityType)->where('source_entity_id', $subject->entityId))
                     ->orWhereIn('id', static fn (Builder $q) => $q->select('delivery_id')->from('afina_delivery_wakes')->where('subject_key', $subject->key()))));
+            $ids = static fn (Builder $q) => $q->pluck('id')->map(static fn ($id) => (string) $id)->all();
+            $dead = $requeueDead ? $ids($select([DeliveryStatus::DEAD])) : [];
+            $waiting = $ids($select(self::WAITING)->where('next_at', '>', $now));
+            Parking::lock($db, $dead);
 
-            if ($requeueDead) {
-                $dead = $select([DeliveryStatus::DEAD])->lockForUpdate()->pluck('id')->map(static fn ($id) => (string) $id)->all();
+            foreach (array_chunk($dead, 500) as $chunk) {
+                $locked = $ids($match($db->table('afina_deliveries'))->whereIn('id', $chunk)->where('status', DeliveryStatus::DEAD)->lockForUpdate());
 
-                foreach (array_chunk($dead, 500) as $chunk) {
-                    $changed += $db->table('afina_deliveries')->whereIn('id', $chunk)->where('status', DeliveryStatus::DEAD)
+                if ($locked !== []) {
+                    $changed += $db->table('afina_deliveries')->whereIn('id', $locked)->where('status', DeliveryStatus::DEAD)
                         ->update(self::requeued($now) + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
+                    Parking::forget($db, $locked);
                 }
-
-                Parking::forget($db, $dead);
             }
 
-            $changed += $select(self::WAITING)->where('next_at', '>', $now)->update(['next_at' => $now, 'updated_at' => $now]);
+            foreach (array_chunk($waiting, 500) as $chunk) {
+                $changed += $match($db->table('afina_deliveries'))->whereIn('id', $chunk)->whereIn('status', self::WAITING)->where('next_at', '>', $now)
+                    ->update(['next_at' => $now, 'updated_at' => $now]);
+            }
+
             $this->record($db, '', $consumers !== null && count($consumers) === 1 ? $consumers[0] : '', $action, '', $actorId, $reason, $now, $changed, $scope);
 
             return $changed;
@@ -290,6 +301,11 @@ final class DeliveryOperations
         $db = $this->db();
 
         $db->transaction(function () use ($db, $id, $actorId, $reason, $action, $from, $values) {
+            if (array_key_exists('park_code', $values)) {
+                // Wake rows first, like a publisher: they are dropped below.
+                Parking::lock($db, $id);
+            }
+
             $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first();
 
             if ($row === null) {

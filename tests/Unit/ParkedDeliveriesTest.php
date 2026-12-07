@@ -681,6 +681,97 @@ it('lets an operator ignore a parked delivery, which releases the aggregate and 
         ->and(DB::table('afina_delivery_wakes')->count())->toBe(0);
 });
 
+it('locks the wake rows of a delivery before its row in every operator action, as a publisher does', function (string $action, string $status, array $expected) {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    ($this->worker)()->run();
+    $id = afinaParkRow('erp', $eventId)->id;
+    // A dead parked_expired delivery keeps its wake rows.
+    DB::table('afina_deliveries')->where('id', $id)->update(['status' => $status, 'next_at' => Carbon::now()->addHour()]);
+    afinaAdvance(5);
+    $log = [];
+    DB::listen(function ($query) use (&$log) {
+        $sql = strtolower($query->sql);
+        $leading = preg_match('/^select .*? from "([a-z_]+)"/', $sql, $m) === 1 ? $m[1] : null;
+        $log[] = match (true) {
+            $leading === 'afina_delivery_wakes' => 'wakes',
+            $leading === 'afina_deliveries' && preg_match('/"id" (= \?|in \(\?)/', $sql) === 1 => 'delivery',
+            str_starts_with($sql, 'update "afina_deliveries"') => str_contains($sql, 'afina_delivery_wakes') ? 'update reading wakes' : 'update',
+            str_starts_with($sql, 'delete from "afina_delivery_wakes"') => 'forget',
+            default => null,
+        };
+    });
+    $subject = Subject::of(afinaParkSubject('p-1'));
+
+    match ($action) {
+        'retry_now' => $this->ops->retryNow($id, 'cli', 'x'),
+        'redeliver' => $this->ops->redeliver($id, 'cli', 'x'),
+        'ignore' => $this->ops->ignore($id, 'cli', 'x'),
+        'retry_code' => $this->ops->retryCode('AWAITING_PAYMENT_RECORD', 'cli', 'x'),
+        'retry_code_subject' => $this->ops->retryCode('AWAITING_PAYMENT_RECORD', 'cli', 'x', ['erp'], $subject),
+        'wake' => $this->ops->wake($subject, 'cli', 'x'),
+    };
+
+    expect(array_values(array_filter($log)))->toBe($expected);
+})->with([
+    'retry now of a dead one' => ['retry_now', DeliveryStatus::DEAD, ['wakes', 'delivery', 'update', 'forget']],
+    'redeliver' => ['redeliver', DeliveryStatus::DEAD, ['wakes', 'delivery', 'update', 'forget']],
+    'ignore a parked one' => ['ignore', DeliveryStatus::PARKED, ['wakes', 'delivery', 'update', 'forget']],
+    'retry by code' => ['retry_code', DeliveryStatus::DEAD, ['wakes', 'delivery', 'update', 'forget']],
+    'retry by code and subject' => ['retry_code_subject', DeliveryStatus::DEAD, ['wakes', 'delivery', 'update', 'forget']],
+    // Wakes no wake row: deliveries are changed by id, never by an update that reads the wake index.
+    'wake by subject' => ['wake', DeliveryStatus::PARKED, ['update']],
+]);
+
+it('waits for locks during the wake index sync at most a few seconds on MySQL and MariaDB, and restores the session setting', function () {
+    $fake = new class (new PDO('sqlite::memory:')) extends Illuminate\Database\SQLiteConnection {
+        /** @var list<string> */
+        public array $log = [];
+
+        public function getDriverName()
+        {
+            return 'mysql';
+        }
+
+        public function selectOne($query, $bindings = [], $useReadPdo = true)
+        {
+            $this->log[] = $query;
+
+            return (object) ['wait' => 50];
+        }
+
+        public function statement($query, $bindings = [])
+        {
+            $this->log[] = $query;
+
+            return true;
+        }
+    };
+
+    $result = Parking::withLockWait($fake, 3, function () use ($fake) {
+        $fake->log[] = 'sync';
+
+        return 'done';
+    });
+    $thrown = null;
+
+    try {
+        Parking::withLockWait($fake, 3, fn () => throw new RuntimeException('lock wait'));
+    } catch (RuntimeException $e) {
+        $thrown = $e->getMessage();
+    }
+
+    $sqlite = Parking::withLockWait(DB::connection(), 3, fn () => 'plain');
+
+    expect($result)->toBe('done')
+        ->and($thrown)->toBe('lock wait')
+        ->and($sqlite)->toBe('plain')
+        ->and($fake->log)->toBe([
+            'select @@session.innodb_lock_wait_timeout as wait', 'set session innodb_lock_wait_timeout = 3', 'sync', 'set session innodb_lock_wait_timeout = 50',
+            'select @@session.innodb_lock_wait_timeout as wait', 'set session innodb_lock_wait_timeout = 3', 'set session innodb_lock_wait_timeout = 50',
+        ]);
+});
+
 it('runs the operator actions from afina:deliveries', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
     $this->subscriptions->subscribe('test-erp', [SubscriptionRegistry::ALL], '', 'test');

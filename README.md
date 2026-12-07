@@ -199,7 +199,11 @@ return DeliveryOutcome::park(
 - **Wakes on events.** `$wakeOn` names the subjects (event `source`, `entity_type`, `entity_id`) whose news may
   change the answer. When any event of such a subject is published, from any source, the outbox makes the delivery
   due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
-  the delivery is being handled makes the park due at once. A package whose condition is not an event, such as an
+  the delivery is being handled makes the park due at once. To see such an event, the worker waits after the park
+  for publishers still in their transaction. On MySQL and MariaDB it waits at most 3 seconds, its session's
+  `innodb_lock_wait_timeout` for that step only, and a park whose wait gives up is made due at once. So while a shop
+  transaction that has published runs long, parks on any subject run again every few seconds, and a batch of parks
+  waits up to 3 seconds for each. A package whose condition is not an event, such as an
   invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery
   that is being handled at that moment, and the recheck then picks it up. An empty `$wakeOn` relies on the recheck
   alone.
@@ -216,7 +220,10 @@ return DeliveryOutcome::park(
   `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them.
 - **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones. Each
   is recorded in `afina_delivery_actions` with the operator, the reason and the number changed (`affected`), and a
-  bulk action also records its filters (`scope`).
+  bulk action also records its filters (`scope`). An action that changes a delivery and its wake rows locks the wake
+  rows first, in the publisher's order, so the two cannot deadlock on InnoDB. A bulk action picks its deliveries
+  with a plain read and changes them by id, with status, code and due time checked again; a delivery that only
+  starts to match during the call is left to the next call.
   - `DeliveryOperations::retryNow($deliveryId, $actorId, $reason): bool` runs a `queued`, `retry` or `parked` delivery
     now and queues a `dead` one again.
   - `retryCode($code, $actorId, $reason, ?array $consumers = null, ?Subject $subject = null): int` retries every
