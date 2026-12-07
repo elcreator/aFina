@@ -1,0 +1,27 @@
+{
+    "description": "protocol 14.1/14.4: commitment = SHA-256(\"sync.v1.payload\" || 0x00 || salt[16] || JCS(content))",
+    "domain": "sync.v1.payload",
+    "cases": [
+        {
+            "name": "payment payload",
+            "salt_hex": "00112233445566778899aabbccddeeff",
+            "content": {
+                "amount_minor": 50000,
+                "currency": "CZK",
+                "payment_ref": "pay_123",
+                "provider": "psp-a"
+            },
+            "jcs": "{\"amount_minor\":50000,\"currency\":\"CZK\",\"payment_ref\":\"pay_123\",\"provider\":\"psp-a\"}",
+            "commitment": "sha256:8e693130afaf3d659855b8f5d8e95b4620bfc9267f0d36f3a3f94cfd1071520b"
+        },
+        {
+            "name": "status object",
+            "salt_hex": "00112233445566778899aabbccddeeff",
+            "content": {
+                "status": "succeeded"
+            },
+            "jcs": "{\"status\":\"succeeded\"}",
+            "commitment": "sha256:df169fcf78a9ead0fde24e2f4a8b0e289372f859c12e4af0c107bb1cc77171ff"
+        }
+    ]
+}

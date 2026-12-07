@@ -1,0 +1,70 @@
+{
+    "description": "RFC 8785 (JCS). input is JSON text; expected is its canonical form, byte for byte (UTF-8).",
+    "cases": [
+        {
+            "name": "RFC 8785 3.2.2 example",
+            "input": "{\"numbers\": [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001], \"string\": \"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\", \"literals\": [null, true, false]}",
+            "expected": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+        },
+        {
+            "name": "keys sort by UTF-16 code units, not UTF-8 bytes",
+            "input": "{\"ﬁ\":1,\"😀\":2,\"a\":3}",
+            "expected": "{\"a\":3,\"😀\":2,\"ﬁ\":1}"
+        },
+        {
+            "name": "empty object and empty array stay apart",
+            "input": "{\"a\":{},\"b\":[]}",
+            "expected": "{\"a\":{},\"b\":[]}"
+        },
+        {
+            "name": "nested keys sorted, whitespace dropped",
+            "input": "{ \"b\": {\"d\": 1, \"c\": [2, 1]}, \"a\": \"x\" }",
+            "expected": "{\"a\":\"x\",\"b\":{\"c\":[2,1],\"d\":1}}"
+        },
+        {
+            "name": "number: integer",
+            "input": "50000",
+            "expected": "50000"
+        },
+        {
+            "name": "number: negative zero",
+            "input": "-0",
+            "expected": "0"
+        },
+        {
+            "name": "number: 1.0 is 1",
+            "input": "1.0",
+            "expected": "1"
+        },
+        {
+            "name": "number: 0.1",
+            "input": "0.1",
+            "expected": "0.1"
+        },
+        {
+            "name": "number: 1e21",
+            "input": "1e21",
+            "expected": "1e+21"
+        },
+        {
+            "name": "number: 1e-7",
+            "input": "1e-7",
+            "expected": "1e-7"
+        },
+        {
+            "name": "number: 123456789012345680000",
+            "input": "123456789012345680000",
+            "expected": "123456789012345680000"
+        },
+        {
+            "name": "number: -1.5e-10",
+            "input": "-1.5e-10",
+            "expected": "-1.5e-10"
+        },
+        {
+            "name": "string: slash and non-ASCII verbatim, control characters escaped",
+            "input": "\"a/b é  \\u0001\"",
+            "expected": "\"a/b é  \\u0001\""
+        }
+    ]
+}
