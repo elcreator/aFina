@@ -1,0 +1,607 @@
+<?php
+
+require_once __DIR__ . '/../Support/FakeModels.php';
+require_once __DIR__ . '/../Support/SCommerceStubs.php';
+require_once __DIR__ . '/../finance.php';
+
+use AfinaTests\Fake\FakeOrder;
+use AfinaTests\Fake\FakeOrderPayment;
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionInterface;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\MoneyException;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Data\PaymentRequest;
+use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\ProviderHealth;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Payments\PaymentInitiator;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\SCommerce\OrderScanner;
+use Elcreator\aFina\SCommerce\Payments\AFinaPaymentMethod;
+use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\SCommerce\Payments\LedgerSubscriber;
+use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aFina\SCommerce\Payments\SCommerceLedger;
+use Elcreator\aFina\SCommerce\SCommerceBootstrap;
+use Illuminate\Container\Container;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Translation\ArrayLoader;
+use Illuminate\Translation\Translator;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
+use Seiger\sCommerce\Interfaces\PaymentMethodInterface;
+use Seiger\sCommerce\Models\sPaymentMethod;
+
+/** A second provider: PayPal-like, answers with a redirect. */
+final class AfinaBridgePalProvider implements PaymentProviderInterface
+{
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'mockpal', name: 'MockPal', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['paypal']);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        $id = 'pal_' . substr(hash('sha256', $request->idempotencyKey), 0, 12);
+
+        return new PaymentResult(OutcomeStatus::PENDING, $id, 'https://pay.example.test/checkout/' . $id);
+    }
+}
+
+final class AfinaBridgeLog extends AbstractLogger
+{
+    /** @var list<array{level: string, message: string, context: array}> */
+    public array $records = [];
+
+    public function log($level, \Stringable|string $message, array $context = []): void
+    {
+        $this->records[] = ['level' => (string) $level, 'message' => (string) $message, 'context' => $context];
+    }
+}
+
+function afinaBridgeTables(): void
+{
+    Schema::create('s_orders', function (Blueprint $t) {
+        $t->id();
+        $t->string('uuid')->nullable();
+        $t->string('identifier')->default('');
+        $t->unsignedBigInteger('user_id')->default(0);
+        $t->text('user_info')->nullable();
+        $t->text('delivery_info')->nullable();
+        $t->text('payment_info')->nullable();
+        $t->text('products')->nullable();
+        $t->decimal('cost', 12, 5)->default(0);
+        $t->char('currency', 3)->default('EUR');
+        $t->integer('payment_status')->default(0);
+        $t->integer('status')->default(1);
+        $t->text('meta')->nullable();
+        $t->timestamps();
+        $t->softDeletes();
+    });
+    Schema::create('s_order_payments', function (Blueprint $t) {
+        $t->id();
+        $t->unsignedBigInteger('order_id');
+        $t->unsignedInteger('sequence');
+        $t->string('kind');
+        $t->string('status');
+        $t->decimal('amount', 12, 2);
+        $t->char('currency', 3);
+        $t->string('provider', 32);
+        $t->string('provider_ref')->nullable();
+        $t->text('metadata')->nullable();
+        $t->timestamp('captured_at')->nullable();
+        $t->unique(['provider', 'provider_ref']);
+    });
+    Schema::create('s_payment_methods', function (Blueprint $t) {
+        $t->id();
+        $t->uuid('uuid')->nullable();
+        $t->string('name');
+        $t->string('class');
+        $t->string('identifier')->default('');
+        $t->boolean('active')->default(false);
+        $t->unsignedInteger('position')->default(0);
+        // JSON columns default to an empty array, as in sCommerce.
+        $t->text('title')->default('[]');
+        $t->text('description')->default('[]');
+        $t->text('settings')->default('[]');
+        $t->text('credentials')->default('[]');
+        $t->string('mode')->default('');
+        $t->timestamps();
+    });
+}
+
+/** A saved order; `environment` writes the checkout context sCommerce stores in meta.integration. */
+function afinaBridgeOrder(string $environment = 'live', int $actorId = 42, string $cost = '49.90', array $extra = []): FakeOrder
+{
+    $meta = $environment === 'none' ? null : ['integration' => ['environment' => $environment, 'actorId' => $actorId, 'source' => 'storefront']];
+
+    return FakeOrder::query()->create(array_replace([
+        'uuid' => (string) \Illuminate\Support\Str::uuid(),
+        'identifier' => 'id' . bin2hex(random_bytes(12)),
+        'user_id' => $actorId,
+        'user_info' => ['name' => 'Ann Buyer', 'email' => 'ann@example.com'],
+        'delivery_info' => [],
+        'payment_info' => [],
+        'products' => [],
+        'cost' => $cost,
+        'currency' => 'EUR',
+        'status' => 1,
+        'payment_status' => 0,
+        'meta' => $meta,
+    ], $extra));
+}
+
+/** sCheckout::loadPaymentMethods() as in sCommerce 1.4.2: active rows by position, isActive() is not consulted. */
+function afinaCheckoutMethods(): array
+{
+    $methods = [];
+
+    foreach (sPaymentMethod::active()->orderBy('position')->get() as $row) {
+        if (!isset($methods[$row->name . $row->identifier]) && class_exists($row->class)) {
+            $instance = new $row->class($row->identifier);
+
+            if ($instance instanceof PaymentMethodInterface) {
+                $methods[$instance->getIdentifier()] = $instance;
+            }
+        }
+    }
+
+    return $methods;
+}
+
+/** sCheckout::getPayments() as in sCommerce 1.4.2. */
+function afinaCheckoutList(): array
+{
+    $list = [];
+
+    foreach (afinaCheckoutMethods() as $method) {
+        $list[] = array_merge(['id' => $method->getId(), 'key' => $method->getIdentifier(), 'name' => $method->getName(),
+            'title' => $method->getTitle(), 'description' => $method->getDescription()],
+            array_diff_key($method->getSettings(), array_flip(['id', 'name', 'title', 'description'])));
+    }
+
+    return $list;
+}
+
+/** The processOrder() payment step: validatePayment(), then processPayment() with the saved order. */
+function afinaCheckoutPay(string $key, FakeOrder $order, array $extra = []): array
+{
+    $method = afinaCheckoutMethods()[$key] ?? null;
+
+    if ($method === null || !$method->validatePayment([])) {
+        return ['success' => false, 'message' => 'The selected payment method is currently unavailable. Please try again later.', 'error_code' => 0];
+    }
+
+    return $method->processPayment(array_replace($order->fresh()->toArray(), $extra));
+}
+
+function afinaBridgeAdd(string $environment, string $method, array $options = [], string $provider = MockPaymentProvider::ID): array
+{
+    $connection = array_values(array_filter(Container::getInstance()->make(ConnectionRepository::class)->list($provider),
+        static fn ($c) => $c->environment() === $environment))[0];
+
+    return Container::getInstance()->make(PaymentMethodCatalog::class)->add($connection->publicId(), $method, $options);
+}
+
+function afinaBridgeLedger(int $orderId): array
+{
+    return DB::table('s_order_payments')->where('order_id', $orderId)->orderBy('sequence')->get()
+        ->map(static fn ($r) => [$r->kind, $r->status, sprintf('%.2F', $r->amount), $r->provider, $r->provider_ref])->all();
+}
+
+function afinaBridgeWorker(): DeliveryWorker
+{
+    $app = Container::getInstance();
+
+    return new DeliveryWorker($app->make(SubscriptionRegistry::class), new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50,
+        minimiser: Minimiser::fromConfig((array) $app['config']->get('cms.settings.aFina.minimisation', [])));
+}
+
+/** A PaymentCaptured view as the ledger consumer receives it; the allocation follows `amount_minor`. */
+function afinaBridgeCaptured(FakeOrder $order, array $payload = []): IntegrationEvent
+{
+    $amount = $payload['amount_minor'] ?? 4990;
+
+    return new IntegrationEvent(IntegrationEvent::newId(), 'PaymentCaptured', 1, 'afina', 'payment', (string) \Illuminate\Support\Str::uuid(), null,
+        '2026-12-06T09:59:00.000Z', '2026-12-06T10:00:00.000Z', AFINA_FINANCE_CORRELATION, null, array_replace([
+            'payment_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e99', 'fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e98',
+            'provider' => 'mock', 'provider_ref' => 'cap_x', 'amount_minor' => $amount, 'currency' => 'EUR', 'captured_at' => '2026-12-06T09:59:00.000Z',
+            'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'live',
+            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->getKey(), 'amount_minor' => $amount]],
+        ], $payload));
+}
+
+beforeEach(function () {
+    $this->app = afinaFinanceBoot();
+    afinaBridgeTables();
+    FakeOrder::flushEventListeners();
+    FakeOrderPayment::flushEventListeners();
+    FakeOrder::setEventDispatcher(new Dispatcher($this->app));
+    FakeOrderPayment::setEventDispatcher(new Dispatcher($this->app));
+
+    $this->app->instance('events', new Dispatcher($this->app));
+    // Missing keys come back as the key, so assertions use lang keys.
+    $this->app->instance('translator', new Translator(new ArrayLoader(), 'en'));
+    $this->log = new AfinaBridgeLog();
+    $this->app->instance(LoggerInterface::class, $this->log);
+    $this->app->singleton(PaymentInitiator::class);
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaBridgePalProvider::manifestDefinition(), AfinaBridgePalProvider::class);
+    $pal = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('mockpal', 'payment', 'live', 'pal_demo', 'active'));
+    $this->app->make(ConnectionRepository::class)->replaceCredentials($pal->id(), 0, ['client_secret' => 'demo_fixture']);
+
+    SCommerceBootstrap::register($this->app, FakeOrder::class, FakeOrderPayment::class);
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('lists the aFina methods by position with style keys for the theme', function () {
+    $card = afinaBridgeAdd('live', 'card', ['position' => 2, 'icon' => 'cards', 'title' => ['en' => 'Card']]);
+    $pal = afinaBridgeAdd('live', 'paypal', ['position' => 1], 'mockpal');
+
+    $list = afinaCheckoutList();
+
+    expect(array_column($list, 'key'))->toBe([$pal['key'], $card['key']])
+        ->and($list[1])->toMatchArray(['name' => 'afina', 'title' => 'Card', 'provider' => 'mock', 'method_code' => 'card', 'icon' => 'cards',
+            'css_class' => 'afina-payment afina-payment--card', 'brand' => 'Mock payments (simulation, not a PSP sandbox)', 'available' => true])
+        ->and($list[0])->toMatchArray(['title' => 'Paypal', 'provider' => 'mockpal', 'method_code' => 'paypal', 'icon' => 'paypal', 'brand' => 'MockPal'])
+        ->and($card['key'])->toBe('afina' . CheckoutPayments::identifier(afinaFinanceConnectionFor('live')->publicId(), 'card'));
+});
+
+it('adds a method idempotently and keeps what the admin changed', function () {
+    $first = afinaBridgeAdd('live', 'card');
+    sPaymentMethod::query()->whereKey($first['id'])->update(['active' => false, 'position' => 7, 'title' => '{"en":"Pay by card"}']);
+
+    $again = afinaBridgeAdd('live', 'card', ['active' => true, 'position' => 1]);
+    $row = sPaymentMethod::query()->find($first['id']);
+
+    expect($first['created'])->toBeTrue()
+        ->and($again)->toMatchArray(['created' => false, 'id' => $first['id'], 'active' => false])
+        ->and(sPaymentMethod::query()->count())->toBe(1)
+        ->and([(bool) $row->active, (int) $row->position, $row->title])->toBe([false, 7, '{"en":"Pay by card"}']);
+});
+
+it('refuses methods the connection cannot back', function (string $environment, string $method, string $provider) {
+    expect(fn () => afinaBridgeAdd($environment, $method, [], $provider))->toThrow(InvalidArgumentException::class);
+})->with([
+    'not offered by the provider' => ['live', 'paypal', MockPaymentProvider::ID],
+    'not a method code' => ['live', 'Card-1', MockPaymentProvider::ID],
+    'a test connection' => ['test', 'card', MockPaymentProvider::ID],
+]);
+
+it('keeps a row bound to a test connection unavailable', function () {
+    $row = new sPaymentMethod(['name' => 'afina', 'class' => AFinaPaymentMethod::class, 'active' => true,
+        'identifier' => CheckoutPayments::identifier(afinaFinanceConnectionFor('test')->publicId(), 'card')]);
+    $row->save();
+
+    $method = afinaCheckoutMethods()['afina' . $row->identifier];
+
+    expect($method->isActive())->toBeFalse()
+        ->and(collect($this->log->records)->pluck('context.reason')->all())->toBe(['connection_not_live']);
+});
+
+it('refuses a provider whose ledger key would not fit', function () {
+    expect(fn () => SCommerceLedger::provider(str_repeat('p', 28), 'live'))->toThrow(InvalidArgumentException::class)
+        ->and(SCommerceLedger::provider(str_repeat('p', 27), 'live'))->toBe(str_repeat('p', 27) . '-live');
+});
+
+it('hides a method the admin switched off, refuses payment with it, and pays again once it is back on', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+    sPaymentMethod::query()->whereKey($card['id'])->update(['active' => false]);
+
+    $direct = (new AFinaPaymentMethod(substr($card['key'], strlen('afina'))))->processPayment($order->toArray());
+
+    expect(array_column(afinaCheckoutList(), 'key'))->toBe([])
+        ->and(afinaCheckoutPay($card['key'], $order)['success'])->toBeFalse()
+        ->and($direct)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::UNAVAILABLE])
+        ->and(DB::table('afina_payments')->count())->toBe(0);
+
+    sPaymentMethod::query()->whereKey($card['id'])->update(['active' => true]);
+
+    expect(array_column(afinaCheckoutList(), 'key'))->toBe([$card['key']])
+        ->and(afinaCheckoutPay($card['key'], $order)['success'])->toBeTrue()
+        ->and(DB::table('afina_payments')->count())->toBe(1);
+});
+
+it('hides a method whose aFina connection is off or has no credentials, keeping the row', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $pal = afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+    $repo = $this->app->make(ConnectionRepository::class);
+    $live = afinaFinanceConnectionFor('live');
+    $repo->upsert(new ConnectionChange(MockPaymentProvider::ID, 'payment', 'live', 'acct_demo', 'disabled', expectedRevision: $live->configRevision()));
+    DB::table('afina_connections')->where('provider', 'mockpal')->update(['credentials' => null]);
+
+    $list = afinaCheckoutList();
+    $method = afinaCheckoutMethods()[$card['key']];
+
+    expect(array_column($list, 'available', 'key'))->toBe([$card['key'] => false, $pal['key'] => false])
+        ->and($method->isActive())->toBeFalse()
+        ->and($method->validatePayment([]))->toBeFalse()
+        ->and($method->processPayment(afinaBridgeOrder()->toArray()))->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::UNAVAILABLE])
+        ->and(sPaymentMethod::query()->count())->toBe(2)
+        ->and(collect($this->log->records)->pluck('context.reason')->unique()->sort()->values()->all())->toBe(['connection_disabled', 'connection_without_credentials']);
+});
+
+it('charges the server-side amount, never client fields, and opens one payment for a repeated request', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+
+    $first = afinaCheckoutPay($card['key'], $order, ['cost' => '0.01', 'amount' => 1, 'sum' => 1]);
+    $payment = DB::table('afina_payments')->first();
+
+    expect($first)->toMatchArray(['success' => true, 'afina_payment_id' => $payment->uuid])
+        ->and([(int) $payment->amount_minor, $payment->currency, $payment->ledger_kind, $payment->method_code, $payment->environment])
+        ->toBe([4990, 'EUR', 'final', 'card', 'live'])
+        ->and(afinaBridgeLedger($order->id))->toBe([]);
+
+    // The same method and amount again, derived or as an explicit server-side request: the same payment.
+    $request = ['kind' => 'final', 'amount' => 49.9, 'currency' => 'EUR', 'orderIdentifier' => $order->identifier, 'scheduleItem' => '1', 'key' => 'installment/x'];
+    $derived = afinaCheckoutPay($card['key'], $order);
+    $again = afinaCheckoutPay($card['key'], $order, ['payment_request' => $request]);
+
+    expect([$derived['afina_payment_id'], $again['afina_payment_id']])->toBe([$payment->uuid, $payment->uuid])
+        ->and(DB::table('afina_payments')->count())->toBe(1)
+        ->and(afinaFinanceMock()->created)->toHaveCount(1)
+        ->and(afinaFinanceMock()->created[0]['metadata'])->toBe(['order_ref' => $order->uuid]);
+});
+
+it('opens a new payment when the order total changes', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+
+    $first = afinaCheckoutPay($card['key'], $order);
+    DB::table('s_orders')->where('id', $order->id)->update(['cost' => '59.90']);
+    $second = afinaCheckoutPay($card['key'], $order);
+
+    expect($second['afina_payment_id'])->not->toBe($first['afina_payment_id'])
+        ->and(DB::table('afina_payments')->orderBy('id')->pluck('amount_minor')->map(fn ($a) => (int) $a)->all())->toBe([4990, 5990]);
+});
+
+it('lets the customer abandon one method and pay with another, and records a late capture of the first as overpaid', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $pal = afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+    $order = afinaBridgeOrder();
+    $subscriber = $this->app->make(LedgerSubscriber::class);
+
+    $a = afinaCheckoutPay($card['key'], $order);   // abandoned at the provider
+    $b = afinaCheckoutPay($pal['key'], $order);
+    $subscriber->handle(afinaBridgeCaptured($order, ['payment_id' => $b['afina_payment_id'], 'provider' => 'mockpal', 'provider_ref' => 'pal_cap', 'method_code' => 'paypal']));
+
+    expect($b['success'])->toBeTrue()
+        ->and($b['afina_payment_id'])->not->toBe($a['afina_payment_id'])
+        ->and(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'mockpal-live', 'pal_cap']])
+        ->and((int) $order->fresh()->payment_status)->toBe(3)
+        ->and(afinaCheckoutPay($card['key'], $order))->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::NOTHING_DUE])
+        ->and(afinaCheckoutMethods()[$card['key']]->payButton($order->identifier))->toBe('');
+
+    // The abandoned attempt is captured after all: recorded (the money arrived), flagged as overpayment.
+    $late = $subscriber->handle(afinaBridgeCaptured($order, ['payment_id' => $a['afina_payment_id'], 'provider_ref' => 'cap_late']));
+
+    expect($late->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($late->receipt['ledger'][0])->toBe(['order' => (string) $order->id, 'created' => true, 'overpaid_minor' => 4990])
+        ->and(afinaBridgeLedger($order->id))->toHaveCount(2)
+        ->and((int) $order->fresh()->payment_status)->toBe(3)
+        ->and(collect($this->log->records)->where('level', 'warning')->pluck('context.code')->all())->toBe([LedgerSubscriber::OVERPAID]);
+});
+
+it('refuses an unknown create and recovers the payment on the next attempt', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::UNKNOWN;
+
+    $first = afinaCheckoutPay($card['key'], $order);
+
+    expect($first)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::FAILED])
+        ->and(afinaBridgeLedger($order->id))->toBe([]);
+
+    $mock->nextOutcome = OutcomeStatus::PENDING;
+    $retry = afinaCheckoutPay($card['key'], $order);
+
+    expect($retry['success'])->toBeTrue()
+        ->and($retry['afina_payment_id'])->toBe(DB::table('afina_payments')->value('uuid'))
+        ->and(DB::table('afina_payments')->count())->toBe(1)
+        ->and($mock->created)->toHaveCount(1)
+        ->and($mock->recoveries)->toBe(1);
+});
+
+it('refuses a payment request that does not belong to the order', function (array $request) {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder();
+    $request = array_replace(['kind' => 'final', 'amount' => 49.9, 'currency' => 'EUR', 'orderIdentifier' => $order->identifier, 'scheduleItem' => '1'], $request);
+
+    expect(afinaCheckoutPay($card['key'], $order, ['payment_request' => $request]))->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::REQUEST_INVALID])
+        ->and(DB::table('afina_payments')->count())->toBe(0);
+})->with([
+    'another currency' => [['currency' => 'USD']],
+    'a refund kind' => [['kind' => 'refund']],
+    'no amount' => [['amount' => 0]],
+]);
+
+it('charges a deposit installment with its own intent', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder('live', 42, '100.00', ['payment_info' => ['schedule' => [
+        ['id' => '1', 'kind' => 'deposit', 'amount' => 30, 'due' => 'checkout'], ['id' => '2', 'kind' => 'final', 'amount' => 70, 'due' => 'manual']]]]);
+
+    $deposit = afinaCheckoutPay($card['key'], $order);
+    $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order,
+        ['payment_id' => $deposit['afina_payment_id'], 'ledger_kind' => 'deposit', 'amount_minor' => 3000]));
+    $second = afinaCheckoutPay($card['key'], $order);
+
+    expect(DB::table('afina_payments')->orderBy('id')->get(['ledger_kind', 'amount_minor'])->map(fn ($r) => [$r->ledger_kind, (int) $r->amount_minor])->all())
+        ->toBe([['deposit', 3000], ['final', 7000]])
+        ->and($second['success'])->toBeTrue();
+});
+
+it('pays a test order only through the test connection of the same provider', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $pal = afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+
+    $test = afinaCheckoutPay($card['key'], $order = afinaBridgeOrder('test', 42));
+    $payment = DB::table('afina_payments')->first();
+
+    expect($test['success'])->toBeTrue()
+        ->and([$payment->environment, $payment->connection_id])->toBe(['test', afinaFinanceConnectionFor('test')->id()]);
+
+    // A guest never gets a test payment; a provider without a test connection refuses, never live.
+    expect(afinaCheckoutPay($card['key'], afinaBridgeOrder('test', 0)))->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::TEST_REFUSED])
+        ->and(afinaCheckoutPay($pal['key'], afinaBridgeOrder('test', 42)))->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::TEST_REFUSED])
+        ->and(DB::table('afina_payments')->count())->toBe(1);
+});
+
+it('returns the provider redirect in the sCommerce response shape', function () {
+    $pal = afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+
+    $result = afinaCheckoutPay($pal['key'], afinaBridgeOrder());
+
+    expect(array_keys($result))->toBe(['success', 'afina_payment_id', 'redirectTo'])
+        ->and($result['redirectTo'])->toStartWith('https://pay.example.test/checkout/pal_');
+});
+
+it('records a capture as one captured ledger row and marks the order paid', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder('test', 42);
+    $paymentId = afinaCheckoutPay($card['key'], $order)['afina_payment_id'];
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $paymentId));
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'mock-test', 'cap_1']])
+        ->and((int) $order->fresh()->payment_status)->toBe(3)
+        ->and(DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->value('status'))->toBe('succeeded');
+
+    $metadata = json_decode(DB::table('s_order_payments')->where('provider_ref', 'cap_1')->value('metadata'), true);
+    expect(array_keys($metadata))->toBe(['environment', 'afina_payment_id', 'afina_fact_id', 'method_code']);
+
+    // A replayed notification gives no new fact; a redelivered event no second row.
+    afinaFinanceDeliver(afinaFinanceBody('evt_2', 'payment.captured', $paymentId));
+    $event = (new EventStore())->find(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->value('event_id'));
+    $outcome = $this->app->make(LedgerSubscriber::class)->handle($event->event);
+
+    expect(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->count())->toBe(1)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(afinaBridgeLedger($order->id))->toHaveCount(1);
+});
+
+it('records a capture of a payment opened elsewhere', function () {
+    $order = afinaBridgeOrder();
+
+    $outcome = $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'mock-live', 'cap_x']])
+        ->and((int) $order->fresh()->payment_status)->toBe(3);
+});
+
+it('fails a capture permanently on another currency, environment or a ledger conflict', function (array $payload, string $code) {
+    $order = afinaBridgeOrder();
+    $subscriber = $this->app->make(LedgerSubscriber::class);
+    $subscriber->handle(afinaBridgeCaptured($order, ['provider_ref' => 'cap_conflict']));
+
+    $outcome = $subscriber->handle(afinaBridgeCaptured($order, $payload));
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, $code])
+        ->and($outcome->remedy)->toStartWith('aFina::global.scommerce_');
+})->with([
+    'currency' => [['currency' => 'USD'], 'currency_mismatch'],
+    'environment' => [['environment' => 'test'], 'environment_mismatch'],
+    'conflict' => [['provider_ref' => 'cap_conflict', 'amount_minor' => 100], 'ledger_conflict'],
+]);
+
+it('retries a capture whose order is not there yet and skips other sources', function () {
+    $order = afinaBridgeOrder();
+    $subscriber = $this->app->make(LedgerSubscriber::class);
+
+    expect(fn () => $subscriber->handle(afinaBridgeCaptured($order, ['allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '999', 'amount_minor' => 4990]]])))
+        ->toThrow(RetryableIntegrationException::class)
+        ->and($subscriber->handle(afinaBridgeCaptured($order, ['allocations' => [['commerce_source' => 'other', 'order_local_id' => '1', 'amount_minor' => 1]]]))->receipt)
+        ->toBe(['skipped' => 'no_scommerce_allocation']);
+});
+
+it('subscribes for every environment with an allowlist view without the execution context', function () {
+    $registry = $this->app->make(SubscriptionRegistry::class);
+    $policy = $this->app['config']->get('cms.settings.aFina.minimisation.recipients')[LedgerSubscriber::ID];
+
+    expect($registry->environment(LedgerSubscriber::ID))->toBe(SubscriptionRegistry::ALL)
+        ->and($policy['mode'])->toBe('allowlist')
+        ->and(array_filter($policy['allow'], static fn ($p) => str_contains($p, 'context') || str_contains($p, 'account')))->toBe([]);
+});
+
+it('renders a pay button with the server-side amount and nothing when nothing is due', function () {
+    $card = afinaBridgeAdd('live', 'card', ['css_class' => 'btn pay']);
+    $order = afinaBridgeOrder();
+    $method = afinaCheckoutMethods()[$card['key']];
+
+    $html = $method->payButton($order->toArray() + ['cost' => '1.00']);
+
+    expect($html)->toContain('name="order" value="' . $order->identifier . '"')
+        ->and($html)->toContain('aFina::global.scommerce_pay')
+        ->and($html)->toContain('class="btn pay"')
+        ->and($method->payButton($order->identifier))->toBe($html);
+
+    $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order));
+
+    expect($method->payButton($order->identifier))->toBe('');
+});
+
+it('publishes one aFina event when a domain event and the observer report the same change', function () {
+    $events = $this->app->make('events');
+    $order = afinaBridgeOrder();
+    $events->dispatch('sCommerce.OrderCreated', [['orderId' => $order->id]]);
+
+    // A query-builder write the observers cannot see, reported by the domain event, then the scan.
+    DB::table('s_orders')->where('id', $order->id)->update(['status' => 2]);
+    $events->dispatch('sCommerce.OrderUpdated', [['orderId' => $order->id]]);
+    $events->dispatch('sCommerce.OrderStatusChanged', [['orderId' => $order->id]]);
+    $this->app->make(OrderScanner::class)->scan();
+
+    expect(DB::table('afina_events')->whereIn('event_type', ['OrderCreated', 'OrderUpdated'])->orderBy('stream_seq')->pluck('event_type')->all())
+        ->toBe(['OrderCreated', 'OrderUpdated']);
+});
+
+it('converts between sCommerce decimals and minor units by the currency exponent', function () {
+    expect(SCommerceLedger::money(49.9, 'EUR')->amount_minor)->toBe(4990)
+        ->and(SCommerceLedger::money(1500.0, 'JPY')->amount_minor)->toBe(1500)
+        ->and(SCommerceLedger::amount(new Money(1500, 'JPY')))->toBe(1500.0)
+        ->and(SCommerceLedger::amount(new Money(4990, 'EUR')))->toBe(49.9)
+        ->and(SCommerceLedger::amount(new Money(12340, 'KWD')))->toBe(12.34)
+        ->and(fn () => SCommerceLedger::amount(new Money(12345, 'KWD')))->toThrow(MoneyException::class)
+        ->and(fn () => SCommerceLedger::money(10.5, 'JPY'))->toThrow(MoneyException::class);
+});
+
+it('loads no bridge class on a site without sCommerce', function () {
+    $out = [];
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(afinaPath('tests/Support/no-scommerce.php')) . ' 2>&1', $out, $code);
+
+    expect($code)->toBe(0)
+        ->and(implode("\n", $out))->toBe('[]');
+});

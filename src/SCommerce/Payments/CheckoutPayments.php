@@ -1,0 +1,332 @@
+<?php
+
+namespace Elcreator\aFina\SCommerce\Payments;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Payments\PaymentInitiation;
+use Elcreator\aFina\Finance\Payments\PaymentInitiator;
+use Elcreator\aFina\Finance\Payments\PaymentStatus;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\SCommerce\OrderMapper;
+use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Seiger\sCommerce\Payment\PaymentFlow;
+use Seiger\sCommerce\Payment\PaymentSchedule;
+
+/**
+ * What an aFina payment method row of sCommerce does: availability, the server-side
+ * payment request and opening the payment through Finance.
+ *
+ * A row's identifier is `_<connection public id>_<method code>`. The connection named there
+ * fixes the provider and account; the order's stored checkout environment picks the
+ * connection of that provider that is used (a test order only ever a test connection).
+ */
+final class CheckoutPayments
+{
+    public const NAME = 'afina';
+    public const ORDER_TYPE = 'order';
+
+    public const UNAVAILABLE = 'AFINA_METHOD_UNAVAILABLE';
+    public const ORDER_NOT_FOUND = 'AFINA_ORDER_NOT_FOUND';
+    public const NOTHING_DUE = 'AFINA_NOTHING_DUE';
+    public const REQUEST_INVALID = 'AFINA_PAYMENT_REQUEST_INVALID';
+    public const TEST_REFUSED = 'AFINA_TEST_CONTEXT_REFUSED';
+    public const NO_CONNECTION = 'AFINA_NO_CONNECTION_FOR_ENVIRONMENT';
+    public const FAILED = 'AFINA_PAYMENT_FAILED';
+    public const DECLINED = 'AFINA_PAYMENT_DECLINED';
+
+    private const KINDS = ['deposit', 'final'];
+
+    public function __construct(
+        private SCommerceAdapter $adapter,
+        private ConnectionRepository $connections,
+        private ProviderRegistry $providers,
+        private PaymentInitiator $initiator,
+        private LoggerInterface $logger,
+    ) {
+    }
+
+    public static function identifier(string $publicId, string $methodCode): string
+    {
+        return '_' . $publicId . '_' . $methodCode;
+    }
+
+    /** @return array{0: string, 1: string}|null public id and method code */
+    public static function parse(string $identifier): ?array
+    {
+        return preg_match('/^_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_([a-z][a-z0-9_]{0,31})$/D', $identifier, $m) ? [$m[1], $m[2]] : null;
+    }
+
+    /**
+     * Whether the row may be offered and paid with, and why not. The admin switch is the row's
+     * `active`; the rest comes from the aFina connection and its provider.
+     *
+     * @return array{available: bool, reason: string, connection: ?Connection, manifest: ?ProviderManifest, method: string}
+     */
+    public function availability(bool $active, string $identifier): array
+    {
+        $out = ['available' => false, 'reason' => '', 'connection' => null, 'manifest' => null, 'method' => ''];
+        $parsed = self::parse($identifier);
+
+        if (!$active) {
+            return ['reason' => 'method_disabled'] + $out;
+        }
+
+        if ($parsed === null) {
+            return ['reason' => 'invalid_identifier'] + $out;
+        }
+
+        $out['method'] = $parsed[1];
+
+        try {
+            $connection = $this->connections->getByPublicId($parsed[0]);
+        } catch (ConnectionException) {
+            return ['reason' => 'connection_missing'] + $out;
+        }
+
+        $out['connection'] = $connection;
+        // Rows come from live connections; test orders switch to the provider's test connection.
+        $reason = $connection->environment() === 'live' ? $this->usable($connection) : 'connection_not_live';
+
+        if ($reason !== null) {
+            return ['reason' => $reason] + $out;
+        }
+
+        $manifest = $this->providers->manifest($connection->provider());
+        $out['manifest'] = $manifest;
+
+        if ($manifest->paymentMethods !== [] && !in_array($parsed[1], $manifest->paymentMethods, true)) {
+            return ['reason' => 'method_not_offered'] + $out;
+        }
+
+        return ['available' => true] + $out;
+    }
+
+    /**
+     * `processPayment()`: the amount and kind come only from the server-side payment request,
+     * never from client fields. Never throws; a refusal is `success: false` with a code.
+     *
+     * @param array<string, mixed> $data what sCommerce passes (order attributes, `payment_request`, `checkout_context`)
+     * @return array{success: bool, redirectTo?: string, afina_payment_id?: string, message?: string, error_code?: string}
+     */
+    public function pay(bool $active, string $identifier, array $data): array
+    {
+        try {
+            return $this->attempt($active, $identifier, $data);
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina could not open a sCommerce payment.', ['exception' => $e::class]);
+
+            return self::refusal(self::FAILED, 'scommerce_payment_failed');
+        }
+    }
+
+    private function attempt(bool $active, string $identifier, array $data): array
+    {
+        $availability = $this->availability($active, $identifier);
+
+        if (!$availability['available']) {
+            return self::refusal(self::UNAVAILABLE, 'scommerce_payment_unavailable');
+        }
+
+        $order = $this->order($data);
+
+        if ($order === null) {
+            return self::refusal(self::ORDER_NOT_FOUND, 'scommerce_order_not_found');
+        }
+
+        $request = $this->request($order, $data);
+
+        if (is_string($request)) {
+            return $request === self::NOTHING_DUE
+                ? self::refusal(self::NOTHING_DUE, 'scommerce_nothing_due')
+                : self::refusal(self::REQUEST_INVALID, 'scommerce_payment_request_invalid');
+        }
+
+        [$environment, $actorId] = self::context($order);
+
+        // sCommerce refuses test checkouts for guests; a stored one is not trusted either.
+        if ($environment === 'test' && $actorId < 1) {
+            return self::refusal(self::TEST_REFUSED, 'scommerce_test_refused');
+        }
+
+        $connection = $this->forEnvironment($availability['connection'], $environment);
+
+        if ($connection === null) {
+            $this->logger->warning('aFina: no usable payment connection for this order environment.', [
+                'provider' => $availability['connection']->provider(), 'environment' => $environment]);
+
+            return $environment === 'test'
+                ? self::refusal(self::TEST_REFUSED, 'scommerce_test_refused')
+                : self::refusal(self::NO_CONNECTION, 'scommerce_payment_unavailable');
+        }
+
+        try {
+            $money = SCommerceLedger::money($request['amount'], $request['currency']);
+            // Its captures must fit the ledger.
+            SCommerceLedger::provider($connection->provider(), $environment);
+            $initiated = $this->initiator->initiate(new PaymentInitiation(
+                new ExecutionContext($environment, $connection->id(), $connection->accountKey(), (string) Str::uuid(), $actorId > 0 ? 'evo-web-user:' . $actorId : null),
+                $money,
+                OrderMapper::SOURCE,
+                self::ORDER_TYPE,
+                (string) $order->getKey(),
+                // Same order, installment, method and amount: the same payment. Another method or total: a new one.
+                sprintf('%s:%s:%s:%s:%s%s:%d:%s', OrderMapper::SOURCE, $order->getKey(), $request['kind'], $request['scheduleItem'],
+                    self::NAME, $identifier, $money->amount_minor, $money->currency),
+                $request['kind'],
+                $availability['method'],
+                ['order_ref' => self::opaqueRef($order)],
+            ));
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina could not open a sCommerce payment.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+
+            return self::refusal(self::FAILED, 'scommerce_payment_failed');
+        }
+
+        if ($initiated->status === PaymentStatus::FAILED) {
+            return self::refusal(self::DECLINED, 'scommerce_payment_declined');
+        }
+
+        // Unknown: the next attempt with the same intent lets the provider's recovery find the payment.
+        if (!$initiated->operation->succeeded()) {
+            return self::refusal(self::FAILED, 'scommerce_payment_failed');
+        }
+
+        $out = ['success' => true, 'afina_payment_id' => $initiated->paymentId];
+        $redirect = $initiated->result?->redirectUrl;
+
+        return $redirect !== null && $redirect !== '' ? $out + ['redirectTo' => $redirect] : $out;
+    }
+
+    /**
+     * What a pay button shows: the order identifier and the server-side request; null when
+     * the method is unavailable or nothing is due.
+     *
+     * @return array{identifier: string, kind: string, amount: string, currency: string}|null
+     */
+    public function button(bool $active, string $identifier, int|string|array $data): ?array
+    {
+        if (!$this->availability($active, $identifier)['available']) {
+            return null;
+        }
+
+        $order = is_int($data)
+            ? self::open($this->adapter->orders()->whereKey($data)->first())
+            : $this->order(is_array($data) ? $data : ['identifier' => $data]);
+        $request = $order === null ? null : $this->request($order, is_array($data) ? $data : []);
+
+        if (!is_array($request)) {
+            return null;
+        }
+
+        return ['identifier' => (string) $order->getAttribute('identifier'), 'kind' => $request['kind'],
+            'amount' => SCommerceLedger::money($request['amount'], $request['currency'])->toDecimalString(), 'currency' => $request['currency']];
+    }
+
+    /** @return string|null why the connection cannot take payments, null when it can */
+    private function usable(Connection $connection): ?string
+    {
+        return match (true) {
+            $connection->status() !== 'active' => 'connection_' . $connection->status(),
+            !$connection->hasCredentials() => 'connection_without_credentials',
+            !$this->providers->has($connection->provider()) => 'provider_unavailable',
+            default => null,
+        };
+    }
+
+    /** The row's connection when it is of that environment, else the only usable one of the same provider (same account first). */
+    private function forEnvironment(Connection $connection, string $environment): ?Connection
+    {
+        if ($connection->environment() === $environment) {
+            return $connection;
+        }
+
+        $candidates = array_values(array_filter($this->connections->list($connection->provider(), 'active'),
+            fn (Connection $c) => $c->environment() === $environment && $this->usable($c) === null));
+        $sameAccount = array_values(array_filter($candidates, static fn (Connection $c) => $c->accountKey() === $connection->accountKey()));
+
+        return $sameAccount[0] ?? (count($candidates) === 1 ? $candidates[0] : null);
+    }
+
+    /** By identifier only, never by a client-sent numeric id; deleted orders are not paid. */
+    private function order(array $data): ?Model
+    {
+        $request = is_array($data['payment_request'] ?? null) ? $data['payment_request'] : [];
+
+        foreach ([$request['orderIdentifier'] ?? null, $data['identifier'] ?? null, $data['order'] ?? null] as $identifier) {
+            if (is_string($identifier) && trim($identifier) !== '') {
+                return self::open($this->adapter->orders()->where('identifier', trim($identifier))->first());
+            }
+        }
+
+        return null;
+    }
+
+    private static function open(?Model $order): ?Model
+    {
+        return $order !== null && $order->getAttribute('deleted_at') === null ? $order : null;
+    }
+
+    /**
+     * The request sCommerce computed (checkout with a schedule, pay links, pay buttons), or the
+     * same computation when it passed none (checkout without a schedule).
+     *
+     * @return array{kind: string, amount: float, currency: string, scheduleItem: string}|string an error code
+     */
+    private function request(Model $order, array $data): array|string
+    {
+        $currency = strtoupper((string) $order->getAttribute('currency'));
+        $request = $data['payment_request'] ?? null;
+
+        if ($request === null) {
+            $installment = PaymentSchedule::nextPayment($order, (new PaymentFlow())->summary($order));
+
+            if ($installment === null || !PaymentSchedule::isDue($installment, $order)) {
+                return self::NOTHING_DUE;
+            }
+
+            $request = PaymentSchedule::paymentRequest($order, $installment);
+        }
+
+        if (!is_array($request) || !in_array($request['kind'] ?? null, self::KINDS, true)
+            || strtoupper((string) ($request['currency'] ?? '')) !== $currency
+            || (string) ($request['orderIdentifier'] ?? '') !== (string) $order->getAttribute('identifier')
+            || !is_numeric($request['amount'] ?? null) || (float) $request['amount'] <= 0) {
+            return self::REQUEST_INVALID;
+        }
+
+        return ['kind' => $request['kind'], 'amount' => (float) $request['amount'], 'currency' => $currency,
+            'scheduleItem' => (string) ($request['scheduleItem'] ?? '1')];
+    }
+
+    /** @return array{0: string, 1: int} the stored checkout environment and actor */
+    public static function context(Model $order): array
+    {
+        $meta = OrderMapper::json($order->getAttributes()['meta'] ?? null);
+        $context = is_array($meta['integration'] ?? null) ? $meta['integration'] : null;
+
+        // As sCommerce: no context is live; any stored value other than "live" is test.
+        $environment = $context === null || ($context['environment'] ?? null) === 'live' ? 'live' : 'test';
+
+        return [$environment, (int) ($context['actorId'] ?? 0)];
+    }
+
+    /** The order uuid when it has one: opaque, no personal data. */
+    private static function opaqueRef(Model $order): string
+    {
+        $uuid = $order->getAttributes()['uuid'] ?? null;
+
+        return is_string($uuid) && $uuid !== '' ? $uuid : 'order-' . $order->getKey();
+    }
+
+    private static function refusal(string $code, string $message): array
+    {
+        return ['success' => false, 'message' => __('aFina::global.' . $message), 'error_code' => $code];
+    }
+}

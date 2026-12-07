@@ -1,8 +1,12 @@
 <?php
 
-/** The kernel installs and runs without Finance, so nothing outside src/Finance may reference it. */
+/**
+ * The kernel installs and runs without Finance, so nothing outside src/Finance may reference it,
+ * except the sCommerce payment bridge, which loads only behind the sCommerce guard.
+ */
 it('keeps the kernel free of Finance imports', function () {
     $finance = str_replace('\\', '/', afinaPath('src/Finance')) . '/';
+    $bridge = str_replace('\\', '/', afinaPath('src/SCommerce/Payments')) . '/';
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS));
     $offenders = [];
     $checked = 0;
@@ -10,7 +14,7 @@ it('keeps the kernel free of Finance imports', function () {
     foreach ($files as $file) {
         $path = str_replace('\\', '/', $file->getPathname());
 
-        if ($file->getExtension() !== 'php' || str_starts_with($path, $finance)) {
+        if ($file->getExtension() !== 'php' || str_starts_with($path, $finance) || str_starts_with($path, $bridge)) {
             continue;
         }
 
