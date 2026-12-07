@@ -49,10 +49,19 @@ final class OrderIngest
                 return null;
             }
 
+            $now = Carbon::now();
+
+            // Stored before K22 and unchanged since: take the new fingerprint without a revision or an event.
+            if ($state !== null && $state->last_fingerprint === $draft->legacyFingerprint()) {
+                $db->table('afina_source_state')->where('id', $state->id)->update(['last_fingerprint' => $fingerprint,
+                    'last_snapshot' => json_encode($draft->withRevision((int) $state->revision)->toArray(), JSON_THROW_ON_ERROR), 'updated_at' => $now]);
+
+                return null;
+            }
+
             $revision = $state === null ? 1 : (int) $state->revision + 1;
             $snapshot = $draft->withRevision($revision);
             $mutationKey = sprintf('scommerce:%s:order:%s:%d', $snapshot->environment, $snapshot->localId, $revision);
-            $now = Carbon::now();
 
             $created = $db->table('afina_source_journal')->insertOrIgnore([
                 'source' => OrderMapper::SOURCE,

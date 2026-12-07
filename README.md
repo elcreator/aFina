@@ -479,6 +479,26 @@ legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bul
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
 state and the journal live in kernel tables.
 
+### Order snapshot fields
+
+Besides identity, contact, shipping, statuses, `total` and `lines`, a snapshot carries what the shop stored about
+numbers and taxes. aFina computes no tax. A value the shop did not store, or stored in a wrong type, is `null`.
+Amounts are `{amount_minor, currency}` in the order currency. Rates are percents as decimal strings, such as `"21"`
+or `"8.5"`.
+
+- `reference`: the shop's business order number (`s_orders.reference`, without the integration prefix), or `null`.
+  The pay link `identifier` is never sent.
+- `totals` (`s_orders.totals`, written by `sCommerce.ResolveOrderTaxes` listeners), or `null`: `subtotal_net`,
+  `subtotal_gross`, `shipping_net`, `shipping_gross`, `shipping_tax_rate`, `discount_gross`, `tax_total`,
+  `grand_total` and `prices_include_tax`.
+- On each line: `tax_rate`, `tax_code`, `tax_amount` (tax of the whole line), `prices_include_tax` and
+  `discount_amount`. sCommerce keeps no per-line discount, so `discount_amount` is `null` for it.
+  `requires_shipping` and `tracks_inventory` are `true` on lines of orders created before sCommerce 1.5.0.
+
+None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
+fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
+fingerprint on its next ingest without a revision or an event.
+
 ### Payment methods
 
 When Finance is registered as well, each aFina payment connection can back sCommerce payment methods, one

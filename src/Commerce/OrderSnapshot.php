@@ -12,6 +12,8 @@ final readonly class OrderSnapshot
      * @param list<OrderLine> $lines
      * @param array<string, mixed> $contact scalar fields only
      * @param array<string, mixed> $shipping scalar fields only
+     * @param string|null $reference the shop's business order number, e.g. DEMO-1001
+     * @param OrderTotals|null $totals totals the source stored; null when it stored none
      */
     public function __construct(
         public string $source,
@@ -31,6 +33,8 @@ final readonly class OrderSnapshot
         public Money $total,
         public array $lines,
         public bool $deleted,
+        public ?string $reference = null,
+        public ?OrderTotals $totals = null,
     ) {
     }
 
@@ -38,7 +42,7 @@ final readonly class OrderSnapshot
     {
         return new self($this->source, $this->localId, $this->publicUuid, $revision, $this->environment, $this->customerId,
             $this->guestIdentity, $this->contact, $this->shipping, $this->status, $this->paymentStatus, $this->createdAt,
-            $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted);
+            $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals);
     }
 
     /** @return array<string, mixed> */
@@ -62,6 +66,8 @@ final readonly class OrderSnapshot
             'total' => $this->total->toArray(),
             'lines' => array_map(static fn (OrderLine $line) => $line->toArray(), $this->lines),
             'deleted' => $this->deleted,
+            'reference' => $this->reference,
+            'totals' => $this->totals?->toArray(),
         ];
     }
 
@@ -70,6 +76,19 @@ final readonly class OrderSnapshot
     {
         $data = $this->toArray();
         unset($data['revision'], $data['updated_at']);
+
+        return Jcs::hash($data);
+    }
+
+    /**
+     * The fingerprint as stored before K22, without the reference, totals and line tax keys.
+     * OrderIngest matches it once to move a stored order to fingerprint() without an event.
+     */
+    public function legacyFingerprint(): string
+    {
+        $data = $this->toArray();
+        unset($data['revision'], $data['updated_at'], $data['reference'], $data['totals']);
+        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip(OrderLine::TAX_KEYS)), $data['lines']);
 
         return Jcs::hash($data);
     }
