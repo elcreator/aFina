@@ -3,8 +3,10 @@
 namespace Elcreator\aFina\Delivery;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -15,6 +17,10 @@ use Illuminate\Support\Str;
  *
  * Redelivery reuses the same row and event id, so subscriber idempotency on the
  * event id still holds; it never creates a new event.
+ *
+ * retryNow(), retryCode() and wake() are idempotent: they change only deliveries that are not due
+ * yet (or dead), so a repeat changes nothing. Every call is recorded with the count it changed in
+ * `affected`; a bulk call as one row with an empty delivery_id and its filters in `scope`.
  */
 final class DeliveryOperations
 {
@@ -23,6 +29,12 @@ final class DeliveryOperations
     public const RESUME = 'resume';
     public const PAUSE_HISTORY = 'pause_history';
     public const RESUME_HISTORY = 'resume_history';
+    public const RETRY_NOW = 'retry_now';
+    public const RETRY_CODE = 'retry_code';
+    public const WAKE = 'wake';
+
+    /** Waiting deliveries retryNow(), retryCode() and wake() make due at once; dead ones are queued again. */
+    private const WAITING = [DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::PARKED];
 
     private ConsumerPauses $pauses;
 
@@ -94,19 +106,10 @@ final class DeliveryOperations
         $this->pauses->log($logs ?? []);
     }
 
-    /** Queues a dead or ignored delivery again with a fresh attempt budget and wait limit. */
+    /** Queues a dead or ignored delivery again with a fresh attempt budget, wait limit and park deadline. */
     public function redeliver(string $deliveryId, string $actorId, string $reason): void
     {
-        $now = Carbon::now();
-
-        $this->transition($deliveryId, $actorId, $reason, self::REDELIVER, [DeliveryStatus::DEAD, DeliveryStatus::IGNORED], [
-            'status' => DeliveryStatus::QUEUED,
-            'attempts' => 0,
-            'waits' => 0,
-            'first_wait_at' => null,
-            'next_at' => $now,
-            'completed_at' => null,
-        ]);
+        $this->transition($deliveryId, $actorId, $reason, self::REDELIVER, [DeliveryStatus::DEAD, DeliveryStatus::IGNORED], self::requeued(Carbon::now()));
     }
 
     /**
@@ -115,10 +118,166 @@ final class DeliveryOperations
      */
     public function ignore(string $deliveryId, string $actorId, string $reason): void
     {
-        $this->transition($deliveryId, $actorId, $reason, self::IGNORE, [DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::DEAD], [
+        $this->transition($deliveryId, $actorId, $reason, self::IGNORE, [DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::PARKED, DeliveryStatus::DEAD], [
             'status' => DeliveryStatus::IGNORED,
             'completed_at' => Carbon::now(),
-        ]);
+        ] + Parking::RESET);
+    }
+
+    /**
+     * Runs a waiting delivery (queued, retry or parked) at its next claim instead of its next_at,
+     * without touching its attempts or its park; a dead one is queued again like redeliver().
+     *
+     * @return bool whether it changed: false when it was due already
+     */
+    public function retryNow(string $deliveryId, string $actorId, string $reason): bool
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $db = $this->db();
+        $from = [...self::WAITING, DeliveryStatus::DEAD];
+
+        return $db->transaction(function () use ($db, $deliveryId, $actorId, $reason, $from) {
+            $row = $db->table('afina_deliveries')->where('id', $deliveryId)->lockForUpdate()->first();
+
+            if ($row === null) {
+                throw new DeliveryException("Delivery {$deliveryId} does not exist.");
+            }
+
+            if (!in_array($row->status, $from, true)) {
+                throw new DeliveryException("Delivery {$deliveryId} is {$row->status}; " . self::RETRY_NOW . ' applies to ' . implode(', ', $from) . '.');
+            }
+
+            $now = Carbon::now();
+            $values = $row->status === DeliveryStatus::DEAD ? self::requeued($now) : ['next_at' => $now];
+            $changed = ($row->status === DeliveryStatus::DEAD || ($row->next_at !== null && Carbon::parse($row->next_at)->greaterThan($now)))
+                && $db->table('afina_deliveries')->where('id', $deliveryId)->where('status', $row->status)
+                    ->update($values + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]) === 1;
+
+            if ($changed && $row->status === DeliveryStatus::DEAD) {
+                Parking::forget($db, $deliveryId);
+            }
+
+            $this->record($db, $deliveryId, (string) $row->consumer_id, self::RETRY_NOW, (string) $row->status, $actorId, $reason, $now, $changed ? 1 : 0);
+
+            return $changed;
+        });
+    }
+
+    /**
+     * Retries every delivery whose error code or park code is $code: dead ones are queued again with a
+     * fresh budget, waiting ones (retry, parked) become due now. Ignored, running and settled ones are
+     * left alone.
+     *
+     * @param list<string>|null $consumers only these consumers; null: every consumer
+     * @param Subject|null $subject only deliveries of an event of this subject or parked on it
+     * @return int deliveries changed
+     */
+    public function retryCode(string $code, string $actorId, string $reason, ?array $consumers = null, ?Subject $subject = null): int
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $code = strtoupper(trim($code));
+
+        if (preg_match('/^[A-Z][A-Z0-9_]{1,63}$/D', $code) !== 1) {
+            throw new \InvalidArgumentException('An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
+        }
+
+        $scope = self::scope(['code' => $code, 'consumers' => $consumers === null ? null : implode(',', $consumers), 'subject' => $subject?->key()]);
+        $match = fn (Builder $q) => $q->where(static fn (Builder $q) => $q->where('error_code', $code)->orWhere('park_code', $code));
+
+        return $this->bulk(self::RETRY_CODE, $actorId, $reason, $scope, $consumers, $subject, $match, true);
+    }
+
+    /**
+     * Makes deliveries of a subject due now: parked ones waiting on it, and waiting (queued, retry,
+     * parked) ones of its own events. Dead ones are left to retryCode() or redeliver().
+     *
+     * @return int deliveries changed
+     */
+    public function wake(Subject $subject, string $actorId, string $reason, ?string $consumerId = null): int
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $scope = self::scope(['subject' => $subject->key(), 'consumers' => $consumerId]);
+
+        return $this->bulk(self::WAKE, $actorId, $reason, $scope, $consumerId === null ? null : [$consumerId], $subject, static fn (Builder $q) => $q, false);
+    }
+
+    /**
+     * Consumers subscribed in this process for an environment, optionally narrowed to one consumer.
+     * Consumers registered only in other processes are not known here.
+     *
+     * @return list<string>
+     */
+    public static function consumersIn(SubscriptionRegistry $subscriptions, string $environment, ?string $consumerId = null): array
+    {
+        return array_values(array_filter(
+            $subscriptions->consumers(),
+            static fn (string $id) => $subscriptions->environment($id) === $environment && ($consumerId === null || $id === $consumerId),
+        ));
+    }
+
+    /**
+     * @param list<string>|null $consumers
+     * @param \Closure(Builder): Builder $match
+     * @param bool $requeueDead whether dead deliveries are queued again
+     */
+    private function bulk(string $action, string $actorId, string $reason, string $scope, ?array $consumers, ?Subject $subject, \Closure $match, bool $requeueDead): int
+    {
+        $db = $this->db();
+
+        return $db->transaction(function () use ($db, $action, $actorId, $reason, $scope, $consumers, $subject, $match, $requeueDead) {
+            $now = Carbon::now();
+            $changed = 0;
+            $select = fn (array $statuses) => $match($db->table('afina_deliveries'))
+                ->whereIn('status', $statuses)
+                ->when($consumers !== null, static fn (Builder $q) => $q->whereIn('consumer_id', $consumers === [] ? [''] : $consumers))
+                ->when($subject !== null, static fn (Builder $q) => $q->where(static fn (Builder $q) => $q
+                    ->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
+                        ->where('source', $subject->source)->where('source_entity_type', $subject->entityType)->where('source_entity_id', $subject->entityId))
+                    ->orWhereIn('id', static fn (Builder $q) => $q->select('delivery_id')->from('afina_delivery_wakes')->where('subject_key', $subject->key()))));
+
+            if ($requeueDead) {
+                $dead = $select([DeliveryStatus::DEAD])->lockForUpdate()->pluck('id')->map(static fn ($id) => (string) $id)->all();
+
+                foreach (array_chunk($dead, 500) as $chunk) {
+                    $changed += $db->table('afina_deliveries')->whereIn('id', $chunk)->where('status', DeliveryStatus::DEAD)
+                        ->update(self::requeued($now) + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
+                }
+
+                Parking::forget($db, $dead);
+            }
+
+            $changed += $select(self::WAITING)->where('next_at', '>', $now)->update(['next_at' => $now, 'updated_at' => $now]);
+            $this->record($db, '', $consumers !== null && count($consumers) === 1 ? $consumers[0] : '', $action, '', $actorId, $reason, $now, $changed, $scope);
+
+            return $changed;
+        });
+    }
+
+    /** @return array<string, mixed> the columns of a delivery queued again with a fresh budget */
+    private static function requeued(Carbon $now): array
+    {
+        return [
+            'status' => DeliveryStatus::QUEUED,
+            'attempts' => 0,
+            'waits' => 0,
+            'first_wait_at' => null,
+            'next_at' => $now,
+            'completed_at' => null,
+        ] + Parking::RESET;
+    }
+
+    /** @param array<string, string|null> $filters */
+    private static function scope(array $filters): string
+    {
+        $parts = [];
+
+        foreach ($filters as $key => $value) {
+            if ($value !== null && $value !== '') {
+                $parts[] = "{$key}={$value}";
+            }
+        }
+
+        return substr(implode(' ', $parts), 0, 500);
     }
 
     /**
@@ -149,6 +308,10 @@ final class DeliveryOperations
                 throw new DeliveryException("Delivery {$id} changed concurrently; try again.");
             }
 
+            if (array_key_exists('park_code', $values)) {
+                Parking::forget($db, $id);
+            }
+
             $this->record($db, $id, (string) $row->consumer_id, $action, (string) $row->status, $actorId, $reason, $now);
         });
     }
@@ -170,9 +333,12 @@ final class DeliveryOperations
         return [$actorId, $reason];
     }
 
-    private function record(DbConnection $db, string $deliveryId, string $consumerId, string $action, string $from, string $actorId, string $reason, Carbon $now): void
+    private function record(DbConnection $db, string $deliveryId, string $consumerId, string $action, string $from, string $actorId, string $reason, Carbon $now,
+        ?int $affected = null, ?string $scope = null): void
     {
         $db->table('afina_delivery_actions')->insert([
+            'affected' => $affected,
+            'scope' => $scope === null ? null : SecretMask::redact($scope, 500),
             'id' => (string) Str::uuid(),
             'delivery_id' => $deliveryId,
             'consumer_id' => $consumerId,

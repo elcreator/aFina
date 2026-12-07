@@ -9,6 +9,8 @@ final class DeliveryReport
     public int $succeeded = 0;
     public int $retried = 0;
     public int $dead = 0;
+    /** Deliveries parked (DeliveryOutcome::park()) in this run, also the ones parked again. */
+    public int $parked = 0;
     /** Completions rejected because the lease had been taken over. */
     public int $fenced = 0;
 
@@ -18,6 +20,7 @@ final class DeliveryReport
             DeliveryStatus::SUCCEEDED => $this->succeeded++,
             DeliveryStatus::RETRY => $this->retried++,
             DeliveryStatus::DEAD => $this->dead++,
+            DeliveryStatus::PARKED => $this->parked++,
             DeliveryWorker::FENCED => $this->fenced++,
         };
     }
@@ -28,10 +31,11 @@ final class DeliveryReport
         $this->succeeded += $other->succeeded;
         $this->retried += $other->retried;
         $this->dead += $other->dead;
+        $this->parked += $other->parked;
         $this->fenced += $other->fenced;
     }
 
-    /** @return array{claimed: int, succeeded: int, retried: int, dead: int, fenced: int} */
+    /** @return array{claimed: int, succeeded: int, retried: int, dead: int, fenced: int, parked: int} */
     public function toArray(): array
     {
         return [
@@ -40,6 +44,7 @@ final class DeliveryReport
             'retried' => $this->retried,
             'dead' => $this->dead,
             'fenced' => $this->fenced,
+            'parked' => $this->parked,
         ];
     }
 }

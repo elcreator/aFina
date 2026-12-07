@@ -280,7 +280,8 @@ it('declares reads as GET and every change as POST, all inside the module group'
     }
 
     expect($declared)->toBe([
-        'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'mappingSave' => 'post', 'mappingDelete' => 'post',
+        'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
+        'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });

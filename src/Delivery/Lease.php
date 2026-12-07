@@ -16,6 +16,12 @@ final readonly class Lease
         /** Counted waits of the delivery before this send and the time of the first, for its wait limit. */
         public int $waits = 0,
         public ?\DateTimeInterface $firstWaitAt = null,
+        /** When the delivery was first parked since it was last queued, its park deadline and its safety rechecks so far. */
+        public ?\DateTimeInterface $parkedAt = null,
+        public ?\DateTimeInterface $parkedUntil = null,
+        public int $parkChecks = 0,
+        /** The last committed stream position when claimed: a later event of a wake subject wakes a new park at once. */
+        public ?int $streamSeq = null,
     ) {
     }
 }

@@ -10,6 +10,7 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Minimisation\ForbiddenDataException;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -66,6 +67,11 @@ use Psr\Log\LogLevel;
  * delivery was last queued. Past either, such a wait is a plain retry: it uses up an attempt,
  * leaves the pause state alone and, on the last attempt, buries the delivery with the code
  * `waits_exhausted`.
+ *
+ * Parking (DeliveryOutcome::park(), Parking): a parked delivery costs no attempt, never counts for
+ * the wait limit or the pause, and stays unsettled, so later events of its aggregate wait for this
+ * consumer. It is due again when an event of a subject it waits on is stored, on its safety recheck
+ * or at its deadline; a park answered at or after the deadline buries it with the code `parked_expired`.
  */
 final class DeliveryWorker
 {
@@ -79,6 +85,8 @@ final class DeliveryWorker
     private ConsumerPauses $pauses;
 
     private HistoryLane $history;
+
+    private Parking $parking;
 
     /** @var array{waiting: int, probes: int, history: int} heartbeat counters of the current run */
     private array $runStats = ['waiting' => 0, 'probes' => 0, 'history' => 0];
@@ -105,6 +113,7 @@ final class DeliveryWorker
         ?HistoryLane $history = null,
         private int $maxWaits = 50,
         private int $maxWaitSeconds = 86400,
+        ?Parking $parking = null,
     ) {
         if ($leaseSeconds < 1 || $batchSize < 1) {
             throw new \InvalidArgumentException('Lease seconds and batch size are positive.');
@@ -116,6 +125,7 @@ final class DeliveryWorker
 
         $this->pauses = $pauses ?? new ConsumerPauses(connection: $connection);
         $this->history = $history ?? new HistoryLane(connection: $connection);
+        $this->parking = $parking ?? new Parking(connection: $connection);
     }
 
     /**
@@ -657,6 +667,8 @@ final class DeliveryWorker
                 'remedy' => Remedy::store($outcome->remedy),
             ] + $values;
             $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
+        } elseif ($outcome->kind === DeliveryOutcome::PARKED) {
+            [$status, $values, $code] = $this->park($lease, $outcome, $values, $now);
         } elseif ($free) {
             $status = DeliveryStatus::RETRY;
             $values += [
@@ -682,13 +694,24 @@ final class DeliveryWorker
             ];
         }
 
-        $values['error_code'] = ErrorCode::of($values['last_error'] ?? null);
+        $values['error_code'] ??= ErrorCode::of($values['last_error'] ?? null);
+        // Leaving a park: its columns go, except on a dead parked_expired, which shows what it waited for.
+        $values += $lease->parkedAt !== null && $outcome->kind !== DeliveryOutcome::PARKED ? Parking::RESET : [];
         $db = $this->db();
-        $update = static fn () => $db->table('afina_deliveries')
-            ->where('id', $lease->deliveryId)
-            ->where('lease_token', $lease->token)
-            ->where('status', DeliveryStatus::RUNNING)
-            ->update(['status' => $status] + $values);
+        $parks = $outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null;
+        $update = function () use ($db, $lease, $outcome, $status, $values, $parks, $now): int {
+            $updated = $db->table('afina_deliveries')
+                ->where('id', $lease->deliveryId)
+                ->where('lease_token', $lease->token)
+                ->where('status', DeliveryStatus::RUNNING)
+                ->update(['status' => $status] + $values);
+
+            if ($updated === 1 && $parks) {
+                $this->syncWakes($db, $lease, $outcome, $status, $now);
+            }
+
+            return $updated;
+        };
         $logs = [];
         $probe = $lease->deliveryId === $this->probing;
         // The service answered the probe with something other than a free wait, such as an error of this one event: it is back.
@@ -709,7 +732,7 @@ final class DeliveryWorker
                 return $updated;
             }, 3);
         } else {
-            $updated = $update();
+            $updated = $parks ? $db->transaction($update, 3) : $update();
         }
 
         if ($updated !== 1) {
@@ -754,6 +777,70 @@ final class DeliveryWorker
     private static function counted(DeliveryOutcome $outcome): bool
     {
         return $outcome->waits && $outcome->code !== DeliveryOutcome::INACTIVE;
+    }
+
+    /**
+     * The status and columns of a park outcome: parked until its next recheck (never past the deadline),
+     * or dead with `parked_expired` once the deadline has come. The attempt is given back either way.
+     *
+     * @param array<string, mixed> $values
+     * @return array{0: string, 1: array<string, mixed>, 2: string} status, values, log code
+     */
+    private function park(Lease $lease, DeliveryOutcome $outcome, array $values, Carbon $now): array
+    {
+        $parkedAt = $lease->parkedAt === null ? $now->copy() : Carbon::instance($lease->parkedAt);
+        // Never later than the deadline of an earlier park, so a subscriber that parks again with a later $until cannot move it.
+        $deadline = $this->parking->deadline($lease->consumerId, $parkedAt, $outcome->until);
+        $deadline = $lease->parkedUntil !== null && $deadline->greaterThan($lease->parkedUntil) ? Carbon::instance($lease->parkedUntil) : $deadline;
+        $reason = SecretMask::redact($outcome->error, 500);
+        $park = [
+            'attempts' => max(0, $lease->attempts - 1),
+            'park_code' => $outcome->code,
+            'park_reason' => $reason,
+            'wake_on' => json_encode(array_map(static fn (Subject $s) => $s->toArray(), $outcome->wakeOn), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'parked_at' => $parkedAt,
+            'parked_until' => $deadline,
+        ];
+
+        if ($deadline->lessThanOrEqualTo($now)) {
+            return [DeliveryStatus::DEAD, [
+                'completed_at' => $now,
+                'last_error' => SecretMask::redact("PARKED_EXPIRED: parked as {$outcome->code} since {$parkedAt->copy()->utc()->format('Y-m-d H:i')} UTC"
+                    . " until {$deadline->copy()->utc()->format('Y-m-d H:i')} UTC: {$reason}"),
+                'error_code' => 'PARKED_EXPIRED',
+                'remedy' => Remedy::store('aFina::global.remedy_parked_expired'),
+            ] + $park + $values, 'parked_expired'];
+        }
+
+        $recheck = $now->copy()->addSeconds($this->parking->recheckSeconds($lease->parkChecks));
+
+        return [DeliveryStatus::PARKED, $park + [
+            'park_checks' => $lease->parkChecks + 1,
+            'next_at' => $recheck->lessThan($deadline) ? $recheck : $deadline->copy(),
+            'last_error' => SecretMask::redact("{$outcome->code}: {$reason}"),
+            'error_code' => $outcome->code,
+        ] + $values, $outcome->code];
+    }
+
+    /**
+     * The wake index after a completion that parked the delivery or ended its park, in the transaction of
+     * the completion. A new park whose subject had an event since the claim is due at once: that event
+     * found the delivery running, so its wake missed it.
+     */
+    private function syncWakes(DbConnection $db, Lease $lease, DeliveryOutcome $outcome, string $status, Carbon $now): void
+    {
+        if ($status !== DeliveryStatus::PARKED) {
+            Parking::forget($db, $lease->deliveryId);
+
+            return;
+        }
+
+        Parking::remember($db, $lease->deliveryId, $outcome->wakeOn);
+
+        if ($lease->streamSeq !== null && Parking::publishedAfter($db, $outcome->wakeOn, $lease->streamSeq)) {
+            $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
+                ->update(['next_at' => $now]);
+        }
     }
 
     /**
@@ -909,6 +996,7 @@ final class DeliveryWorker
 
         $token = bin2hex(random_bytes(16));
         $until = $now->copy()->addSeconds($this->leaseSeconds);
+        $streamSeq = $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->value('value');
         $updated = $guard->update([
             'status' => DeliveryStatus::RUNNING,
             'lease_token' => $token,
@@ -921,7 +1009,9 @@ final class DeliveryWorker
 
         return $updated === 1
             ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane, (int) $row->waits,
-                $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at))
+                $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at),
+                $row->parked_at === null ? null : Carbon::parse($row->parked_at), $row->parked_until === null ? null : Carbon::parse($row->parked_until),
+                (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq)
             : null;
     }
 
