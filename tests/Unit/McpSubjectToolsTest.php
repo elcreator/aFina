@@ -4,8 +4,8 @@ require_once __DIR__ . '/../mcp.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\Events\SubscriptionRegistry;
-use Elcreator\aFina\Mcp\McpFailure;
-use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
 use Elcreator\aFina\Mcp\Tools;
 use Elcreator\aFina\Security\Crypt;
@@ -92,9 +92,9 @@ it('refuses an empty or malformed subject', function () {
 
     foreach ([[], ['local' => ['42']], ['local' => 'customer']] as $subject) {
         try {
-            Operations::current()->subjectFind($subject);
+            \Elcreator\aFina\Mcp\AfinaTool::operations()->subjectFind($subject);
             $error = null;
-        } catch (McpFailure $e) {
+        } catch (AdminFailure $e) {
             $error = $e->error;
         }
 

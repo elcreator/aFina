@@ -1,12 +1,12 @@
 <?php
 
-namespace Elcreator\aFina\Mcp;
+namespace Elcreator\aFina\Admin;
 
 /**
- * A refused or failed tool call, turned into eMCP's ToolError by AfinaTool. The message is for
- * the agent and the person behind it; it never carries secrets or personal data.
+ * A refused or failed call of {@see Operations}: the agent tools turn it into a tool error, the
+ * module pages into a notice. The message never carries secrets or personal data.
  */
-final class McpFailure extends \RuntimeException
+final class AdminFailure extends \RuntimeException
 {
     /** @param array<string, mixed> $extra `candidates` (id and title only) or other keys */
     public function __construct(public readonly string $error, string $message, public readonly int $status = 422, public readonly array $extra = [])
@@ -41,7 +41,7 @@ final class McpFailure extends \RuntimeException
     }
 
     /**
-     * The JSON object of the error result, as ToolError::payload() builds it.
+     * The JSON object of the error result, in the shape of an agent tool error.
      *
      * @return array<string, mixed>
      */

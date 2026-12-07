@@ -1,0 +1,21 @@
+<?php
+
+use Elcreator\aFina\Manager\ModuleController;
+use Illuminate\Support\Facades\Route;
+
+/**
+ * The manager module's routes, included by `registerRoutingModule()` inside a group that already
+ * carries the `modules/{md5 of the module name}` prefix, the `mgr` middleware (manager session and
+ * VerifyCsrfToken, which fails closed: every POST needs `_token`) and the module ACL. Reads are GET,
+ * every change is a POST.
+ */
+
+Route::get('/', [ModuleController::class, 'index'])->name('afina.manager.index');
+
+Route::post('/deliveries/redeliver', [ModuleController::class, 'redeliver'])->name('afina.manager.redeliver');
+Route::post('/deliveries/ignore', [ModuleController::class, 'ignore'])->name('afina.manager.ignore');
+Route::post('/mappings/save', [ModuleController::class, 'mappingSave'])->name('afina.manager.mapping_save');
+Route::post('/mappings/delete', [ModuleController::class, 'mappingDelete'])->name('afina.manager.mapping_delete');
+Route::post('/consumers/pause', [ModuleController::class, 'consumerPause'])->name('afina.manager.consumer_pause');
+Route::post('/consumers/resume', [ModuleController::class, 'consumerResume'])->name('afina.manager.consumer_resume');
+Route::post('/payment-methods/add', [ModuleController::class, 'paymentMethodAdd'])->name('afina.manager.payment_method_add');

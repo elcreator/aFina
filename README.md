@@ -370,6 +370,31 @@ else: no wire format, signatures or HTTP.
   revision. Polling leaves the instance only while no local poller holds a live checkpoint lease, so two pollers
   are never active at once. Switching does not change the account, environment or financial authority.
 
+## Manager module
+
+**Modules → aFina** in the EVO manager lets the shop owner see and fix the integrations without a console. It is a
+routing module: its routes sit behind the manager's `mgr` middleware, so the identity is the signed-in manager and
+every change is a POST that carries the session's CSRF token. `manager.enabled = false` removes it. Tabs:
+
+- **Overview**: delivery and job workers (with the cron line to add while one is not running: `afina:deliver` needs
+  its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
+  24 hours by error code and consumer.
+- **Connections**: provider, environment, status, sync mode and whether credentials are present, never the
+  credentials or settings. With the sCommerce payment bridge active, the aFina payment methods of the checkout and
+  "Add payment method to sCommerce" for each live payment connection.
+- **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
+  the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
+  irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.
+- **Mappings**: per connection, the keys failed deliveries wait for, the mappings with their revision; save (a
+  replacement needs the revision shown) and delete (confirmed).
+- **Payments**: by order and status, with amounts, provider facts, environment and the ids connected services hold
+  for the order; no customer data.
+- **Consumers**: subscriptions, live pauses (resume) and the history lane (pause, resume), with their history.
+
+`afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refund and capture are not
+offered. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
+checks, field allowlist, reasons and audit trail, recorded as `manager:<user id>` (pages) or `mcp:<user id>` (tools).
+
 ## AI agents (MCP)
 
 With [eMCP](https://github.com/evolution-cms/evo-mcp) (`evolution-cms/emcp` 0.4, EVO 3.5.2+) installed, an AI agent

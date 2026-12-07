@@ -113,6 +113,43 @@ final class PaymentMethodCatalog
         return $out;
     }
 
+    /**
+     * The live connections of registered payment providers that add() accepts, with the method
+     * codes the provider offers (empty: not restricted) and those already in sCommerce.
+     *
+     * @return list<array{connection_id: string, provider: string, status: string, methods: list<string>, added: list<string>}>
+     */
+    public function offers(): array
+    {
+        $added = [];
+
+        foreach (sPaymentMethod::query()->where('name', CheckoutPayments::NAME)->get(['identifier']) as $row) {
+            $parsed = CheckoutPayments::parse((string) $row->identifier);
+
+            if ($parsed !== null) {
+                $added[$parsed[0]][] = $parsed[1];
+            }
+        }
+
+        $out = [];
+
+        foreach ($this->connections->list() as $connection) {
+            if ($connection->environment() !== 'live' || !$this->providers->has($connection->provider())) {
+                continue;
+            }
+
+            $out[] = [
+                'connection_id' => $connection->id(),
+                'provider' => $connection->provider(),
+                'status' => $connection->status(),
+                'methods' => array_values($this->providers->manifest($connection->provider())->paymentMethods),
+                'added' => $added[$connection->publicId()] ?? [],
+            ];
+        }
+
+        return $out;
+    }
+
     private function connection(string $reference): Connection
     {
         try {

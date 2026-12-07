@@ -1,0 +1,240 @@
+<?php
+
+namespace Elcreator\aFina\Manager;
+
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Delivery\DeliveryLane;
+use Elcreator\aFina\Security\Permissions;
+use Illuminate\Container\Container;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
+
+/**
+ * The aFina module in the manager: server-rendered pages over {@see Operations}, the same calls
+ * the AI agent tools make. A page decides nothing itself: permissions, argument checks, the
+ * allowlist of shown fields and the audit trail (`manager:<id>`) are those of Operations. The
+ * identity is the manager session only; CSRF is checked by the `mgr` middleware of the module
+ * routes. Money actions (refund, capture) are not offered.
+ *
+ * A change answers with a redirect to the tab it came from and a notice code, or renders that tab
+ * again with the refusal.
+ */
+final class ModuleController
+{
+    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'consumers'];
+
+    /** Query parameters each tab keeps in its links and after a change. */
+    public const FILTERS = [
+        'overview' => [],
+        'connections' => [],
+        'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
+        'mappings' => ['connection'],
+        'payments' => ['order', 'status', 'page'],
+        'consumers' => [],
+    ];
+
+    /** What a successful change may report; anything else in the query is ignored. */
+    public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists'];
+
+    public function index(Request $request): HttpResponse
+    {
+        return $this->page($request, $request->query->all());
+    }
+
+    public function redeliver(Request $request): HttpResponse
+    {
+        return $this->change($request, 'deliveries', static fn (Operations $o, array $in) => [
+            $o->redeliver(self::pick($in, ['delivery', 'reason'])), 'redelivered',
+        ]);
+    }
+
+    public function ignore(Request $request): HttpResponse
+    {
+        return $this->change($request, 'deliveries', static fn (Operations $o, array $in) => [
+            $o->ignore(self::pick($in, ['delivery', 'reason', 'confirm'])), 'ignored',
+        ]);
+    }
+
+    public function mappingSave(Request $request): HttpResponse
+    {
+        return $this->change($request, 'mappings', static function (Operations $o, array $in) {
+            $args = self::pick($in, ['connection', 'domain', 'key', 'source', 'value', 'json', 'reason']);
+
+            if (isset($in['expected_revision']) && is_scalar($in['expected_revision']) && (string) $in['expected_revision'] !== '') {
+                $args['expected_revision'] = (string) $in['expected_revision'];
+            }
+
+            $saved = $o->mappingSave($args);
+
+            return [$saved, 'mapping_saved', (int) $saved['requeued']];
+        });
+    }
+
+    public function mappingDelete(Request $request): HttpResponse
+    {
+        return $this->change($request, 'mappings', static fn (Operations $o, array $in) => [
+            $o->mappingDelete(self::pick($in, ['connection', 'domain', 'key', 'source', 'expected_revision', 'reason', 'confirm'])), 'mapping_deleted',
+        ]);
+    }
+
+    /** An operator pause holds the history lane only; live deliveries pause by themselves while a service is down. */
+    public function consumerPause(Request $request): HttpResponse
+    {
+        return $this->change($request, 'consumers', static fn (Operations $o, array $in) => [
+            $o->consumerPause(self::pick($in, ['consumer', 'reason']) + ['lane' => DeliveryLane::HISTORY]), 'paused',
+        ]);
+    }
+
+    public function consumerResume(Request $request): HttpResponse
+    {
+        return $this->change($request, 'consumers', static fn (Operations $o, array $in) => [
+            $o->consumerResume(self::pick($in, ['consumer', 'lane', 'reason'])), 'resumed',
+        ]);
+    }
+
+    public function paymentMethodAdd(Request $request): HttpResponse
+    {
+        return $this->change($request, 'connections', static function (Operations $o, array $in) {
+            $added = $o->paymentMethodAdd(self::pick($in, ['connection', 'method', 'reason']));
+
+            return [$added, $added['payment_method']['created'] ? 'method_added' : 'method_exists'];
+        });
+    }
+
+    // ---------------------------------------------------------------- rendering
+
+    /**
+     * One change through Operations, then back to its tab with the filters the form carried.
+     *
+     * @param callable(Operations, array<string, mixed>): array{0: array, 1: string, 2?: int} $call
+     */
+    private function change(Request $request, string $tab, callable $call): HttpResponse
+    {
+        parse_str((string) self::scalar($request->request->get('return')), $back);
+        $query = ['tab' => $tab] + self::filters($tab, $back);
+
+        try {
+            $result = $call($this->operations(), $request->request->all());
+        } catch (AdminFailure $e) {
+            return $this->page($request, $query, $e);
+        }
+
+        $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);
+
+        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query($query + $notice), 303, ['Cache-Control' => 'no-store']);
+    }
+
+    /** @param array<string, mixed> $query */
+    private function page(Request $request, array $query, ?AdminFailure $failure = null): Response
+    {
+        $access = Access::current(Access::MANAGER);
+
+        if (!$access->can(Permissions::VIEW)) {
+            return $this->html('aFina::manager.denied', ['ui' => $this->ui($request, 'overview', [])], 403);
+        }
+
+        $tab = in_array($query['tab'] ?? null, self::TABS, true) ? (string) $query['tab'] : 'overview';
+        $filters = self::filters($tab, $query);
+        $operations = new Operations(Container::getInstance(), $access);
+        $data = [];
+
+        try {
+            $data = (new Tabs($operations))->{$tab}($filters);
+        } catch (AdminFailure $e) {
+            // A filter the shared reads refuse (an unknown status, say) is shown, not thrown.
+            $failure ??= $e;
+        }
+
+        $notice = in_array($query['notice'] ?? null, self::NOTICES, true) && $failure === null ? (string) $query['notice'] : null;
+
+        return $this->html('aFina::manager.page', [
+            'ui' => $this->ui($request, $tab, $filters),
+            'tab' => $tab,
+            'filters' => $filters,
+            'data' => $data,
+            'canManage' => $access->can(Permissions::MANAGE),
+            'notice' => $notice,
+            'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
+            'failure' => $failure,
+        ], $failure?->status ?? 200);
+    }
+
+    /** @param array<string, mixed> $data */
+    private function html(string $view, array $data, int $status): Response
+    {
+        $html = Container::getInstance()->make('view')->make($view, $data + ['theme' => Shell::evoTheme()])->render();
+
+        return new Response($html, $status, ['Content-Type' => 'text/html; charset=UTF-8', 'Cache-Control' => 'no-store']);
+    }
+
+    /** @param array<string, string> $filters */
+    private function ui(Request $request, string $tab, array $filters): Ui
+    {
+        $app = Container::getInstance();
+
+        return new Ui($app->bound('translator') ? $app->make('translator') : null, self::moduleUrl($request), Shell::csrfToken(), $tab, $filters);
+    }
+
+    private function operations(): Operations
+    {
+        return new Operations(Container::getInstance(), Access::current(Access::MANAGER));
+    }
+
+    /**
+     * The module root. `registerRoutingModule()` prefixes the routes with `modules/<md5 of the
+     * module name>`; a POST sub-route's own path is not the root.
+     */
+    public static function moduleUrl(Request $request): string
+    {
+        return rtrim($request->getBaseUrl(), '/') . '/modules/' . md5(aFinaServiceProvider::NAME);
+    }
+
+    /**
+     * @param array<string, mixed> $query
+     * @return array<string, string>
+     */
+    public static function filters(string $tab, array $query): array
+    {
+        $out = [];
+
+        foreach (self::FILTERS[$tab] ?? [] as $key) {
+            $value = trim((string) self::scalar($query[$key] ?? ''));
+
+            if ($value !== '') {
+                $out[$key] = mb_substr($value, 0, 191);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Only the named form fields, and only scalar ones: an array where a string belongs is dropped.
+     *
+     * @param array<string, mixed> $in
+     * @param list<string> $keys
+     * @return array<string, string>
+     */
+    private static function pick(array $in, array $keys): array
+    {
+        $out = [];
+
+        foreach ($keys as $key) {
+            if (isset($in[$key]) && is_scalar($in[$key])) {
+                $out[$key] = (string) $in[$key];
+            }
+        }
+
+        return $out;
+    }
+
+    private static function scalar(mixed $value): string
+    {
+        return is_scalar($value) ? (string) $value : '';
+    }
+}

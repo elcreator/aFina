@@ -1,0 +1,61 @@
+{{--
+    The aFina module page, rendered into the manager's main frame by a routing module, so it owns
+    the whole document. On Evolution 3.6+ with evo-ui it lives in evo-ui's shell and theme; on 3.5
+    it is a standalone page with its own plain styles. Server-rendered, no script: reads are links
+    and GET forms, every change is a POST form carrying the session's CSRF token.
+
+    View data: $ui (Ui), $tab, $filters, $data, $canManage, $notice, $count, $failure (?AdminFailure), $theme (?array).
+--}}
+<!DOCTYPE html>
+@if($theme)
+<html lang="{{ $ui->locale() }}" class="evo-ui-page {{ $theme['classes'] }}" data-theme="{{ $theme['theme'] }}" data-theme-mode="{{ $theme['mode'] }}">
+@else
+<html lang="{{ $ui->locale() }}">
+@endif
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="same-origin">
+    <title>{{ $ui->t('module_name') }} · {{ $ui->t('tab_' . $tab) }}</title>
+    @if($theme)
+        @include('evo::partials.assets')
+    @endif
+    @include('aFina::manager.partials.styles')
+</head>
+@if($theme)
+<body class="evo-ui-page {{ $theme['classes'] }}" data-theme="{{ $theme['theme'] }}" data-theme-mode="{{ $theme['mode'] }}">
+<div class="evo-ui af-evo {{ $theme['classes'] }}" data-evo-ui-root data-theme="{{ $theme['theme'] }}" data-theme-mode="{{ $theme['mode'] }}">
+@else
+<body>
+<div>
+@endif
+<div class="af-shell">
+    <header class="af-head">
+        <h1>{{ $ui->t('module_name') }}</h1>
+        <p class="af-muted">{{ $ui->t('module_description') }}</p>
+    </header>
+
+    <nav class="af-tabs" aria-label="{{ $ui->t('module_name') }}">
+        @foreach(\Elcreator\aFina\Manager\ModuleController::TABS as $name)
+            <a class="af-tab" href="{{ $ui->url(['tab' => $name]) }}" @if($name === $tab) aria-current="page" @endif>{{ $ui->t('tab_' . $name) }}</a>
+        @endforeach
+    </nav>
+
+    @if($notice)
+        <div class="af-alert af-ok" role="status">{{ $ui->t('notice_' . $notice, ['n' => $count ?? 0]) }}</div>
+    @endif
+    @if($failure)
+        @php($problem = $ui->failure($failure))
+        <div class="af-alert af-error" role="alert"><strong>{{ $problem['title'] }}</strong> {{ $problem['detail'] }}</div>
+    @endif
+    @if(!$canManage)
+        <p class="af-note">{{ $ui->t('ui_read_only') }}</p>
+    @endif
+
+    <main>
+        @include('aFina::manager.tabs.' . $tab)
+    </main>
+</div>
+</div>
+</body>
+</html>

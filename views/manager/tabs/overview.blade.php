@@ -1,0 +1,103 @@
+@php
+    $h = $data['health'] ?? null;
+@endphp
+@if($h)
+    @php
+        $state = $h['worker_state'];
+        $beats = array_column($h['workers'], null, 'worker');
+        $badge = ['running' => 'is-ok', 'stale' => 'is-warn', 'never' => 'is-bad'];
+    @endphp
+    <section class="af-cards">
+        @foreach(['deliver' => 'ui_worker_deliver', 'jobs' => 'ui_worker_jobs'] as $worker => $label)
+            <div class="af-card">
+                <h3>{{ $ui->t($label) }}</h3>
+                <p><span class="af-badge {{ $badge[$state[$worker]] }}">{{ $ui->t('ui_worker_' . $state[$worker]) }}</span></p>
+                @if(isset($beats[$worker]))
+                    <p class="af-small af-muted">{{ $ui->t('ui_last_beat', ['age' => $ui->age($beats[$worker]['age_seconds'])]) }}</p>
+                @endif
+            </div>
+        @endforeach
+        <div class="af-card">
+            <h3>{{ $ui->t('ui_queue') }}</h3>
+            <dl>
+                @foreach(['queued', 'retry', 'running', 'dead', 'history_pending'] as $key)
+                    <dt>{{ $ui->t('ui_queue_' . $key) }}</dt><dd>{{ $h['queue'][$key] ?? 0 }}</dd>
+                @endforeach
+                <dt>{{ $ui->t('ui_lag') }}</dt><dd>{{ $h['lag_seconds'] > 0 ? $ui->age($h['lag_seconds']) : '—' }}</dd>
+            </dl>
+        </div>
+        <div class="af-card">
+            <h3>{{ $ui->t('ui_errors_title', ['hours' => $h['errors']['hours']]) }}</h3>
+            <p><span class="af-badge {{ $h['errors']['dead'] > 0 ? 'is-bad' : 'is-ok' }}">{{ $ui->t('ui_errors_dead', ['n' => $h['errors']['dead']]) }}</span></p>
+            @if($h['errors']['dead'] > 0)
+                <p class="af-small"><a href="{{ $ui->url(['tab' => 'deliveries', 'status' => 'dead']) }}">{{ $ui->t('ui_open_dead') }}</a></p>
+            @endif
+        </div>
+    </section>
+
+    @if($state['deliver'] !== 'running' || $state['jobs'] !== 'running')
+        <div class="af-alert af-warn" style="margin-top:1rem">
+            <strong>{{ $ui->t('ui_worker_hint_title') }}</strong>
+            @if($state['deliver'] !== 'running')
+                <p>{{ $ui->t('ui_worker_hint_deliver') }}</p>
+                <pre>* * * * * cd /path/to/site/core &amp;&amp; php artisan afina:deliver --max-seconds=55</pre>
+            @endif
+            @if($state['jobs'] !== 'running')
+                <p>{{ $ui->t('ui_worker_hint_jobs') }}</p>
+                <pre>* * * * * cd /path/to/site/core &amp;&amp; php artisan schedule:run</pre>
+            @endif
+        </div>
+    @endif
+
+    <h2>{{ $ui->t('ui_paused_title') }}</h2>
+    @if($h['paused_consumers'] === [] && $h['history_paused'] === [])
+        <p class="af-muted">{{ $ui->t('ui_paused_none') }}</p>
+    @else
+        <div class="af-wrap"><table class="af-table">
+            <thead><tr><th>{{ $ui->t('ui_consumer') }}</th><th>{{ $ui->t('ui_lane') }}</th><th>{{ $ui->t('ui_reason') }}</th><th>{{ $ui->t('ui_paused_at') }}</th><th>{{ $ui->t('ui_next_probe') }}</th></tr></thead>
+            <tbody>
+            @foreach($h['paused_consumers'] as $p)
+                <tr><td><a href="{{ $ui->url(['tab' => 'consumers']) }}">{{ $p['consumer_id'] }}</a></td><td>{{ $ui->t('ui_lane_live') }}</td><td>{{ $p['reason'] }}</td><td>{{ $ui->time($p['paused_at']) }}</td><td>{{ $ui->time($p['next_probe_at']) }}</td></tr>
+            @endforeach
+            @foreach($h['history_paused'] as $consumer)
+                <tr><td><a href="{{ $ui->url(['tab' => 'consumers']) }}">{{ $consumer }}</a></td><td>{{ $ui->t('ui_lane_history') }}</td><td></td><td></td><td></td></tr>
+            @endforeach
+            </tbody>
+        </table></div>
+    @endif
+
+    @if($h['errors']['by_code'] !== [])
+        <h2>{{ $ui->t('ui_errors_by_code') }}</h2>
+        <div class="af-wrap"><table class="af-table">
+            <thead><tr><th>{{ $ui->t('ui_error_code') }}</th><th>{{ $ui->t('ui_count') }}</th></tr></thead>
+            <tbody>
+            @foreach($h['errors']['by_code'] as $code => $n)
+                <tr>
+                    <td>@if($code === 'unspecified'){{ $ui->t('ui_code_unspecified') }}@else<a href="{{ $ui->url(['tab' => 'deliveries', 'status' => 'dead', 'code' => $code]) }}"><code>{{ $code }}</code></a>@endif</td>
+                    <td class="num">{{ $n }}</td>
+                </tr>
+            @endforeach
+            </tbody>
+        </table></div>
+        <h3>{{ $ui->t('ui_errors_by_consumer') }}</h3>
+        <div class="af-wrap"><table class="af-table">
+            <thead><tr><th>{{ $ui->t('ui_consumer') }}</th><th>{{ $ui->t('ui_count') }}</th></tr></thead>
+            <tbody>
+            @foreach($h['errors']['by_consumer'] as $consumer => $n)
+                <tr><td><a href="{{ $ui->url(['tab' => 'deliveries', 'status' => 'dead', 'consumer' => $consumer]) }}">{{ $consumer }}</a></td><td class="num">{{ $n }}</td></tr>
+            @endforeach
+            </tbody>
+        </table></div>
+    @endif
+
+    <h2>{{ $ui->t('ui_components') }}</h2>
+    <div class="af-wrap"><table class="af-table">
+        <tbody>
+            <tr><th>{{ $ui->t('ui_version') }}</th><td><code>{{ $h['version'] }}</code></td></tr>
+            <tr><th>{{ $ui->t('ui_component_finance') }}</th><td>{{ $ui->t($h['finance'] ? 'ui_yes' : 'ui_no') }}</td></tr>
+            <tr><th>{{ $ui->t('ui_component_scommerce') }}</th><td>{{ $ui->t($h['scommerce']['adapter'] ? 'ui_yes' : 'ui_no') }}</td></tr>
+            <tr><th>{{ $ui->t('ui_component_payment_methods') }}</th><td>{{ $ui->t($h['scommerce']['payment_methods'] ? 'ui_yes' : 'ui_no') }}</td></tr>
+            <tr><th>{{ $ui->t('ui_component_remote') }}</th><td>{{ $ui->t($h['remote_transport'] ? 'ui_yes' : 'ui_no') }}</td></tr>
+        </tbody>
+    </table></div>
+@endif

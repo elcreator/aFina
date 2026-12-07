@@ -1,0 +1,335 @@
+<?php
+
+require_once __DIR__ . '/../manager.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\JobWorker;
+use Elcreator\aFina\Manager\ModuleController;
+use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Security\Permissions;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * The manager module: thin pages over the shared operations. Who sees what, that nothing secret
+ * or personal reaches a page, that every change goes through the same audited operations as the
+ * agent tools, and that the core's CSRF check guards every change.
+ */
+
+beforeEach(function () {
+    $this->app = afinaManagerBoot();
+    $this->connection = afinaMcpConnection();
+    $this->app->make(SubscriptionRegistry::class)->subscribe('adolibarr.erp', ['OrderCreated', 'PaymentCaptured'], $this->connection->id());
+
+    $this->event = afinaMcpEvent('813');
+    $this->dead = afinaMcpDelivery($this->event, 'adolibarr.erp', [
+        'status' => DeliveryStatus::DEAD, 'remedy' => 'aDolibarr::global.error_order_source_missing', 'error_code' => 'UNMAPPED_PRODUCT', 'completed_at' => Carbon::now(),
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1] api_key=' . AFINA_MCP_MARKER,
+    ]);
+    $this->payment = afinaMcpPayment($this->connection, '813');
+    DB::table('afina_external_refs')->insert([
+        'id' => (string) Str::uuid(), 'provider' => 'dolibarr', 'connection_id' => $this->connection->id(), 'environment' => 'live', 'source' => 'scommerce',
+        'entity_type' => 'order', 'local_type' => 'order', 'local_id' => '813', 'external_id' => '4711', 'role' => '',
+        'metadata' => json_encode(['customer_email' => AFINA_MCP_MARKER . '@example.com']), 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+    ]);
+    $this->app->make(MappingRepository::class)->put(new MappingChange('tax', 'vat20', '7', $this->connection->id(), 'live'));
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+    unset($_SESSION['_token'], $_SESSION['mgrValidated']);
+});
+
+function afinaManagerTabs(): array
+{
+    return [
+        ['tab' => 'overview'], ['tab' => 'connections'], ['tab' => 'deliveries'], ['tab' => 'mappings'], ['tab' => 'payments'], ['tab' => 'consumers'],
+        ['tab' => 'deliveries', 'status' => 'dead', 'order' => '813'],
+    ];
+}
+
+it('renders every tab for a viewer without a secret or personal data on any of them', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $pages = [];
+
+    foreach ([...afinaManagerTabs(), ['tab' => 'deliveries', 'delivery' => $this->dead]] as $query) {
+        $response = afinaManagerGet($query);
+        expect($response->getStatusCode())->toBe(200, json_encode($query));
+        $pages[$query['tab'] . (isset($query['delivery']) ? ':show' : '')] = (string) $response->getContent();
+    }
+
+    foreach ($pages as $tab => $html) {
+        expect($html)->not->toContain(AFINA_MCP_MARKER, $tab)
+            ->and($html)->not->toContain('erp.example.test', $tab)
+            ->and($html)->not->toContain('aFina::global.', $tab)
+            ->and($html)->not->toContain('{{', $tab);
+    }
+
+    expect($pages['connections'])->toContain('dolibarr')->toContain('Present')
+        ->and($pages['deliveries'])->toContain('Install sCommerce or fix the order source, then redeliver.')->toContain('UNMAPPED_PRODUCT')
+        ->and($pages['deliveries:show'])->toContain('Event as observers see it')
+        ->and($pages['mappings'])->toContain('product_sku')->toContain('vat20')
+        ->and($pages['payments'])->toContain('49.90 EUR')->toContain('4711')->toContain('pi_demo_1')
+        ->and($pages['consumers'])->toContain('adolibarr.erp')
+        ->and($pages['overview'])->toContain('UNMAPPED_PRODUCT');
+});
+
+it('shows a viewer no action and refuses every change from them with nothing changed', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+
+    foreach (afinaManagerTabs() as $query) {
+        $html = (string) afinaManagerGet($query)->getContent();
+        expect($html)->not->toContain('method="post"', $query['tab'])
+            ->and($html)->toContain('Read only');
+    }
+
+    foreach ([
+        ['redeliver', ['delivery' => $this->dead, 'reason' => 'retry']],
+        ['ignore', ['delivery' => $this->dead, 'reason' => 'dup', 'confirm' => '1']],
+        ['mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '17', 'reason' => 'x']],
+        ['mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'vat20', 'expected_revision' => '1', 'reason' => 'x', 'confirm' => '1']],
+        ['consumerPause', ['consumer' => 'adolibarr.erp', 'reason' => 'x']],
+        ['consumerResume', ['consumer' => 'adolibarr.erp', 'lane' => 'live', 'reason' => 'x']],
+        ['paymentMethodAdd', ['connection' => $this->connection->id(), 'method' => 'card', 'reason' => 'x']],
+    ] as [$action, $fields]) {
+        $response = afinaManagerPost($action, $fields);
+        expect($response->getStatusCode())->toBe(403, $action)
+            ->and((string) $response->getContent())->toContain('Not allowed.');
+    }
+
+    expect(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::DEAD)
+        ->and(DB::table('afina_delivery_actions')->count())->toBe(0)
+        ->and(DB::table('afina_mappings')->where('tombstone', false)->count())->toBe(1)
+        ->and(DB::table('afina_consumer_pauses')->whereNotNull('history_paused_at')->count())->toBe(0);
+});
+
+it('lets nobody without afina_view or without a manager session in', function () {
+    afinaMcpAs(7, ['afina_refund']);
+    $denied = afinaManagerGet(['tab' => 'deliveries']);
+
+    afinaMcpAs(0, [Permissions::VIEW, Permissions::MANAGE]);
+    $anonymous = afinaManagerGet();
+    $post = afinaManagerPost('redeliver', ['delivery' => $this->dead, 'reason' => 'x', 'user_id' => AFINA_MCP_MANAGER]);
+
+    expect($denied->getStatusCode())->toBe(403)
+        ->and((string) $denied->getContent())->toContain('View aFina')->not->toContain('UNMAPPED_PRODUCT')
+        ->and($anonymous->getStatusCode())->toBe(403)
+        ->and($post->getStatusCode())->toBe(403)
+        ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::DEAD);
+});
+
+it('gives the Administrator role the actions without an explicit grant, never refund or capture', function () {
+    afinaMcpAs(9, [], 1);
+    $html = (string) afinaManagerGet(['tab' => 'deliveries'])->getContent();
+
+    expect($html)->toContain('deliveries/redeliver')->toContain('deliveries/ignore')
+        ->and($html)->not->toMatch('/refund|capture/i');
+});
+
+it('redelivers through the shared operations, audited as manager:<id>, and returns to the filtered tab', function () {
+    $response = afinaManagerPost('redeliver', ['delivery' => $this->dead, 'reason' => 'mapping fixed', 'return' => 'status=dead&consumer=adolibarr.erp&evil=1']);
+    $location = (string) $response->headers->get('Location');
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+
+    expect($response->getStatusCode())->toBe(303)
+        ->and(parse_url($location, PHP_URL_PATH))->toBe('/modules/' . md5('aFina'))
+        ->and($query)->toBe(['tab' => 'deliveries', 'consumer' => 'adolibarr.erp', 'status' => 'dead', 'notice' => 'redelivered'])
+        ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::QUEUED)
+        ->and((array) DB::table('afina_delivery_actions')->first(['action', 'actor_id', 'reason']))
+        ->toBe(['action' => 'redeliver', 'actor_id' => 'manager:5', 'reason' => 'mapping fixed'])
+        ->and((string) afinaManagerGet($query)->getContent())->toContain('The delivery is queued again.');
+});
+
+it('closes a delivery without delivery only after confirmation, with translated refusals', function () {
+    $unconfirmed = afinaManagerPost('ignore', ['delivery' => $this->dead, 'reason' => 'duplicate order']);
+    $noReason = afinaManagerPost('ignore', ['delivery' => $this->dead, 'reason' => ' ', 'confirm' => '1']);
+
+    expect($unconfirmed->getStatusCode())->toBe(422)
+        ->and((string) $unconfirmed->getContent())->toContain('Tick the confirmation: this cannot be undone.')->not->toContain('confirm=true')
+        ->and((string) $noReason->getContent())->toContain('Enter a reason; it is kept in the audit trail.')
+        ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::DEAD);
+
+    $done = afinaManagerPost('ignore', ['delivery' => $this->dead, 'reason' => 'duplicate order', 'confirm' => '1']);
+
+    expect($done->getStatusCode())->toBe(303)
+        ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::IGNORED)
+        ->and(DB::table('afina_delivery_actions')->value('actor_id'))->toBe('manager:5');
+});
+
+it('saves and deletes mappings by revision, audited as manager:<id>', function () {
+    $saved = afinaManagerPost('mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '17', 'reason' => 'ERP product 17']);
+    $location = (string) $saved->headers->get('Location');
+    $repository = $this->app->make(MappingRepository::class);
+    $row = DB::table('afina_mappings')->where('domain', 'product_sku')->first();
+
+    expect($saved->getStatusCode())->toBe(303)
+        ->and($location)->toContain('tab=mappings')->toContain('notice=mapping_saved')
+        ->and(json_decode((string) $row->metadata, true))->toMatchArray(['saved_by' => 'manager:5', 'reason' => 'ERP product 17']);
+
+    // Replacing needs the revision the page showed; a stale one is a conflict.
+    $stale = afinaManagerPost('mappingSave', ['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'vat20', 'value' => '8', 'reason' => 'x', 'expected_revision' => '9']);
+    $blind = afinaManagerPost('mappingSave', ['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'vat20', 'value' => '8', 'reason' => 'x']);
+    $unconfirmed = afinaManagerPost('mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'vat20', 'expected_revision' => '1', 'reason' => 'wrong']);
+    $deleted = afinaManagerPost('mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'vat20', 'expected_revision' => '1', 'reason' => 'wrong', 'confirm' => '1']);
+
+    expect($stale->getStatusCode())->toBe(409)
+        ->and((string) $stale->getContent())->toContain('This changed in the meantime.')->toContain('now revision 1')->not->toContain('call again')
+        ->and($blind->getStatusCode())->toBe(409)
+        ->and($unconfirmed->getStatusCode())->toBe(422)
+        ->and($deleted->getStatusCode())->toBe(303)
+        ->and((array) DB::table('afina_mapping_actions')->first(['action', 'actor_id', 'reason']))->toBe(['action' => 'delete', 'actor_id' => 'manager:5', 'reason' => 'wrong'])
+        ->and($repository->list($this->connection->id(), 'live'))->toHaveCount(1);
+});
+
+it('pauses and resumes the history lane and resumes live, audited as manager:<id>', function () {
+    $paused = afinaManagerPost('consumerPause', ['consumer' => 'adolibarr.erp', 'reason' => 'month end', 'lane' => 'live']);
+
+    expect($paused->getStatusCode())->toBe(303)
+        ->and(DB::table('afina_consumer_pauses')->where('consumer_id', 'adolibarr.erp')->value('history_paused_at'))->not->toBeNull();
+
+    $resumed = afinaManagerPost('consumerResume', ['consumer' => 'adolibarr.erp', 'lane' => 'history', 'reason' => 'done']);
+    $actions = DB::table('afina_delivery_actions')->orderBy('created_at')->get(['actor_id', 'reason'])->map(fn ($r) => (array) $r)->all();
+    $html = (string) afinaManagerGet(['tab' => 'consumers'])->getContent();
+
+    expect($resumed->getStatusCode())->toBe(303)
+        ->and($actions)->toBe([['actor_id' => 'manager:5', 'reason' => 'month end'], ['actor_id' => 'manager:5', 'reason' => 'done']])
+        ->and($html)->toContain('month end')->toContain('manager:5');
+});
+
+it('shows a refused filter as a notice instead of failing the page', function () {
+    $response = afinaManagerGet(['tab' => 'deliveries', 'status' => 'bogus']);
+    $unknown = afinaManagerGet(['tab' => 'mappings', 'connection' => 'nope']);
+    $show = afinaManagerGet(['tab' => 'deliveries', 'delivery' => 'not-a-uuid']);
+
+    expect($response->getStatusCode())->toBe(422)
+        ->and((string) $response->getContent())->toContain('Unknown status.')
+        ->and($unknown->getStatusCode())->toBe(200)
+        ->and((string) $unknown->getContent())->toContain('Not found.')
+        ->and((string) $show->getContent())->toContain('Unknown delivery.')->toContain('UNMAPPED_PRODUCT');
+});
+
+it('tells the owner how to start the workers until both report in', function () {
+    $hint = (string) afinaManagerGet()->getContent();
+
+    $this->app->make(Heartbeat::class)->beat(DeliveryWorker::WORKER);
+    $jobsMissing = (string) afinaManagerGet()->getContent();
+    $this->app->make(Heartbeat::class)->beat(JobWorker::WORKER);
+    $fine = (string) afinaManagerGet()->getContent();
+    afinaAdvance(3600);
+    $stale = afinaMcpOps()->health([]);
+
+    expect($hint)->toContain('php artisan afina:deliver')->toContain('php artisan schedule:run')->toContain('Never ran')
+        ->and($jobsMissing)->not->toContain('php artisan afina:deliver')->toContain('php artisan schedule:run')
+        ->and($fine)->not->toContain('Background work is not running')
+        ->and($stale['worker_state'])->toBe(['deliver' => 'stale', 'jobs' => 'stale'])
+        ->and($stale['workers'][0]['stale'])->toBeTrue();
+});
+
+it('puts the CSRF token in every change form and lets the core refuse a change without it', function () {
+    $pages = implode('', array_map(static fn (array $q) => (string) afinaManagerGet($q)->getContent(), afinaManagerTabs()));
+    preg_match_all('#<form[^>]*method="post"[^>]*>(.*?)</form>#s', $pages, $forms);
+
+    expect(count($forms[1]))->toBeGreaterThan(5);
+
+    foreach ($forms[1] as $form) {
+        expect($form)->toContain('name="_token" value="' . AFINA_MANAGER_TOKEN . '"');
+    }
+
+    $missing = afinaManagerRoute('POST', '/deliveries/redeliver', ['delivery' => $this->dead, 'reason' => 'x']);
+    $wrong = afinaManagerRoute('POST', '/deliveries/redeliver', ['delivery' => $this->dead, 'reason' => 'x', '_token' => 'forged']);
+    $page = afinaManagerRoute('GET', '/', ['tab' => 'overview']);
+
+    expect($missing->getStatusCode())->toBe(403)
+        ->and((string) $missing->getContent())->toContain('Security token expired')
+        ->and($wrong->getStatusCode())->toBe(403)
+        ->and($page->getStatusCode())->toBe(200)
+        ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::DEAD);
+
+    $ok = afinaManagerRoute('POST', '/deliveries/redeliver', ['delivery' => $this->dead, 'reason' => 'x', '_token' => AFINA_MANAGER_TOKEN]);
+
+    expect($ok->getStatusCode())->toBe(303)
+        ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::QUEUED);
+});
+
+it('declares reads as GET and every change as POST, all inside the module group', function () {
+    $routes = (string) file_get_contents(afinaPath('routes/manager.php'));
+    preg_match_all('/Route::(\w+)\(\'([^\']+)\', \[ModuleController::class, \'(\w+)\'\]/', $routes, $m, PREG_SET_ORDER);
+    $declared = [];
+
+    foreach ($m as [, $verb, $path, $method]) {
+        $declared[$method] = $verb;
+        expect(method_exists(ModuleController::class, $method))->toBeTrue($method);
+    }
+
+    expect($declared)->toBe([
+        'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'mappingSave' => 'post', 'mappingDelete' => 'post',
+        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post',
+    ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
+});
+
+it('reads English for a manager language without its own file', function () {
+    afinaManagerBoot('de');
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+
+    expect((string) afinaManagerGet(['tab' => 'consumers'])->getContent())->toContain('Consumers receive the site')->toContain('lang="de"');
+});
+
+it('has an English string for every key the module uses', function () {
+    $lang = require afinaPath('lang/en/global.php');
+    $sources = '';
+
+    foreach ([...glob(afinaPath('views/manager/*.blade.php')), ...glob(afinaPath('views/manager/*/*.blade.php')), ...glob(afinaPath('src/Manager/*.php'))] as $file) {
+        $sources .= file_get_contents($file);
+    }
+
+    // Literal keys only: not array fields such as ['error_code'], not prefixes of dynamic keys.
+    preg_match_all("/(?<!\[)'((?:ui|tab|notice|error|invalid|status|availability)_[a-z_]*[a-z])'/", $sources, $m);
+    $dynamic = [
+        ...array_map(static fn ($t) => 'tab_' . $t, ModuleController::TABS),
+        ...array_map(static fn ($n) => 'notice_' . $n, ModuleController::NOTICES),
+        ...array_map(static fn ($e) => 'error_' . $e, ['forbidden', 'not_found', 'invalid', 'refused', 'conflict', 'failed']),
+        ...array_map(static fn ($s) => 'status_' . $s, ['queued', 'running', 'retry', 'succeeded', 'dead', 'ignored', 'cancelled']),
+        ...array_map(static fn ($s) => 'ui_worker_' . $s, ['running', 'stale', 'never']),
+        ...array_map(static fn ($s) => 'ui_queue_' . $s, ['queued', 'retry', 'running', 'dead', 'history_pending']),
+    ];
+    $missing = array_values(array_diff(array_unique([...$m[1], ...$dynamic]), array_keys($lang)));
+
+    expect($missing)->toBe([])->and(count($m[1]))->toBeGreaterThan(100);
+});
+
+it('lists what services hold for an order with a payment, never the binding metadata', function () {
+    $payment = afinaMcpOps()->payments(['order' => '813'])['payments'][0];
+
+    expect($payment['references'])->toBe([[
+        'provider' => 'dolibarr', 'connection_id' => $this->connection->id(), 'environment' => 'live', 'entity_type' => 'order', 'external_id' => '4711', 'role' => '',
+    ]])->and(json_encode(afinaMcpOps()->payments([])))->not->toContain(AFINA_MCP_MARKER);
+});
+
+it('registers the module under Modules where the core offers routing modules, unless turned off', function () {
+    $app = new class extends Illuminate\Container\Container {
+        public array $modules = [];
+
+        public function registerRoutingModule($name, $file, $icon = 'fa fa-cube', $hidden = false)
+        {
+            $this->modules[] = [$name, realpath($file), $icon];
+
+            return md5($name);
+        }
+    };
+    $app->instance('config', new Illuminate\Config\Repository([]));
+    $register = new ReflectionMethod(Elcreator\aFina\aFinaServiceProvider::class, 'registerManagerModule');
+    $register->invoke(new Elcreator\aFina\aFinaServiceProvider($app));
+
+    expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), 'fa fa-exchange-alt']]);
+
+    $app->modules = [];
+    $app['config']->set('cms.settings.aFina.manager.enabled', false);
+    $register->invoke(new Elcreator\aFina\aFinaServiceProvider($app));
+
+    expect($app->modules)->toBe([]);
+});
