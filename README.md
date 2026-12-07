@@ -40,6 +40,13 @@ metadata (`EventRecord`), RFC 8785 canonical JSON (`Jcs`) and `Money` in minor u
 present with a value or omitted, never null. The canonical payload is limited to 256 KiB. The protocol vectors used by
 the tests live in `tests/fixtures/protocol`.
 
+`EventPublisher::publish()` is a transactional outbox. It writes the event and one queued delivery per subscribed
+consumer (`SubscriptionRegistry`) on the kernel database connection. Called inside an open transaction on that same
+connection, it joins it, so a rollback leaves nothing behind. `stream_seq` is taken from a locked counter row, so
+positions follow commit order without gaps. The cost is that concurrent publishers wait for each other's commit, so
+publish late in the source transaction. `aggregate_seq` counts per `(source, source_entity_type, source_entity_id)`.
+Each record carries the residency label from the `residency` setting.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or
