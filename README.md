@@ -146,6 +146,37 @@ redelivery or re-import cannot restore it.
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
 
+## Finance
+
+`Elcreator\aFina\Finance` is an optional layer for payment providers, with its own service provider. The kernel
+never references it. This first slice covers opening payments and recording verified captures. Capture, refund and
+deposit operations come later.
+
+- **Providers.** A provider implements `Finance\Contracts\PaymentProviderInterface`. For notifications it also
+  implements `WebhookPaymentProvider`: `verify()` turns the raw request into a `VerifiedNotification`, and
+  `normalize()` accepts only that type. Register a provider with
+  `app(ProviderRegistry::class)->registerProvider($manifest, $class)`. Registration checks the id, the SDK major
+  version, the declared capabilities and the configuration schema. It makes no network call and enables no
+  connection. `Finance\Testing\MockPaymentProvider` is a simulated provider for tests. It is never registered
+  automatically.
+- **Payments.** `PaymentInitiator::initiate()` stores the payment and its immutable test/live context, then calls the
+  provider through the `OperationRunner`. The idempotency key comes from the order and the business intent, so a
+  retry never opens a second payment. Money is recorded only from verified provider facts.
+- **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
+  session and CSRF middleware, and its token only selects the connection. The provider verifies the raw body. A
+  request that fails verification is rejected and nothing is stored. A verified one is stored, encrypted, as a
+  receipt before the 200 response. If storage fails, the answer is 503 so the provider retries. The same event id
+  with a different body, a notification for another environment or account, and an unknown payment are
+  quarantined, never matched by amount.
+- **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
+  `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Facts are
+  deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
+  event. Payment status never moves back. `php artisan afina:finance-receipts` retries receipts that are due.
+- **Test payments.** Fan-out follows `payload.environment`. A consumer that declares no environment counts as live,
+  so test payments reach only consumers subscribed with `environment: 'test'`.
+- **Test connection.** `ConnectionTester::test()` runs a read-only health check, recorded as a READ operation. It
+  changes no connection, credential or payment and does not switch the site to that connection.
+
 ## No guarantees
 
 aFina is a technical integration tool. It does **not** certify or guarantee compliance with any law, regulation or

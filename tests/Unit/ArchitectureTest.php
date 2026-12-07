@@ -2,9 +2,11 @@
 
 it('keeps the kernel free of Finance and sCommerce imports', function () {
     $offenders = [];
+    // Finance may import the kernel, never the reverse; everything else under src/ is kernel.
+    $finance = str_replace('\\', '/', afinaPath('src/Finance')) . '/';
 
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS)) as $file) {
-        if ($file->getExtension() !== 'php') {
+        if ($file->getExtension() !== 'php' || str_starts_with(str_replace('\\', '/', $file->getPathname()), $finance)) {
             continue;
         }
 
