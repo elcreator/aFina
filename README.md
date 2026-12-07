@@ -293,7 +293,8 @@ holds nothing:
 
 Export and erase are shared only when the owner sets `privacy.shared_subject` to `true` (off by default). While it
 is off, the commands say that other packages were not asked. A listener that throws is listed as `listener_failed`
-with its exception class, never its message, and the other listeners still run.
+with its exception class, never its message, and the other listeners still run. The MCP subject tools
+(`afina.subject.*`) cover aFina's own data only and do not fire `evo.SubjectData`.
 
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
@@ -332,8 +333,14 @@ sCommerce. Delivery is at least once, ordered per payment, and survives outages.
       config(['cms.settings.aFina.minimisation.recipients' => $recipients]);
 
       // ConversionsSubscriber implements RecordSubscriberInterface; its file is loaded only here.
-      $this->app->afterResolving(\Elcreator\aFina\Events\SubscriptionRegistry::class,
-          static fn ($registry) => $registry->register(new ConversionsSubscriber()));
+      $class = \Elcreator\aFina\Events\SubscriptionRegistry::class;
+      $subscribe = static fn ($registry) => $registry->register(new ConversionsSubscriber());
+
+      if ($this->app->resolved($class)) {
+          $subscribe($this->app->make($class));
+      }
+
+      $this->app->afterResolving($class, $subscribe);
   }
   ```
 

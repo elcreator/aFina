@@ -95,6 +95,13 @@ final class SharedSubject
 
         if ($action === 'export' && !$dryRun) {
             $out['exported'] = $answer['exported'] ?? null;
+
+            // Data the archive cannot hold would blank the whole export, aFina's own part included.
+            try {
+                json_encode($out['exported'], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+            } catch (\JsonException) {
+                return null;
+            }
         }
 
         if ($action === 'erase' && !$dryRun) {

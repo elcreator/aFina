@@ -86,8 +86,9 @@ beforeEach(function () {
     $this->events = new Dispatcher($this->app);
     $this->app->instance('events', $this->events);
     $this->package = new AfinaK30Package();
-    $this->events->listen(SoftEvents::SUBJECT_DATA, $this->package);
+    // Registered first: the package listening after it must still be asked.
     $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => throw new RuntimeException('Recipient jana@example.com is locked.'));
+    $this->events->listen(SoftEvents::SUBJECT_DATA, $this->package);
     $this->args = ['--email' => 'jana@example.com', '--user' => '42', '--external' => ['cus_JANA']];
 });
 
@@ -105,7 +106,7 @@ it('asks other packages on find, also with sharing off, and lists a failed liste
             'dry_run' => false,
         ]])
         ->and($out)->toContain('events            1')
-        ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'aVoucher          2 (avoucher_recipients)', 'listener #2       listener_failed (RuntimeException)']))
+        ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'listener #1       listener_failed (RuntimeException)', 'aVoucher          2 (avoucher_recipients)']))
         ->and($out)->not->toContain('locked')->not->toContain('jana@');
 });
 
@@ -148,8 +149,8 @@ it('adds what other packages exported to the export archive while sharing is on'
     expect($code)->toBe(0)
         ->and($export['locations']['events'])->toHaveCount(1)
         ->and($export['packages'])->toBe([
+            ['package' => null, 'listener' => 1, 'error' => 'listener_failed', 'exception' => 'RuntimeException'],
             ['package' => 'aVoucher', 'locations' => ['avoucher_recipients'], 'found' => 2, 'exported' => [['code_last4' => '7Q2K', 'email' => 'jana@example.com']]],
-            ['package' => null, 'listener' => 2, 'error' => 'listener_failed', 'exception' => 'RuntimeException'],
         ])
         ->and($export)->not->toHaveKey('packages_not_asked')
         ->and($out)->not->toContain('locked')
@@ -185,7 +186,7 @@ it('runs a dry run of the shared erasure without --force, then erases everywhere
         ])
         ->and($this->package->held)->toBe(0)
         ->and(DB::table('afina_events')->whereNotNull('erased_at')->count())->toBe(1)
-        ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'aVoucher          2 (avoucher_recipients)', 'listener #2       listener_failed (RuntimeException)']));
+        ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'listener #1       listener_failed (RuntimeException)', 'aVoucher          2 (avoucher_recipients)']));
 });
 
 it('does not ask other packages when aFina refuses the erasure', function () {
@@ -214,6 +215,7 @@ it('normalises answers: skips silent listeners, flags nonsense, caps counts and 
 
     expect((new SharedSubject())->ask('erase', $subject, false)[1])->toBe(['package' => 'aAnalytics', 'locations' => ['aa_identities'], 'found' => 0, 'erased' => 0])
         ->and((new SharedSubject())->ask('export', $subject, true)[1])->not->toHaveKey('exported')
+        ->and((new SharedSubject())->ask('export', $subject, false)[1]['exported'])->toBe(['ip' => '192.0.2.1'])
         ->and(fn () => (new SharedSubject())->ask('delete', $subject, false))->toThrow(InvalidArgumentException::class);
 });
 
@@ -227,4 +229,17 @@ it('asks nobody and prints as before without a dispatcher', function () {
     expect($out)->not->toContain('Other packages')
         ->and(json_decode($export, true)['packages'])->toBe([])
         ->and($this->package->asked)->toBe([]);
+});
+
+it('keeps the export archive whole when a package exports data JSON cannot hold', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn () => ['package' => 'aBroken', 'found' => 1, 'exported' => ['score' => NAN]]);
+
+    [$code, $out] = afinaK30Subject(new SubjectExportCommand(), $this->args);
+    $export = json_decode($out, true);
+
+    expect($code)->toBe(0)
+        ->and($export['locations']['events'])->toHaveCount(1)
+        ->and($export['packages'][1]['package'])->toBe('aVoucher')
+        ->and($export['packages'][2])->toBe(['package' => null, 'listener' => 3, 'error' => 'invalid_answer']);
 });
