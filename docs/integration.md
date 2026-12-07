@@ -292,7 +292,7 @@ foreach ($app->make(ConnectionRepository::class)->list(ExampleConnector::ID, 'ac
   only when the handler's meaning changes; a new id starts with no history.
 - Events whose payload carries `environment` fan out by it. A consumer that declares no environment takes only live
   events. Declare `'test'` for a test consumer, or `SubscriptionRegistry::ALL` to take every environment.
-- Pass `SubscriptionRegistry::ALL` in `eventTypes()` to take every event type.
+- Return `[SubscriptionRegistry::ALL]` from `eventTypes()` to take every event type (it returns an array).
 
 ### What `handle()` reports
 
@@ -750,8 +750,9 @@ The example packages test against aFina's source, without a vendor directory of 
 - Run the suite on PHP 8.3 and 8.4:
 
   ```sh
-  AFINA_PATH_TEST=/path/to/aFina EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
-  AFINA_PATH_TEST=/path/to/aFina EVO_CORE_PATH_TEST=/path/to/evolution/core php8.4 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
+  export AFINA_PATH_TEST=/path/to/aFina EVO_CORE_PATH_TEST=/path/to/evolution/core
+  php8.3 "$EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest" --no-coverage
+  php8.4 "$EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest" --no-coverage
   ```
 
 - **No real service in tests.** aDolibarr replays responses recorded from a real Dolibarr container through Laravel's
