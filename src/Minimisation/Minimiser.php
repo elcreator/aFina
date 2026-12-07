@@ -12,13 +12,16 @@ use Elcreator\aFina\Events\EventValidator;
  *
  * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency and
  * time; `allowlist` keeps the listed JSON Pointers (`*` matches one segment) and may
- * mask listed ones to their last 4 characters; `full` keeps the payload.
+ * mask listed ones to their last 4 characters; `full` keeps the payload. `analytics` is the
+ * observe view plus `method_code` and the order link of each allocation (`commerce_source`,
+ * `order_local_id`): conversions with a value, nothing about the payer or the provider account.
  */
 final class Minimiser
 {
     public const OBSERVE = 'observe';
     public const ALLOWLIST = 'allowlist';
     public const FULL = 'full';
+    public const ANALYTICS = 'analytics';
 
     /**
      * @param array<string, array{mode?: string, allow?: list<string>, mask?: list<string>}> $recipients
@@ -27,8 +30,8 @@ final class Minimiser
     public function __construct(private array $recipients = [], private array $default = ['mode' => self::OBSERVE])
     {
         foreach ([$default, ...array_values($recipients)] as $policy) {
-            if (!in_array($policy['mode'] ?? self::OBSERVE, [self::OBSERVE, self::ALLOWLIST, self::FULL], true)) {
-                throw new \InvalidArgumentException('A minimisation mode is observe, allowlist or full.');
+            if (!in_array($policy['mode'] ?? self::OBSERVE, [self::OBSERVE, self::ALLOWLIST, self::FULL, self::ANALYTICS], true)) {
+                throw new \InvalidArgumentException('A minimisation mode is observe, allowlist, full or analytics.');
             }
         }
     }
@@ -56,6 +59,8 @@ final class Minimiser
 
         if ($mode === self::OBSERVE) {
             $kept = self::observe($record, $redactions);
+        } elseif ($mode === self::ANALYTICS) {
+            $kept = self::analytics($record, $redactions);
         } else {
             $kept = self::filter($payload, '', (array) ($policy['allow'] ?? []), $redactions);
             $kept = is_array($kept) ? $kept : [];
@@ -117,6 +122,58 @@ final class Minimiser
                 $redactions[] = ['path' => self::pointer('', (string) $key), 'method' => 'drop'];
             }
         }
+
+        return $view;
+    }
+
+    /**
+     * @param list<array{path: string, method: string}> $redactions
+     * @return array<string, mixed>
+     */
+    private static function analytics(EventRecord $record, array &$redactions): array
+    {
+        $payload = $record->event->payload;
+        $observed = [];
+        $view = self::observe($record, $observed);
+
+        if (is_string($payload['method_code'] ?? null) && $payload['method_code'] !== '') {
+            $view['method_code'] = $payload['method_code'];
+        }
+
+        $allocations = $payload['allocations'] ?? null;
+        $inner = [];
+
+        if (is_array($allocations) && array_is_list($allocations)) {
+            $view['allocations'] = [];
+
+            foreach ($allocations as $i => $allocation) {
+                if (!is_array($allocation)) {
+                    $inner[] = ['path' => '/allocations/' . $i, 'method' => 'drop'];
+
+                    continue;
+                }
+
+                $link = [];
+
+                foreach ($allocation as $key => $value) {
+                    if (in_array($key, ['commerce_source', 'order_local_id'], true) && is_string($value)) {
+                        $link[$key] = $value;
+                    } else {
+                        $inner[] = ['path' => self::pointer('/allocations/' . $i, (string) $key), 'method' => 'drop'];
+                    }
+                }
+
+                $view['allocations'][] = $link;
+            }
+        }
+
+        foreach ($observed as $redaction) {
+            if (!in_array($redaction['path'], ['/allocations', '/method_code'], true) || !isset($view[substr($redaction['path'], 1)])) {
+                $redactions[] = $redaction;
+            }
+        }
+
+        array_push($redactions, ...$inner);
 
         return $view;
     }

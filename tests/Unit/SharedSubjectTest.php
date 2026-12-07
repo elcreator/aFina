@@ -1,0 +1,230 @@
+<?php
+
+use Carbon\Carbon;
+use Elcreator\aFina\Console\SubjectEraseCommand;
+use Elcreator\aFina\Console\SubjectExportCommand;
+use Elcreator\aFina\Console\SubjectFindCommand;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\Privacy\SharedSubject;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Illuminate\Console\OutputStyle;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
+
+/** Another package answering evo.SubjectData for its own table; records what it was asked. */
+final class AfinaK30Package
+{
+    /** @var list<array<string, mixed>> */
+    public array $asked = [];
+
+    public int $held = 2;
+
+    public function __invoke(array $request): ?array
+    {
+        $this->asked[] = $request;
+
+        if (($request['subject']['email'] ?? null) !== 'jana@example.com') {
+            return null;
+        }
+
+        $answer = ['package' => 'aVoucher', 'locations' => ['avoucher_recipients'], 'found' => $this->held];
+
+        if ($request['dry_run']) {
+            return $answer;
+        }
+
+        if ($request['action'] === 'export') {
+            $answer['exported'] = [['code_last4' => '7Q2K', 'email' => 'jana@example.com']];
+        }
+
+        if ($request['action'] === 'erase') {
+            $answer['erased'] = $this->held;
+            $this->held = 0;
+        }
+
+        return $answer;
+    }
+}
+
+function afinaK30Subject($command, array $args): array
+{
+    $output = new BufferedOutput();
+    $input = new ArrayInput($args, $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new OutputStyle($input, $output));
+
+    return [$command->handle(new SubjectData(), new SharedSubject()), $output->fetch()];
+}
+
+beforeEach(function () {
+    $this->app = afinaBoot();
+    Carbon::setTestNow('2026-12-07 10:00:00');
+    $subscriptions = new SubscriptionRegistry();
+    $subscriptions->subscribe('erp', [SubscriptionRegistry::ALL]);
+    (new OutboxPublisher($subscriptions, 'eu'))->publish(IntegrationEvent::fromArray([
+        'event_id' => IntegrationEvent::newId(),
+        'event_type' => 'CustomerUpdated',
+        'schema_version' => 1,
+        'source' => 'shop',
+        'source_entity_type' => 'evo_user',
+        'source_entity_id' => '42',
+        'occurred_at' => '2026-12-07T09:00:00.000Z',
+        'recorded_at' => '2026-12-07T09:00:00.250Z',
+        'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02',
+        'payload' => ['status' => 'active', 'amount_minor' => 100, 'currency' => 'EUR', 'email' => 'jana@example.com'],
+    ]));
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'evo_user', '42'), 'cus_JANA'));
+
+    $this->events = new Dispatcher($this->app);
+    $this->app->instance('events', $this->events);
+    $this->package = new AfinaK30Package();
+    $this->events->listen(SoftEvents::SUBJECT_DATA, $this->package);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => throw new RuntimeException('Recipient jana@example.com is locked.'));
+    $this->args = ['--email' => 'jana@example.com', '--user' => '42', '--external' => ['cus_JANA']];
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('asks other packages on find, also with sharing off, and lists a failed listener without its message', function () {
+    [$code, $out] = afinaK30Subject(new SubjectFindCommand(), $this->args);
+
+    expect($code)->toBe(0)
+        ->and($this->package->asked)->toBe([[
+            'action' => 'find',
+            'subject' => ['email' => 'jana@example.com', 'user_id' => '42', 'external_ids' => ['cus_JANA']],
+            'dry_run' => false,
+        ]])
+        ->and($out)->toContain('events            1')
+        ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'aVoucher          2 (avoucher_recipients)', 'listener #2       listener_failed (RuntimeException)']))
+        ->and($out)->not->toContain('locked')->not->toContain('jana@');
+});
+
+it('finds the subject in aFina by --email and --user alone', function () {
+    $counts = (new SubjectData())->counts(Elcreator\aFina\Privacy\SubjectSelector::parse(['evo_user:42'], []));
+    [, $byEmail] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'jana@example.com']);
+    [, $byUser] = afinaK30Subject(new SubjectFindCommand(), ['--user' => '42']);
+
+    expect($counts['events'])->toBe(1)->and($counts['external_refs'])->toBe(1)
+        ->and($byEmail)->toContain('events            1')
+        ->and($byUser)->toContain('events            1')->toContain('external_refs     1');
+
+    [$code, $out] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'not-an-email']);
+    [$userCode] = afinaK30Subject(new SubjectFindCommand(), ['--user' => '0']);
+
+    expect($code)->toBe(1)->and($userCode)->toBe(1)->and($out)->toContain('--email takes an email address');
+});
+
+it('keeps export and erase to aFina while sharing is off, and says so', function () {
+    [$code, $out] = afinaK30Subject(new SubjectExportCommand(), $this->args);
+    $export = json_decode($out, true);
+
+    [$eraseCode, $eraseOut] = afinaK30Subject(new SubjectEraseCommand(), $this->args + ['--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+
+    expect($code)->toBe(0)
+        ->and($export)->not->toHaveKey('packages')
+        ->and($export['packages_not_asked'])->toContain('privacy.shared_subject')
+        ->and($eraseCode)->toBe(0)
+        ->and($eraseOut)->toContain('Other packages were not asked')
+        ->and($this->package->asked)->toBe([])
+        ->and($this->package->held)->toBe(2);
+});
+
+it('adds what other packages exported to the export archive while sharing is on', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [$code, $out] = afinaK30Subject(new SubjectExportCommand(), $this->args);
+    $export = json_decode($out, true);
+
+    expect($code)->toBe(0)
+        ->and($export['locations']['events'])->toHaveCount(1)
+        ->and($export['packages'])->toBe([
+            ['package' => 'aVoucher', 'locations' => ['avoucher_recipients'], 'found' => 2, 'exported' => [['code_last4' => '7Q2K', 'email' => 'jana@example.com']]],
+            ['package' => null, 'listener' => 2, 'error' => 'listener_failed', 'exception' => 'RuntimeException'],
+        ])
+        ->and($export)->not->toHaveKey('packages_not_asked')
+        ->and($out)->not->toContain('locked')
+        ->and($this->package->asked[0])->toMatchArray(['action' => 'export', 'dry_run' => false]);
+});
+
+it('runs a dry run of the shared erasure without --force, then erases everywhere with it', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [$dryCode, $dryOut] = afinaK30Subject(new SubjectEraseCommand(), $this->args);
+
+    expect($dryCode)->toBe(1)
+        ->and($this->package->asked[0])->toBe([
+            'action' => 'erase',
+            'subject' => ['email' => 'jana@example.com', 'user_id' => '42', 'external_ids' => ['cus_JANA']],
+            'dry_run' => true,
+        ])
+        ->and($this->package->held)->toBe(2)
+        ->and($dryOut)->toContain('aVoucher          2 (avoucher_recipients)')->toContain('Nothing erased')
+        ->and(DB::table('afina_events')->whereNotNull('erased_at')->count())->toBe(0);
+
+    [$code, $out] = afinaK30Subject(new SubjectEraseCommand(), $this->args + ['--force' => true, '--actor' => 'dpo', '--reason' => 'subject request']);
+    $erasureId = DB::table('afina_erasures')->value('id');
+
+    expect($code)->toBe(0)
+        ->and($this->package->asked[1])->toBe([
+            'action' => 'erase',
+            'subject' => ['email' => 'jana@example.com', 'user_id' => '42', 'external_ids' => ['cus_JANA']],
+            'dry_run' => false,
+            'actor' => 'dpo',
+            'reason' => 'subject request',
+            'erasure_id' => $erasureId,
+        ])
+        ->and($this->package->held)->toBe(0)
+        ->and(DB::table('afina_events')->whereNotNull('erased_at')->count())->toBe(1)
+        ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'aVoucher          2 (avoucher_recipients)', 'listener #2       listener_failed (RuntimeException)']));
+});
+
+it('does not ask other packages when aFina refuses the erasure', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [$code] = afinaK30Subject(new SubjectEraseCommand(), $this->args + ['--force' => true]);
+
+    expect($code)->toBe(1)->and($this->package->asked)->toBe([]);
+});
+
+it('normalises answers: skips silent listeners, flags nonsense, caps counts and keeps fields to the action', function () {
+    $events = new Dispatcher($this->app);
+    $this->app->instance('events', $events);
+    $events->listen(SoftEvents::SUBJECT_DATA, static fn () => null);
+    $events->listen(SoftEvents::SUBJECT_DATA, static fn () => ['found' => 3]);
+    $events->listen(SoftEvents::SUBJECT_DATA, static fn () => ['package' => 'aAnalytics', 'locations' => ['aa_identities', ['x']], 'found' => 'many',
+        'exported' => ['ip' => '192.0.2.1'], 'erased' => -4]);
+    $subject = SharedSubject::subject(null, '42', []);
+
+    expect((new SharedSubject())->ask('find', $subject, false))->toBe([
+        ['package' => null, 'listener' => 2, 'error' => 'invalid_answer'],
+        ['package' => 'aAnalytics', 'locations' => ['aa_identities'], 'found' => 0],
+    ]);
+
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    expect((new SharedSubject())->ask('erase', $subject, false)[1])->toBe(['package' => 'aAnalytics', 'locations' => ['aa_identities'], 'found' => 0, 'erased' => 0])
+        ->and((new SharedSubject())->ask('export', $subject, true)[1])->not->toHaveKey('exported')
+        ->and(fn () => (new SharedSubject())->ask('delete', $subject, false))->toThrow(InvalidArgumentException::class);
+});
+
+it('asks nobody and prints as before without a dispatcher', function () {
+    $this->app->offsetUnset('events');
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [, $out] = afinaK30Subject(new SubjectFindCommand(), $this->args);
+    [, $export] = afinaK30Subject(new SubjectExportCommand(), $this->args);
+
+    expect($out)->not->toContain('Other packages')
+        ->and(json_decode($export, true)['packages'])->toBe([])
+        ->and($this->package->asked)->toBe([]);
+});

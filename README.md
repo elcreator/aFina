@@ -270,7 +270,8 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
 
 Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
 observe-only: an opaque id, status, amount, currency and time. `allowlist` keeps listed JSON Pointers
-(optionally masked); `full` must be chosen per consumer. Removed paths are listed in the record's
+(optionally masked); `full` must be chosen per consumer. `analytics` is the observe view plus `method_code` and the
+order link of each allocation (see **Consuming payment facts for analytics**). Removed paths are listed in the record's
 `redactions`, and the view's `payload_hash` covers the filtered payload only. Payloads holding a card
 number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
 
@@ -279,8 +280,94 @@ external refs, webhook receipts, deliveries, facts, events and source copies. `e
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 
+`--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
+an external id and the user as the local identity `evo_user:42`. The commands also fire the string event
+`evo.SubjectData {action: find|export|erase, subject: {email, user_id, external_ids[]}, dry_run}`. Each listening
+package answers for its own data with `{package, locations[], found, exported?, erased?}`, or with null when it
+holds nothing:
+
+- **find** asks them every time and prints one line per package.
+- **export** adds their answers to the archive under `packages`.
+- **erase** without `--force` is a dry run (`dry_run: true`) that reports what they would erase. With `--force`,
+  aFina erases first, then the packages get `dry_run: false` plus `actor`, `reason` and the aFina `erasure_id`.
+
+Export and erase are shared only when the owner sets `privacy.shared_subject` to `true` (off by default). While it
+is off, the commands say that other packages were not asked. A listener that throws is listed as `listener_failed`
+with its exception class, never its message, and the other listeners still run.
+
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
+
+## Consuming payment facts for analytics
+
+An analytics package (aAnalytics) counts conversions with their value as an ordinary outbox consumer, not by hooking
+sCommerce. Delivery is at least once, ordered per payment, and survives outages. The contract:
+
+- **Consumer** `aanalytics/conversions.v1`, subscribed to `PaymentCaptured`, `PaymentRefunded` (lowers the value of
+  the conversion) and `PaymentFailed` (input for card-testing detection).
+- **View.** The minimisation preset `analytics`, set for that consumer id in `minimisation.recipients`. The consumer
+  gets the observe view plus the order link, with no payer, provider account or execution context:
+
+  ```json
+  {"id": "<event id>", "status": "PaymentCaptured", "amount_minor": 4990, "currency": "EUR",
+   "occurred_at": "2026-12-07T10:00:00.000Z", "environment": "live", "method_code": "card",
+   "allocations": [{"commerce_source": "scommerce", "order_local_id": "813"}]}
+  ```
+
+  `status` is the event type for captures and refunds and `failed` for failures. Every dropped path is listed in the
+  record's `redactions`. The beacon session is joined to the order by `order_local_id`.
+- **Idempotency.** The same event can arrive more than once; deduplicate by its event id (`$record->event->event_id`,
+  equal to `id` in the view).
+- **Environments.** Registered without an environment, the consumer gets live events only, so test payments stay out
+  of the statistics. `register($subscriber, '', SubscriptionRegistry::ALL)` receives both; tell them apart by
+  `environment`.
+- **Soft dependency.** Declare the subscriber only when aFina is installed, register it in every process that
+  publishes, and install the policy before aFina builds its `Minimiser` (in `register()`, or early in `boot()`). The
+  recipients map is written whole, because consumer ids contain slashes:
+
+  ```php
+  if (interface_exists(\Elcreator\aFina\Delivery\RecordSubscriberInterface::class)) {
+      $recipients = (array) config('cms.settings.aFina.minimisation.recipients', []);
+      $recipients['aanalytics/conversions.v1'] ??= ['mode' => 'analytics'];
+      config(['cms.settings.aFina.minimisation.recipients' => $recipients]);
+
+      // ConversionsSubscriber implements RecordSubscriberInterface; its file is loaded only here.
+      $this->app->afterResolving(\Elcreator\aFina\Events\SubscriptionRegistry::class,
+          static fn ($registry) => $registry->register(new ConversionsSubscriber()));
+  }
+  ```
+
+## Events for external listeners
+
+aFina fires and answers a few string events with array payloads for packages it does not depend on, such as an edge
+cache (aCloudflare) or an analytics and security package (aAnalytics). They go through the site's event dispatcher
+(`app('events')->listen('afina.WebhookRejected', fn (array $payload) => ...)`). Without listeners they cost nothing.
+Each listener is called on its own: one that throws is skipped and changes neither the answer to the request nor the
+other listeners. Payloads never carry request bodies, headers, secrets, card data or customer names and emails.
+
+| Event | Direction | Payload or answer |
+|---|---|---|
+| `aCloudflare.CollectBypass` | aFina answers | `{paths: ["/afina/finance/webhooks/*", "/afina/webhooks/*"], cookies: [], query_params: [], waf_skip: true}`: the public webhook routes, under the site's base URL (`EVO_BASE_URL`), never cached, challenged or put behind the WAF |
+| `afina.WebhookRejected` | aFina fires | `{route, provider, connection_public_id, reason, ip, at}` |
+| `afina.PaymentAttemptRefused` | aFina fires | `{reason, order_local_id, method_code, ip, at}` |
+| `evo.SubjectData` | aFina fires, packages answer | see **Data minimisation and data subjects** |
+
+- **`afina.WebhookRejected`** comes from both webhook routes. `route` is the URI template
+  (`afina/finance/webhooks/{connection}` or `afina/webhooks/{publicId}`); `provider` is null when no connection was
+  found. Reasons: `too_large` (413, also for a declared length), `unknown_connection` (404: unknown, disabled or
+  unusable connection, or no provider for it), `signature` (401: bad signature or wrong environment) and `replay`
+  (connector webhooks whose signed time is outside `webhooks.replay_tolerance_seconds`). Finance providers report a
+  stale signature as a failed verification, so those count as `signature`. Requests answered 400 `bad_request`, 409
+  or 503 fire nothing.
+- **`afina.PaymentAttemptRefused`**: `too_many_attempts` when `PaymentInitiator` refuses an intent that failed too
+  often, whoever called it; from the sCommerce checkout, `method_unavailable` (method switched off or unusable,
+  currency not supported, no live connection) and `nothing_due`. `order_local_id` is null when the order was not read
+  yet, and listing or rendering payment methods never fires it.
+- **IP rule.** The IP comes from `request()->ip()` and nothing else: never from `ClientIp::fromServer()`, `REMOTE_ADDR`
+  or forwarded headers read directly. Behind a proxy or CDN, the trusted proxy setup (aCloudflare does it for
+  Cloudflare) makes `request()->ip()` correct. Outside a request, such as a console worker, `ip` is null. Code
+  contributed to aFina follows the same rule.
+- `at` is the UTC time of the refusal in the protocol format (`2026-12-07T10:00:00.000Z`).
 
 ## Finance
 

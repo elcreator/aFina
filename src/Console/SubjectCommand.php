@@ -2,24 +2,93 @@
 
 namespace Elcreator\aFina\Console;
 
+use Elcreator\aFina\Privacy\SharedSubject;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Illuminate\Console\Command;
 
-/** Shared subject options of afina:subject:find|export|erase. */
+/**
+ * Shared subject options of afina:subject:find|export|erase. `--email` and `--user` also name the
+ * subject to other packages (evo.SubjectData); here the email is matched like an external id and
+ * the user as the local identity `evo_user:<id>`.
+ */
 abstract class SubjectCommand extends Command
 {
+    public const SUBJECT_OPTIONS = '
+        {--local=* : Local identity as type:id}
+        {--external=* : External id}
+        {--email= : Email address, also asked of other packages}
+        {--user= : Evolution CMS user id, also asked of other packages}
+        {--provider= : Limit refs to a provider}';
+
     protected function subject(): ?SubjectSelector
     {
-        try {
-            return SubjectSelector::parse(
-                array_map('strval', (array) $this->option('local')),
-                array_map('strval', (array) $this->option('external')),
-                (string) $this->option('provider'),
-            );
-        } catch (\InvalidArgumentException $e) {
-            $this->error($e->getMessage() . ' Use --local=type:id and/or --external=id.');
+        $email = $this->email();
+        $user = $this->user();
+
+        if ($email === false || $user === false) {
+            $this->error('--email takes an email address and --user a positive user id.');
 
             return null;
         }
+
+        try {
+            return SubjectSelector::parse(
+                [...array_map('strval', (array) $this->option('local')), ...($user === null ? [] : ['evo_user:' . $user])],
+                [...array_map('strval', (array) $this->option('external')), ...($email === null ? [] : [$email])],
+                (string) $this->option('provider'),
+            );
+        } catch (\InvalidArgumentException $e) {
+            $this->error($e->getMessage() . ' Use --local=type:id, --external=id, --email or --user.');
+
+            return null;
+        }
+    }
+
+    /** @return array{email: ?string, user_id: ?string, external_ids: list<string>} */
+    protected function sharedSubject(): array
+    {
+        return SharedSubject::subject($this->email() ?: null, $this->user() ?: null, array_values(array_map('strval', (array) $this->option('external'))));
+    }
+
+    /** Package answers, one line each, after a heading; nothing when no package answered. */
+    protected function packageLines(array $answers, string $field = 'found'): void
+    {
+        if ($answers === []) {
+            return;
+        }
+
+        $this->line('Other packages:');
+
+        foreach ($answers as $a) {
+            if ($a['package'] === null) {
+                $this->line(sprintf('%-17s %s', 'listener #' . $a['listener'], $a['error'] . (isset($a['exception']) ? ' (' . $a['exception'] . ')' : '')));
+            } else {
+                $this->line(sprintf('%-17s %d%s', $a['package'], $a[$field] ?? 0, $a['locations'] === [] ? '' : ' (' . implode(', ', $a['locations']) . ')'));
+            }
+        }
+    }
+
+    /** Said only where a package listens, so a site without one sees no change. */
+    protected function notShared(): void
+    {
+        if (SharedSubject::hasListeners()) {
+            $this->line('Other packages were not asked: export and erase are shared only with privacy.shared_subject on.');
+        }
+    }
+
+    /** @return string|false|null false when malformed */
+    private function email(): string|false|null
+    {
+        $email = trim((string) $this->option('email'));
+
+        return $email === '' ? null : (filter_var($email, FILTER_VALIDATE_EMAIL) === false ? false : $email);
+    }
+
+    /** @return string|false|null false when malformed */
+    private function user(): string|false|null
+    {
+        $user = trim((string) $this->option('user'));
+
+        return $user === '' ? null : (preg_match('/^[1-9][0-9]{0,18}$/D', $user) === 1 ? $user : false);
     }
 }

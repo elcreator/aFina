@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Webhooks;
 
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Hooks\SoftEvents;
 
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
@@ -11,9 +12,13 @@ use Elcreator\aFina\Connections\ConnectionRepository;
  * after authentication, and the 2xx answer is returned only once the receipt is written. A handoff
  * that leaves the receipt `failed` answers 503, so the sender redelivers and the redelivery retries it.
  * Unknown connections, unusable states and unregistered providers all answer a bare 404.
+ * Size, connection, signature and replay refusals also fire `afina.WebhookRejected` (no body, no headers).
  */
 final class ConnectorWebhookIntake
 {
+    /** The route's URI template, as `afina.WebhookRejected` names it. */
+    public const ROUTE = 'afina/webhooks/{publicId}';
+
     public function __construct(
         private ConnectionRepository $connections,
         private WebhookRegistry $registry,
@@ -33,36 +38,36 @@ final class ConnectorWebhookIntake
     public function handle(string $publicId, WebhookRequest $request): WebhookResponse
     {
         if (strlen($request->rawBody) > $this->maxBodyBytes) {
-            return new WebhookResponse(413, ['error' => 'payload_too_large']);
+            return $this->tooLarge($publicId);
         }
 
         try {
             $connection = $this->connections->getByPublicId($publicId);
         } catch (ConnectionException) {
-            return new WebhookResponse(404);
+            return self::rejected(new WebhookResponse(404), null, $publicId, 'unknown_connection');
         }
 
         $verifier = $this->registry->verifier($connection->provider());
 
         if ($verifier === null || !in_array($connection->status(), ['active', 'degraded'], true)) {
-            return new WebhookResponse(404);
+            return self::rejected(new WebhookResponse(404), $connection->provider(), $publicId, 'unknown_connection');
         }
 
         try {
             $verified = $verifier->verify($request, $connection);
         } catch (WebhookRejectedException) {
-            return new WebhookResponse(401, ['error' => 'invalid_signature']);
+            return self::rejected(new WebhookResponse(401, ['error' => 'invalid_signature']), $connection->provider(), $publicId, 'signature');
         } catch (\Throwable) {
             return new WebhookResponse(400, ['error' => 'bad_request']);
         }
 
         if ($verified->environment !== $connection->environment()) {
-            return new WebhookResponse(401, ['error' => 'invalid_signature']);
+            return self::rejected(new WebhookResponse(401, ['error' => 'invalid_signature']), $connection->provider(), $publicId, 'signature');
         }
 
         if ($verified->signedAt !== null
             && abs($request->receivedAt->getTimestamp() - $verified->signedAt->getTimestamp()) > $this->replayToleranceSeconds) {
-            return new WebhookResponse(400, ['error' => 'stale']);
+            return self::rejected(new WebhookResponse(400, ['error' => 'stale']), $connection->provider(), $publicId, 'replay');
         }
 
         $receipt = $this->receipts->record($connection->id(), $connection->provider(), $verified, $request->rawBody, $this->storeBody);
@@ -87,6 +92,19 @@ final class ConnectorWebhookIntake
         }
 
         return new WebhookResponse(200, ['status' => 'accepted']);
+    }
+
+    /** 413 for a body over the limit, also when the controller refuses it by its declared length. */
+    public function tooLarge(string $publicId): WebhookResponse
+    {
+        return self::rejected(new WebhookResponse(413, ['error' => 'payload_too_large']), null, $publicId, 'too_large');
+    }
+
+    private static function rejected(WebhookResponse $response, ?string $provider, string $publicId, string $reason): WebhookResponse
+    {
+        SoftEvents::webhookRejected(self::ROUTE, $provider, $publicId, $reason);
+
+        return $response;
     }
 
     private static function retryLater(): WebhookResponse
