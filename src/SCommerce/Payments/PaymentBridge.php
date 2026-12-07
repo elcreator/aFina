@@ -7,6 +7,7 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Contracts\Container\Container;
 use Psr\Log\LoggerInterface;
@@ -35,6 +36,8 @@ final class PaymentBridge
             $app->make(ProviderRegistry::class),
             $app->make(PaymentInitiator::class),
             self::logger($app),
+            self::returnUrls($app),
+            static fn (): ?string => is_callable([SCommerceBootstrap::FACADE, 'currentCurrency']) ? (string) call_user_func([SCommerceBootstrap::FACADE, 'currentCurrency']) : null,
         ));
         $app->singleton(LedgerSubscriber::class, static fn ($app) => new LedgerSubscriber($app->make(SCommerceAdapter::class), $app->make(SCommerceLedger::class), self::logger($app)));
 
@@ -53,6 +56,24 @@ final class PaymentBridge
         if (class_exists(Artisan::class)) {
             Artisan::starting(static fn (Artisan $artisan) => $artisan->resolveCommands([AddPaymentMethodCommand::class]));
         }
+    }
+
+    /** From `scommerce.return_urls`, resolved against `scommerce.site_url` or else the site URL of Evolution CMS. */
+    private static function returnUrls(Container $app): ReturnUrls
+    {
+        $config = $app->make('config');
+
+        return new ReturnUrls(static fn (): array => (array) $config->get('cms.settings.aFina.scommerce.return_urls', []), static function () use ($app, $config): string {
+            $configured = trim((string) $config->get('cms.settings.aFina.scommerce.site_url', ''));
+
+            if ($configured !== '') {
+                return $configured;
+            }
+
+            $site = function_exists('evo') ? (string) evo()->getConfig('site_url') : '';
+
+            return $site !== '' || !$app->bound('url') ? $site : (string) $app->make('url')->to('/');
+        }, self::logger($app));
     }
 
     private static function logger(Container $app): LoggerInterface

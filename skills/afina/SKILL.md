@@ -105,6 +105,15 @@ through MCP), or for creating payments.
 3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
    `lane=history`, and `afina.consumer.resume` `lane=history` later.
 
+### "The customer could not pay"
+
+1. `afina.payments` `{"order": "813"}`: a `failed` payment has `failure` with a
+   `reason` code and a `source`: `create` means the provider refused to open it
+   (e.g. `invalid_return_url`: the shop's return pages in `scommerce.return_urls`
+   or its site URL need fixing), `fact` means the provider reported the failure
+   later (e.g. `insufficient_funds`, `expired`).
+2. The customer can simply pay again: a new attempt opens a new payment.
+
 ## Tools
 
 | Tool | Kind | Key arguments |

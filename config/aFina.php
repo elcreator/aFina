@@ -80,6 +80,16 @@ return [
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).
     'scommerce' => [
         'enabled' => true,
+        // Where a hosted payment page (Stripe Checkout and the like) sends the customer back: a path or an
+        // absolute URL on this site, where {identifier} becomes the order identifier. Empty: the start page with
+        // ?order={identifier}&payment=success (or cancel). Point cancel at a page with the order's pay buttons.
+        'return_urls' => [
+            'success' => '',
+            'cancel' => '',
+        ],
+        // Absolute site URL the paths are resolved against, e.g. https://shop.example.com/. Empty: the
+        // site_url of Evolution CMS.
+        'site_url' => '',
     ],
 
     // The aFina module under Modules in the manager (afina_view to read, afina_manage to act).

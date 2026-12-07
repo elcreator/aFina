@@ -18,6 +18,7 @@ use Elcreator\aFina\Finance\Payments\InitiatedPayment;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
+use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
@@ -49,6 +50,55 @@ final class AfinaPlainPaymentProvider implements PaymentProviderInterface
         self::$creates++;
 
         return new PaymentResult(OutcomeStatus::UNKNOWN);
+    }
+}
+
+/** Card in any currency, SEPA in euro only; opens every payment. */
+final class AfinaSepaPaymentProvider implements PaymentProviderInterface
+{
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'sepa', name: 'Sepa', sdkVersion: '1.0', package: 'tests', version: '0.0.0',
+            paymentMethods: ['card', 'sepa_debit'], methodCurrencies: ['card' => [], 'sepa_debit' => ['EUR']]);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'sepa_' . substr(hash('sha256', $request->idempotencyKey), 0, 12));
+    }
+}
+
+/** Rejects with message text instead of a code. */
+final class AfinaChattyPaymentProvider implements PaymentProviderInterface
+{
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'chatty', name: 'Chatty', sdkVersion: '1.0', package: 'tests', version: '0.0.0');
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'card declined for ann.buyer');
     }
 }
 
@@ -123,7 +173,52 @@ it('records a provider rejection as a failed payment, not an unknown one', funct
     $payment = afinaFinancePayment(afinaFinancePay());
 
     expect($payment->status)->toBe('failed')
+        ->and([$payment->failure_code, $payment->failure_fact_id, $payment->failed_at])->toBe(['declined', null, '2026-12-06 10:00:00.000'])
         ->and(DB::table('afina_operations')->value('state'))->toBe('failed');
+});
+
+it('opens the next attempt of an intent once its create was refused, and keeps using it', function () {
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::REJECTED;
+    $first = afinaFinancePay();
+
+    $mock->nextOutcome = OutcomeStatus::PENDING;
+    $second = afinaFinanceRetry();
+    $third = afinaFinanceRetry();
+    $key = afinaFinancePayment($first)->create_operation_key;
+
+    expect($second->paymentId)->not->toBe($first)
+        ->and($third->paymentId)->toBe($second->paymentId)
+        ->and($second->status)->toBe('pending')
+        ->and(afinaFinancePayment($second->paymentId)->create_operation_key)->toBe($key . ':attempt-2')
+        ->and(afinaFinancePayment($second->paymentId)->failure_code)->toBeNull()
+        ->and(array_column($mock->created, 'idempotency_key'))->toBe([$key, $key . ':attempt-2'])
+        ->and(DB::table('afina_operations')->pluck('state', 'idempotency_key')->all())->toEqual([$key => 'failed', $key . ':attempt-2' => 'succeeded']);
+
+    // A failed second attempt gives way to a third.
+    DB::table('afina_payments')->where('uuid', $second->paymentId)->update(['status' => 'failed']);
+
+    expect(afinaFinancePayment(afinaFinanceRetry()->paymentId)->create_operation_key)->toBe($key . ':attempt-3');
+});
+
+it('keeps only a bare provider code as the failure reason, never message text', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaChattyPaymentProvider::manifestDefinition(), AfinaChattyPaymentProvider::class);
+    $connection = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('chatty', 'payment', 'test', 'acct_chatty', 'active'));
+    $context = new ExecutionContext('test', $connection->id(), 'acct_chatty', AFINA_FINANCE_CORRELATION);
+    $initiated = $this->app->make(PaymentInitiator::class)->initiate(new PaymentInitiation($context, new Money(500, 'EUR'), 'scommerce', 'order', '9', 'checkout:9:1'));
+
+    expect($initiated->status)->toBe('failed')
+        ->and(afinaFinancePayment($initiated->paymentId)->failure_code)->toBe('rejected');
+});
+
+it('never opens a second attempt while the first is unknown', function () {
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::UNKNOWN;
+    $first = afinaFinancePay();
+    $mock->remote = [];
+
+    expect(afinaFinanceRetry()->paymentId)->toBe($first)
+        ->and(DB::table('afina_payments')->count())->toBe(1);
 });
 
 it('keeps an ambiguous provider outcome unknown', function () {
@@ -268,4 +363,38 @@ it('moves an unknown payment to failed but never a pending one back', function (
         ->and(PaymentStatus::advance('failed', 'unknown'))->toBe('failed')
         ->and(PaymentStatus::advance('pending', 'failed'))->toBe('pending')
         ->and(PaymentStatus::advance('failed', 'pending'))->toBe('pending');
+});
+
+it('fails only a pending payment on a provider failure', function () {
+    expect(array_map(PaymentStatus::fail(...), ['pending', 'created', 'unknown', 'failed', 'partially_captured', 'captured']))
+        ->toBe(['failed', 'created', 'unknown', 'failed', 'partially_captured', 'captured']);
+});
+
+it('refuses a currency the method does not take before opening a payment', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaSepaPaymentProvider::manifestDefinition(), AfinaSepaPaymentProvider::class);
+    $connection = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('sepa', 'payment', 'test', 'acct_sepa', 'active'));
+    $context = new ExecutionContext('test', $connection->id(), 'acct_sepa', AFINA_FINANCE_CORRELATION);
+    $open = fn (string $currency, string $method) => $this->app->make(PaymentInitiator::class)->initiate(
+        new PaymentInitiation($context, new Money(500, $currency), 'scommerce', 'order', '9', "checkout:9:{$method}:{$currency}", 'final', $method));
+
+    expect(fn () => $open('CZK', 'sepa_debit'))->toThrow(FinanceException::class, 'does not support CZK with sepa_debit')
+        ->and(DB::table('afina_payments')->count())->toBe(0)
+        ->and($open('CZK', 'card')->status)->toBe('pending')
+        ->and($open('EUR', 'sepa_debit')->status)->toBe('pending');
+});
+
+it('describes per-method currencies in the manifest and validates them', function () {
+    $manifest = AfinaSepaPaymentProvider::manifestDefinition();
+    $make = static fn (array $currencies, array $methods) => new ProviderManifest(id: 'x_pay', name: 'X', sdkVersion: '1.0', package: 'tests', version: '0.0.0',
+        currencies: $currencies, paymentMethods: ['card', 'sepa_debit'], methodCurrencies: $methods);
+
+    expect($manifest->currenciesFor('sepa_debit'))->toBe(['EUR'])
+        ->and($manifest->currenciesFor('card'))->toBe([])
+        ->and($manifest->supportsCurrency('card', 'CZK'))->toBeTrue()
+        ->and($manifest->supportsCurrency('sepa_debit', 'CZK'))->toBeFalse()
+        ->and($make(['EUR', 'CZK'], ['card' => []])->currenciesFor('card'))->toBe(['EUR', 'CZK'])
+        ->and(fn () => $make([], ['ideal' => ['EUR']]))->toThrow(ProviderException::class)
+        ->and(fn () => $make([], ['sepa_debit' => ['XXY']]))->toThrow(ProviderException::class)
+        ->and(fn () => $make(['CZK'], ['sepa_debit' => ['EUR']]))->toThrow(ProviderException::class)
+        ->and(fn () => $make([], ['sepa_debit' => 'EUR']))->toThrow(ProviderException::class);
 });

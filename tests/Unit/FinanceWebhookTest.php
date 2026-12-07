@@ -9,6 +9,9 @@ use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Data\FactKind;
+use Elcreator\aFina\Finance\Data\ProviderFact;
+use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
@@ -431,4 +434,110 @@ it('answers 503 through the route while the credentials cannot be read, and read
     $this->app->forgetInstance(WebhookReceiver::class);
 
     expect([$stale, $post('evt_7', 'whsec_demo_rotated')])->toBe([200, 503]);
+});
+
+function afinaFinanceFailures(): array
+{
+    return DB::table('afina_events')->where('event_type', 'PaymentFailed')->orderBy('stream_seq')->get()->all();
+}
+
+it('fails a pending payment once with one minimised PaymentFailed, whatever repeats it', function () {
+    $payment = afinaFinancePay();
+
+    $responses = [
+        afinaFinanceDeliver(afinaFinanceBody('evt_f1', 'payment.failed', $payment, ['failure_code' => 'insufficient_funds'])),
+        afinaFinanceDeliver(afinaFinanceBody('evt_f1', 'payment.failed', $payment, ['failure_code' => 'insufficient_funds'])),
+        afinaFinanceDeliver(afinaFinanceBody('evt_f2', 'payment.failed', $payment, ['failure_code' => 'insufficient_funds'])),
+        afinaFinanceDeliver(afinaFinanceBody('evt_f3', 'payment.expired', $payment)),
+    ];
+    $row = afinaFinancePayment($payment);
+    $event = (new EventStore())->after(0)[0]->event;
+
+    expect(array_column($responses, 'outcome'))->toBe(['accepted', 'duplicate', 'accepted', 'accepted'])
+        ->and(DB::table('afina_finance_webhook_receipts')->pluck('status')->unique()->values()->all())->toBe(['done'])
+        ->and([$row->status, $row->failure_code, $row->failure_fact_id, $row->failed_at])
+        ->toBe(['failed', 'insufficient_funds', 'failure:' . $row->remote_payment_id, '2026-12-06 09:59:00.000'])
+        ->and(afinaFinanceFailures())->toHaveCount(1)
+        ->and(DB::table('afina_transactions')->count())->toBe(0)
+        ->and($event->event_type)->toBe('PaymentFailed')
+        ->and($event->source_entity_id)->toBe($payment)
+        ->and($event->occurred_at)->toBe('2026-12-06T09:59:00.000Z')
+        ->and($event->correlation_id)->toBe(AFINA_FINANCE_CORRELATION)
+        ->and($event->causation_id)->toStartWith('finance-receipt:')
+        // Stored canonical (JCS), so the keys come back sorted.
+        ->and($event->payload)->toEqual([
+            'payment_id' => $payment, 'status' => 'failed', 'outcome' => 'failure', 'reason' => 'insufficient_funds', 'provider' => 'mock',
+            'provider_ref' => 'failure:' . $row->remote_payment_id, 'amount_minor' => 12500, 'currency' => 'EUR', 'failed_at' => '2026-12-06T09:59:00.000Z',
+            'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'test',
+            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']],
+        ]);
+});
+
+it('fails with the kind as reason when the provider names none', function (string $type, string $reason) {
+    $payment = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_k1', $type, $payment));
+
+    expect(afinaFinancePayment($payment)->failure_code)->toBe($reason)
+        ->and(json_decode(afinaFinanceFailures()[0]->payload, true)['outcome'])->toBe(explode('.', $type)[1] === 'failed' ? 'failure' : explode('.', $type)[1]);
+})->with([
+    'failed' => ['payment.failed', 'payment_failed'],
+    'expired' => ['payment.expired', 'expired'],
+    'canceled' => ['payment.canceled', 'canceled'],
+]);
+
+it('never fails a captured payment or one whose create is unsettled', function () {
+    $captured = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_c1', 'payment.captured', $captured));
+    afinaFinanceDeliver(afinaFinanceBody('evt_c2', 'payment.failed', $captured));
+
+    $unknown = afinaFinancePay(order: '814');
+    DB::table('afina_payments')->where('uuid', $unknown)->update(['status' => 'unknown']);
+    afinaFinanceDeliver(afinaFinanceBody('evt_u1', 'payment.failed', $unknown));
+
+    expect(afinaFinancePayment($captured)->status)->toBe('captured')
+        ->and(afinaFinancePayment($captured)->failure_code)->toBeNull()
+        ->and(afinaFinancePayment($unknown)->status)->toBe('unknown')
+        ->and(afinaFinanceFailures())->toBe([])
+        ->and(afinaFinanceCaptures())->toHaveCount(1);
+});
+
+it('keeps a failed payment failed on a late pending notice, but records money that arrives after all', function () {
+    $payment = afinaFinancePay();
+    $responses = [
+        afinaFinanceDeliver(afinaFinanceBody('evt_l1', 'payment.failed', $payment)),
+        afinaFinanceDeliver(afinaFinanceBody('evt_l0', 'payment.pending', $payment, ['occurred_at' => '2026-12-06T09:58:00.000Z'])),
+    ];
+    // Receipts swallow processing errors, so their state says which layer failed.
+    $receipts = static fn () => DB::table('afina_finance_webhook_receipts')->orderBy('id')->get(['status', 'last_error_code'])->map(fn ($r) => [$r->status, $r->last_error_code])->all();
+
+    expect(array_map(static fn ($r) => [$r->status, $r->outcome], $responses))->toBe([[200, 'accepted'], [200, 'accepted']])
+        ->and($receipts())->toBe([['done', null], ['done', null]])
+        ->and(afinaFinancePayment($payment)->status)->toBe('failed');
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_l2', 'payment.captured', $payment));
+
+    expect($receipts()[2])->toBe(['done', null])
+        ->and(afinaFinancePayment($payment)->status)->toBe('captured')
+        ->and(afinaFinanceCaptures())->toHaveCount(1)
+        ->and(afinaFinanceFailures())->toHaveCount(1);
+});
+
+it('refuses a failure reason that is not a short lowercase code', function (string $reason) {
+    expect(fn () => new ProviderFact(FactKind::FAILURE, 'f1', 'p1', null, null, '2026-12-06T09:59:00.000Z', reason: $reason))
+        ->toThrow(FinanceException::class);
+})->with(['message text' => ['Your card was declined.'], 'too long' => [str_repeat('a', 65)], 'upper case' => ['Declined']]);
+
+it('opens a new payment for the same intent once the provider failed the first', function () {
+    $first = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_r1', 'payment.failed', $first));
+
+    $second = afinaFinancePay();
+    $again = afinaFinancePay();
+
+    expect($second)->not->toBe($first)
+        ->and($again)->toBe($second)
+        ->and(afinaFinancePayment($second)->status)->toBe('pending')
+        ->and(afinaFinancePayment($second)->create_operation_key)->toBe(afinaFinancePayment($first)->create_operation_key . ':attempt-2')
+        ->and(afinaFinanceMock()->created)->toHaveCount(2)
+        ->and(DB::table('afina_operations')->count())->toBe(2);
 });

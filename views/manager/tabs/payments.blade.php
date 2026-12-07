@@ -24,7 +24,7 @@
         @foreach($list['payments'] as $p)
             <section class="af-card" style="margin-bottom:.75rem">
                 <h3>
-                    {{ $ui->money($p['amount_minor'], $p['currency']) }} · <span class="af-badge {{ $p['status'] === 'captured' ? 'is-ok' : '' }}">{{ $p['status'] }}</span>
+                    {{ $ui->money($p['amount_minor'], $p['currency']) }} · <span class="af-badge {{ ['captured' => 'is-ok', 'failed' => 'is-bad'][$p['status']] ?? '' }}">{{ $p['status'] }}</span>
                     @if($p['order'])
                         · {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $p['order']['id']]) }}">{{ $p['order']['id'] }}</a>
                         <a class="af-small" href="{{ $ui->url(['tab' => 'deliveries', 'order' => $p['order']['id']]) }}">{{ $ui->t('ui_order_deliveries') }}</a>
@@ -35,6 +35,9 @@
                     · {{ $ui->time($p['created_at']) }}
                     @if($p['remote_payment_id']) · {{ $ui->t('ui_remote_id') }} <code>{{ $p['remote_payment_id'] }}</code>@endif
                 </p>
+                @if($p['failure'])
+                    <p class="af-small">{{ $ui->t('ui_failure') }}: <code>{{ $p['failure']['reason'] }}</code> ({{ $p['failure']['source'] }})@if($p['failure']['at']) · {{ $ui->time($p['failure']['at']) }}@endif</p>
+                @endif
                 <p class="af-small">
                     {{ $ui->t('ui_authorized') }} {{ $ui->money($p['authorized_minor'], $p['currency']) }} ·
                     {{ $ui->t('ui_captured') }} {{ $ui->money($p['captured_minor'], $p['currency']) }} ·

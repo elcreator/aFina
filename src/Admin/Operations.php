@@ -413,7 +413,7 @@ final class Operations
         $rows = $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get([
             'id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
             'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
-            'created_at', 'updated_at',
+            'failure_code', 'failure_fact_id', 'failed_at', 'created_at', 'updated_at',
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
@@ -440,6 +440,12 @@ final class Operations
                 'refunded_minor' => (int) $p->refunded_minor,
                 'disputed_minor' => (int) $p->disputed_minor,
                 'remote_payment_id' => $p->remote_payment_id === null ? null : (string) $p->remote_payment_id,
+                // Why it failed: a code of the provider; `source` create is a refused create(), fact a failure the provider reported.
+                'failure' => $p->failure_code === null || $p->status !== 'failed' ? null : [
+                    'reason' => (string) $p->failure_code,
+                    'source' => $p->failure_fact_id === null ? 'create' : 'fact',
+                    'at' => $p->failed_at === null ? null : self::time(Carbon::parse((string) $p->failed_at, 'UTC')), // stored in UTC
+                ],
                 'created_at' => self::time($p->created_at),
                 'updated_at' => self::time($p->updated_at),
                 'facts' => ($facts->get($p->id) ?? collect())->map(static fn (object $t) => [

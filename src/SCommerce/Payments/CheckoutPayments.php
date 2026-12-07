@@ -40,6 +40,7 @@ final class CheckoutPayments
     public const NO_CONNECTION = 'AFINA_NO_CONNECTION_FOR_ENVIRONMENT';
     public const FAILED = 'AFINA_PAYMENT_FAILED';
     public const DECLINED = 'AFINA_PAYMENT_DECLINED';
+    public const CURRENCY_UNSUPPORTED = 'AFINA_CURRENCY_NOT_SUPPORTED';
 
     private const KINDS = ['deposit', 'final'];
 
@@ -49,6 +50,9 @@ final class CheckoutPayments
         private ProviderRegistry $providers,
         private PaymentInitiator $initiator,
         private LoggerInterface $logger,
+        private ?ReturnUrls $returnUrls = null,
+        /** @var (\Closure(): ?string)|null the storefront's current currency */
+        private ?\Closure $currentCurrency = null,
     ) {
     }
 
@@ -65,11 +69,12 @@ final class CheckoutPayments
 
     /**
      * Whether the row may be offered and paid with, and why not. The admin switch is the row's
-     * `active`; the rest comes from the aFina connection and its provider.
+     * `active`; the rest comes from the aFina connection and its provider. With a currency, a
+     * method the provider declares only for other currencies is `currency_not_supported`.
      *
      * @return array{available: bool, reason: string, connection: ?Connection, manifest: ?ProviderManifest, method: string}
      */
-    public function availability(bool $active, string $identifier): array
+    public function availability(bool $active, string $identifier, ?string $currency = null): array
     {
         $out = ['available' => false, 'reason' => '', 'connection' => null, 'manifest' => null, 'method' => ''];
         $parsed = self::parse($identifier);
@@ -105,7 +110,23 @@ final class CheckoutPayments
             return ['reason' => 'method_not_offered'] + $out;
         }
 
+        if ($currency !== null && $currency !== '' && !$manifest->supportsCurrency($parsed[1], strtoupper($currency))) {
+            return ['reason' => 'currency_not_supported'] + $out;
+        }
+
         return ['available' => true] + $out;
+    }
+
+    /** The storefront's current currency, or null when it cannot be told (no sCommerce facade, console). */
+    public function currentCurrency(): ?string
+    {
+        try {
+            $currency = $this->currentCurrency === null ? null : ($this->currentCurrency)();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return is_string($currency) && $currency !== '' ? strtoupper($currency) : null;
     }
 
     /**
@@ -138,6 +159,10 @@ final class CheckoutPayments
 
         if ($order === null) {
             return self::refusal(self::ORDER_NOT_FOUND, 'scommerce_order_not_found');
+        }
+
+        if ($this->availability($active, $identifier, (string) $order->getAttribute('currency'))['reason'] === 'currency_not_supported') {
+            return self::refusal(self::CURRENCY_UNSUPPORTED, 'scommerce_currency_not_supported');
         }
 
         $request = $this->request($order, $data);
@@ -181,7 +206,7 @@ final class CheckoutPayments
                     self::NAME, $identifier, $money->amount_minor, $money->currency),
                 $request['kind'],
                 $availability['method'],
-                ['order_ref' => self::opaqueRef($order)],
+                ['order_ref' => self::opaqueRef($order)] + ($this->returnUrls?->for((string) $order->getAttribute('identifier')) ?? []),
             ));
         } catch (\Throwable $e) {
             $this->logger->warning('aFina could not open a sCommerce payment.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
@@ -219,6 +244,11 @@ final class CheckoutPayments
         $order = is_int($data)
             ? self::open($this->adapter->orders()->whereKey($data)->first())
             : $this->order(is_array($data) ? $data : ['identifier' => $data]);
+
+        if ($order !== null && !$this->availability($active, $identifier, (string) $order->getAttribute('currency'))['available']) {
+            return null;
+        }
+
         $request = $order === null ? null : $this->request($order, is_array($data) ? $data : []);
 
         if (!is_array($request)) {

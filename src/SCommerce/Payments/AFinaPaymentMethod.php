@@ -23,7 +23,8 @@ class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPayment
     /** @var array<string, true> reasons already logged in this process, per row */
     private static array $logged = [];
 
-    private ?array $availability = null;
+    /** @var array<string, array> availability by currency ('' for none) */
+    private array $availability = [];
 
     public function getName(): string
     {
@@ -38,12 +39,21 @@ class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPayment
         return $parsed === null ? "<b>{$label}</b>" : "<b>{$label}</b> ({$this->provider()} · {$parsed[1]})";
     }
 
-    /** Off when the admin switched the row off, or its aFina connection cannot take payments now. */
+    /**
+     * Off when the admin switched the row off, its aFina connection cannot take payments now, or the
+     * method does not take the storefront's current currency.
+     */
     public function isActive(): bool
     {
-        $availability = $this->availability();
+        return $this->isAvailable(self::payments()?->currentCurrency());
+    }
 
-        if (!$availability['available'] && $availability['reason'] !== 'method_disabled') {
+    private function isAvailable(?string $currency): bool
+    {
+        $availability = $this->availability($currency);
+
+        // Switched off by the admin or not for this currency: expected states, not worth a log line.
+        if (!$availability['available'] && !in_array($availability['reason'], ['method_disabled', 'currency_not_supported'], true)) {
             $key = $this->method->identifier . '/' . $availability['reason'];
 
             if (!isset(self::$logged[$key])) {
@@ -81,9 +91,12 @@ class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPayment
         return $this->settings = ['provider' => $this->provider(), 'method_code' => $code] + $style + ['available' => $this->isActive()];
     }
 
+    /** At checkout `$data` is the order data, whose currency the method must take. */
     public function validatePayment(array $data): bool
     {
-        return $this->isActive();
+        $currency = is_string($data['currency'] ?? null) && trim($data['currency']) !== '' ? strtoupper(trim($data['currency'])) : null;
+
+        return $currency === null ? $this->isActive() : $this->isAvailable($currency);
     }
 
     public function processPayment(array $data): array|bool
@@ -147,19 +160,19 @@ class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPayment
     }
 
     /** @return array{available: bool, reason: string, connection: mixed, manifest: mixed, method: string} */
-    private function availability(): array
+    private function availability(?string $currency = null): array
     {
-        if ($this->availability !== null) {
-            return $this->availability;
+        if (isset($this->availability[$currency ?? ''])) {
+            return $this->availability[$currency ?? ''];
         }
 
         $none = ['available' => false, 'reason' => 'finance_unavailable', 'connection' => null, 'manifest' => null, 'method' => ''];
 
         try {
-            return $this->availability = self::payments()?->availability((bool) $this->method->active, (string) $this->method->identifier) ?? $none;
+            return $this->availability[$currency ?? ''] = self::payments()?->availability((bool) $this->method->active, (string) $this->method->identifier, $currency) ?? $none;
         } catch (\Throwable) {
             // A checkout page must render even when the aFina tables cannot be read.
-            return $this->availability = ['reason' => 'error'] + $none;
+            return $this->availability[$currency ?? ''] = ['reason' => 'error'] + $none;
         }
     }
 

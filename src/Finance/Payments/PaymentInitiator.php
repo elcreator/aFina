@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -31,10 +32,15 @@ use Illuminate\Support\Str;
  * RecoversCreate is asked, on a retry, what became of an unknown create, so a
  * timeout never opens a second remote payment. Money is never recorded here:
  * captures arrive only as verified provider facts.
+ *
+ * An intent has one live attempt. Once that payment has failed (refused by
+ * create() or failed by a provider fact), the same intent opens the next attempt
+ * under the key `<intent key>:attempt-<n>`; the first keeps the plain key.
  */
 final class PaymentInitiator
 {
     public const SCOPE = 'finance.payment.create';
+    public const ATTEMPT = ':attempt-';
     private const LEDGER_KINDS = ['deposit', 'final', 'manual'];
 
     public function __construct(
@@ -63,10 +69,9 @@ final class PaymentInitiator
         }
 
         $provider = $this->providers->provider($connection->provider());
-        $currencies = $provider->manifest()->currencies;
 
-        if ($currencies !== [] && !in_array($in->money->currency, $currencies, true)) {
-            throw new FinanceException("Provider {$connection->provider()} does not support {$in->money->currency}.");
+        if (!$provider->manifest()->supportsCurrency($in->methodCode, $in->money->currency)) {
+            throw new FinanceException("Provider {$connection->provider()} does not support {$in->money->currency}" . ($in->methodCode === '' ? '.' : " with {$in->methodCode}."));
         }
 
         $key = 'afina.payment.create:' . $connection->id() . ':' . hash('sha256', Jcs::encode([
@@ -76,7 +81,7 @@ final class PaymentInitiator
 
         $recovers = $provider instanceof RecoversCreate;
         $request = new OperationRequest(
-            idempotencyKey: $key,
+            idempotencyKey: $payment->create_operation_key,
             class: OperationClass::FINANCIAL_WRITE,
             body: [
                 'payment_id' => $payment->uuid,
@@ -127,7 +132,7 @@ final class PaymentInitiator
             default => PaymentStatus::CREATED,
         };
 
-        return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result), $operation, $result);
+        return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result, $operation->error), $operation, $result);
     }
 
     /** What the runner stores for a create() answer: only a usable payment counts as done. */
@@ -157,15 +162,20 @@ final class PaymentInitiator
         };
     }
 
-    /** Finds or creates the payment for this intent, committed before any network call. */
+    /** Finds the live attempt of this intent or creates the next one, committed before any network call. */
     private function open(string $key, PaymentInitiation $in, string $provider): object
     {
-        $existing = DB::table('afina_payments')->where('create_operation_key', $key)->first();
+        $latest = DB::table('afina_payments')
+            ->where(static fn ($q) => $q->where('create_operation_key', $key)->orWhere('create_operation_key', 'like', $key . self::ATTEMPT . '%'))
+            ->orderByDesc('id')
+            ->first();
 
-        if ($existing !== null) {
-            return $this->sameIntent($existing, $in);
+        if ($latest !== null && $latest->status !== PaymentStatus::FAILED) {
+            return $this->sameIntent($latest, $in);
         }
 
+        $attempt = $latest === null ? 1 : self::attempt($key, $latest->create_operation_key) + 1;
+        $key = $attempt === 1 ? $key : $key . self::ATTEMPT . $attempt;
         $now = Carbon::now();
 
         try {
@@ -196,6 +206,11 @@ final class PaymentInitiator
         return $this->sameIntent(DB::table('afina_payments')->where('create_operation_key', $key)->first(), $in);
     }
 
+    private static function attempt(string $key, string $attemptKey): int
+    {
+        return $attemptKey === $key ? 1 : (int) substr($attemptKey, strlen($key . self::ATTEMPT));
+    }
+
     private function sameIntent(object $payment, PaymentInitiation $in): object
     {
         if ((int) $payment->amount_minor !== $in->money->amount_minor || $payment->currency !== $in->money->currency
@@ -206,22 +221,35 @@ final class PaymentInitiator
         return $payment;
     }
 
-    private function record(int $paymentId, string $operationId, string $status, ?PaymentResult $result): string
+    private function record(int $paymentId, string $operationId, string $status, ?PaymentResult $result, ?string $error): string
     {
-        return DB::transaction(function () use ($paymentId, $operationId, $status, $result) {
+        return DB::transaction(function () use ($paymentId, $operationId, $status, $result, $error) {
             $payment = DB::table('afina_payments')->where('id', $paymentId)->lockForUpdate()->first();
             $next = PaymentStatus::advance($payment->status, $status);
             $remote = $payment->remote_payment_id ?? $result?->remotePaymentId;
+            $now = Carbon::now();
+            $failure = $next === PaymentStatus::FAILED && $payment->failure_code === null
+                ? ['failure_code' => self::failureCode($error), 'failed_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v')]
+                : [];
 
             DB::table('afina_payments')->where('id', $paymentId)->update([
                 'status' => $next,
                 'remote_payment_id' => $remote,
                 'create_operation_id' => $operationId,
                 'version' => (int) $payment->version + ($next !== $payment->status || $remote !== $payment->remote_payment_id ? 1 : 0),
-                'updated_at' => Carbon::now(),
-            ]);
+                'updated_at' => $now,
+            ] + $failure);
 
             return $next;
         });
+    }
+
+    /** The provider's error code of a refused create, e.g. `invalid_return_url`, from the stored operation error. */
+    private static function failureCode(?string $error): string
+    {
+        // The runner stores "<exception class>: <message>"; anything but a bare code is not kept.
+        $code = preg_replace('/^[A-Za-z][A-Za-z0-9]*: /', '', (string) $error);
+
+        return preg_match(ProviderFact::REASON, $code) ? $code : 'rejected';
     }
 }

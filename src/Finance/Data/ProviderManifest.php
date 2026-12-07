@@ -37,6 +37,8 @@ final readonly class ProviderManifest
      * @param array<string, bool|int> $limits partial_capture, multiple_capture, idempotent_mutations, ...
      * @param list<string> $apiVersions
      * @param list<string> $documentation https links
+     * @param array<string, list<string>> $methodCurrencies per method code, the currencies it takes (e.g.
+     *        `['sepa_debit' => ['EUR']]`); a method missing here or with an empty list takes those of $currencies
      */
     public function __construct(
         public string $id,
@@ -53,6 +55,7 @@ final readonly class ProviderManifest
         public string $webhookAuth = 'none',
         public array $apiVersions = [],
         public array $documentation = [],
+        public array $methodCurrencies = [],
     ) {
         $this->validate();
     }
@@ -65,6 +68,21 @@ final readonly class ProviderManifest
     public function has(string $capability): bool
     {
         return in_array($capability, $this->capabilities, true);
+    }
+
+    /** @return list<string> the currencies a method takes; empty means not restricted */
+    public function currenciesFor(string $methodCode): array
+    {
+        $own = $this->methodCurrencies[$methodCode] ?? [];
+
+        return $own !== [] ? array_values($own) : $this->currencies;
+    }
+
+    public function supportsCurrency(string $methodCode, string $currency): bool
+    {
+        $currencies = $this->currenciesFor($methodCode);
+
+        return $currencies === [] || in_array($currency, $currencies, true);
     }
 
     /** @return list<string> */
@@ -97,6 +115,19 @@ final readonly class ProviderManifest
         foreach ($this->currencies as $currency) {
             if (!is_string($currency) || CurrencyTable::exponent($currency) === null) {
                 $fail('unknown currency in the supported list.');
+            }
+        }
+
+        foreach ($this->methodCurrencies as $method => $currencies) {
+            if (!is_string($method) || ($this->paymentMethods !== [] && !in_array($method, $this->paymentMethods, true))) {
+                $fail('method currencies name a method the provider does not offer.');
+            }
+
+            foreach (is_array($currencies) ? $currencies : [null] as $currency) {
+                if (!is_string($currency) || CurrencyTable::exponent($currency) === null
+                    || ($this->currencies !== [] && !in_array($currency, $this->currencies, true))) {
+                    $fail("method {$method} lists a currency outside the supported list.");
+                }
             }
         }
 

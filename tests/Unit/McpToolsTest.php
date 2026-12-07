@@ -220,9 +220,10 @@ it('never puts a secret, raw payload, payment context or customer data into any 
         ->and($answers[10]['data']['error'])->toBe('not_found');
 
     foreach ($answers as $i => $answer) {
-        expect($answer['json'])->not->toContain(AFINA_MCP_MARKER, "answer {$i}")
-            ->and($answer['json'])->not->toContain('evo-web-user')
-            ->and($answer['json'])->not->toContain($this->connection->publicId());
+        // toContain() takes needles only: a message there would be a second needle and hide the failure.
+        expect(str_contains($answer['json'], AFINA_MCP_MARKER))->toBeFalse("answer {$i}")
+            ->and(str_contains($answer['json'], 'evo-web-user'))->toBeFalse("answer {$i}")
+            ->and(str_contains($answer['json'], $this->connection->publicId()))->toBeFalse("answer {$i}");
     }
 });
 

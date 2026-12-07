@@ -13,6 +13,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\FinanceException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -25,6 +26,10 @@ use Illuminate\Support\Str;
  * Deduplication is by the scoped provider fact identity and kind, not by the
  * notification, so repeated, replayed or differently-worded notifications of
  * one capture give exactly one journal row and one PaymentCaptured.
+ *
+ * A failure fact (failure, expired, canceled) fails a pending payment once, records
+ * its reason on the payment and publishes one PaymentFailed; it writes no journal
+ * row, because no money moved. A capture after it still records the money.
  */
 final class PaymentJournal
 {
@@ -50,8 +55,10 @@ final class PaymentJournal
 
         // TODO(K12): also record the fact through the kernel CanonicalFactRegistry once it exists.
         return match ($fact->kind) {
-            FactKind::PENDING => $this->advance($payment, PaymentStatus::PENDING, $fact),
+            // A failure the provider proved is final: a late or replayed pending notice does not revive it.
+            FactKind::PENDING => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact),
             FactKind::CAPTURE => $this->capture($payment, $connection, $fact, $causationId),
+            FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED => $this->fail($payment, $fact, $causationId),
         };
     }
 
@@ -103,6 +110,41 @@ final class PaymentJournal
             'version' => (int) $payment->version + 1,
             'updated_at' => Carbon::now(),
         ] + $extra);
+
+        return self::APPLIED;
+    }
+
+    private function fail(object $payment, ProviderFact $fact, string $causationId): string
+    {
+        if ($payment->failure_fact_id !== null) {
+            return self::DUPLICATE;
+        }
+
+        if (PaymentStatus::fail($payment->status) === $payment->status) {
+            return self::UNCHANGED;
+        }
+
+        $now = Carbon::now();
+        $reason = $fact->reason !== '' ? $fact->reason : $fact->kind->defaultReason();
+        $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))->withCausation($causationId);
+
+        try {
+            $event = PaymentFailed::event($payment, $fact, $reason, $context, IntegrationEvent::newId(), Timestamp::format($now));
+        } catch (InvalidEventException) {
+            throw new QuarantineException('invalid_event');
+        }
+
+        DB::table('afina_payments')->where('id', $payment->id)->update([
+            'status' => PaymentStatus::FAILED,
+            'remote_payment_id' => $payment->remote_payment_id ?? $fact->remotePaymentId,
+            'failure_code' => $reason,
+            'failure_fact_id' => $fact->providerFactId,
+            'failed_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
+            'version' => (int) $payment->version + 1,
+            'updated_at' => $now,
+        ]);
+
+        $this->publisher->publish($event);
 
         return self::APPLIED;
     }
