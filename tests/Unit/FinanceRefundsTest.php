@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\Refundable;
@@ -77,6 +78,75 @@ final class AfinaRefundsWholeProvider implements PaymentProviderInterface, Refun
     }
 }
 
+/** A provider written against the original findRefund(RefundRequest) whose refund() times out after sending. */
+final class AfinaRefundsLegacyProvider implements PaymentProviderInterface, Refundable
+{
+    public static int $lookups = 0;
+
+    public function manifest(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'legacy', name: 'Legacy', sdkVersion: '1.0', package: 'tests', version: '0.0.0',
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_REFUND]);
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'legacy_' . substr(hash('sha256', $request->idempotencyKey), 0, 12));
+    }
+
+    public function refund(RefundRequest $request): RefundResult
+    {
+        throw new RuntimeException('timeout');
+    }
+
+    public function findRefund(RefundRequest $request): ?RefundResult
+    {
+        self::$lookups++;
+
+        return null;
+    }
+}
+
+/** The findRefund() of aFinaStripe F07: an optional second argument the core never passes. */
+final class AfinaRefundsTwoArgProvider implements PaymentProviderInterface, Refundable
+{
+    /** @var list<array{?DateTimeImmutable, ?int}> */
+    public static array $seen = [];
+
+    public function manifest(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'twoarg', name: 'Two arguments', sdkVersion: '1.0', package: 'tests', version: '0.0.0',
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_REFUND]);
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'twoarg_' . substr(hash('sha256', $request->idempotencyKey), 0, 12));
+    }
+
+    public function refund(RefundRequest $request): RefundResult
+    {
+        throw new RuntimeException('timeout');
+    }
+
+    public function findRefund(RefundRequest $request, ?\DateTimeImmutable $operationCreatedAt = null): ?RefundResult
+    {
+        self::$seen[] = [$operationCreatedAt, $request->operationCreatedAt?->getTimestamp()];
+
+        return RefundResult::unknown();
+    }
+}
+
 /** A provider without refunds. */
 final class AfinaRefundsNoneProvider implements PaymentProviderInterface
 {
@@ -101,6 +171,23 @@ function afinaRefundsCaptured(string $environment = 'test', int $amount = 12500)
 {
     $uuid = afinaFinancePay($environment, $amount);
     afinaFinanceDeliver(afinaFinanceBody('evt_cap_' . $uuid, 'payment.captured', $uuid, livemode: $environment === 'live'), $environment);
+
+    return $uuid;
+}
+
+/** A captured payment of 60.00 EUR through a test provider class registered under $id. */
+function afinaRefundsPaymentOf(string $class, string $id): string
+{
+    $app = Container::getInstance();
+    $app->make(ProviderRegistry::class)->registerProvider((new $class())->manifest(), $class);
+    $repo = $app->make(ConnectionRepository::class);
+    $connection = $repo->upsert(new ConnectionChange($id, 'payment', 'test', 'acct_' . $id, 'active'));
+    $repo->replaceCredentials($connection->id(), 0, ['api_key' => 'demo_fixture']);
+    $context = new \Elcreator\aFina\Finance\Data\ExecutionContext('test', $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION);
+    $uuid = $app->make(\Elcreator\aFina\Finance\Payments\PaymentInitiator::class)->initiate(new \Elcreator\aFina\Finance\Payments\PaymentInitiation(
+        $context, new Money(6000, 'EUR'), 'scommerce', 'order', '900', 'checkout:' . $id, 'final', 'card'))->paymentId;
+    DB::transaction(fn () => $app->make(PaymentJournal::class)->apply($connection, new ProviderFact(FactKind::CAPTURE, 'ch_' . $id,
+        afinaFinancePayment($uuid)->remote_payment_id, $uuid, new Money(6000, 'EUR'), '2026-12-06T09:59:00.000Z'), 'test'));
 
     return $uuid;
 }
@@ -254,13 +341,21 @@ it('resolves a refund that timed out after sending to confirmed by looking it up
         ->and(afinaRefundEvents())->toHaveCount(1);
 });
 
-it('resolves a refund that never reached the provider to failed and releases the money for a new request', function () {
+it('resolves a refund that never reached the provider to failed only once its window is over, then releases the money', function () {
     $payment = afinaRefundsCaptured();
     $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
     afinaRefund($payment, 12500, 'k-1');
     $this->mock->remoteRefunds = []; // the request was lost before the provider applied it
     $this->mock->nextRefund = OutcomeStatus::CONFIRMED;
 
+    // Still within the time a request sent at the dispatch may take to arrive: not provably lost.
+    afinaAdvance(360);
+    $early = afinaRefund($payment, 12500, 'k-1');
+
+    expect($early->status)->toBe(RefundStatus::UNKNOWN)
+        ->and(afinaRefundRefusal(fn () => afinaRefund($payment, 12500, 'k-2')))->toBe(RefundRefusedException::EXCEEDS_REFUNDABLE);
+
+    afinaAdvance(1);
     $failed = afinaRefund($payment, 12500, 'k-1');
     $again = afinaRefund($payment, 12500, 'k-1');
     $fresh = afinaRefund($payment, 12500, 'k-2');
@@ -269,7 +364,7 @@ it('resolves a refund that never reached the provider to failed and releases the
         ->and($again->status)->toBe(RefundStatus::FAILED)
         ->and($fresh->status)->toBe(RefundStatus::CONFIRMED)
         ->and($this->mock->refunds)->toHaveCount(2)
-        ->and($this->mock->refundLookups)->toBe(1)
+        ->and($this->mock->refundLookups)->toBe(2)
         ->and(afinaRefundJournal($payment))->toHaveCount(1);
 });
 
@@ -471,4 +566,225 @@ it('wires the refunder through the Finance service provider with the manager gra
         ->and(trim($output->fetch()))->toBe('[afina:finance:recover] resolved 1.')
         ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::CONFIRMED)
         ->and($this->mock->refunds)->toHaveCount(1);
+});
+
+it('tells refund() and findRefund() when the operation was recorded and sent, and fails a lost refund through recover only after the window', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $sent = Timestamp::format(Carbon::now());
+    afinaRefund($payment, 12500, 'k-1');
+    $this->mock->remoteRefunds = [];
+    $this->mock->nextRefund = OutcomeStatus::CONFIRMED;
+    $refunder = $this->app->make(PaymentRefunder::class);
+    $runs = [];
+
+    // Due after 1, 2 and 4 minutes; the window (360 s) is over at the fourth lookup only.
+    foreach ([60, 60, 120, 120, 120] as $seconds) {
+        afinaAdvance($seconds);
+        $runs[] = [$refunder->recover(), DB::table('afina_refunds')->value('status'), $this->mock->refundLookups];
+    }
+
+    $row = DB::table('afina_refunds')->first();
+
+    expect($runs)->toBe([
+        [0, RefundStatus::UNKNOWN, 1],
+        [0, RefundStatus::UNKNOWN, 2],
+        [0, RefundStatus::UNKNOWN, 3],
+        [0, RefundStatus::UNKNOWN, 3],
+        [1, RefundStatus::FAILED, 4],
+    ])
+        ->and([$row->error_code, (int) $row->recover_attempts, $row->recover_next_at])->toBe([PaymentRefunder::NOT_RECEIVED, 0, null])
+        ->and($this->mock->refunds[0])->toMatchArray(['operation_created_at' => $sent, 'operation_last_dispatched_at' => $sent])
+        ->and($this->mock->refundLookupRequests[0])->toMatchArray(['operation_created_at' => $sent, 'operation_last_dispatched_at' => $sent])
+        ->and(afinaRefund($payment, 12500, 'k-2')->status)->toBe(RefundStatus::CONFIRMED)
+        ->and($this->mock->refunds)->toHaveCount(2)
+        ->and(afinaRefundJournal($payment))->toHaveCount(1);
+});
+
+it('counts the window from the last dispatch, not from when the operation was recorded', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $sent = Timestamp::format(Carbon::now());
+    $outcome = afinaRefund($payment, 12500, 'k-1');
+    $this->mock->remoteRefunds = [];
+    // Recorded an hour before it was sent, as an operation left pending and sent later.
+    DB::table('afina_operations')->where('id', $outcome->operationId)->update(['created_at' => Carbon::now()->subHour()]);
+    $refunder = $this->app->make(PaymentRefunder::class);
+
+    afinaAdvance(120);
+
+    expect($refunder->recover())->toBe(0)
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refundLookupRequests[0])->toMatchArray(['operation_created_at' => '2026-12-06T09:00:00.000Z', 'operation_last_dispatched_at' => $sent]);
+
+    afinaAdvance(300);
+
+    expect($refunder->recover())->toBe(1)
+        ->and(DB::table('afina_refunds')->first())->toMatchObject(['status' => RefundStatus::FAILED, 'error_code' => PaymentRefunder::NOT_RECEIVED]);
+});
+
+it('never counts the window of an operation sent before last_dispatched_at existed from when it was recorded', function () {
+    $payment = afinaRefundsCaptured();
+    afinaRefund($payment, 2500, 'k-done');
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $outcome = afinaRefund($payment, 10000, 'k-1');
+    $this->mock->remoteRefunds = [];
+    // Recorded an hour ago and sent by code that did not stamp the dispatch; the column comes with the upgrade.
+    DB::table('afina_operations')->where('id', $outcome->operationId)->update(['created_at' => Carbon::now()->subHour()]);
+    DB::connection()->getSchemaBuilder()->table('afina_operations', fn ($table) => $table->dropColumn('last_dispatched_at'));
+    afinaAdvance(30);
+    $migrated = Timestamp::format(Carbon::now());
+    (require afinaPath('database/migrations/2026_12_14_000341_add_afina_operation_last_dispatched.php'))->up();
+    $refunder = $this->app->make(PaymentRefunder::class);
+
+    expect(DB::table('afina_operations')->whereNotNull('last_dispatched_at')->pluck('id')->all())->toBe([$outcome->operationId]);
+
+    afinaAdvance(90);
+
+    expect($refunder->recover())->toBe(0)
+        ->and(DB::table('afina_refunds')->where('uuid', $outcome->refundId)->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refundLookupRequests[0]['operation_last_dispatched_at'])->toBe($migrated);
+
+    afinaAdvance(360);
+
+    expect($refunder->recover())->toBe(1)
+        ->and(DB::table('afina_refunds')->where('uuid', $outcome->refundId)->value('error_code'))->toBe(PaymentRefunder::NOT_RECEIVED);
+});
+
+it('gives the lookup of a pending refund the times of its operation', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::PENDING;
+    $sent = Timestamp::format(Carbon::now());
+    afinaRefund($payment, 3000, 'k-1');
+    afinaAdvance(60);
+
+    expect($this->app->make(PaymentRefunder::class)->recover())->toBe(0)
+        ->and($this->mock->refundLookupRequests)->toHaveCount(1)
+        ->and($this->mock->refundLookupRequests[0])->toMatchArray(['operation_created_at' => $sent, 'operation_last_dispatched_at' => $sent])
+        ->and(DB::table('afina_refunds')->first())->toMatchObject(['status' => RefundStatus::PENDING, 'recover_attempts' => 1]);
+});
+
+it('looks an unclear refund up again after 1, 2, 4 minutes up to finance.recover_max_minutes, and starts over on a new status', function () {
+    $this->app['config']->set('cms.settings.aFina.finance.recover_max_minutes', 4);
+    (new FinanceServiceProvider($this->app))->register();
+    $this->app->make(ProviderRegistry::class)->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
+    $this->mock = afinaFinanceMock();
+    $this->mock->refundWindowSeconds = 86400;
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500, 'k-1');
+    // Applied by the provider but not visible to its lookups yet.
+    $key = array_key_last($this->mock->remoteRefunds);
+    $applied = $this->mock->remoteRefunds[$key];
+    unset($this->mock->remoteRefunds[$key]);
+    $refunder = $this->app->make(PaymentRefunder::class);
+    $start = Carbon::now()->getTimestamp();
+    $backoff = static function () use ($start): array {
+        $row = DB::table('afina_refunds')->first();
+
+        return [$row->status, (int) $row->recover_attempts, $row->recover_next_at === null ? null : Carbon::parse($row->recover_next_at)->getTimestamp() - $start];
+    };
+    $seen = [];
+
+    foreach ([0, 60, 120, 240, 240] as $seconds) {
+        afinaAdvance($seconds);
+        $refunder->recover();
+        $seen[] = $backoff();
+    }
+
+    expect($seen)->toBe([
+        [RefundStatus::UNKNOWN, 1, 60],
+        [RefundStatus::UNKNOWN, 2, 180],
+        [RefundStatus::UNKNOWN, 3, 420],
+        [RefundStatus::UNKNOWN, 4, 660],
+        [RefundStatus::UNKNOWN, 5, 900],
+    ])->and($this->mock->refundLookups)->toBe(5);
+
+    afinaAdvance(60);
+
+    expect($refunder->recover())->toBe(0)->and($this->mock->refundLookups)->toBe(5);
+
+    $this->mock->remoteRefunds[$key] = RefundResult::pending(RefundResult::fromArray($applied)->providerRefundId)->toArray();
+    afinaAdvance(180);
+
+    expect($refunder->recover())->toBe(1)->and($backoff())->toBe([RefundStatus::PENDING, 0, null]);
+
+    afinaAdvance(60);
+    $refunder->recover();
+
+    expect($backoff())->toBe([RefundStatus::PENDING, 1, 60 * 17]);
+
+    $this->mock->remoteRefunds[$key] = $applied;
+    afinaAdvance(60);
+
+    expect($refunder->recover())->toBe(1)->and($backoff())->toBe([RefundStatus::CONFIRMED, 0, null])
+        ->and($this->mock->refunds)->toHaveCount(1);
+});
+
+it('does not let 60 refunds that stay unclear keep the 61st from its lookup in the next run', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+
+    for ($i = 1; $i <= 61; $i++) {
+        afinaRefund($payment, 100, 'k-' . $i);
+    }
+
+    $last = DB::table('afina_refunds')->orderByDesc('id')->first();
+    // Only the last one reached the provider; the others stay unclear within their window.
+    $this->mock->remoteRefunds = array_intersect_key($this->mock->remoteRefunds, [$last->idempotency_key => true]);
+    $refunder = $this->app->make(PaymentRefunder::class);
+
+    afinaAdvance(60);
+    $first = $refunder->recover();
+    $lookedAt = $this->mock->refundLookups;
+    afinaAdvance(60);
+    $second = $refunder->recover();
+
+    expect([$first, $lookedAt, $second])->toBe([0, 50, 1])
+        ->and(DB::table('afina_refunds')->where('id', $last->id)->value('status'))->toBe(RefundStatus::CONFIRMED)
+        ->and(DB::table('afina_refunds')->where('status', RefundStatus::UNKNOWN)->count())->toBe(60)
+        ->and($this->mock->refunds)->toHaveCount(61);
+});
+
+it('keeps providers with the original or the F07 findRefund signature working', function () {
+    AfinaRefundsLegacyProvider::$lookups = 0;
+    AfinaRefundsTwoArgProvider::$seen = [];
+    $legacy = afinaRefundsPaymentOf(AfinaRefundsLegacyProvider::class, 'legacy');
+    $twoArg = afinaRefundsPaymentOf(AfinaRefundsTwoArgProvider::class, 'twoarg');
+
+    $unknown = afinaRefund($legacy, 6000, 'k-l');
+    afinaAdvance(60);
+    // A provider that answers null still means "never received", at once, as before.
+    $failed = afinaRefund($legacy, 6000, 'k-l');
+
+    $recorded = Carbon::now()->getTimestamp();
+    afinaRefund($twoArg, 6000, 'k-t');
+    afinaAdvance(60);
+    $still = afinaRefund($twoArg, 6000, 'k-t');
+
+    expect($unknown->status)->toBe(RefundStatus::UNKNOWN)
+        ->and([$failed->status, $failed->errorCode, AfinaRefundsLegacyProvider::$lookups])->toBe([RefundStatus::FAILED, PaymentRefunder::NOT_RECEIVED, 1])
+        ->and($still->status)->toBe(RefundStatus::UNKNOWN)
+        ->and(AfinaRefundsTwoArgProvider::$seen)->toBe([[null, $recorded]]);
+});
+
+it('backs off a refund whose lookup cannot even start, and keeps it reserved', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500, 'k-1');
+    // The connection is gone, so recover() throws before asking the provider.
+    DB::table('afina_connections')->where('id', afinaFinancePayment($payment)->connection_id)->delete();
+    $refunder = $this->app->make(PaymentRefunder::class);
+    $attempts = static fn () => (int) DB::table('afina_refunds')->value('recover_attempts');
+
+    $runs = [];
+
+    foreach ([0, 30, 30] as $seconds) {
+        afinaAdvance($seconds);
+        $runs[] = [$refunder->recover(), $attempts()];
+    }
+
+    expect($runs)->toBe([[0, 1], [0, 1], [0, 2]])
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refundLookups)->toBe(0);
 });

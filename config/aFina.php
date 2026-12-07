@@ -94,6 +94,9 @@ return [
         // checkout). 0: no limit.
         'max_failed_attempts' => 5,
         'failed_attempts_window_minutes' => 1440,
+        // afina:finance:recover looks up an unclear refund again 1 minute after a lookup that settled nothing, then
+        // twice as long each time, up to this many minutes.
+        'recover_max_minutes' => 360,
     ],
 
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).

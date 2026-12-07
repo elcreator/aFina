@@ -66,7 +66,8 @@
                                 <td class="num">{{ $ui->money($r['amount_minor'], $r['currency']) }}</td>
                                 <td><span class="af-badge {{ ['confirmed' => 'is-ok', 'failed' => 'is-bad', 'unknown' => 'is-warn'][$r['status']] ?? '' }}">{{ $ui->t('ui_refund_' . $r['status']) }}</span>
                                     @if($r['source'] === 'provider') <span class="af-small af-muted">{{ $ui->t('ui_refund_from_provider') }}</span>@endif
-                                    @if($r['error']) <code class="af-small">{{ $r['error'] }}</code>@endif</td>
+                                    @if($r['error']) <code class="af-small">{{ $r['error'] }}</code>@endif
+                                    @if($r['next_check_at'] ?? null) <span class="af-small af-muted">{{ $ui->t('ui_refund_next_check', ['time' => $ui->time($r['next_check_at'])]) }}</span>@endif</td>
                                 <td>@if($r['provider_refund_id'])<code class="af-small">{{ $r['provider_refund_id'] }}</code>@endif</td>
                             </tr>
                         @endforeach
