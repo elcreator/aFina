@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.connections')]
-#[Description('Read-only. Connections to external services: id, provider, type, environment (test or live), account, status with the reason and time of its last change by the connector, throttled_until while the provider rate-limits it, sync mode and whether credentials are stored (yes or no). Never returns credentials, webhook secrets or settings. Use for "webhooks do not arrive" or a provider that stopped working.')]
+#[Description('Read-only. Connections to external services: id, provider, type, environment (test or live), account, status with the reason and time of its last change by the connector, throttled_until while the provider rate-limits it, sync mode, whether credentials are stored (yes or no), config_revision and the last check; plus the providers a connection can be created for, with their fields (afina.connection.save). Never returns credentials, webhook secrets or settings. Use for "webhooks do not arrive" or a provider that stopped working.')]
 #[IsReadOnly]
 class ConnectionsTool extends AfinaTool
 {

@@ -178,22 +178,20 @@ final class Operations
         $provider = $this->text($a, 'provider', 64);
         $status = $this->text($a, 'status', 32);
 
-        return ['connections' => array_map(static fn (Connection $c) => [
-            'id' => $c->id(),
-            'provider' => $c->provider(),
-            'type' => $c->type(),
-            'environment' => $c->environment(),
-            'account' => $c->accountKey(),
-            'status' => $c->status(),
-            'sync_mode' => $c->syncMode(),
-            'polling_owner' => $c->pollingOwner(),
-            'managed_by' => $c->managedBy(),
-            'has_credentials' => $c->hasCredentials(),
-            // Null once the window has passed: only a live throttle is worth showing.
-            'throttled_until' => $c->isThrottled() ? self::time(Carbon::instance($c->throttledUntil())) : null,
-            'status_reason' => $c->statusReason(),
-            'status_changed_at' => $c->statusChangedAt() === null ? null : self::time(Carbon::instance($c->statusChangedAt())),
-        ], $this->connectionRepository()->list($provider === '' ? null : $provider, $status === '' ? null : $status))];
+        $admin = $this->connectionAdmin();
+
+        return [
+            'connections' => array_map(static fn (Connection $c) => $admin->view($c),
+                $this->connectionRepository()->list($provider === '' ? null : $provider, $status === '' ? null : $status)),
+            // What afina.connection.save can create: provider, type, environments and fields (secret ones marked).
+            'providers' => $admin->providers(),
+        ];
+    }
+
+    /** Creating, changing and checking connections, with this manager, channel and gate. */
+    public function connectionAdmin(): ConnectionAdmin
+    {
+        return new ConnectionAdmin($this->app, $this->access, $this->gate);
     }
 
     /** @param array<string, mixed> $a */

@@ -723,6 +723,61 @@ else: no wire format, signatures or HTTP.
   revision. Polling leaves the instance only while no local poller holds a live checkpoint lease, so two pollers
   are never active at once. Switching does not change the account, environment or financial authority.
 
+## Creating connections
+
+A connection is one account at one service (provider, environment, account key). Its fields come from the
+provider's manifest: a connector's public and secret settings (`ConnectorManifest`), a payment provider's config
+schema (`ProviderManifest`, `secret` fields). Every way of creating one goes through `Connections\ConnectionManager`,
+so the rules are the same everywhere:
+
+- Settings are checked against the schema: unknown fields, wrong types (`string`, `text`, `int`, `bool`, `enum` /
+  `select`) and missing required settings are refused and nothing is stored. Secret fields go to the encrypted
+  credentials only; one passed as a setting is refused. A secret is never shown again, logged or answered.
+- After each change the connection is checked where its provider can (a payment provider's `health()` through
+  `ConnectionTester`, a connector's `health()`; its `status` or `ok` decides) and the outcome sets the status:
+  `active`, `degraded`, `needs_reauth` or `error` with the reason. While a required setting or secret is not stored
+  and the check fails, it is `pending_auth` with what is missing (the check still runs: a package may take a secret
+  from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
+  or paused connection.
+- Settings a package stored itself outside its schema are kept as they are by every update.
+- Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
+  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then.
+- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled
+  or payments refer to it; disable it instead.
+- Connections managed in config are read-only in the manager, the console and the agent tools.
+
+Packages that are neither connectors nor payment providers declare their connection kinds with a
+`Connections\ConnectionSource` (schemas, check, delete blockers); see
+[Connection kinds of other packages](docs/integration.md#connection-kinds-of-other-packages) in the integration guide.
+
+**Manager.** Modules > aFina > Connections > *Add connection*: pick a provider, fill in its form, *Create and check*.
+*Edit* changes settings, replaces secrets (the field only says whether one is stored; empty keeps it), checks,
+disables, enables or deletes. Needs `afina_manage`.
+
+**Config.** `cms.settings.aFina.connections` lists connections kept in the site's config, applied by
+`php artisan afina:connections:sync` (by hand or from the deploy script; it is not scheduled):
+
+```php
+'connections' => [
+    ['key' => 'erp-main', 'provider' => 'dolibarr', 'type' => 'erp', 'environment' => 'live', 'account_key' => 'acme',
+     'config' => ['base_url' => 'https://erp.example.com'], 'credentials_env' => ['api_key' => 'DOLIBARR_API_KEY']],
+],
+```
+
+Secrets are named by environment variable only and read when the sync runs; an unset variable keeps the stored
+secret and is reported by name. A new key creates the connection, a changed entry or secret updates it, an entry
+that is gone disables its connection with the reason `removed_from_config` (never deletes it). A run without changes writes nothing. A key keeps its
+binding: for another account or environment give the entry a new key.
+
+**Console.** `afina:connection:create <provider> [--environment=] [--account=] [--config=key=value ...]`,
+`afina:connection:update <id> [--config=key=value ...] [--unset=key ...]`, `afina:connection:credentials <id>`,
+`afina:connection:disable|enable|test <id>` and `afina:connection:delete <id> --force`. Secrets are never arguments:
+`--stdin` reads a JSON object or `key=value` lines from standard input, `--secret-env` / `--env=field=ENV_NAME`
+reads an environment variable (`printf 'api_key=%s' "$KEY" | php artisan afina:connection:credentials <id> --stdin`).
+
+**AI agents.** `afina.connections` lists the providers with their fields; `afina.connection.save` creates, updates,
+disables, enables or deletes, `afina.connection.test` checks (see **AI agents (MCP)**).
+
 ## Manager module
 
 **Modules → aFina** in the EVO manager lets the shop owner see and fix the integrations without a console. It is a
@@ -732,9 +787,11 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
 - **Overview**: delivery and job workers (with the cron line to add while one is not running: `afina:deliver` needs
   its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
   24 hours by error code and consumer.
-- **Connections**: provider, environment, status (with the reason and time of its last change by the connector and
-  the end of a rate-limit window still in the future), sync mode and whether credentials are present, never the
-  credentials or settings. With the sCommerce payment bridge active, the aFina payment methods of the checkout and
+- **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
+  change by the connector and the end of a rate-limit window still in the future), sync mode and whether
+  credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
+  connections**); connections managed in config are read-only. With the sCommerce payment bridge active, the aFina
+  payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.
 - **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
   the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
@@ -796,6 +853,8 @@ and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_c
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
+| `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
+| `afina.connection.test` | write (status) | `afina_manage` | |
 | `afina.scommerce.backfill_status` | read | `afina_view` | sCommerce order adapter active |
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
@@ -806,6 +865,14 @@ and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_c
 
 Write tools need eMCP's write tools enabled and the `mcp:write` scope; destructive ones also the destructive switch
 and `mcp:destructive`. On an eMCP too old to gate writes they are refused.
+
+`afina.connection.save` is a write tool whose `delete` (and any call carrying secrets) is destructive: such a call
+also needs eMCP's per-call permission (`CallPermissions::destructiveAllowed()`: destructive tools enabled and
+`mcp:destructive`) and `confirm=true`. **Agents enter no secrets by default:** a call with `credentials` is refused,
+nothing is saved, and the answer says where the owner enters them (manager, `afina:connection:credentials --stdin`,
+or `credentials_env` in config). Setting `cms.settings.aFina.mcp.connection_secrets` to `true` lets agents send
+them; they then pass through the AI provider. Every change is logged as `aFina connection change` (actor, action,
+connection, secret field names, reason, outcome), never a value.
 
 `afina.operation.run` starts a registered connector operation only if its package registered a runner for it in
 `Operations\OperationHandlers` (an `OperationHandlerInterface`); listed operations without one are refused. Read and

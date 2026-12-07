@@ -251,6 +251,17 @@ namespace EvolutionCMS\eMCP\Support {
             return Response::error((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR));
         }
     }
+
+    /** eMCP's per-call gate for tools that only sometimes destroy data; tests set the answer. */
+    final class CallPermissions
+    {
+        public static bool $destructive = false;
+
+        public static function destructiveAllowed(?object $request = null): bool
+        {
+            return self::$destructive;
+        }
+    }
 }
 
 namespace EvolutionCMS\eMCP\Services {

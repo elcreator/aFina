@@ -542,9 +542,9 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
-        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'ScommerceBackfillTool'];
+        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool'];
     $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool'];
-    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool'];
+    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'ConnectionTestTool'];
     $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
     $names = [];
 
@@ -580,7 +580,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(25)
+    expect(count(array_unique($names)))->toBe(27)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

@@ -27,8 +27,17 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function connections(array $filters): array
     {
+        $list = $this->operations->connections([]);
+        // Only for afina_manage: a viewer's refusal leaves the form out.
+        [$edit, $failure] = isset($filters['edit']) ? self::attempt(fn () => $this->operations->connectionAdmin()->edit(['connection' => $filters['edit']])) : [null, null];
+        $add = array_values(array_filter($list['providers'], static fn (array $p) => $p['provider'] === ($filters['add'] ?? null)))[0] ?? null;
+
         return [
-            'connections' => $this->operations->connections([])['connections'],
+            'connections' => $list['connections'],
+            'providers' => $list['providers'],
+            'add' => $add,
+            'edit' => $edit,
+            'edit_failure' => $failure?->error === 'forbidden' ? null : $failure,
             'payment_methods' => Operations::scommerceActive() ? $this->operations->paymentMethods([]) : null,
         ];
     }

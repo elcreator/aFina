@@ -1,0 +1,33 @@
+{{--
+    One field of a connection form, by the provider's schema. Secrets post as credentials[key] and are never
+    filled in: the input only says whether one is stored. View data: $ui, $field (with value and stored on edit).
+--}}
+@php
+    $name = ($field['secret'] ? 'credentials' : 'config') . '[' . $field['key'] . ']';
+    $value = $field['value'] ?? null;
+    $required = $field['required'] && !$field['secret'];
+@endphp
+<label>
+    <span>{{ $field['label'] }}@if($field['required']) <span class="af-small">({{ $ui->t('ui_required') }})</span>@endif</span>
+    @if($field['secret'])
+        <input type="password" name="{{ $name }}" autocomplete="new-password"
+            placeholder="{{ ($field['stored'] ?? false) ? $ui->t('ui_connection_secret_stored') : $ui->t('ui_connection_secret_missing') }}">
+    @elseif($field['type'] === 'bool')
+        <input type="hidden" name="{{ $name }}" value="0">
+        <span class="af-check"><input type="checkbox" name="{{ $name }}" value="1" @if($value === true) checked @endif> {{ $ui->t('ui_yes') }}</span>
+    @elseif($field['type'] === 'enum')
+        <select name="{{ $name }}" @if($required) required @endif>
+            @unless($field['required'])<option value=""></option>@endunless
+            @foreach($field['options'] as $option)
+                <option value="{{ $option }}" @if($value === $option) selected @endif>{{ $option }}</option>
+            @endforeach
+        </select>
+    @elseif($field['type'] === 'int')
+        <input type="number" step="1" name="{{ $name }}" value="{{ $value }}" @if($required) required @endif>
+    @elseif($field['type'] === 'text')
+        <textarea name="{{ $name }}" rows="3" @if($required) required @endif>{{ $value }}</textarea>
+    @else
+        <input type="text" class="af-wide" name="{{ $name }}" value="{{ $value }}" maxlength="2000" @if($required) required @endif>
+    @endif
+    @if($field['help'] !== '')<span class="af-small">{{ $field['help'] }}</span>@endif
+</label>
