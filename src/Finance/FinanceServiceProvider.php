@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;

@@ -209,6 +209,39 @@ it('leaves tax data, totals and the number null when the order has none', functi
         ->and(json_encode($snapshot->toArray()))->not->toContain('id0123456789abcdef');
 });
 
+it('lifts a delivery address sCommerce nests under the method, without names, phones or carrier refs', function () {
+    $shipping = (new OrderMapper())->snapshot(afinaOrderRow(['delivery_info' => json_encode([
+        'method' => 'courier', 'cost' => 3.9,
+        'courier' => ['first_name' => 'Jana', 'last_name' => 'Test', 'recipient_phone' => '+421900', 'city_ref' => 'private-city-uuid',
+            'street' => ' Obchodna ', 'build' => '12', 'room' => '3', 'city' => 'Bratislava', 'zip' => 81106, 'country' => 'SK', 'note' => ['x' => 1]],
+    ])]))->shipping;
+
+    expect($shipping)->toBe(['method' => 'courier', 'cost' => '3.9', 'street' => 'Obchodna', 'build' => '12', 'room' => '3',
+        'city' => 'Bratislava', 'zip' => 81106, 'country' => 'SK', 'address' => 'Obchodna 12']);
+});
+
+it('lifts a nested address object and recipient fields, and lets flat fields win', function () {
+    $snapshot = static fn (array $delivery) => (new OrderMapper())->snapshot(afinaOrderRow(['delivery_info' => json_encode($delivery)]))->shipping;
+
+    expect($snapshot(['method' => 'courier', 'city' => 'Kosice', 'address' => ['street' => 'Hlavna', 'house' => '5', 'city' => 'Bratislava', 'postcode' => '04001']]))
+        ->toBe(['method' => 'courier', 'city' => 'Kosice', 'street' => 'Hlavna', 'house' => '5', 'postcode' => '04001', 'address' => 'Hlavna 5'])
+        ->and($snapshot(['method' => 'courier', 'courier' => ['recipient_street' => 'Hlavna', 'recipient_city' => 'Kosice', 'recipient_zip' => '04001',
+            'recipient_region' => 'KE', 'recipient_person' => 'Jana Test', 'address' => '']]))
+        ->toBe(['method' => 'courier', 'street' => 'Hlavna', 'city' => 'Kosice', 'region' => 'KE', 'zip' => '04001', 'address' => 'Hlavna'])
+        ->and($snapshot(['method' => 'pickup', 'cost' => 0, 'pickup' => 'Store 1']))->toBe(['method' => 'pickup', 'cost' => 0, 'pickup' => 'Store 1']);
+});
+
+it('keeps the fingerprint of orders whose delivery fields are flat', function () {
+    $row = afinaOrderRow(['products' => json_encode([])]);
+    $fingerprint = static fn (array $delivery) => (new OrderMapper())->snapshot(['delivery_info' => json_encode($delivery)] + $row)->fingerprint();
+
+    // Pinned before nested addresses were lifted.
+    expect($fingerprint(['method' => 'courier', 'address' => 'Obchodna 12', 'city' => 'Bratislava', 'zip' => '81106', 'country' => 'SK', 'cost' => 3.9]))
+        ->toBe('sha256:39973a9ff3df1e00da93bcd47538f4266cebf6b39495f36b21e1fa66417fc823')
+        ->and($fingerprint(['method' => 'courier', 'street' => 'Obchodna', 'house' => '12', 'cost' => 3.9]))
+        ->toBe('sha256:72e85206d227d117a4374c510b14ee32f0eb9b0e3bcb9a2ec19ec9cee9d1ace5');
+});
+
 it('keeps the pre-K22 fingerprint as the legacy fingerprint, whatever tax data the order gained', function () {
     $mapper = new OrderMapper();
 

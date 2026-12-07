@@ -12,6 +12,7 @@ use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Delivery\ServiceUnavailableException;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Outbox\EventStore;
@@ -329,6 +330,63 @@ it('buries a rejected event at once and logs the code and attempts', function ()
         ->and($dead[0]['level'])->toBe('warning')
         ->and($dead[0]['context'])->toBe(['consumer_id' => 'remote', 'delivery_id' => $row->id, 'event_id' => $id, 'code' => 'rejected', 'attempts' => 1])
         ->and(DB::table('afina_consumer_pauses')->count())->toBe(0);
+});
+
+it('pauses a connector at once when its service is unavailable, spends no attempts and resumes on a successful probe', function () {
+    $state = new ArrayObject(['down' => true]);
+    $this->subscriptions->register(new class ($state) implements EventSubscriberInterface {
+        public function __construct(private ArrayObject $state)
+        {
+        }
+
+        public function id(): string
+        {
+            return 'erp';
+        }
+
+        public function eventTypes(): array
+        {
+            return [SubscriptionRegistry::ALL];
+        }
+
+        public function handle(IntegrationEvent $event): DeliveryOutcome
+        {
+            if ($this->state['down']) {
+                throw new ServiceUnavailableException('CONNECTION_UNREACHABLE: the ERP cannot be reached.');
+            }
+
+            return DeliveryOutcome::succeeded();
+        }
+    });
+    $this->transport->mode = 'accepted';
+    $ids = [($this->publish)(1, 'A'), ($this->publish)(2, 'B')];
+    $worker = ($this->worker)();
+
+    $worker->run();
+    $first = afinaOutageRow($ids[0], 'erp');
+    $paused = $this->logger->matching('aFina delivery consumer paused');
+
+    expect([$first->status, (int) $first->attempts, $first->error_code])->toBe(['retry', 0, 'CONNECTION_UNREACHABLE'])
+        ->and(afinaOutageRow($ids[1], 'erp')->status)->toBe(DeliveryStatus::QUEUED)
+        ->and(DB::table('afina_consumer_pauses')->where('consumer_id', 'erp')->value('paused_at'))->not->toBeNull()
+        ->and($paused)->toHaveCount(1)
+        ->and($paused[0]['context'])->toMatchArray(['consumer_id' => 'erp', 'reason' => 'inactive', 'waits' => 1])
+        ->and(afinaOutageRow($ids[0])->status)->toBe(DeliveryStatus::SUCCEEDED);
+
+    // Still down at four probes, more than the three attempts: the delivery spends none.
+    for ($i = 0; $i < 4; $i++) {
+        afinaAdvance(300);
+        $worker->run();
+    }
+
+    expect([afinaOutageRow($ids[0], 'erp')->status, (int) afinaOutageRow($ids[0], 'erp')->attempts])->toBe(['retry', 0]);
+
+    $state['down'] = false;
+    afinaAdvance(300);
+    $worker->run();
+
+    expect(DB::table('afina_deliveries')->where('consumer_id', 'erp')->pluck('status')->unique()->all())->toBe([DeliveryStatus::SUCCEEDED])
+        ->and($this->logger->matching('aFina delivery consumer resumed')[0]['context'])->toMatchArray(['consumer_id' => 'erp', 'via' => 'probe']);
 });
 
 it('retries a push that throws with the normal attempts, then buries it, never pausing', function () {

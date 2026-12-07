@@ -11,7 +11,8 @@ use Elcreator\aFina\Events\IntegrationEvent;
  * before the ack, an operator redelivery), so effects must be idempotent on
  * the event id. Throw RetryableIntegrationException for transient failures and
  * PermanentIntegrationException for ones a retry cannot fix; any other
- * throwable is treated as transient.
+ * throwable is treated as transient. Throw ServiceUnavailableException when the
+ * service itself is down: the delivery waits and the consumer pauses.
  */
 interface EventSubscriberInterface
 {

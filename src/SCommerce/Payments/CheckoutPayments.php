@@ -15,6 +15,7 @@ use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 use Seiger\sCommerce\Payment\PaymentFlow;
@@ -261,6 +262,32 @@ final class CheckoutPayments
 
         return ['identifier' => (string) $order->getAttribute('identifier'), 'kind' => $request['kind'],
             'amount' => SCommerceLedger::money($request['amount'], $request['currency'])->toDecimalString(), 'currency' => $request['currency']];
+    }
+
+    /**
+     * The latest aFina payment of an order, for the theme's thank-you page. Found by the order
+     * identifier that the return URL carries, never by a numeric id; no amounts or customer data.
+     * Null when the order is unknown or deleted or has no aFina payment.
+     *
+     * @return array{payment_id: string, method: string, kind: string, status: string, pending_stage: ?string}|null
+     */
+    public function orderPayment(string $identifier): ?array
+    {
+        $order = $this->order(['identifier' => $identifier]);
+        $payment = $order === null ? null : DB::table('afina_payments')
+            ->where('commerce_source', OrderMapper::SOURCE)
+            ->where('order_local_type', self::ORDER_TYPE)
+            ->where('order_local_id', (string) $order->getKey())
+            ->orderByDesc('id')
+            ->first(['uuid', 'method_code', 'ledger_kind', 'status', 'pending_stage']);
+
+        return $payment === null ? null : [
+            'payment_id' => (string) $payment->uuid,
+            'method' => (string) $payment->method_code,
+            'kind' => (string) $payment->ledger_kind,
+            'status' => (string) $payment->status,
+            'pending_stage' => PaymentStatus::stage((string) $payment->status, $payment->pending_stage),
+        ];
     }
 
     /** @return string|null why the connection cannot take payments, null when it can */

@@ -580,6 +580,8 @@ final class DeliveryWorker
     private static function failure(\Throwable $e): DeliveryOutcome
     {
         return match (true) {
+            // Before its parent class: a service outage waits and pauses instead of using up attempts.
+            $e instanceof ServiceUnavailableException => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::describe($e), $e->retryAfterSeconds),
             $e instanceof PermanentIntegrationException => DeliveryOutcome::permanent(self::describe($e), $e->remedy),
             $e instanceof RetryableIntegrationException => DeliveryOutcome::retry(self::describe($e), $e->retryAfterSeconds),
             default => DeliveryOutcome::retry(self::describe($e)),

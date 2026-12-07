@@ -200,6 +200,20 @@ it('pauses and resumes the history lane and resumes live, audited as manager:<id
         ->and($html)->toContain('month end')->toContain('manager:5');
 });
 
+it('shows a live lane that retries after errors as retrying, not as running or paused', function () {
+    $lane = static fn () => afinaMcpOps()->consumers([])['consumers'][0];
+    $before = [$lane()['live_retrying'], (string) afinaManagerGet(['tab' => 'consumers'])->getContent()];
+    afinaMcpDelivery(afinaMcpEvent('814'), 'adolibarr.erp', ['status' => DeliveryStatus::RETRY, 'attempts' => 3,
+        'last_error' => 'RetryableIntegrationException: CONNECTION_UNREACHABLE: Dolibarr cannot be reached.']);
+    afinaMcpDelivery(afinaMcpEvent('815'), 'adolibarr.erp', ['status' => DeliveryStatus::RETRY, 'lane' => 'history']);
+    $html = (string) afinaManagerGet(['tab' => 'consumers'])->getContent();
+
+    expect($before[0])->toBe(0)
+        ->and($before[1])->toContain('Pauses by itself when the service reports that it is down.')->not->toContain('Retrying')
+        ->and([$lane()['live_retrying'], $lane()['paused']])->toBe([1, false])
+        ->and($html)->toContain('Retrying')->toContain('1 waiting to retry with backoff');
+});
+
 it('shows a refused filter as a notice instead of failing the page', function () {
     $response = afinaManagerGet(['tab' => 'deliveries', 'status' => 'bogus']);
     $unknown = afinaManagerGet(['tab' => 'mappings', 'connection' => 'nope']);
@@ -295,6 +309,7 @@ it('has an English string for every key the module uses', function () {
         ...array_map(static fn ($s) => 'status_' . $s, ['queued', 'running', 'retry', 'succeeded', 'dead', 'ignored', 'cancelled']),
         ...array_map(static fn ($s) => 'ui_worker_' . $s, ['running', 'stale', 'never']),
         ...array_map(static fn ($s) => 'ui_queue_' . $s, ['queued', 'retry', 'running', 'dead', 'history_pending']),
+        ...array_map(static fn ($s) => 'ui_stage_' . $s, ['awaiting_customer', 'processing']),
     ];
     $missing = array_values(array_diff(array_unique([...$m[1], ...$dynamic]), array_keys($lang)));
 
@@ -327,6 +342,23 @@ it('shows a failed payment with its reason to the agent tools and on the payment
         ->and(DB::table('afina_payments')->where('order_local_id', '813')->update(['failure_code' => 'expired']) && $byOrder('813')['failure'] === null)->toBeTrue()
         ->and(afinaMcpOps()->payments(['status' => 'failed'])['total'])->toBe(2)
         ->and($html)->toContain('insufficient_funds')->toContain('invalid_return_url')->toContain('af-badge is-bad');
+});
+
+it('shows where a pending payment stands to the agent tools and on the payments tab, and nothing once it moved on', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $opened = afinaMcpPayment($this->connection, '816');
+    $submitted = afinaMcpPayment($this->connection, '817');
+    $legacy = afinaMcpPayment($this->connection, '818');
+    DB::table('afina_payments')->where('uuid', $opened)->update(['status' => 'pending', 'pending_stage' => 'awaiting_customer']);
+    DB::table('afina_payments')->where('uuid', $submitted)->update(['status' => 'pending', 'pending_stage' => 'processing']);
+    DB::table('afina_payments')->where('uuid', $legacy)->update(['status' => 'pending']);
+    DB::table('afina_payments')->where('order_local_id', '813')->update(['pending_stage' => 'processing']);
+
+    $stage = static fn (string $order) => afinaMcpOps()->payments(['order' => $order])['payments'][0]['pending_stage'];
+    $html = (string) afinaManagerGet(['tab' => 'payments', 'status' => 'pending'])->getContent();
+
+    expect([$stage('816'), $stage('817'), $stage('818'), $stage('813')])->toBe(['awaiting_customer', 'processing', null, null])
+        ->and($html)->toContain('awaiting customer')->toContain('>processing<');
 });
 
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {

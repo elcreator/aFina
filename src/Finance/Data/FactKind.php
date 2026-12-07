@@ -7,7 +7,10 @@ enum FactKind: string
 {
     /** Money captured: one journal row and one PaymentCaptured. */
     case CAPTURE = 'capture';
-    /** The remote payment exists and awaits the payer; moves status only, no money. */
+    /**
+     * The payer finished on the provider's side but money has not moved yet (e.g. a submitted SEPA
+     * mandate): status pending with stage processing, no money. Send none for a page merely opened.
+     */
     case PENDING = 'pending';
     /** The opened payment failed for good, e.g. a declined or returned debit: pending to failed and one PaymentFailed. */
     case FAILURE = 'failure';

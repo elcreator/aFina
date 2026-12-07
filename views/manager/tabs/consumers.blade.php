@@ -33,6 +33,9 @@
                         <span class="af-badge is-warn">{{ $ui->t('ui_paused') }}</span>
                         <div class="af-small">{{ $c['pause_reason'] }}</div>
                         <div class="af-small af-muted">{{ $ui->t('ui_paused_since', ['time' => $ui->time($c['paused_at'])]) }} · {{ $ui->t('ui_next_probe') }}: {{ $ui->time($c['next_probe_at']) }}</div>
+                    @elseif(($c['live_retrying'] ?? 0) > 0)
+                        <span class="af-badge is-warn">{{ $ui->t('ui_retrying') }}</span>
+                        <div class="af-small af-muted">{{ $ui->t('ui_live_retrying', ['n' => $c['live_retrying']]) }}</div>
                     @else
                         <span class="af-badge is-ok">{{ $ui->t('ui_running') }}</span>
                     @endif
