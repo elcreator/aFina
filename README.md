@@ -272,6 +272,44 @@ deposit operations come later.
 - **Test connection.** `ConnectionTester::test()` runs a read-only health check, recorded as a READ operation. It
   changes no connection, credential or payment and does not switch the site to that connection.
 
+### Internal payment sources
+
+Some money is taken without a gateway: a gift card, later store credit or cash at pickup. Such a source has no
+manifest, connection, credentials or webhook, and it never appears among the providers or the sCommerce payment
+methods. Its package registers it with `app(ProviderRegistry::class)->registerInternalSource('giftcard')`. The id has
+2 to 27 lowercase letters, digits or underscores and must not be a provider id.
+
+The source records a capture inside the same database transaction that takes the money, e.g. the card debit:
+
+```php
+DB::transaction(function () use ($redemption, $order) {
+    // ... debit the card ...
+    app(InternalPayments::class)->capture(new InternalCapture(
+        source: 'giftcard',
+        reference: $redemption->uuid,          // the source's id of this money movement
+        money: new Money(2500, 'EUR'),         // minor units
+        environment: 'live',                   // or 'test'
+        ledgerKind: 'final',                   // deposit, final or manual
+        commerceSource: 'scommerce',
+        orderLocalId: (string) $order->getKey(),
+        methodCode: 'giftcard',                // defaults to the source id
+    ));
+});
+```
+
+- The capture is a captured payment, a journal row and a `PaymentCaptured`, written through the outbox in the
+  caller's transaction. A rollback leaves none of them. Without an open transaction, or with an outbox on another
+  database connection, the call is refused.
+- One capture per source and reference. A repeat with the same arguments returns the first capture
+  (`duplicate`). A repeat with another amount, currency, environment, kind, order or method throws.
+- The event has the gateway shape: `provider` is the source id, `provider_ref` the reference, `provider_account` is
+  empty and the envelope has no `connection_id`. Consumers only need a mapping for the method code, e.g.
+  `giftcard`.
+- The sCommerce ledger consumer writes the row as provider `<source>-<environment>` (e.g. `giftcard-live`) with the
+  reference as `providerRef`. A source that already wrote that row in its own transaction gets no second row.
+- Refunds back to a source are not recorded yet, because Finance has no refund event. The result's `factId` is the
+  parent a future refund fact will name.
+
 ## Optional transport
 
 aFina works fully offline. The kernel defines the contracts an optional hosted transport implements, and nothing
