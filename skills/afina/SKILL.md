@@ -183,5 +183,7 @@ be undone.
 | `forbidden` | Manager lacks `afina_manage` / `afina_refund` / `afina_capture`, or no manager identity | Ask the owner to grant it |
 | HTTP `403` `tool_denied` / `scope_denied` | Write or destructive tools off, or token lacks the scope | Enable in MCP settings; recreate the token |
 | `afina.conflict` | The state changed (already redelivered, paused, mapping revision moved) | Re-read and decide again |
+| `afina.mapping_invalid` | The connector refused the mapping value; `suggested_value` when it found one | Quote the message, confirm the suggestion with the owner, save again |
+| `afina.mapping_unchecked` | The connected service could not check the value; nothing saved. `reason`: `unavailable`, `permission_denied` or `failed` | `unavailable`: retry when the service answers; `permission_denied`: the owner fixes the API user's rights or key; otherwise quote the message |
 | `refused` naming `mcp.subject_tools` | Personal data tools are off | Only the owner can turn them on |
 | Delivery stays `queued` | No worker | Start `afina:deliver` |

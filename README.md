@@ -446,7 +446,11 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
   the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
   irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.
 - **Mappings**: per connection, the keys failed deliveries wait for, the mappings with their revision; save (a
-  replacement needs the revision shown) and delete (confirmed).
+  replacement needs the revision shown) and delete (confirmed). A connector class implementing
+  `Connectors\MappingValueValidator` checks a value before it is saved here or by `afina.mapping.save`: an invalid
+  value is refused with the connector's translated reason (and a suggested value where it found one), a value it
+  cannot check is not saved (the validator throws `MappingCheckFailed` with the reason `unavailable`,
+  `permission_denied` or `failed`, which picks the message), and a normalized value is stored instead of the typed one.
 - **Payments**: by order and status, with amounts, the pending stage, provider facts, environment and the ids
   connected services hold for the order; no customer data.
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
