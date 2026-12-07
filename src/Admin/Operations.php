@@ -36,6 +36,9 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aFina\SCommerce\OrderBackfill;
+use Elcreator\aFina\SCommerce\OrderBackfillException;
+use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
@@ -559,6 +562,20 @@ final class Operations
         return ['payment_methods' => $catalog->methods($this->app->make(CheckoutPayments::class)), 'offers' => $catalog->offers()];
     }
 
+    /**
+     * The current or last backfill of existing sCommerce orders, with the status codes of the
+     * orders it can reach.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function scommerceBackfillStatus(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $backfill = $this->backfill();
+
+        return ['backfill' => $backfill->status(), 'statuses' => $backfill->statuses()];
+    }
+
     // ---------------------------------------------------------------- writes
 
     /** @param array<string, mixed> $a */
@@ -883,6 +900,61 @@ final class Operations
         return ['payment_method' => ['id' => $added['id'], 'created' => $added['created'], 'active' => $added['active'], 'method' => $method, 'connection_id' => $connection->id()]];
     }
 
+    /**
+     * Sends existing sCommerce orders aFina has not sent yet, as `OrderCreated` with `backfill: true`,
+     * to every consumer of OrderCreated. Irreversible (the consumers get the events), so it needs
+     * the destructive gate and confirm; `dry_run` only counts and lists the consumers.
+     *
+     * @param array<string, mixed> $a from, to (YYYY-MM-DD), status, ids, dry_run, reason, confirm
+     */
+    public function scommerceBackfill(array $a): array
+    {
+        $dryRun = $this->flag($a, 'dry_run');
+
+        if (!$dryRun) {
+            $this->writeGate(true);
+        }
+
+        $this->access->require(Permissions::MANAGE);
+        $backfill = $this->backfill();
+
+        try {
+            $filter = OrderBackfillFilter::fromInput($a);
+        } catch (\InvalidArgumentException $e) {
+            preg_match('/^(from|to|status|id)/', $e->getMessage(), $m);
+
+            throw AdminFailure::invalid(match ($m[1] ?? 'id') { 'id' => 'ids', default => $m[1] }, $e->getMessage());
+        }
+
+        if ($dryRun) {
+            return ['dry_run' => true, 'filter' => $filter->toArray()] + $backfill->preview($filter);
+        }
+
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        try {
+            return ['backfill' => $backfill->start($filter, $this->access->actorId(), SecretMask::redact($reason, 500))];
+        } catch (OrderBackfillException $e) {
+            throw $e->reason === OrderBackfillException::RUNNING ? AdminFailure::conflict($e->getMessage()) : AdminFailure::refused($e->getMessage(), 422);
+        }
+    }
+
+    /** @param array<string, mixed> $a reason */
+    public function scommerceBackfillCancel(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $backfill = $this->backfill();
+        $reason = $this->reason($a);
+
+        try {
+            return ['backfill' => $backfill->cancel($this->access->actorId(), SecretMask::redact($reason, 500))];
+        } catch (OrderBackfillException $e) {
+            throw AdminFailure::conflict($e->getMessage());
+        }
+    }
+
     // ---------------------------------------------------------------- personal data (opt-in)
 
     /** @param array<string, mixed> $a */
@@ -996,6 +1068,12 @@ final class Operations
     public static function scommerceActive(): bool
     {
         return Container::getInstance()->bound(CheckoutPayments::class);
+    }
+
+    /** Whether the sCommerce order adapter is wired (the backfill of existing orders needs it, not the payment bridge). */
+    public static function scommerceOrdersActive(): bool
+    {
+        return Container::getInstance()->bound(SCommerceAdapter::class);
     }
 
     /** Changes with the package version, so connected clients re-read the tool definitions after an update. */
@@ -1120,6 +1198,15 @@ final class Operations
         if (!self::scommerceActive()) {
             throw AdminFailure::refused('sCommerce payment methods are not active on this site (sCommerce with payment methods and aFina Finance are needed).');
         }
+    }
+
+    private function backfill(): OrderBackfill
+    {
+        if (!$this->app->bound(OrderBackfill::class)) {
+            throw AdminFailure::refused('The sCommerce order adapter is not active on this site (sCommerce is needed).');
+        }
+
+        return $this->app->make(OrderBackfill::class);
     }
 
     private function connection(string $reference): Connection

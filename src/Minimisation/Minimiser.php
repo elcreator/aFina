@@ -10,11 +10,12 @@ use Elcreator\aFina\Events\EventValidator;
  * run first; the view's payload_hash is computed over the filtered payload only, and
  * every removed or masked path is listed in transport.redactions.
  *
- * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency and
- * time; `allowlist` keeps the listed JSON Pointers (`*` matches one segment) and may
- * mask listed ones to their last 4 characters; `full` keeps the payload. `analytics` is the
- * observe view plus `method_code` and the order link of each allocation (`commerce_source`,
- * `order_local_id`): conversions with a value, nothing about the payer or the provider account.
+ * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency,
+ * time, environment and a `backfill: true` marker; `allowlist` keeps the listed JSON
+ * Pointers (`*` matches one segment) and may mask listed ones to their last 4
+ * characters; `full` keeps the payload. `analytics` is the observe view plus `method_code`
+ * and the order link of each allocation (`commerce_source`, `order_local_id`): conversions
+ * with a value, nothing about the payer or the provider account.
  */
 final class Minimiser
 {
@@ -117,8 +118,13 @@ final class Minimiser
             $view['environment'] = $payload['environment'];
         }
 
+        // A history marker (sCommerce backfill), so a consumer can treat old orders apart.
+        if (($payload['backfill'] ?? null) === true) {
+            $view['backfill'] = true;
+        }
+
         foreach (array_keys($payload) as $key) {
-            if (!in_array($key, ['status', 'amount_minor', 'currency', 'money', 'environment'], true)) {
+            if (!in_array($key, ['status', 'amount_minor', 'currency', 'money', 'environment'], true) && !($key === 'backfill' && isset($view['backfill']))) {
                 $redactions[] = ['path' => self::pointer('', (string) $key), 'method' => 'drop'];
             }
         }
