@@ -569,3 +569,24 @@ it('answers a refusal as a ToolError result an agent can branch on', function ()
         ->and($result['data'])->toBe(['ok' => false, 'error' => 'forbidden', 'message' => 'The manager lacks the permission afina_manage.', 'status' => 403])
         ->and($missing['data']['candidates'])->toBe([['id' => $this->connection->id(), 'title' => 'dolibarr live acct_dolibarr']]);
 });
+
+it('lists the reason of the last status change and a live throttle window, never a passed one', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $repository->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant', ['active']);
+    $repository->throttle($this->connection->id(), new DateTimeImmutable('2026-12-07 11:00:00.500', new DateTimeZone('UTC')));
+    afinaMcpAs(7, [Permissions::VIEW]);
+
+    $live = afinaMcpCall(Tools\ConnectionsTool::class, ['status' => 'needs_reauth']);
+    Carbon::setTestNow(Carbon::parse('2026-12-07 11:00:01', 'UTC'));
+    $passed = afinaMcpCall(Tools\ConnectionsTool::class);
+
+    expect($live['data']['connections'][0])->toMatchArray([
+        'status' => 'needs_reauth',
+        'status_reason' => 'invalid_grant',
+        'status_changed_at' => '2026-12-07T10:00:00.000Z',
+        'throttled_until' => '2026-12-07T11:00:00.500Z',
+    ])
+        ->and($passed['data']['connections'][0]['throttled_until'])->toBeNull()
+        ->and($passed['data']['connections'][0]['status_reason'])->toBe('invalid_grant');
+});

@@ -384,3 +384,26 @@ it('registers the module under Modules where the core offers routing modules, un
 
     expect($app->modules)->toBe([]);
 });
+
+it('shows the reason of the last status change and a live throttle window on the connections tab, read only', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $repository->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant', ['active']);
+    $repository->throttle($this->connection->id(), new DateTimeImmutable('2026-12-07 11:00:00', new DateTimeZone('UTC')));
+
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $html = (string) afinaManagerGet(['tab' => 'connections'])->getContent();
+
+    expect($html)->toContain('Reason: invalid_grant')
+        ->toContain('Since 2026-12-07 10:00:00 UTC')
+        ->toContain('Rate-limited until 2026-12-07 11:00:00 UTC')
+        ->and(str_contains($html, 'method="post"'))->toBeFalse();
+
+    Carbon::setTestNow(Carbon::parse('2026-12-07 11:00:01', 'UTC'));
+
+    expect((string) afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('Reason: invalid_grant')->not->toContain('Rate-limited until');
+
+    afinaMcpAs(7, ['afina_refund']);
+
+    expect(afinaManagerGet(['tab' => 'connections'])->getStatusCode())->toBe(403);
+});
