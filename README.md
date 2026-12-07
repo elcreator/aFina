@@ -642,14 +642,15 @@ state and the journal live in kernel tables.
 
 Orders that were in the shop before aFina are not sent by default. The first `afina:scommerce:scan` records a
 baseline in its cursor (`baseline_at`, the time, and `baseline_id`, the highest order id then) and moves the cursor
-to the newest order, publishing nothing. Orders created or changed after that are sent as usual; an old order that
+to the newest order, publishing nothing; orders written in that same second are remembered by content, so a later
+write in the same second still counts as a change. Orders created or changed after that are sent as usual; an old order that
 changes later is sent then, as `OrderCreated` (aFina has not seen it before). A scan cursor saved before this version
 has no baseline and keeps working as before.
 
 To send the history, load it explicitly. `OrderBackfill` publishes `OrderCreated` for every order up to
 `baseline_id` that has no revision in aFina (without a baseline: up to the highest id when the run starts);
 soft-deleted orders are left out. Filters: creation period (`from`/`to`, whole days), status codes and order ids.
-A dry run only counts the orders and lists the consumers that would get them. A run is one background job
+A dry run only counts the orders and lists the consumers that would get them (by the environments of those orders). A run is one background job
 (`afina.scommerce.backfill`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
 continues in the next drain run after about 50 seconds. Only one run at a time: a second start is refused until
 the first ends or is cancelled. A cancel stops it between two batches. An order already sent has a revision and is

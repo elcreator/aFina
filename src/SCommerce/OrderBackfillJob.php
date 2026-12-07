@@ -60,7 +60,7 @@ final class OrderBackfillJob implements JobHandlerInterface
             return JobOutcome::retry('The job lease was lost.');
         }
 
-        $this->backfill->finish(OrderBackfill::CANCELLED);
+        $this->backfill->finish(OrderBackfill::CANCELLED, null, $runtime->jobId()->value);
 
         return JobOutcome::permanent('Cancelled.');
     }

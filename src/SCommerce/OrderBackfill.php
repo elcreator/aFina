@@ -64,8 +64,9 @@ final class OrderBackfill
     public function preview(OrderBackfillFilter $filter): array
     {
         $upper = $this->upperId();
+        [$orders, $environments] = $this->count($filter, $upper);
 
-        return ['orders' => $this->count($filter, $upper), 'upper_id' => $upper, 'baseline' => $this->scanner->baseline(), 'consumers' => $this->consumers()];
+        return ['orders' => $orders, 'upper_id' => $upper, 'baseline' => $this->scanner->baseline(), 'consumers' => $this->consumers($environments)];
     }
 
     /**
@@ -93,8 +94,8 @@ final class OrderBackfill
     public function start(OrderBackfillFilter $filter, string $actor, string $reason = ''): array
     {
         $upper = $this->upperId();
-        $total = $this->count($filter, $upper);
-        $consumers = array_column($this->consumers(), 'consumer');
+        [$total, $environments] = $this->count($filter, $upper);
+        $consumers = array_column($this->consumers($environments), 'consumer');
 
         $checkpoint = $this->checkpoints->locked($this->scope(), function (Checkpoint $current) use ($filter, $actor, $reason, $upper, $total, $consumers) {
             $state = $this->reconcile($current->cursor) ?? $current->cursor;
@@ -187,8 +188,11 @@ final class OrderBackfill
             return true;
         }
 
+        // The run this batch belongs to: a run started after this worker lost its job is not its to change.
+        $job = (string) ($state['job_id'] ?? '');
+
         if ($state['status'] === self::CANCELLING) {
-            $this->finish(self::CANCELLED);
+            $this->finish(self::CANCELLED, null, $job);
 
             return true;
         }
@@ -216,11 +220,15 @@ final class OrderBackfill
         $over = $rows->count() < max(1, $limit);
         $lastId = $rows->isEmpty() ? (int) $state['after_id'] : (int) $rows->last()->getKey();
 
-        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $over, $lastId) {
+        $superseded = false;
+
+        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $over, $lastId, $job, &$superseded) {
             $state = $current->cursor;
 
-            // Closed meanwhile (reconciled after a dead or cancelled job): never reopen it.
-            if (!in_array($state['status'] ?? null, self::ACTIVE, true)) {
+            // Closed meanwhile (reconciled after a dead or cancelled job), or replaced by a newer run: never reopen or touch it.
+            if (!in_array($state['status'] ?? null, self::ACTIVE, true) || (string) ($state['job_id'] ?? '') !== $job) {
+                $superseded = true;
+
                 return null;
             }
 
@@ -230,13 +238,14 @@ final class OrderBackfill
                 'errors' => (int) $state['errors'] + $errors, 'finished_at' => $status === self::DONE ? self::now() : null] + $state;
         });
 
-        return $over;
+        return $over || $superseded;
     }
 
-    /** Closes the active run as cancelled or failed (the job's own stop). */
-    public function finish(string $status, ?string $error = null): void
+    /** Closes the active run as cancelled or failed (the job's own stop); with $jobId, only while that job's run is the active one. */
+    public function finish(string $status, ?string $error = null, ?string $jobId = null): void
     {
         $this->checkpoints->locked($this->scope(), static fn (Checkpoint $current) => in_array($current->cursor['status'] ?? null, self::ACTIVE, true)
+            && ($jobId === null || (string) ($current->cursor['job_id'] ?? '') === $jobId)
             ? ['status' => $status, 'finished_at' => self::now(), 'error' => $error] + $current->cursor
             : null);
     }
@@ -314,10 +323,16 @@ final class OrderBackfill
         return $query;
     }
 
-    private function count(OrderBackfillFilter $filter, int $upper): int
+    /**
+     * How many matching orders a run would send, and the environments of those orders.
+     *
+     * @return array{0: int, 1: list<string>}
+     */
+    private function count(OrderBackfillFilter $filter, int $upper): array
     {
         $count = 0;
         $after = 0;
+        $environments = [];
 
         do {
             $ids = $this->orders($filter, $upper)->where('id', '>', $after)->orderBy('id')->limit(self::COUNT_CHUNK)->pluck('id')
@@ -327,11 +342,19 @@ final class OrderBackfill
                 break;
             }
 
-            $count += count($ids) - count($this->known($ids));
+            $unsent = array_values(array_diff($ids, array_map('intval', array_keys($this->known($ids)))));
+            $count += count($unsent);
             $after = (int) end($ids);
+
+            // Whole rows, read only while an environment is still unseen: the mapper derives it from them.
+            if ($unsent !== [] && array_diff(['live', 'test'], $environments) !== []) {
+                foreach ($this->adapter->orders()->whereIn('id', $unsent)->get() as $order) {
+                    $environments[OrderMapper::environmentOf($order->getAttributes())] = true;
+                }
+            }
         } while (count($ids) === self::COUNT_CHUNK);
 
-        return $count;
+        return [$count, array_keys($environments)];
     }
 
     /**
@@ -353,20 +376,24 @@ final class OrderBackfill
         return array_fill_keys(array_map('strval', $found), true);
     }
 
-    /** @return list<array{consumer: string, environment: string}> consumers subscribed to OrderCreated */
-    private function consumers(): array
+    /**
+     * The consumers the publisher routes an `OrderCreated` of any of these environments to.
+     *
+     * @param list<string> $environments
+     * @return list<array{consumer: string, environment: string}>
+     */
+    private function consumers(array $environments): array
     {
-        $out = [];
+        $ids = [];
 
-        foreach ($this->subscriptions->consumers() as $id) {
-            $types = $this->subscriptions->get($id)['event_types'] ?? [];
-
-            if (in_array(SubscriptionRegistry::ALL, $types, true) || in_array('OrderCreated', $types, true)) {
-                $out[] = ['consumer' => $id, 'environment' => $this->subscriptions->environment($id)];
-            }
+        foreach ($environments as $environment) {
+            $ids = [...$ids, ...$this->subscriptions->consumersOf('OrderCreated', $environment)];
         }
 
-        return $out;
+        $ids = array_values(array_unique($ids));
+        sort($ids, SORT_STRING);
+
+        return array_map(fn (string $id) => ['consumer' => $id, 'environment' => $this->subscriptions->environment($id)], $ids);
     }
 
     private function scope(): CheckpointScope

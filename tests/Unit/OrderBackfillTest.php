@@ -218,6 +218,30 @@ it('lets checkout paths that saw an order before the first scan keep their event
     expect($scanner->scan())->toBe(0)->and(afinaK32Events())->toHaveCount(1);
 });
 
+it('sends an existing order changed in the second of the baseline, and keeps the unchanged ones out', function () {
+    afinaK32History(2);
+    // Written in the very second the first scan runs, as the newest rows of the shop.
+    afinaK32Orders([3 => ['2026-11-01 00:00:00', 1, AFINA_K32_NOW], 4 => ['2026-11-02 00:00:00', 1, AFINA_K32_NOW]]);
+    $scanner = $this->app->make(OrderScanner::class);
+
+    expect($scanner->scan())->toBe(0)->and(afinaK32Events())->toBe([])
+        ->and($scanner->baseline())->toBe(['at' => AFINA_K32_NOW, 'id' => 4]);
+
+    // A bulk write in that same second: its (updated_at, id) does not move past the baseline row.
+    DB::table('s_orders')->where('id', 3)->update(['status' => 3, 'updated_at' => AFINA_K32_NOW]);
+
+    expect($scanner->scan())->toBe(1)
+        ->and(array_map(static fn ($e) => [$e['type'], $e['id']], afinaK32Events()))->toBe([['OrderCreated', '3']]);
+
+    afinaAdvance(30);
+    expect($scanner->scan())->toBe(0);
+    afinaAdvance(400);
+    expect($scanner->scan())->toBe(0)->and($scanner->scan())->toBe(0)
+        ->and(afinaK32Events())->toHaveCount(1)
+        ->and(afinaK32Cursor())->not->toHaveKey('baseline_seen')
+        ->and(afinaK32Backfill()->preview(new OrderBackfillFilter())['orders'])->toBe(3);
+});
+
 it('keeps scanning from a cursor saved before K32, without a baseline, as before', function () {
     afinaK32History(3);
     DB::table('afina_checkpoints')->insert(['id' => (string) Str::uuid(), 'connection_id' => '', 'source' => 'scommerce', 'environment' => '',
@@ -250,6 +274,23 @@ it('counts in a dry run without publishing, and lists the consumers of OrderCrea
         ->and(afinaK32Events())->toBe([])
         ->and(DB::table('afina_jobs')->count())->toBe(0)
         ->and(afinaK32Backfill()->status())->toBeNull();
+});
+
+it('lists only the consumers whose environment one of the matching orders reaches', function () {
+    $registry = $this->app->make(SubscriptionRegistry::class);
+    $registry->subscribe('sandbox.erp', ['OrderCreated'], '', 'test');
+    $registry->subscribe('archive.all', [SubscriptionRegistry::ALL], '', SubscriptionRegistry::ALL);
+    afinaK32History(3);
+    afinaK32Orders([4 => ['2026-11-01 00:00:00', 2, '2026-11-01 00:00:00']]);
+    DB::table('s_orders')->where('id', 4)->update(['meta' => json_encode(['integration' => ['environment' => 'test']])]);
+    $this->app->make(OrderScanner::class)->scan();
+    $consumers = static fn (array $in) => array_column(afinaK32Backfill()->preview(OrderBackfillFilter::fromInput($in))['consumers'], 'consumer');
+
+    expect($consumers(['status' => '1']))->toBe(['adolibarr.erp', 'archive.all'])
+        ->and($consumers(['status' => '2']))->toBe(['archive.all', 'sandbox.erp'])
+        ->and($consumers([]))->toBe(['adolibarr.erp', 'archive.all', 'sandbox.erp'])
+        ->and($consumers(['status' => '7']))->toBe([])
+        ->and(afinaK32Backfill()->start(OrderBackfillFilter::fromInput(['status' => '1']), 'cli')['consumers'])->toBe(['adolibarr.erp', 'archive.all']);
 });
 
 it('sends every order before the baseline without a revision once, marked backfill, and nothing on a second run', function () {
@@ -416,6 +457,46 @@ it('closes a cancelled run as cancelled even when its job settled as succeeded m
 
     expect($cancelling)->toBe('cancelling')
         ->and(afinaK32Backfill()->status())->toMatchArray(['status' => 'cancelled', 'error' => null]);
+});
+
+it('leaves a run started meanwhile alone when a worker that lost its run ends its batch', function () {
+    afinaK32History(5);
+    $this->app->make(OrderScanner::class)->scan();
+    $old = afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:5')['job_id'];
+    $next = null;
+    // While the stale worker publishes its first order, its job is closed as dead and a new run starts.
+    $publisher = new class ($this->app->make(EventPublisher::class), function () use ($old, &$next) {
+        DB::table('afina_jobs')->where('id', $old)->update(['status' => JobStatus::DEAD, 'active_key' => null]);
+        $next = afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:6');
+    }) implements EventPublisher {
+        public function __construct(private EventPublisher $inner, private ?\Closure $once)
+        {
+        }
+
+        public function publish(\Elcreator\aFina\Events\IntegrationEvent $event): \Elcreator\aFina\Events\PublishResult
+        {
+            [$once, $this->once] = [$this->once, null];
+            $once && $once();
+
+            return $this->inner->publish($event);
+        }
+    };
+    $stale = new OrderBackfill($this->app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), new \Elcreator\aFina\SCommerce\OrderIngest($publisher),
+        $this->app->make(OrderScanner::class), $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class),
+        $this->app->make(TaskQueue::class), $this->app->make(SubscriptionRegistry::class));
+
+    $over = $stale->step(2);
+
+    expect($next['job_id'])->not->toBe($old)
+        ->and(afinaK32Backfill()->status())->toMatchArray(['status' => 'queued', 'job_id' => $next['job_id'], 'done' => 0, 'published' => 0, 'started_by' => 'manager:6'])
+        ->and(json_decode((string) DB::table('afina_checkpoints')->where('consumer_id', 'scommerce.order-backfill')->value('cursor'), true)['after_id'])->toBe(0)
+        // The stale worker stops: the run it served is over.
+        ->and($over)->toBeTrue();
+
+    afinaK32Drain();
+
+    expect(afinaK32Backfill()->status())->toMatchArray(['status' => 'done', 'done' => 3, 'published' => 3])
+        ->and(afinaK32Events())->toHaveCount(5);
 });
 
 it('keeps secrets out of the reasons it stores and shows', function () {
