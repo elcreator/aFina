@@ -94,7 +94,10 @@ through MCP), or for creating payments.
    `active` with `has_credentials: true` in the right environment (test or live).
 2. `needs_reauth`, `degraded` or no credentials: the owner reconnects on the
    connector's page and checks the webhook URL and secret in the provider's
-   dashboard. You never see or send the secret.
+   dashboard. You never see or send the secret. `status_reason` says why the
+   connector changed the status (such as `invalid_grant`); a `throttled_until`
+   in the future means the provider rate-limits the account until then, and
+   nothing needs fixing.
 
 ### "The payment gateway is down"
 

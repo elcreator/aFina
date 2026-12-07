@@ -26,7 +26,7 @@ final class WebhookController
         }
 
         $result = $declared > $this->intake->maxBodyBytes()
-            ? new WebhookResponse(413, ['error' => 'payload_too_large'])
+            ? $this->intake->tooLarge($publicId)
             : $this->intake->handle($publicId, new WebhookRequest($request->getContent(), $headers));
 
         return new JsonResponse($result->body === [] ? new \stdClass() : $result->body, $result->status);
