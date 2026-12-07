@@ -318,6 +318,7 @@ it('quarantines a queued webhook whose receipt holds no body', function () {
     expect($worker->run()->dead)->toBe(1)
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('quarantined')
         ->and(DB::table('afina_webhook_receipts')->value('reason'))->toBe('body_unavailable')
-        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('store_body')
+        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('no intact body')
+        ->and(DB::table('afina_jobs')->value('remedy'))->toContain('store_body')
         ->and($this->processor->results)->toBe([]);
 });

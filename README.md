@@ -68,7 +68,9 @@ transient. A delivery can run more than once, so subscriber effects must be idem
   and is capped at 1000 bytes. The remedy of a permanent failure is kept apart in `afina_deliveries.remedy`: a
   translation key such as `aDolibarr::global.error_order_source_missing` as it is, or plain text. It is translated
   only when shown (`Delivery\Remedy::text()`, in the current language with English as the fallback; an unknown key
-  is shown as it is), and `afina:deliver` lists the deliveries it buried with their remedy.
+  is shown as it is), and `afina:deliver` lists the deliveries it buried with their remedy. The code at the head of
+  the error (`UNMAPPED_PRODUCT` in `PermanentIntegrationException: UNMAPPED_PRODUCT: ...`) is stored in the indexed
+  `afina_deliveries.error_code`; rows from before that column have it null and are parsed when shown.
 - **Order.** A consumer receives event n+1 of an aggregate only after its delivery of event n is `succeeded` or
   `ignored`. A failing or dead delivery holds back later events of that aggregate for that consumer only. Other
   consumers and other aggregates carry on. This applies to the `live` lane; see **Lanes**.
@@ -198,6 +200,9 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   other than success then ends as `cancelled`, and so does an expired lease. Hints known at the time of the request
   are dropped; a hint that arrives afterwards still runs.
 - **Retries.** Transient failures retry with the job's backoff. A permanent failure, or the last attempt, goes `dead`.
+  The remedy of a permanent failure is kept apart in `afina_jobs.remedy` and translated when shown, as for
+  deliveries: `JobStatus::$remedy` holds it as stored, `remedyText()` translates it, and `afina:jobs:drain` lists the
+  jobs it buried with their remedy.
 
 The lease length and batch size are in the `jobs` section of `config/aFina.php`.
 
@@ -338,8 +343,10 @@ Without eMCP nothing of `src/Mcp` is loaded; `mcp.enabled = false` switches the 
 Every tool checks the manager's permission itself, on top of eMCP's gate. Answers never contain credentials, webhook
 secrets, connection settings, raw payloads, receipts, payment context or customer data; events are shown in the
 observe view of the minimisation policy only. Refusals are eMCP `ToolError` results (`forbidden`, `not_found`,
-`invalid`, `refused`, `ambiguous`, `afina.conflict`, `afina.operation_failed`, `afina.requeue_failed`). Every change
-needs a `reason`, recorded with the manager (`mcp:<user id>`) in `afina_delivery_actions` or the mapping metadata.
+`invalid`, `refused`, `ambiguous`, `afina.conflict`, `afina.operation_failed`, `afina.requeue_failed`, `afina.listener_failed`). Every change
+needs a `reason`, recorded with the manager (`mcp:<user id>`) in `afina_delivery_actions`, the mapping metadata or,
+for a deleted mapping, `afina_mapping_actions`. Like eMCP's gate, the Administrator role (1) passes the `afina_view`
+and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_capture` stay explicit even for it.
 
 | Tool | Kind | Permission | Gate |
 |---|---|---|---|
@@ -359,6 +366,7 @@ needs a `reason`, recorded with the manager (`mcp:<user id>`) in `afina_delivery
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
+| `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
@@ -377,7 +385,9 @@ gets a `LocalAuthorization` with the manager and the reason.
 sends customers' personal data to the AI provider behind the agent; the shop owner decides whether that is lawful
 and is responsible for it (GDPR). While it is off the tools are not listed and a direct call is refused. Every
 call is logged (`aFina MCP subject tool`: tool, actor, a hash of the subject reference, reason, outcome), never the
-data itself.
+data itself. The hash is an HMAC keyed with the aFina secret (`AFINA_SECRET` or `core/custom/afina.secret`), so small
+customer ids cannot be found by hashing guesses; it changes when the secret is rotated, and without a secret the
+tools refuse.
 
 ## Permissions
 

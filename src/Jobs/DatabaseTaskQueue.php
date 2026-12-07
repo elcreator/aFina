@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Jobs;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Remedy;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
@@ -75,7 +76,7 @@ final class DatabaseTaskQueue implements TaskQueue
                 $values = ['pending_generation' => 0, 'pending_payload' => null, 'cancel_requested_at' => $row->cancel_requested_at ?? $now, 'updated_at' => $now];
 
                 if ($row->status !== JobStatus::RUNNING) {
-                    $values = ['status' => JobStatus::CANCELLED, 'active_key' => null, 'last_error' => 'Cancelled before it ran.'] + $values;
+                    $values = ['status' => JobStatus::CANCELLED, 'active_key' => null, 'last_error' => 'Cancelled before it ran.', 'remedy' => null] + $values;
                 }
 
                 return JobTable::guard($db->table(JobTable::TABLE), $row, ['status', 'generation', 'pending_generation', 'lease_token'])
@@ -98,6 +99,8 @@ final class DatabaseTaskQueue implements TaskQueue
             throw new JobException("Job {$id} does not exist.");
         }
 
+        $failure = Remedy::fromRow($row->last_error, $row->remedy ?? null);
+
         return new JobStatus(
             $id,
             (string) $row->job_type,
@@ -108,9 +111,10 @@ final class DatabaseTaskQueue implements TaskQueue
             (int) $row->max_attempts,
             $row->cancel_requested_at !== null,
             $row->available_at === null ? null : Carbon::parse($row->available_at),
-            $row->last_error,
+            $row->last_error === null ? null : $failure['error'],
             $row->result === null ? null : JobTable::decode($row->result),
             (string) $row->backend,
+            $failure['remedy'] === '' ? null : $failure['remedy'],
         );
     }
 

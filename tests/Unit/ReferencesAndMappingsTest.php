@@ -1,6 +1,7 @@
 <?php
 
 use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingDeleted;
 use Elcreator\aFina\Mappings\MappingException;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
@@ -197,6 +198,47 @@ it('lets every listener run and surfaces the first failure', function () {
     expect(fn () => $this->maps->put(new MappingChange('tax', 'k', 1)))->toThrow(RuntimeException::class, 'listener failed');
     expect($ran)->toBe(2)
         ->and($this->maps->getExact(new MappingQuery('tax', 'k')))->not->toBeNull();
+});
+
+it('deletes a local mapping with the current revision as an audited tombstone', function () {
+    $this->maps->put(new MappingChange('product_sku', 'A-1', 17, 'conn-1', 'live'));
+    $this->maps->put(new MappingChange('product_sku', 'A-1', 18, 'conn-1', 'live', expectedRevision: 1));
+    $deleted = [];
+    $saved = [];
+    $this->maps->onDeleted(function (MappingDeleted $e) use (&$deleted) {
+        $deleted[] = [$e->domain, $e->sourceKey, $e->connectionId, $e->environment, $e->revision, $e->actorId];
+    });
+    $this->maps->onSaved(function (MappingSaved $e) use (&$saved) {
+        $saved[] = $e->sourceKey;
+    });
+
+    expect(fn () => $this->maps->delete('conn-1', 'live', 'product_sku', 'A-1', 1, 'mcp:5', 'wrong id'))->toThrow(MappingException::class, 'revision conflict')
+        ->and(fn () => $this->maps->delete('conn-1', 'live', 'product_sku', 'A-1', 2, 'mcp:5', '  '))->toThrow(MappingException::class, 'reason')
+        ->and(fn () => $this->maps->delete('conn-1', 'test', 'product_sku', 'A-1', 2, 'mcp:5', 'wrong id'))->toThrow(MappingException::class, 'does not exist')
+        ->and(DB::table('afina_mapping_actions')->count())->toBe(0);
+
+    $gone = $this->maps->delete('conn-1', 'live', 'product_sku', 'A-1', 2, 'mcp:5', 'wrong id token=sk_live_abcdef0123456789');
+
+    expect($gone)->toMatchObject(['tombstone' => true, 'revision' => 3, 'value' => null])
+        ->and($this->maps->resolve(new MappingQuery('product_sku', 'A-1', 'conn-1', 'live')))->toBeNull()
+        ->and($this->maps->list('conn-1', 'live'))->toBe([])
+        ->and($deleted)->toBe([['product_sku', 'A-1', 'conn-1', 'live', 3, 'mcp:5']])
+        ->and($saved)->toBe([])
+        ->and((array) DB::table('afina_mapping_actions')->first(['mapping_id', 'action', 'domain', 'source_key', 'environment', 'revision', 'actor_id']))
+        ->toBe(['mapping_id' => $gone->id, 'action' => 'delete', 'domain' => 'product_sku', 'source_key' => 'A-1', 'environment' => 'live', 'revision' => 3, 'actor_id' => 'mcp:5'])
+        ->and(DB::table('afina_mapping_actions')->value('reason'))->toStartWith('wrong id')->not->toContain('sk_live_abcdef0123456789')
+        ->and(fn () => $this->maps->delete('conn-1', 'live', 'product_sku', 'A-1', 3, 'mcp:5', 'again'))->toThrow(MappingException::class, 'does not exist');
+
+    $back = $this->maps->put(new MappingChange('product_sku', 'A-1', 19, 'conn-1', 'live', expectedRevision: 3));
+
+    expect($back->revision)->toBe(4)->and($back->tombstone)->toBeFalse()->and($saved)->toBe(['A-1']);
+});
+
+it('refuses to delete a mapping managed by config or the hosted service', function () {
+    $this->maps->put(new MappingChange('tax', 'vat20', 1, managedBy: 'config'));
+
+    expect(fn () => $this->maps->delete('', '', 'tax', 'vat20', 1, 'mcp:5', 'cleanup'))->toThrow(MappingException::class, 'managed by config')
+        ->and($this->maps->resolve(new MappingQuery('tax', 'vat20'))->value)->toBe(1);
 });
 
 it('compares mapping source keys case-sensitively', function () {

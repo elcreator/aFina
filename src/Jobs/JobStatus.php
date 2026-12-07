@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Jobs;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Remedy;
 
 /** State of a logical job, as seen by its caller. */
 final readonly class JobStatus
@@ -17,7 +18,10 @@ final readonly class JobStatus
     /** States that hold the active key. */
     public const ACTIVE = [self::QUEUED, self::RUNNING, self::RETRY];
 
-    /** @param array<string, mixed>|null $result */
+    /**
+     * @param array<string, mixed>|null $result
+     * @param string|null $remedy as stored: a translation key or plain text; see remedyText()
+     */
     public function __construct(
         public JobId $id,
         public string $type,
@@ -31,7 +35,14 @@ final readonly class JobStatus
         public ?string $lastError,
         public ?array $result,
         public string $backend,
+        public ?string $remedy = null,
     ) {
+    }
+
+    /** What to change before running the job again, in $locale (default: current) with English as the fallback. */
+    public function remedyText(?string $locale = null): string
+    {
+        return Remedy::text($this->remedy, $locale);
     }
 
     public function isFinished(): bool

@@ -109,6 +109,20 @@ final class Crypt
         return $this->encrypt($this->decrypt($payload, $context), $context);
     }
 
+    /**
+     * HMAC-SHA256 (hex) of $data under a subkey of the current key for $purpose: a stable
+     * pseudonym, such as the subject reference in an audit line, that cannot be reversed by
+     * hashing guessed small ids. It changes when the key is rotated.
+     */
+    public function keyedHash(string $data, string $purpose): string
+    {
+        if ($purpose === '') {
+            throw new CryptException('A keyed hash needs a purpose.');
+        }
+
+        return hash_hmac('sha256', $data, hash_hmac('sha256', 'afina-keyed-hash:' . $purpose, $this->currentKey, true));
+    }
+
     /** @return array{0: string, 1: int} plaintext and the index of the key that opened it (0 = current) */
     private function open(string $payload, string $context): array
     {

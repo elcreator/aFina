@@ -5,6 +5,7 @@ use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
@@ -131,9 +132,20 @@ it('clears the remedy when the delivery is redelivered and then succeeds', funct
     });
     DB::table('afina_deliveries')->update(['status' => 'queued', 'attempts' => 0]);
 
+    expect(DB::table('afina_deliveries')->value('error_code'))->toBe('MINIMISATION_POLICY_MISSING');
+
     $worker->run();
 
-    expect(DB::table('afina_deliveries')->value('remedy'))->toBeNull();
+    expect(DB::table('afina_deliveries')->value('remedy'))->toBeNull()
+        ->and(DB::table('afina_deliveries')->value('error_code'))->toBeNull();
+});
+
+it('reads the error code at the head of an error, with or without the exception class', function () {
+    expect(ErrorCode::of('PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1]'))->toBe('UNMAPPED_PRODUCT')
+        ->and(ErrorCode::of('ORDER_SOURCE_MISSING: no adapter Gave up after 3 attempts.'))->toBe('ORDER_SOURCE_MISSING')
+        ->and(ErrorCode::of('RetryableIntegrationException: ERP is busy'))->toBeNull()
+        ->and(ErrorCode::of('The lease expired during attempt 3 of 3; the subscriber may have stopped the worker.'))->toBeNull()
+        ->and(ErrorCode::of(null))->toBeNull();
 });
 
 it('lists the deliveries afina:deliver buried with the remedy translated', function () {

@@ -2,9 +2,14 @@
 
 namespace Elcreator\aFina\Console;
 
+use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Jobs\JobReport;
+use Elcreator\aFina\Jobs\JobStatus;
+use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\JobWorker;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Runs due fallback jobs in a bounded run. Scheduled every minute through the CMS scheduler;
@@ -18,6 +23,9 @@ class JobsDrainCommand extends Command
 
     protected $description = 'Run queued aFina background jobs, with leases, retry and cancellation.';
 
+    /** Most dead jobs listed after a run. */
+    private const DEAD_LINES = 10;
+
     public function handle(JobWorker $worker): int
     {
         $limit = max(1, (int) $this->option('limit'));
@@ -28,6 +36,7 @@ class JobsDrainCommand extends Command
             ? fn ($id, string $message, ?int $percent) => $this->line("[afina:jobs:drain] {$id}" . ($percent === null ? '' : " {$percent}%") . " {$message}")
             : null;
         $total = new JobReport();
+        $startedAt = Carbon::now();
 
         do {
             $pass = $worker->run($limit - $total->claimed, $stop, $reporter);
@@ -53,7 +62,27 @@ class JobsDrainCommand extends Command
             $total->requeued,
         ));
 
+        if ($total->dead > 0) {
+            $this->reportDead($startedAt);
+        }
+
         return self::SUCCESS;
+    }
+
+    /** The jobs that went dead in this run, with the remedy in the operator's language. */
+    private function reportDead(Carbon $since): void
+    {
+        $rows = DB::table(JobTable::TABLE)->where('backend', JobTable::BACKEND)->where('status', JobStatus::DEAD)->where('updated_at', '>=', $since)
+            ->orderBy('updated_at')->limit(self::DEAD_LINES)->get(['id', 'job_type', 'last_error', 'remedy']);
+
+        foreach ($rows as $row) {
+            $failure = Remedy::fromRow($row->last_error, $row->remedy);
+            $this->warn(sprintf('[afina:jobs:drain] dead %s (%s): %s', $row->id, $row->job_type, $failure['error']));
+
+            if ($failure['remedy'] !== '') {
+                $this->line('  ' . Remedy::text($failure['remedy']));
+            }
+        }
     }
 
     /** Idle wait between polls. */

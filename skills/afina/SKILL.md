@@ -40,8 +40,9 @@ through MCP), or for creating payments.
 - `tools/list` contains `afina.*` tools. Otherwise eMCP or aFina is missing, or
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
-  `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`
-  and `afina.subject.erase` also destructive tools and `mcp:destructive`.
+  `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
+  `afina.mapping.delete` and `afina.subject.erase` also destructive tools and
+  `mcp:destructive`.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
   `afina.health` shows its last heartbeat.
@@ -62,7 +63,9 @@ through MCP), or for creating payments.
 4. **Every change needs `reason`**: the owner's words, kept in the audit trail.
 5. **Never ignore a delivery on your own.** `afina.delivery.ignore` drops the data
    for that service for good. Explain what is lost, wait for the owner's explicit
-   yes, then call with `confirm=true`.
+   yes, then call with `confirm=true`. The same for `afina.mapping.delete`: a wrong
+   mapping is usually replaced with `afina.mapping.save`; delete only when the owner
+   wants the key unmapped, with `expected_revision` from `afina.mappings`.
 6. **Money only on request.** `afina.operation.run` for a refund or capture only
    when the owner asked for exactly that amount and order; say what will happen first.
 7. **Do not ask for secrets.** Never ask the owner for API keys, webhook secrets or
@@ -122,6 +125,7 @@ through MCP), or for creating payments.
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
+| `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
 | `afina.subject.export` | personal data | same, `reason`* (off by default) |
 | `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |

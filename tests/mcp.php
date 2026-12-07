@@ -67,11 +67,12 @@ function afinaMcpBoot(): Container
     return $app;
 }
 
-/** The manager eMCP runs the call as, with that manager's permissions. */
-function afinaMcpAs(int $userId, array $permissions = []): void
+/** The manager eMCP runs the call as, with that manager's permissions and role (1 is Administrator). */
+function afinaMcpAs(int $userId, array $permissions = [], int $role = 2): void
 {
     AfinaTestCore::$loginUserId = $userId;
     AfinaTestCore::$permissions = $permissions;
+    $_SESSION['mgrRole'] = $role;
 }
 
 /**

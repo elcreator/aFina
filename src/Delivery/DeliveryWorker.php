@@ -645,6 +645,7 @@ final class DeliveryWorker
             ];
         }
 
+        $values['error_code'] = ErrorCode::of($values['last_error'] ?? null);
         $db = $this->db();
         $update = static fn () => $db->table('afina_deliveries')
             ->where('id', $lease->deliveryId)
@@ -799,6 +800,7 @@ final class DeliveryWorker
                 'completed_at' => $now,
                 'last_error' => "The lease expired during attempt {$attempts} of {$this->backoff->maxAttempts}; the subscriber may have stopped the worker.",
                 'remedy' => null,
+                'error_code' => null,
                 'updated_at' => $now,
             ]);
 

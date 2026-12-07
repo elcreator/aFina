@@ -8,6 +8,8 @@ use Elcreator\aFina\Mcp\McpFailure;
 use Elcreator\aFina\Mcp\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
 use Elcreator\aFina\Mcp\Tools;
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 
@@ -47,7 +49,8 @@ it('finds and exports for a manager once enabled, and never logs the data', func
     $log = json_encode(afinaMcpLog()->records);
 
     expect($found['locations']['events'])->toBe(1)
-        ->and($found['subject'])->toStartWith('sha256:')
+        ->and($found['subject'])->toBe('hmac-sha256:' . $this->app->make(Crypt::class)->keyedHash(json_encode([['customer:42'], [], '']), 'mcp-subject'))
+        ->and($found['subject'])->not->toContain(hash('sha256', json_encode([['customer:42'], [], ''])))
         ->and($exported['json'])->toContain(AFINA_MCP_MARKER . '@example.com')
         ->and($noReason['error'])->toBe('invalid')
         ->and((new Tools\SubjectExportTool())->shouldRegister())->toBeTrue()
@@ -71,6 +74,17 @@ it('erases only as a confirmed, reasoned, destructive call of a manager', functi
         ->and(DB::table('afina_events')->where('event_id', $this->event)->value('payload'))->not->toContain(AFINA_MCP_MARKER)
         ->and(DB::table('afina_erasures')->value('actor_id'))->toBe('mcp:5')
         ->and(Tools\SubjectEraseTool::reversible())->toBeFalse();
+});
+
+it('refuses rather than audit with a guessable hash when no aFina secret is configured', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    $this->app->bind(Crypt::class, static fn () => throw new CryptException('No encryption key is configured.'));
+
+    $answer = afinaMcpCall(Tools\SubjectFindTool::class, $this->subject)['data'];
+
+    expect($answer['error'])->toBe('refused')
+        ->and($answer['message'])->toContain('AFINA_SECRET')
+        ->and(afinaMcpLog()->records[0]['context'])->toMatchArray(['subject' => null, 'outcome' => 'refused']);
 });
 
 it('refuses an empty or malformed subject', function () {

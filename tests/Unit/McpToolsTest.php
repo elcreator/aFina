@@ -10,6 +10,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingDeleted;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Mcp\AfinaTool;
@@ -71,7 +72,7 @@ afterEach(function () {
 });
 
 const AFINA_MCP_READS = ['health', 'connections', 'deliveries', 'consumers', 'payments', 'operations'];
-const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'operationRun'];
+const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'mappingDelete', 'operationRun'];
 
 it('refuses every tool without a manager identity, whatever the arguments say', function () {
     afinaMcpAs(0, [Permissions::VIEW, Permissions::MANAGE]);
@@ -112,6 +113,7 @@ it('requires a reason for every change', function () {
         ['redeliver', ['delivery' => $dead]],
         ['ignore', ['delivery' => $dead, 'confirm' => true]],
         ['mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '17']],
+        ['mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'expected_revision' => 1, 'confirm' => true]],
         ['operationRun', ['operation' => 'refund']],
     ] as [$operation, $args]) {
         $e = afinaMcpError($operation, $args + ['reason' => '   ']);
@@ -127,14 +129,14 @@ it('lists deliveries of an order with error code and translated remedy, 50 at mo
         'last_error' => 'PermanentIntegrationException: ORDER_SOURCE_MISSING: no sCommerce adapter. api_key=' . AFINA_MCP_MARKER]);
     $unknown = afinaMcpEvent('814');
     afinaMcpDelivery($unknown, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD, 'remedy' => 'aDolibarr::global.error_not_there',
-        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1]']);
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1]', 'error_code' => 'UNMAPPED_PRODUCT']);
 
     for ($i = 0; $i < 58; $i++) {
         afinaMcpEvent((string) (1000 + $i));
     }
 
     $order = afinaMcpCall(Tools\DeliveriesTool::class, ['order' => '813'])['data'];
-    $byCode = afinaMcpOps()->deliveries(['code' => 'UNMAPPED_PRODUCT']);
+    $byCode = afinaMcpOps()->deliveries(['code' => 'unmapped_product']);
     $page = afinaMcpOps()->deliveries(['limit' => 500]);
     $second = afinaMcpOps()->deliveries(['limit' => 50, 'page' => 2]);
 
@@ -291,6 +293,92 @@ it('shows the keys deliveries failed on and requeues them when the mapping is sa
         ->and(afinaMcpOps()->mappings(['connection' => $this->connection->id()])['mappings'][0]['value'])->toBe('18');
 });
 
+it('deletes a mapping only when confirmed, with a reason and the current revision, audited for the manager', function () {
+    $repository = $this->app->make(MappingRepository::class);
+    $repository->put(new MappingChange('product_sku', 'A-1', 17, $this->connection->id(), 'live'));
+    $repository->put(new MappingChange('product_sku', 'A-1', 18, $this->connection->id(), 'live', expectedRevision: 1));
+    $deleted = [];
+    $repository->onDeleted(function (MappingDeleted $e) use (&$deleted) {
+        $deleted[] = $e->actorId;
+    });
+    $args = ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'reason' => 'wrong ERP product'];
+
+    $unconfirmed = afinaMcpError('mappingDelete', $args + ['expected_revision' => 2]);
+    $noRevision = afinaMcpError('mappingDelete', $args + ['confirm' => true]);
+    $stale = afinaMcpCall(Tools\MappingDeleteTool::class, $args + ['expected_revision' => 1, 'confirm' => true])['data'];
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    $viewer = afinaMcpError('mappingDelete', $args + ['expected_revision' => 2, 'confirm' => true]);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $done = afinaMcpCall(Tools\MappingDeleteTool::class, $args + ['expected_revision' => 2, 'confirm' => true])['data'];
+    $again = afinaMcpError('mappingDelete', $args + ['expected_revision' => 3, 'confirm' => true]);
+
+    expect($unconfirmed->extra['errors'])->toHaveKey('confirm')
+        ->and($noRevision->extra['errors'])->toHaveKey('expected_revision')
+        ->and($stale)->toMatchArray(['error' => 'afina.conflict', 'current_revision' => 2])
+        ->and($viewer->error)->toBe('forbidden')
+        ->and($done)->toBe(['mapping' => ['domain' => 'product_sku', 'key' => 'A-1', 'source' => '', 'revision' => 3, 'deleted' => true]])
+        ->and($again->error)->toBe('not_found')
+        ->and(afinaMcpOps()->mappings(['connection' => $this->connection->id()])['mappings'])->toBe([])
+        ->and($deleted)->toBe(['mcp:5'])
+        ->and(DB::table('afina_mapping_actions')->get(['action', 'actor_id', 'reason', 'revision'])->map(fn ($r) => (array) $r)->all())
+        ->toBe([['action' => 'delete', 'actor_id' => 'mcp:5', 'reason' => 'wrong ERP product', 'revision' => 3]]);
+
+    Compat::$missing = ['DestructiveSite'];
+    expect(afinaMcpError('mappingDelete', $args + ['expected_revision' => 3, 'confirm' => true])->error)->toBe('refused');
+});
+
+it('says the mapping was deleted when a delete listener fails after the commit', function () {
+    $repository = $this->app->make(MappingRepository::class);
+    $repository->put(new MappingChange('product_sku', 'A-1', 17, $this->connection->id(), 'live'));
+    $repository->onDeleted(static fn () => throw new RuntimeException('listener down'));
+
+    $e = afinaMcpError('mappingDelete', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1',
+        'expected_revision' => 1, 'reason' => 'wrong id', 'confirm' => true]);
+
+    expect($e->error)->toBe('afina.listener_failed')
+        ->and($e->getMessage())->toContain('revision 2')
+        ->and(DB::table('afina_mapping_actions')->count())->toBe(1);
+});
+
+it('lets the Administrator role through the view and manage checks like the eMCP gate, but not the money keys', function () {
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', new AfinaMcpRefundHandler());
+    $dead = afinaMcpDelivery(afinaMcpEvent(), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
+
+    afinaMcpAs(9, [], 1);
+    $health = afinaMcpCall(Tools\HealthTool::class);
+    $redeliver = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'admin retry']);
+    $refund = afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'x'])['data'];
+    $listed = collect(afinaMcpOps()->operations([])['operations'])->keyBy('operation');
+    afinaMcpAs(9, [], 2);
+    $otherRole = afinaMcpCall(Tools\HealthTool::class)['data'];
+    afinaMcpAs(0, [], 1);
+    $nobody = afinaMcpCall(Tools\HealthTool::class)['data'];
+
+    expect($health['ok'])->toBeTrue()
+        ->and($redeliver['data'])->toBe(['delivery' => $dead, 'status' => 'queued'])
+        ->and($refund['error'])->toBe('forbidden')
+        ->and($listed['refund']['allowed_for_you'])->toBeFalse()
+        ->and($otherRole['error'])->toBe('forbidden')
+        ->and($nobody['error'])->toBe('forbidden');
+});
+
+it('filters deliveries by the stored error code and parses the code of older rows only for display', function () {
+    afinaMcpDelivery(afinaMcpEvent('813'), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1]', 'error_code' => 'UNMAPPED_PRODUCT']);
+    $legacy = afinaMcpDelivery(afinaMcpEvent('814'), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU B-2 [product_sku:B-2] Remedy: map it']);
+
+    $byCode = afinaMcpOps()->deliveries(['code' => 'UNMAPPED_PRODUCT']);
+    $old = collect(afinaMcpOps()->deliveries([])['deliveries'])->firstWhere('id', $legacy);
+
+    expect($byCode['total'])->toBe(1)
+        ->and($byCode['deliveries'][0]['event']['entity'])->toBe('order:813')
+        ->and($old)->toMatchArray(['error_code' => 'UNMAPPED_PRODUCT', 'remedy' => 'map it'])
+        ->and(afinaMcpOps()->deliveries(['code' => 'ORDER_SOURCE_MISSING'])['total'])->toBe(0)
+        ->and(afinaMcpError('deliveries', ['code' => 'NOT A CODE'])->error)->toBe('invalid');
+});
+
 it('runs an operation only within the class the manager may start and with the money key it needs', function () {
     $registry = $this->app->make(OperationRegistry::class);
     $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
@@ -425,8 +513,9 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 });
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
-    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool'];
-    $destructive = ['IgnoreTool', 'SubjectEraseTool'];
+    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
+        'MappingDeleteTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool'];
     $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool'];
     $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
     $names = [];
@@ -463,7 +552,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(19)
+    expect(count(array_unique($names)))->toBe(20)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

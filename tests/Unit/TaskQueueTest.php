@@ -20,6 +20,8 @@ use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Translation\ArrayLoader;
+use Illuminate\Translation\Translator;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 
@@ -395,13 +397,53 @@ it('buries a permanent failure at once with its remedy', function (Closure $body
     $this->registry->register('test.sync', new AfinaTestJobHandler($body));
     $id = $this->queue->enqueue(afinaJob());
 
+    $status = null;
+
     expect(($this->worker)()->run()->dead)->toBe(1)
-        ->and($this->queue->status($id)->state)->toBe(JobStatus::DEAD)
-        ->and($this->queue->status($id)->lastError)->toContain('Remedy: fix the mapping');
+        ->and(($status = $this->queue->status($id))->state)->toBe(JobStatus::DEAD)
+        ->and($status->lastError)->toContain('bad mapping')
+        ->and($status->lastError)->not->toContain('Remedy')
+        ->and($status->remedy)->toBe('fix the mapping')
+        ->and($status->remedyText())->toBe('fix the mapping')
+        ->and(afinaJobRow($id)->remedy)->toBe('fix the mapping');
 })->with([
     'outcome' => [fn () => JobOutcome::permanent('bad mapping', 'fix the mapping')],
     'exception' => [fn () => throw new PermanentIntegrationException('bad mapping', 'fix the mapping')],
 ]);
+
+it('keeps a remedy key verbatim and translates it when shown, in the reader language with English as the fallback', function () {
+    $loader = new ArrayLoader();
+    $loader->addMessages('en', 'global', ['error_sku_conflict' => 'Merge the duplicate products, then run the sync again.'], 'aDolibarr');
+    $loader->addMessages('de', 'global', ['error_sku_conflict' => 'Doppelte Produkte zusammenführen, dann erneut synchronisieren.'], 'aDolibarr');
+    $this->app->instance('translator', new Translator($loader, 'de'));
+    $this->registry->register('test.sync', new AfinaTestJobHandler(fn () => JobOutcome::permanent('SKU_CONFLICT: two products', 'aDolibarr::global.error_sku_conflict')));
+    $id = $this->queue->enqueue(afinaJob());
+
+    $worker = ($this->worker)();
+    $command = new JobsDrainCommand();
+    $output = new BufferedOutput();
+    $command->setOutput(new OutputStyle(new ArrayInput([]), $output));
+    $command->setInput(new ArrayInput([], $command->getDefinition()));
+    $command->handle($worker);
+    $status = $this->queue->status($id);
+
+    expect(afinaJobRow($id)->remedy)->toBe('aDolibarr::global.error_sku_conflict')
+        ->and($status->remedyText())->toBe('Doppelte Produkte zusammenführen, dann erneut synchronisieren.')
+        ->and($status->remedyText('fr'))->toBe('Merge the duplicate products, then run the sync again.')
+        ->and($output->fetch())->toContain('dead 1')->toContain('(test.sync): SKU_CONFLICT: two products')
+        ->toContain('  Doppelte Produkte zusammenführen');
+});
+
+it('splits the remedy off a job error written before the remedy column', function () {
+    $id = $this->queue->enqueue(afinaJob());
+    DB::table('afina_jobs')->where('id', $id->value)->update(['status' => JobStatus::DEAD, 'active_key' => null,
+        'last_error' => 'PermanentIntegrationException: bad mapping Remedy: fix the mapping']);
+
+    $status = $this->queue->status($id);
+
+    expect($status->lastError)->toBe('PermanentIntegrationException: bad mapping')
+        ->and($status->remedy)->toBe('fix the mapping');
+});
 
 it('validates requests before anything is stored', function (Closure $make) {
     expect(fn () => $this->queue->enqueue($make()))->toThrow(JobException::class)
