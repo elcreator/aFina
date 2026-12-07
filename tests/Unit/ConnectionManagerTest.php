@@ -365,7 +365,7 @@ it('refuses to delete a connection with external references or a running poller,
 
     expect($busy->reason)->toBe(ConnectionRefused::IN_USE)
         ->and($busy->details)->toBe([
-            '1 external references link its records to records at the service; a new connection would not find them and could create duplicates.',
+            '1 external references link its records to records at the service; they are kept for good, and a new connection would not find them and could create duplicates.',
             'A poller holds its checkpoint lease right now.',
         ])
         ->and(DB::table('afina_connections')->where('id', $c->id())->exists())->toBeFalse()

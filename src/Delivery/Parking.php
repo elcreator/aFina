@@ -204,8 +204,13 @@ final class Parking
             return $sync();
         }
 
-        $previous = (int) ($db->selectOne('select @@session.innodb_lock_wait_timeout as wait')->wait ?? 50);
-        $db->statement('set session innodb_lock_wait_timeout = ' . max(1, $seconds));
+        try {
+            $previous = (int) ($db->selectOne('select @@session.innodb_lock_wait_timeout as lock_wait')->lock_wait ?? 50);
+            $db->statement('set session innodb_lock_wait_timeout = ' . max(1, $seconds));
+        } catch (\Illuminate\Database\QueryException) {
+            // Not changeable here: the sync waits as long as the server lets it.
+            return $sync();
+        }
 
         try {
             return $sync();

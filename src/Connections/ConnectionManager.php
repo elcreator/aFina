@@ -196,7 +196,7 @@ final class ConnectionManager
         $blockers = $this->deleteBlockers($connection);
 
         if ($blockers !== []) {
-            throw new ConnectionRefused(ConnectionRefused::IN_USE, 'The connection is still in use: ' . implode(' ', $blockers) . ' Disable it instead, or delete it once this is settled.', 'connection', $blockers);
+            throw new ConnectionRefused(ConnectionRefused::IN_USE, 'The connection is still in use: ' . implode(' ', $blockers) . ' Disable it instead.', 'connection', $blockers);
         }
 
         try {
@@ -275,7 +275,7 @@ final class ConnectionManager
         $references = DB::connection()->table('afina_external_refs')->where('connection_id', $connection->id())->count();
 
         if ($references > 0) {
-            $out[] = "{$references} external references link its records to records at the service; a new connection would not find them and could create duplicates.";
+            $out[] = "{$references} external references link its records to records at the service; they are kept for good, and a new connection would not find them and could create duplicates.";
         }
 
         if ($this->connections->hasLivePollLease($connection->id())) {

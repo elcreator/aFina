@@ -737,7 +737,7 @@ it('waits for locks during the wake index sync at most a few seconds on MySQL an
         {
             $this->log[] = $query;
 
-            return (object) ['wait' => 50];
+            return (object) ['lock_wait' => 50];
         }
 
         public function statement($query, $bindings = [])
@@ -767,9 +767,64 @@ it('waits for locks during the wake index sync at most a few seconds on MySQL an
         ->and($thrown)->toBe('lock wait')
         ->and($sqlite)->toBe('plain')
         ->and($fake->log)->toBe([
-            'select @@session.innodb_lock_wait_timeout as wait', 'set session innodb_lock_wait_timeout = 3', 'sync', 'set session innodb_lock_wait_timeout = 50',
-            'select @@session.innodb_lock_wait_timeout as wait', 'set session innodb_lock_wait_timeout = 3', 'set session innodb_lock_wait_timeout = 50',
+            'select @@session.innodb_lock_wait_timeout as lock_wait', 'set session innodb_lock_wait_timeout = 3', 'sync', 'set session innodb_lock_wait_timeout = 50',
+            'select @@session.innodb_lock_wait_timeout as lock_wait', 'set session innodb_lock_wait_timeout = 3', 'set session innodb_lock_wait_timeout = 50',
         ]);
+});
+
+it('runs the barrier of a park completion within the short lock wait', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    ($this->publish)();
+    // The same database through a connection that reports MySQL, recording the session setting around the barrier.
+    $fake = new class (DB::connection()->getPdo()) extends Illuminate\Database\SQLiteConnection {
+        /** @var list<string> */
+        public array $log = [];
+
+        public function getDriverName()
+        {
+            return 'mysql';
+        }
+
+        public function select($query, $bindings = [], $useReadPdo = true)
+        {
+            if (str_contains($query, '"afina_sequences"')) {
+                $this->log[] = 'barrier';
+            }
+
+            return parent::select($query, $bindings, $useReadPdo);
+        }
+
+        public function selectOne($query, $bindings = [], $useReadPdo = true)
+        {
+            if (!str_contains($query, 'innodb_lock_wait_timeout')) {
+                return parent::selectOne($query, $bindings, $useReadPdo);
+            }
+
+            $this->log[] = 'read';
+
+            return (object) ['lock_wait' => 50];
+        }
+
+        public function statement($query, $bindings = [])
+        {
+            if (!str_contains($query, 'innodb_lock_wait_timeout')) {
+                return parent::statement($query, $bindings);
+            }
+
+            $this->log[] = $query;
+
+            return true;
+        }
+    };
+    (fn () => $this->connections['k42'] = $fake)->call(DB::getFacadeRoot());
+    $worker = new DeliveryWorker($this->subscriptions, new EventStore(), new Backoff(3, 30, 3600, static fn (int $min, int $max) => $max), new Heartbeat(),
+        60, 10, 'k42', null, null, $this->pauses, null, 1, 3600, $this->parking);
+
+    $lease = $worker->claimNext();
+    $fake->log = [];
+
+    expect($worker->complete($lease, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED)
+        ->and($fake->log)->toBe(['read', 'set session innodb_lock_wait_timeout = 3', 'barrier', 'set session innodb_lock_wait_timeout = 50']);
 });
 
 it('runs the operator actions from afina:deliveries', function () {
