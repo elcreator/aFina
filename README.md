@@ -628,7 +628,9 @@ Changes reach the outbox as `OrderCreated` and `OrderUpdated`. The main source i
 once per operation, with the committed order. Fallbacks are the model events of `sOrder` and `sOrderPayment`, the
 legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes), which
 `php artisan afina:scommerce:scan` (`--limit`, default 200) runs every minute from the CMS scheduler. It finds a
-change by `updated_at`, so a write that does not move `updated_at` is seen only on the order's next change. Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
+change by `updated_at`, so a write that does not move `updated_at` is seen only on the order's next change.
+Its first run starts from the oldest order, so on a shop with history it publishes `OrderCreated` for every order
+aFina has not seen yet, 200 a minute, to every subscribed consumer. Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
 (`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
 state and the journal live in kernel tables.
