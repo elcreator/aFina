@@ -440,7 +440,7 @@ if ($result->succeeded()) {
   delivery attempt pick up the recorded state.
 - **Irreversible operations** need a `LocalAuthorization` (an actor and a reason) in the request.
 
-To let an operator start one of your operations from the manager or through `afina.operation.run`, register an
+To let an operator start one of your operations through the `afina.operation.run` MCP tool, register an
 `OperationDescriptor` with `OperationRegistry::register()` (or declare it in your connector manifest's `operations`)
 and a handler implementing `OperationHandlerInterface` with `OperationHandlers::register($connector, $operation,
 $handler)`. Operations without a handler are listed but cannot be run. See [Operations](../README.md#operations) and
@@ -505,7 +505,7 @@ DB::transaction(function () use ($connection, $receiptId, $occurredAt) {
             source_entity_id: $receiptId,
             connection_id: $connection->id(),
             occurred_at: $occurredAt,
-            recorded_at: Timestamp::now(),
+            recorded_at: max($occurredAt, Timestamp::now()), // never before occurred_at
             correlation_id: IntegrationEvent::newId(),
             causation_id: null,
             payload: ['amount_minor' => 2500, 'currency' => 'EUR', 'environment' => $connection->environment()],
@@ -570,7 +570,8 @@ final class ReconcileHandler implements JobHandlerInterface
     {
         foreach ($this->pages($request->payload['connection_id']) as $page) {
             if ($runtime->cancellationRequested()) {
-                return JobOutcome::succeeded(['stopped' => true]);
+                // Any outcome but success ends a cancelled job as `cancelled`.
+                return JobOutcome::retry('Cancelled by request.');
             }
 
             $this->reconcile($page);
@@ -684,12 +685,12 @@ neither exists:
 <?php
 
 use Elcreator\aFina\Commerce\OrderProviderInterface;
-use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Delivery\PermanentIntegrationException;
 
 $shop = match (true) {
     $app->bound(OrderProviderInterface::class) => $app->make(OrderProviderInterface::class),
     $app->bound('Elcreator\aFina\SCommerce\SCommerceAdapter') => $app->make('Elcreator\aFina\SCommerce\SCommerceAdapter'),
-    default => throw new RetryableIntegrationException('ORDER_SOURCE_MISSING: no order source is installed.'),
+    default => throw new PermanentIntegrationException('ORDER_SOURCE_MISSING: no order source is installed.', 'aExample::global.remedy_order_source'),
 };
 
 $order = $shop->get($orderId);
@@ -701,8 +702,8 @@ fields](../README.md#order-snapshot-fields).
 
 ## 11. Manager and AI agents (MCP)
 
-aFina's manager module and its `afina.*` MCP tools already show your consumers, deliveries with your remedies,
-mappings and operations. Most packages need no screen of their own for that.
+aFina's manager module and its `afina.*` MCP tools already show your consumers, deliveries with your remedies and
+mappings; the tools also list operations. Most packages need no screen of their own for that.
 
 To give AI agents tools of your own next to `afina.*`, follow aDolibarr and aVoucher:
 
