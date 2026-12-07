@@ -19,3 +19,5 @@ Route::post('/mappings/delete', [ModuleController::class, 'mappingDelete'])->nam
 Route::post('/consumers/pause', [ModuleController::class, 'consumerPause'])->name('afina.manager.consumer_pause');
 Route::post('/consumers/resume', [ModuleController::class, 'consumerResume'])->name('afina.manager.consumer_resume');
 Route::post('/payment-methods/add', [ModuleController::class, 'paymentMethodAdd'])->name('afina.manager.payment_method_add');
+Route::post('/connections/save', [ModuleController::class, 'connectionSave'])->name('afina.manager.connection_save');
+Route::post('/connections/test', [ModuleController::class, 'connectionTest'])->name('afina.manager.connection_test');

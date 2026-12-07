@@ -31,7 +31,7 @@ final class ModuleController
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
         'overview' => [],
-        'connections' => [],
+        'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page'],
@@ -39,7 +39,8 @@ final class ModuleController
     ];
 
     /** What a successful change may report; anything else in the query is ignored. */
-    public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists'];
+    public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
+        'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test'];
 
     public function index(Request $request): HttpResponse
     {
@@ -106,12 +107,42 @@ final class ModuleController
         });
     }
 
+    /** Every change of a connection; after it the tab shows that connection (none after a delete). */
+    public function connectionSave(Request $request): HttpResponse
+    {
+        return $this->change($request, 'connections', static function (Operations $o, array $in) {
+            $args = self::pick($in, ['action', 'connection', 'provider', 'type', 'environment', 'account', 'expected_revision', 'credentials_revision', 'reason', 'confirm']);
+
+            foreach (['config', 'credentials'] as $key) {
+                if (isset($in[$key]) && is_array($in[$key])) {
+                    $args[$key] = self::pick($in[$key], array_map('strval', array_keys($in[$key])));
+                }
+            }
+
+            // The edit form sends every setting, so one left empty is removed.
+            $saved = $o->connectionAdmin()->save($args + ['replace' => '1']);
+            $deleted = ($saved['deleted'] ?? false) === true;
+
+            return [$saved, 'connection_' . $saved['action'], null, ['add' => null, 'edit' => $deleted ? null : $saved['connection']['id']]];
+        });
+    }
+
+    public function connectionTest(Request $request): HttpResponse
+    {
+        return $this->change($request, 'connections', static function (Operations $o, array $in) {
+            $tested = $o->connectionAdmin()->test(self::pick($in, ['connection']));
+
+            return [$tested, 'connection_test', null, ['edit' => $tested['connection']['id']]];
+        });
+    }
+
     // ---------------------------------------------------------------- rendering
 
     /**
      * One change through Operations, then back to its tab with the filters the form carried.
      *
-     * @param callable(Operations, array<string, mixed>): array{0: array, 1: string, 2?: int} $call
+     * @param callable(Operations, array<string, mixed>): array{0: array, 1: string, 2?: ?int, 3?: array<string, ?string>} $call the
+     *        result, the notice, a count and filters to change (null drops one)
      */
     private function change(Request $request, string $tab, callable $call): HttpResponse
     {
@@ -125,6 +156,7 @@ final class ModuleController
         }
 
         $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);
+        $query = array_filter(array_replace($query, $result[3] ?? []), static fn ($v) => $v !== null);
 
         return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query($query + $notice), 303, ['Cache-Control' => 'no-store']);
     }

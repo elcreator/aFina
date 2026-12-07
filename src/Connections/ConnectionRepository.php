@@ -242,6 +242,56 @@ final class ConnectionRepository
         return $report;
     }
 
+    public function getByConfigKey(string $configKey): ?Connection
+    {
+        $row = $this->db()->table(self::TABLE)->where('config_key', $configKey)->first();
+
+        return $row ? $this->hydrate($row) : null;
+    }
+
+    /**
+     * Stores the outcome of a connection check and, while the connection is in a status a check
+     * may move (not disabled or paused), the status it maps to. An observation, not a change of
+     * settings: the config revision stays.
+     *
+     * @param array<string, mixed> $check secret-free, see ConnectionCheck::toArray()
+     */
+    public function recordCheck(string $id, array $check, ?string $status): Connection
+    {
+        return $this->withLock($id, function (Connection $connection) use ($id, $check, $status) {
+            $update = ['health' => json_encode($check + ['checked_at' => Carbon::now()->utc()->format('Y-m-d\TH:i:s.v\Z')], JSON_THROW_ON_ERROR)];
+
+            if ($status !== null && in_array($status, ConnectionCheck::RESULTS, true) && in_array($connection->status(), ConnectionCheck::RESULTS, true)) {
+                $update['status'] = $status;
+            }
+
+            $this->db()->table(self::TABLE)->where('id', $id)->update($update + ['updated_at' => Carbon::now()]);
+
+            return $this->get($id);
+        });
+    }
+
+    /** @return array<string, mixed>|null the last stored check, see recordCheck() */
+    public function lastCheck(string $id): ?array
+    {
+        $health = $this->db()->table(self::TABLE)->where('id', $id)->value('health');
+        $decoded = is_string($health) ? json_decode($health, true) : null;
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /** Removes the connection and its credentials if the config revision still matches. */
+    public function delete(string $id, int $expectedRevision): void
+    {
+        $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision) {
+            if ($connection->configRevision() !== $expectedRevision) {
+                throw new ConnectionException("Connection {$id} changed: revision conflict.");
+            }
+
+            $this->db()->table(self::TABLE)->where('id', $id)->delete();
+        });
+    }
+
     private function rewriteIfStale(string $id): bool
     {
         $stored = $this->db()->table(self::TABLE)->where('id', $id)->value('credentials');

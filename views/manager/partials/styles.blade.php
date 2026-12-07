@@ -56,7 +56,7 @@
     .af-filters label, .af-form label { display: flex; flex-direction: column; gap: .15rem; font-size: .85rem; color: var(--af-muted); }
     .af-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; margin: .4rem 0; }
     .af-form label.af-check { flex-direction: row; align-items: center; gap: .35rem; color: var(--af-text); }
-    input[type=text], input[type=number], select, textarea { font: inherit; padding: .3rem .45rem; border: 1px solid var(--af-border); border-radius: 4px; background: var(--af-panel); color: var(--af-text); min-width: 9rem; }
+    input[type=text], input[type=number], input[type=password], select, textarea { font: inherit; padding: .3rem .45rem; border: 1px solid var(--af-border); border-radius: 4px; background: var(--af-panel); color: var(--af-text); min-width: 9rem; }
     input.af-wide { min-width: 18rem; }
     .af-btn { font: inherit; padding: .32rem .8rem; border: 1px solid var(--af-accent); border-radius: 4px; background: var(--af-accent); color: var(--af-accent-text); cursor: pointer; text-decoration: none; display: inline-block; }
     .af-btn.is-plain { background: var(--af-panel); color: var(--af-accent); }
@@ -65,4 +65,7 @@
     details.af-act > summary { cursor: pointer; color: var(--af-accent); }
     .af-pager { display: flex; gap: .75rem; align-items: center; margin: .6rem 0; }
     .af-small { font-size: .82rem; }
+    .af-panel { background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 6px; padding: .75rem 1rem; margin: 1rem 0; }
+    .af-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .6rem 1rem; margin: .4rem 0 .8rem; }
+    .af-fields label { display: flex; flex-direction: column; gap: .15rem; font-size: .85rem; color: var(--af-muted); }
 </style>

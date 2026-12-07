@@ -124,7 +124,19 @@ return [
         // Personal data tools (afina.subject.find|export|erase). They send customers' personal
         // data to the AI provider; the shop owner is responsible for that (GDPR). Off by default.
         'subject_tools' => false,
+        // Let agents enter connection secrets (afina.connection.save with credentials). They then pass through
+        // the AI provider. Off by default: the tool answers where to enter them instead.
+        'connection_secrets' => false,
     ],
+
+    // Connections kept in config, applied by `php artisan afina:connections:sync` (by hand or on deploy; not
+    // scheduled). Each entry:
+    //   ['key' => 'erp-main', 'provider' => 'dolibarr', 'type' => 'erp', 'environment' => 'live',
+    //    'account_key' => 'acme', 'config' => ['base_url' => 'https://erp.example.com'],
+    //    'credentials_env' => ['api_key' => 'DOLIBARR_API_KEY']]
+    // Secrets are named here by environment variable only and read at sync time. A removed entry disables
+    // its connection; the manager shows these connections read-only.
+    'connections' => [],
 
     // Connector webhooks (POST afina/webhooks/{connection public id}).
     'webhooks' => [

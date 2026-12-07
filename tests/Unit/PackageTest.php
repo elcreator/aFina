@@ -49,7 +49,8 @@ it('ships public defaults without secrets', function () {
     $keys = array_keys(iterator_to_array(new RecursiveIteratorIterator(new RecursiveArrayIterator($config))));
 
     expect($config)->toBeArray()
-        ->and(preg_grep('/secret|password|token|key$/i', $keys))->toBe([]);
+        // The owner switch for agent-entered secrets names them but holds none.
+        ->and(array_values(array_diff(preg_grep('/secret|password|token|key$/i', $keys), ['connection_secrets'])))->toBe([]);
 });
 
 it('ships English source messages as flat strings', function () {

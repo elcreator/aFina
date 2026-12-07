@@ -1,5 +1,11 @@
 @php
     $statusBadge = ['active' => 'is-ok', 'degraded' => 'is-warn', 'paused' => 'is-warn', 'pending_auth' => 'is-warn', 'needs_reauth' => 'is-bad', 'error' => 'is-bad', 'disabled' => ''];
+    $edit = $data['edit'] ?? null;
+    $add = $data['add'] ?? null;
+    $ec = $edit['connection'] ?? null;
+    $editSettings = $edit === null ? [] : array_values(array_filter($edit['fields'], static fn ($f) => !$f['secret']));
+    $editSecrets = $edit === null ? [] : array_values(array_filter($edit['fields'], static fn ($f) => $f['secret']));
+    $addSecrets = $add === null ? [] : array_values(array_filter($add['fields'], static fn ($f) => $f['secret']));
 @endphp
 @if(($data['connections'] ?? []) === [])
     <p class="af-muted">{{ $ui->t('ui_connections_none') }}</p>
@@ -16,16 +22,152 @@
                 <td>{{ $c['type'] }}</td>
                 <td><span class="af-badge {{ $c['environment'] === 'live' ? 'is-ok' : '' }}">{{ $c['environment'] }}</span></td>
                 <td>{{ $c['account'] }}</td>
-                <td><span class="af-badge {{ $statusBadge[$c['status']] ?? '' }}">{{ $c['status'] }}</span></td>
+                <td><span class="af-badge {{ $statusBadge[$c['status']] ?? '' }}">{{ $c['status'] }}</span>
+                    @if(($c['last_check']['message'] ?? '') !== '')<div class="af-small af-muted">{{ $c['last_check']['message'] }}</div>@endif</td>
                 <td>{{ $c['sync_mode'] }}@if($c['polling_owner'] !== '')<div class="af-small af-muted">{{ $ui->t('ui_polling_owner', ['owner' => $c['polling_owner']]) }}</div>@endif</td>
                 <td>{{ $c['managed_by'] }}</td>
                 <td>{{ $ui->t($c['has_credentials'] ? 'ui_credentials_present' : 'ui_credentials_missing') }}</td>
-                <td><a href="{{ $ui->url(['tab' => 'mappings', 'connection' => $c['id']]) }}">{{ $ui->t('tab_mappings') }}</a></td>
+                <td><a href="{{ $ui->url(['tab' => 'mappings', 'connection' => $c['id']]) }}">{{ $ui->t('tab_mappings') }}</a>
+                    @if($canManage)<div><a href="{{ $ui->url(['tab' => 'connections', 'edit' => $c['id']]) }}">{{ $ui->t('ui_connection_edit') }}</a></div>@endif</td>
             </tr>
         @endforeach
         </tbody>
     </table></div>
     <p class="af-note">{{ $ui->t('ui_connections_secrets') }}</p>
+@endif
+
+@if($canManage)
+    @if(($data['edit_failure'] ?? null) !== null)
+        <p class="af-alert af-error">{{ $ui->failure($data['edit_failure'])['detail'] }}</p>
+    @endif
+
+    @if($edit !== null)
+        <section class="af-panel">
+            <h2>{{ $ui->t('ui_connection_edit_title', ['provider' => $edit['provider']['name'] ?? $ec['provider'], 'environment' => $ec['environment']]) }}</h2>
+            <p><span class="af-badge {{ $statusBadge[$ec['status']] ?? '' }}">{{ $ec['status'] }}</span>
+                @if($ec['last_check'] !== null)
+                    <span class="af-small af-muted">{{ $ui->t('ui_connection_last_check') }}: {{ $ui->time($ec['last_check']['checked_at']) }}</span>
+                    @if($ec['last_check']['message'] !== '')<div class="af-small">{{ $ec['last_check']['message'] }}</div>
+                    @elseif(!$ec['last_check']['checked'])<div class="af-small af-muted">{{ $ui->t('ui_connection_not_checked') }}</div>@endif
+                @endif
+            </p>
+            @if($ec['managed_by'] === 'config')
+                <p class="af-note">{{ $ui->t('ui_connection_managed_config', ['key' => (string) $ec['config_key']]) }}</p>
+            @else
+                <form method="post" action="{{ $ui->action('connections/save') }}">
+                    @include('aFina::manager.partials.form')
+                    <input type="hidden" name="action" value="update">
+                    <input type="hidden" name="connection" value="{{ $ec['id'] }}">
+                    <input type="hidden" name="expected_revision" value="{{ $ec['config_revision'] }}">
+                    @if($editSettings !== [])
+                        <h3>{{ $ui->t('ui_settings') }}</h3>
+                    @endif
+                    <div class="af-fields">
+                        @foreach($edit['fields'] as $field)
+                            @unless($field['secret'])
+                                @include('aFina::manager.partials.connection-field', ['field' => $field])
+                            @endunless
+                        @endforeach
+                    </div>
+                    @if($editSecrets !== [])
+                        <h3>{{ $ui->t('ui_secrets') }}</h3>
+                        <p class="af-note">{{ $ui->t('ui_connection_secrets_note') }}</p>
+                        <div class="af-fields">
+                            @foreach($edit['fields'] as $field)
+                                @if($field['secret'])
+                                    @include('aFina::manager.partials.connection-field', ['field' => $field])
+                                @endif
+                            @endforeach
+                        </div>
+                    @endif
+                    <div class="af-form">
+                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                        <button type="submit" class="af-btn">{{ $ui->t('ui_connection_save') }}</button>
+                    </div>
+                </form>
+            @endif
+            <div class="af-form">
+                <form method="post" action="{{ $ui->action('connections/test') }}">
+                    @include('aFina::manager.partials.form')
+                    <input type="hidden" name="connection" value="{{ $ec['id'] }}">
+                    <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_connection_test') }}</button>
+                </form>
+                @if($ec['managed_by'] !== 'config')
+                    <form method="post" action="{{ $ui->action('connections/save') }}">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="action" value="{{ $ec['status'] === 'disabled' || $ec['status'] === 'paused' ? 'enable' : 'disable' }}">
+                        <input type="hidden" name="connection" value="{{ $ec['id'] }}">
+                        <input type="hidden" name="expected_revision" value="{{ $ec['config_revision'] }}">
+                        <button type="submit" class="af-btn is-plain">{{ $ui->t($ec['status'] === 'disabled' || $ec['status'] === 'paused' ? 'ui_connection_enable' : 'ui_connection_disable') }}</button>
+                    </form>
+                @endif
+            </div>
+            @if($ec['managed_by'] !== 'config')
+                <details class="af-act">
+                    <summary>{{ $ui->t('ui_connection_delete') }}</summary>
+                    <form class="af-form" method="post" action="{{ $ui->action('connections/save') }}">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="action" value="delete">
+                        <input type="hidden" name="connection" value="{{ $ec['id'] }}">
+                        <input type="hidden" name="expected_revision" value="{{ $ec['config_revision'] }}">
+                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                        <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_connection_confirm_delete') }}</label>
+                        <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_connection_delete') }}</button>
+                    </form>
+                </details>
+            @endif
+            <p><a href="{{ $ui->url(['tab' => 'connections']) }}">{{ $ui->t('ui_connection_close') }}</a></p>
+        </section>
+    @elseif($add !== null)
+        <section class="af-panel">
+            <h2>{{ $ui->t('ui_connection_add_title', ['provider' => $add['name']]) }}</h2>
+            <form method="post" action="{{ $ui->action('connections/save') }}">
+                @include('aFina::manager.partials.form')
+                <input type="hidden" name="action" value="create">
+                <input type="hidden" name="provider" value="{{ $add['provider'] }}">
+                <div class="af-fields">
+                    <label>{{ $ui->t('ui_environment') }}
+                        <select name="environment">@foreach($add['environments'] as $environment)<option value="{{ $environment }}">{{ $environment }}</option>@endforeach</select>
+                    </label>
+                    <label>{{ $ui->t('ui_account') }}<input type="text" name="account" maxlength="191"></label>
+                    @foreach($add['fields'] as $field)
+                        @unless($field['secret'])
+                            @include('aFina::manager.partials.connection-field', ['field' => $field])
+                        @endunless
+                    @endforeach
+                </div>
+                @if($addSecrets !== [])
+                    <h3>{{ $ui->t('ui_secrets') }}</h3>
+                    <p class="af-note">{{ $ui->t('ui_connection_secrets_note') }}</p>
+                    <div class="af-fields">
+                        @foreach($add['fields'] as $field)
+                            @if($field['secret'])
+                                @include('aFina::manager.partials.connection-field', ['field' => $field])
+                            @endif
+                        @endforeach
+                    </div>
+                @endif
+                <div class="af-form">
+                    <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                    <button type="submit" class="af-btn">{{ $ui->t('ui_connection_create') }}</button>
+                    <a href="{{ $ui->url(['tab' => 'connections']) }}">{{ $ui->t('ui_connection_close') }}</a>
+                </div>
+            </form>
+        </section>
+    @else
+        <h2>{{ $ui->t('ui_connection_add') }}</h2>
+        @if(($data['providers'] ?? []) === [])
+            <p class="af-muted">{{ $ui->t('ui_connection_no_providers') }}</p>
+        @else
+            <form class="af-filters" method="get" action="{{ $ui->moduleUrl }}">
+                <input type="hidden" name="tab" value="connections">
+                <label>{{ $ui->t('ui_provider') }}
+                    <select name="add">@foreach($data['providers'] as $p)<option value="{{ $p['provider'] }}">{{ $p['name'] }} ({{ $p['type'] }})</option>@endforeach</select>
+                </label>
+                <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_connection_add_start') }}</button>
+            </form>
+        @endif
+    @endif
 @endif
 
 @if(($data['payment_methods'] ?? null) !== null)

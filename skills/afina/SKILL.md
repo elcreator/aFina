@@ -31,9 +31,11 @@ Use when the owner says an order is paid but missing in the ERP, invoices stoppe
 webhooks do not arrive, a payment gateway is down, a connector shows errors, or
 asks what aFina is doing.
 
-Do NOT use for editing orders, products or prices (sCommerce), for creating or
-connecting accounts (done on the connector's settings page, credentials never go
-through MCP), or for creating payments.
+Do NOT use for editing orders, products or prices (sCommerce) or for creating
+payments. Connections can be created and changed with `afina.connection.save`,
+but secrets (API keys, webhook secrets) are entered by the owner in the manager
+(Modules > aFina > Connections) or on the server unless the owner turned on
+`mcp.connection_secrets`; never ask the owner to paste a secret into the chat.
 
 ## Prerequisites
 
@@ -92,9 +94,10 @@ through MCP), or for creating payments.
 
 1. `afina.health`, then `afina.connections`: the provider's connection should be
    `active` with `has_credentials: true` in the right environment (test or live).
-2. `needs_reauth`, `degraded` or no credentials: the owner reconnects on the
-   connector's page and checks the webhook URL and secret in the provider's
-   dashboard. You never see or send the secret.
+2. `needs_reauth`, `degraded` or no credentials: the owner enters new credentials
+   (Modules > aFina > Connections > Edit) and checks the webhook URL and secret in
+   the provider's dashboard. You never see the secret. `afina.connection.test`
+   then checks the connection again; its `check.message` says what failed.
 
 ### "The payment gateway is down"
 
@@ -151,6 +154,8 @@ through MCP), or for creating payments.
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
+| `afina.connection.save` | write (delete, secrets: destructive) | `action`* (create, update, credentials, disable, enable, delete), `connection`, `provider`, `environment`, `account`, `config`, `expected_revision`, `reason`*, `confirm` |
+| `afina.connection.test` | write (status) | `connection`* |
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |

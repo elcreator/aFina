@@ -4,7 +4,11 @@ namespace Elcreator\aFina;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Connections\ConnectorConnectionSource;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Console\ConnectionCommand;
+use Elcreator\aFina\Console\ConnectionsSyncCommand;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Console\Schedules;
@@ -79,6 +83,13 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(ConnectionRepository::class);
+        // Other packages add their kinds with afterResolving (Finance: payment providers).
+        $this->app->singleton(ConnectionSources::class, static function ($app) {
+            $sources = new ConnectionSources();
+            $sources->add(new ConnectorConnectionSource($app->make(ConnectorRegistry::class)));
+
+            return $sources;
+        });
         $this->app->singleton(ExternalReferenceRepository::class);
         $this->app->singleton(MappingRepository::class);
         $this->app->singleton(SubscriptionRegistry::class);
@@ -239,7 +250,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
+        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class,
+            ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
