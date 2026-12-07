@@ -155,6 +155,12 @@ final class LedgerSubscriber implements EventSubscriberInterface
             return DeliveryOutcome::succeeded(['skipped' => 'no_scommerce_allocation']);
         }
 
+        if (count($allocations) > 1) {
+            // Finance refunds one order's capture; a split refund has no single ledger reference the order screen could match.
+            return DeliveryOutcome::permanent('LEDGER_REJECTED: a refund split over several allocations is not supported.',
+                'aFina::global.scommerce_ledger_rejected', 'ledger_rejected');
+        }
+
         $recorded = [];
 
         foreach ($allocations as $index => $allocation) {

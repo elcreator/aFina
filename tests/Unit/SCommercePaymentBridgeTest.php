@@ -1114,3 +1114,20 @@ it('loads the plain method on an sCommerce without delegated payment operations'
     expect($code)->toBe(0)
         ->and(json_decode(implode("\n", $out), true))->toBe(['delegated' => false, 'installment' => true, 'refunds' => false, 'name' => true]);
 });
+
+it('refuses a refund event split over several allocations instead of guessing ledger references', function () {
+    $order = afinaBridgeOrder();
+    $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order));
+    $event = afinaBridgeCaptured($order, ['provider_ref' => 're_split', 'parent_provider_ref' => 'cap_x', 'refund_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e97',
+        'refunded_at' => '2026-12-06T10:00:00.000Z', 'allocations' => [
+            ['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->getKey(), 'amount_minor' => 1000],
+            ['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->getKey(), 'amount_minor' => 990],
+        ]]);
+    $refunded = new IntegrationEvent($event->event_id, 'PaymentRefunded', 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, $event->payload);
+
+    $outcome = $this->app->make(LedgerSubscriber::class)->handle($refunded);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'ledger_rejected'])
+        ->and(afinaBridgeLedger($order->id))->toHaveCount(1);
+});

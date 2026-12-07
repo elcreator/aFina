@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\Console\RecoverCommand;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Data\FactKind;
@@ -19,6 +20,7 @@ use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Data\RefundRequest;
 use Elcreator\aFina\Finance\Data\RefundResult;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
@@ -29,8 +31,11 @@ use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
+use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 /** A provider that refunds only whole captures: capability `refund` without the `partial_refund` limit. */
 final class AfinaRefundsWholeProvider implements PaymentProviderInterface, Refundable
@@ -440,4 +445,30 @@ it('shows observers of PaymentRefunded only id, status, amount, currency and tim
     expect(array_keys($view->event->payload))->toBe(['id', 'status', 'amount_minor', 'currency', 'occurred_at', 'environment'])
         ->and($view->event->payload['status'])->toBe('PaymentRefunded')
         ->and($view->event->payload['amount_minor'])->toBe(12500);
+});
+
+it('wires the refunder through the Finance service provider with the manager grant, and resolves through the command', function () {
+    (new FinanceServiceProvider($this->app))->register();
+    $this->app->make(ProviderRegistry::class)->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class);
+    $this->mock = afinaFinanceMock();
+    $payment = afinaRefundsCaptured();
+    AfinaTestCore::$permissions = ['afina_manage', 'afina_view'];
+
+    expect(afinaRefundRefusal(fn () => afinaRefund($payment, 100, 'k-0')))->toBe(RefundRefusedException::PERMISSION_DENIED);
+
+    AfinaTestCore::$permissions = ['afina_refund'];
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500, 'k-1');
+    afinaAdvance(60);
+
+    $command = new RecoverCommand();
+    $output = new BufferedOutput();
+    $input = new ArrayInput(['--limit' => '10'], $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new OutputStyle($input, $output));
+
+    expect($command->handle($this->app->make(PaymentRefunder::class)))->toBe(0)
+        ->and(trim($output->fetch()))->toBe('[afina:finance:recover] resolved 1.')
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::CONFIRMED)
+        ->and($this->mock->refunds)->toHaveCount(1);
 });
