@@ -14,7 +14,8 @@ use EvolutionCMS\ServiceProvider;
  * Finance composition, discovered on its own: the kernel provider never
  * references Finance. Provider packages call
  * `app(ProviderRegistry::class)->registerProvider($manifest, $class)` from their
- * own provider; nothing is enabled or contacted at boot.
+ * own provider; nothing is enabled or contacted at boot. Internal payment sources
+ * register with `registerInternalSource($id)` and record through InternalPayments.
  */
 class FinanceServiceProvider extends ServiceProvider
 {
@@ -26,6 +27,7 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(WebhookReceiver::class);
         $this->app->singleton(PaymentInitiator::class);
         $this->app->singleton(ConnectionTester::class);
+        $this->app->singleton(InternalPayments::class);
     }
 
     public function boot(): void

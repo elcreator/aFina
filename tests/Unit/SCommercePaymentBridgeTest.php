@@ -25,6 +25,8 @@ use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
@@ -48,6 +50,8 @@ use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
 use Seiger\sCommerce\Interfaces\PaymentMethodInterface;
 use Seiger\sCommerce\Models\sPaymentMethod;
+use Seiger\sCommerce\Payment\LedgerEntry;
+use Seiger\sCommerce\Payment\PaymentFlow;
 
 /** A second provider: PayPal-like, answers with a redirect. */
 final class AfinaBridgePalProvider implements PaymentProviderInterface
@@ -510,6 +514,28 @@ it('records a capture as one captured ledger row and marks the order paid', func
     expect(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->count())->toBe(1)
         ->and($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(afinaBridgeLedger($order->id))->toHaveCount(1);
+});
+
+it('keeps one ledger row for a gift card capture whose source wrote the row itself', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $order = afinaBridgeOrder('test', 42);
+    $reference = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e51';
+
+    // As aVoucher does: the card debit, its own ledger row and the capture in one transaction.
+    DB::transaction(function () use ($order, $reference) {
+        (new PaymentFlow())->record($order, new LedgerEntry('final', 'captured', 49.90, 'EUR', SCommerceLedger::provider('giftcard', 'test'), $reference, null,
+            ['environment' => 'test', 'card' => '****WXYZ', 'issuer' => 'shop', 'source' => 'avoucher']));
+        $this->app->make(InternalPayments::class)->capture(new InternalCapture('giftcard', $reference, new Money(4990, 'EUR'), 'test', 'final', 'scommerce', (string) $order->getKey()));
+    });
+    afinaBridgeWorker()->run(100);
+
+    $delivery = DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->first();
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'giftcard-test', $reference]])
+        ->and($delivery->status)->toBe('succeeded')
+        ->and(json_decode($delivery->remote_receipt, true))->toBe(['ledger' => [['order' => (string) $order->id, 'created' => false]]])
+        ->and((int) $order->fresh()->payment_status)->toBe(3)
+        ->and($this->log->records)->toBe([]);
 });
 
 it('records a capture of a payment opened elsewhere', function () {

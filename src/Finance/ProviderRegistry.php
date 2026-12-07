@@ -11,6 +11,10 @@ use Illuminate\Container\Container;
  * Payment providers registered in code, by manifest id. Registration validates
  * and stores only: it makes no network call, instantiates nothing and enables
  * no connection. A connection whose provider is not registered stays unavailable.
+ *
+ * Internal payment sources (gift cards, store credit) are kept apart: they have no
+ * manifest, connection or webhook and never appear among the providers, but share
+ * their id namespace, so a capture's `provider` names exactly one of them.
  */
 final class ProviderRegistry
 {
@@ -25,6 +29,9 @@ final class ProviderRegistry
     /** @var array<string, PaymentProviderInterface> */
     private array $instances = [];
 
+    /** @var array<string, true> */
+    private array $internalSources = [];
+
     /** @param class-string<PaymentProviderInterface> $providerClass */
     public function registerProvider(ProviderManifest $manifest, string $providerClass): void
     {
@@ -32,6 +39,10 @@ final class ProviderRegistry
 
         if (isset($this->providers[$id])) {
             throw new ProviderException("Payment provider {$id} is already registered by {$this->providers[$id]['class']}.");
+        }
+
+        if (isset($this->internalSources[$id])) {
+            throw new ProviderException("Payment provider {$id} clashes with the internal payment source of that id.");
         }
 
         if ($manifest->sdkMajor() !== ProviderManifest::SDK_MAJOR) {
@@ -99,5 +110,33 @@ final class ProviderRegistry
     public function all(): array
     {
         return array_values(array_map(static fn (array $entry) => $entry['manifest'], $this->providers));
+    }
+
+    /**
+     * Registers an internal payment source such as `giftcard`; repeating it is a no-op.
+     * At most 27 characters, so `<id>-test` and `<id>-live` fit the 32-character ledger key of sCommerce.
+     */
+    public function registerInternalSource(string $id): void
+    {
+        if (!preg_match('/^[a-z][a-z0-9_]{1,26}$/D', $id)) {
+            throw new ProviderException("Internal payment source id {$id} must be 2 to 27 lowercase letters, digits or underscores, starting with a letter.");
+        }
+
+        if (isset($this->providers[$id])) {
+            throw new ProviderException("Internal payment source {$id} clashes with the payment provider of that id.");
+        }
+
+        $this->internalSources[$id] = true;
+    }
+
+    public function hasInternalSource(string $id): bool
+    {
+        return isset($this->internalSources[$id]);
+    }
+
+    /** @return list<string> */
+    public function internalSources(): array
+    {
+        return array_keys($this->internalSources);
     }
 }

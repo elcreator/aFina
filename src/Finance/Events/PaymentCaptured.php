@@ -41,7 +41,8 @@ final class PaymentCaptured
             self::SOURCE,
             self::ENTITY,
             $payment->uuid,
-            $payment->connection_id,
+            // Internal payment sources have no connection; the envelope then omits it.
+            $payment->connection_id === '' ? null : $payment->connection_id,
             $capturedAt,
             $recordedAt,
             $context->correlationId,
