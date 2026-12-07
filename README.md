@@ -607,6 +607,11 @@ EVO_CORE_PATH_TEST=/path/to/evolution/core php8.4 $EVO_CORE_PATH_TEST/vendor/pes
 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 tests/smoke.php
 ```
 
+`EVO_CORE_PATH_TEST` points at the `core` directory of that checkout; without it the suite looks for a sibling
+`evolution/core`. Packages built on aFina (aDolibarr, aVoucher) use the same borrowed-core harness and also read
+`AFINA_PATH_TEST`, the aFina checkout whose source they load, else a sibling `aFina/`. aFina's own suite does not
+need it.
+
 Tests use an isolated in-memory SQLite database, whose schema comes from the package's migrations as they are added. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before you send a change, and [SECURITY.md](SECURITY.md) to report a
 vulnerability.
@@ -621,6 +626,11 @@ vulnerability.
 can switch it off); otherwise no class of it is touched and the kernel boots as before. It reads orders as
 `OrderSnapshot` (stable `line_key`, effective and base SKU, `Money` in minor units), plus minimal customer, guest and
 SKU lookups for ERP connectors.
+
+Packages that read orders resolve `Elcreator\aFina\Commerce\OrderProviderInterface` from the container, not
+`SCommerceAdapter`. With sCommerce the kernel binds the interface to the adapter, unless another order source bound
+it first; the kernel does not replace that binding. Without an order source the interface is not bound, and a package
+reports its own "order source missing" error.
 
 Changes reach the outbox as `OrderCreated` and `OrderUpdated`. The main source is the sCommerce domain events
 (`order-events`: `sCommerce.OrderCreated`, `OrderUpdated`, `OrderStatusChanged`, `OrderPaymentStatusChanged`,

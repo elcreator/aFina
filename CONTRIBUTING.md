@@ -23,7 +23,7 @@ Signed-off-by: Your Name <you@example.com>
   values in tests.
 - The kernel must install and run without sCommerce, any Finance provider or the hosted service. Optional
   integrations load only after a capability check.
-- Production code must run on PHP 8.3. Pest 4 runs the suite on PHP 8.4.
+- Production code must run on PHP 8.3. Pest 4 runs the suite on PHP 8.3 and 8.4.
 
 ## Tests
 

@@ -7,6 +7,7 @@ use Elcreator\aFina\Connections\ConnectionInterface;
 /**
  * An unverified inbound notification: the exact raw body as received, before
  * any parsing. The route only selected the connection; that is not authentication.
+ * Not to be confused with Webhooks\WebhookRequest, the connector webhook request.
  */
 final readonly class WebhookRequest
 {
