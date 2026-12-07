@@ -31,18 +31,28 @@ use Psr\Log\LogLevel;
  * Every outcome write is fenced: it matches the lease token and `running`, so a
  * worker whose lease was taken over cannot complete, retry or bury the delivery.
  *
- * Ordering: a consumer gets event n+1 of an aggregate only after its delivery of
+ * Ordering: a consumer gets event n+1 of an aggregate only after its live delivery of
  * every earlier event of that aggregate is succeeded, ignored or cancelled. A dead
  * predecessor blocks until an operator redelivers or ignores it. Other consumers
  * and other aggregates are not affected.
  *
+ * Lanes (DeliveryLane): each claim round takes live deliveries first. History deliveries
+ * go only with what the round has left, one batch per consumer when its HistoryLane slot
+ * is due, in stream order but without aggregate order; live never waits for history and
+ * history never waits for live.
+ *
  * Batching: a BatchRecordSubscriberInterface consumer gets its claimed deliveries of
- * one claim round in one call. A batch never holds two events of one aggregate,
- * since a later event stays blocked until the earlier one settles.
+ * one claim round and lane in one call. A live batch never holds two events of one
+ * aggregate, since a later event stays blocked until the earlier one settles. A claim
+ * round reads at least the largest batch size of the consumers it serves. A lingering
+ * run holds a partial live batch of a LaneSubscriberInterface consumer until it is full
+ * or its oldest ready delivery has waited the consumer's lingerSeconds().
  *
  * Outages: a wait outcome keeps the delivery pending without using up an attempt, and
- * repeated waits pause the consumer (ConsumerPauses). A paused consumer's deliveries are
- * not claimed, except one probe delivery per probe interval, run on its own.
+ * repeated waits pause the consumer (ConsumerPauses); a batch push counts as one wait. A
+ * paused consumer's deliveries are not claimed, except one probe delivery per probe
+ * interval, run on its own. A push the service took only partly, deferring the rest with
+ * a Retry-After, slows the consumer down instead (HistoryLane::slowDown()).
  */
 final class DeliveryWorker
 {
@@ -55,8 +65,10 @@ final class DeliveryWorker
 
     private ConsumerPauses $pauses;
 
-    /** @var array{waiting: int, probes: int} heartbeat counters of the current run */
-    private array $runStats = ['waiting' => 0, 'probes' => 0];
+    private HistoryLane $history;
+
+    /** @var array{waiting: int, probes: int, history: int} heartbeat counters of the current run */
+    private array $runStats = ['waiting' => 0, 'probes' => 0, 'history' => 0];
 
     /** The probe delivery being processed, so its success is logged as the probe's. */
     private ?string $probing = null;
@@ -74,24 +86,27 @@ final class DeliveryWorker
         private ?Minimiser $minimiser = null,
         private ?CatchUpInterface $catchUp = null,
         ?ConsumerPauses $pauses = null,
+        ?HistoryLane $history = null,
     ) {
         if ($leaseSeconds < 1 || $batchSize < 1) {
             throw new \InvalidArgumentException('Lease seconds and batch size are positive.');
         }
 
         $this->pauses = $pauses ?? new ConsumerPauses(connection: $connection);
+        $this->history = $history ?? new HistoryLane(connection: $connection);
     }
 
     /**
      * One bounded pass: attempts each due delivery at most once, at most $limit of them.
      *
      * @param (callable(): bool)|null $shouldStop checked between deliveries
+     * @param bool $linger hold partial live batches of consumers that linger (see LaneSubscriberInterface)
      */
-    public function run(int $limit = 100, ?callable $shouldStop = null): DeliveryReport
+    public function run(int $limit = 100, ?callable $shouldStop = null, bool $linger = false): DeliveryReport
     {
         $report = new DeliveryReport();
         $seen = [];
-        $this->runStats = ['waiting' => 0, 'probes' => 0];
+        $this->runStats = ['waiting' => 0, 'probes' => 0, 'history' => 0];
         $this->beat($report);
 
         while (count($seen) < $limit) {
@@ -104,52 +119,44 @@ final class DeliveryWorker
                 $paused = $this->pauses->paused($handled);
             }
 
-            $ids = count($seen) < $limit
-                ? $this->candidates(min($this->batchSize, $limit - count($seen)), $seen, array_values(array_diff($handled, array_keys($paused))))
-                : [];
-            $stopped = false;
-            /** @var array<string, list<Lease>> $batches */
-            $batches = [];
-            $sizes = [];
+            $now = Carbon::now();
+            $active = array_values(array_diff($handled, array_keys($paused), $this->history->slowed($handled, $now)));
+            $capacity = min($this->roundSize($active), $limit - count($seen));
+            $live = $capacity > 0 ? $this->candidates($capacity, $seen, $active, DeliveryLane::LIVE) : [];
+            $held = $linger ? $this->lingering($live, count($live) >= $capacity, $now) : [];
+            [$stopped, $claimed] = $this->claimAll(array_values(array_diff(array_column($live, 'id'), $held)), DeliveryLane::LIVE, $seen, $report, $shouldStop);
+            $claimedAny = $claimedAny || $claimed > 0;
 
-            foreach ($ids as $id) {
-                if ($shouldStop !== null && $shouldStop()) {
-                    $stopped = true;
-                    break;
+            // History only with what the round has left: one throttled batch per consumer.
+            if (!$stopped && count($live) < $capacity) {
+                foreach ($this->history->open($active, $now) as $consumerId) {
+                    $room = $limit - count($seen);
+
+                    if ($room < 1) {
+                        break;
+                    }
+
+                    $ids = array_column($this->candidates($this->historyBatchSize($consumerId), $seen, [$consumerId], DeliveryLane::HISTORY), 'id');
+
+                    // Full batches only, so a batch that does not fit this run waits for the next one. The slot
+                    // is taken only with due deliveries, so an empty pass cannot waste it.
+                    if ($ids === [] || count($ids) > $room || !$this->history->take($consumerId, count($ids), $now)) {
+                        continue;
+                    }
+
+                    [$stopped, $claimed] = $this->claimAll($ids, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
+                    $this->history->release($consumerId, count($ids), $claimed, $now);
+                    $claimedAny = $claimedAny || $claimed > 0;
+
+                    if ($stopped) {
+                        break;
+                    }
                 }
-
-                $seen[] = $id;
-                $lease = $this->claim($id, $report);
-
-                if ($lease === null) {
-                    continue;
-                }
-
-                $claimedAny = true;
-                $report->claimed++;
-                $size = $sizes[$lease->consumerId] ??= $this->batchSizeFor($lease->consumerId);
-
-                if ($size < 2) {
-                    $report->record($this->process($lease));
-                    continue;
-                }
-
-                $batches[$lease->consumerId][] = $lease;
-
-                if (count($batches[$lease->consumerId]) >= $size) {
-                    $this->processBatch($batches[$lease->consumerId], $report);
-                    unset($batches[$lease->consumerId]);
-                }
-            }
-
-            // Also when stopping: a claimed delivery is never left running until its lease runs out.
-            foreach ($batches as $leases) {
-                $this->processBatch($leases, $report);
             }
 
             $this->beat($report);
 
-            // Nothing claimable left: the rest is not due, blocked or taken by another worker.
+            // Nothing claimable left: the rest is not due, blocked, held or taken by another worker.
             if ($stopped || !$claimedAny) {
                 break;
             }
@@ -160,12 +167,69 @@ final class DeliveryWorker
         return $report;
     }
 
-    /** Claims the next due delivery of a consumer that is not paused, without running it. */
+    /**
+     * Claims and runs the given deliveries of one lane, batching per consumer.
+     *
+     * @param list<string> $ids
+     * @param list<string> $seen
+     * @return array{0: bool, 1: int} whether $shouldStop stopped it, and the deliveries claimed
+     */
+    private function claimAll(array $ids, string $lane, array &$seen, DeliveryReport $report, ?callable $shouldStop): array
+    {
+        /** @var array<string, list<Lease>> $batches */
+        $batches = [];
+        $sizes = [];
+        $claimed = 0;
+        $stopped = false;
+
+        foreach ($ids as $id) {
+            if ($shouldStop !== null && $shouldStop()) {
+                $stopped = true;
+                break;
+            }
+
+            $seen[] = $id;
+            $lease = $this->claim($id, $report);
+
+            if ($lease === null) {
+                continue;
+            }
+
+            $claimed++;
+            $report->claimed++;
+            $this->runStats['history'] += $lease->lane === DeliveryLane::HISTORY ? 1 : 0;
+            $size = $sizes[$lease->consumerId] ??= $this->grouping($lease->consumerId, $lane);
+
+            if ($size === 0) {
+                $report->record($this->process($lease));
+                continue;
+            }
+
+            $batches[$lease->consumerId][] = $lease;
+
+            if (count($batches[$lease->consumerId]) >= $size) {
+                $this->processBatch($batches[$lease->consumerId], $report, $lane);
+                unset($batches[$lease->consumerId]);
+            }
+        }
+
+        // Also when stopping: a claimed delivery is never left running until its lease runs out.
+        foreach ($batches as $leases) {
+            $this->processBatch($leases, $report, $lane);
+        }
+
+        return [$stopped, $claimed];
+    }
+
+    /** Claims the next due delivery of a consumer that is not paused, without running it; live first. */
     public function claimNext(): ?Lease
     {
         $handled = $this->subscriptions->handledConsumers();
+        $active = array_values(array_diff($handled, array_keys($this->pauses->paused($handled))));
+        $ids = array_column($this->candidates(1, [], $active, DeliveryLane::LIVE), 'id')
+            ?: array_column($this->candidates(1, [], array_values(array_diff($active, $this->history->paused($active))), DeliveryLane::HISTORY), 'id');
 
-        foreach ($this->candidates(1, [], array_values(array_diff($handled, array_keys($this->pauses->paused($handled))))) as $id) {
+        foreach ($ids as $id) {
             return $this->claim($id);
         }
 
@@ -190,7 +254,8 @@ final class DeliveryWorker
             }
 
             // The slot is taken only with a due delivery, so a pass between probes cannot waste it.
-            $ids = $this->candidates(1, $seen, [$consumerId]);
+            $ids = array_column($this->candidates(1, $seen, [$consumerId], DeliveryLane::LIVE), 'id')
+                ?: ($this->history->paused([$consumerId]) === [] ? array_column($this->candidates(1, $seen, [$consumerId], DeliveryLane::HISTORY), 'id') : []);
 
             if ($ids === [] || !$this->pauses->takeProbe($consumerId, $now)) {
                 continue;
@@ -256,9 +321,12 @@ final class DeliveryWorker
         }
 
         try {
-            $outcome = $subscriber instanceof RecordSubscriberInterface
-                ? $subscriber->handleRecord($view)
-                : $subscriber->handle($view->event);
+            $outcome = match (true) {
+                $lease->lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface => $subscriber->handleHistoryBatch([$view])[$view->event->event_id]
+                    ?? DeliveryOutcome::retry('The subscriber returned no outcome for the event.'),
+                $subscriber instanceof RecordSubscriberInterface => $subscriber->handleRecord($view),
+                default => $subscriber->handle($view->event),
+            };
         } catch (\Throwable $e) {
             $outcome = self::failure($e);
         }
@@ -316,12 +384,88 @@ final class DeliveryWorker
         return $subscriber instanceof BatchRecordSubscriberInterface ? $subscriber->maxBatchSize() : 1;
     }
 
+    private function historyBatchSize(string $consumerId): int
+    {
+        return $this->history->batchSize($this->batchSizeFor($consumerId));
+    }
+
+    /** Batch size for a consumer's deliveries of a lane; 0 runs each one through process(). */
+    private function grouping(string $consumerId, string $lane): int
+    {
+        if ($lane === DeliveryLane::HISTORY) {
+            // A lane-aware consumer gets even a single history record as a history batch.
+            return $this->subscriptions->subscriber($consumerId) instanceof LaneSubscriberInterface || $this->batchSizeFor($consumerId) > 1
+                ? $this->historyBatchSize($consumerId) : 0;
+        }
+
+        $size = $this->batchSizeFor($consumerId);
+
+        return $size > 1 ? $size : 0;
+    }
+
     /**
-     * One handleBatch() call for leases of one consumer; each lease is completed on its own.
+     * Candidate rows a claim round reads: at least the largest batch any of these consumers takes.
+     *
+     * @param list<string> $consumers
+     */
+    private function roundSize(array $consumers): int
+    {
+        $size = $this->batchSize;
+
+        foreach ($consumers as $consumerId) {
+            $size = max($size, $this->batchSizeFor($consumerId));
+        }
+
+        return $size;
+    }
+
+    /**
+     * Ids of live candidates to hold back: a lingering consumer's partial batch whose oldest
+     * delivery became ready less than its linger time ago. Nothing is held when the read was
+     * cut at its limit, since more ready rows may follow.
+     *
+     * @param list<object{id: string, consumer_id: string, ready: Carbon}> $rows
+     * @return list<string>
+     */
+    private function lingering(array $rows, bool $truncated, Carbon $now): array
+    {
+        if ($truncated) {
+            return [];
+        }
+
+        $groups = [];
+
+        foreach ($rows as $row) {
+            $groups[$row->consumer_id][] = $row;
+        }
+
+        $held = [];
+
+        foreach ($groups as $consumerId => $group) {
+            $subscriber = $this->subscriptions->subscriber((string) $consumerId);
+            $linger = $subscriber instanceof LaneSubscriberInterface ? $subscriber->lingerSeconds() : 0;
+
+            if ($linger < 1 || count($group) >= $this->batchSizeFor((string) $consumerId)) {
+                continue;
+            }
+
+            $oldest = min(array_map(static fn (object $row) => $row->ready->getTimestamp(), $group));
+
+            if ($oldest > $now->getTimestamp() - $linger) {
+                array_push($held, ...array_column($group, 'id'));
+            }
+        }
+
+        return $held;
+    }
+
+    /**
+     * One batch call for leases of one consumer and lane; each lease is completed on its own,
+     * and the push counts once for the consumer's pause state.
      *
      * @param non-empty-list<Lease> $leases
      */
-    private function processBatch(array $leases, DeliveryReport $report): void
+    private function processBatch(array $leases, DeliveryReport $report, string $lane = DeliveryLane::LIVE): void
     {
         $subscriber = $this->subscriptions->subscriber($leases[0]->consumerId);
 
@@ -352,18 +496,80 @@ final class DeliveryWorker
         $outcomes = [];
 
         try {
-            $outcomes = $subscriber->handleBatch(array_column($ready, 1));
+            $outcomes = $lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface
+                ? $subscriber->handleHistoryBatch(array_column($ready, 1))
+                : $subscriber->handleBatch(array_column($ready, 1));
         } catch (\Throwable $e) {
             $failure = self::failure($e);
         }
 
+        $completed = [];
+
         foreach ($ready as [$lease, $view]) {
             $outcome = $failure ?? $outcomes[$view->event->event_id] ?? null;
+            $outcome = $outcome instanceof DeliveryOutcome ? $outcome : DeliveryOutcome::retry('The subscriber returned no outcome for the event.');
+            $status = $this->settle($lease, $outcome, false);
+            $report->record($status);
 
-            $report->record($this->complete($lease, $outcome instanceof DeliveryOutcome
-                ? $outcome
-                : DeliveryOutcome::retry('The subscriber returned no outcome for the event.')));
+            if ($status !== self::FENCED) {
+                $completed[] = [$lease, $outcome];
+            }
         }
+
+        $this->countPush($completed, $lane);
+    }
+
+    /**
+     * The pause bookkeeping of one push, from the completions that were not fenced. Any durable
+     * receipt counts as a success, and deferred deliveries next to it slow down the push's lane
+     * (a live push: the whole consumer) by their longest Retry-After instead of pausing the
+     * consumer. A push without one counts as one wait.
+     *
+     * @param list<array{0: Lease, 1: DeliveryOutcome}> $completed
+     */
+    private function countPush(array $completed, string $lane): void
+    {
+        if ($completed === []) {
+            return;
+        }
+
+        $consumerId = $completed[0][0]->consumerId;
+        $db = $this->db();
+        $now = Carbon::now();
+        $succeeded = array_filter($completed, static fn (array $c) => $c[1]->kind === DeliveryOutcome::SUCCEEDED);
+        $waits = array_values(array_filter($completed, static fn (array $c) => $c[1]->waits));
+        $deferred = array_values(array_filter($waits, static fn (array $c) => $c[1]->code === DeliveryOutcome::DEFERRED));
+        $logs = [];
+
+        if ($succeeded !== []) {
+            if ($this->pauses->tracks($consumerId)) {
+                $logs = $db->transaction(fn () => $this->pauses->succeeded($db, $consumerId, ConsumerPauses::VIA_DELIVERY, $now), 3);
+            }
+
+            $retryAfter = array_filter(array_map(static fn (array $c) => $c[1]->retryAfterSeconds, $deferred), static fn ($s) => $s !== null);
+
+            if ($retryAfter !== []) {
+                $seconds = $this->backoff->delay(1, max($retryAfter));
+                // Live never waits for history: a history push holds back only the history lane.
+                $lane === DeliveryLane::HISTORY
+                    ? $this->history->holdHistory($consumerId, $seconds, $now)
+                    : $this->history->slowDown($consumerId, $seconds, $now);
+            }
+        } elseif ($waits !== []) {
+            $wait = $waits[0];
+
+            foreach ([DeliveryOutcome::DEFERRED, DeliveryOutcome::INACTIVE] as $code) {
+                foreach ($waits as $candidate) {
+                    if ($candidate[1]->code === $code) {
+                        $wait = $candidate;
+                        break;
+                    }
+                }
+            }
+            $logs = $db->transaction(fn () => $this->pauses->waited($db, $wait[0], $wait[1], $now, count($deferred)), 3);
+        }
+
+        $this->pauses->log($logs);
     }
 
     private static function failure(\Throwable $e): DeliveryOutcome
@@ -382,6 +588,12 @@ final class DeliveryWorker
      * @return string the new status, or self::FENCED when the lease was taken over
      */
     public function complete(Lease $lease, DeliveryOutcome $outcome): string
+    {
+        return $this->settle($lease, $outcome, true);
+    }
+
+    /** @param bool $count update the consumer's pause state here; a batch does it once per push */
+    private function settle(Lease $lease, DeliveryOutcome $outcome, bool $count): string
     {
         $now = Carbon::now();
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now];
@@ -439,7 +651,7 @@ final class DeliveryWorker
             ->update(['status' => $status] + $values);
         $logs = [];
 
-        if ($outcome->waits || ($status === DeliveryStatus::SUCCEEDED && $this->pauses->tracks($lease->consumerId))) {
+        if ($count && ($outcome->waits || ($status === DeliveryStatus::SUCCEEDED && $this->pauses->tracks($lease->consumerId)))) {
             // Same transaction, delivery row first: pause state changes only with a completion that was not fenced.
             $updated = $db->transaction(function () use ($db, $update, $lease, $outcome, $now, &$logs) {
                 $logs = [];
@@ -492,15 +704,16 @@ final class DeliveryWorker
     }
 
     /**
-     * Due, unblocked deliveries of registered subscribers, in stream order.
+     * Due deliveries of one lane of registered subscribers, in stream order. Live ones are left
+     * out while an earlier live delivery of their aggregate is unsettled; history ones never wait.
      *
      * @param list<string> $exclude delivery ids
      * @param list<string> $consumers consumer ids to take deliveries of
-     * @return list<string>
+     * @return list<object{id: string, consumer_id: string, ready: Carbon}>
      */
-    private function candidates(int $limit, array $exclude, array $consumers): array
+    private function candidates(int $limit, array $exclude, array $consumers, string $lane): array
     {
-        if ($consumers === []) {
+        if ($consumers === [] || $limit < 1) {
             return [];
         }
 
@@ -508,30 +721,40 @@ final class DeliveryWorker
         $query = $this->db()->table('afina_deliveries as d')
             ->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
             ->whereIn('d.consumer_id', $consumers)
+            ->where('d.lane', $lane)
             ->where(static fn (Builder $q) => $q
                 ->where(static fn (Builder $q) => $q
                     ->whereIn('d.status', DeliveryStatus::DUE)
                     ->where(static fn (Builder $q) => $q->whereNull('d.next_at')->orWhere('d.next_at', '<=', $now)))
                 ->orWhere(static fn (Builder $q) => $q
                     ->where('d.status', DeliveryStatus::RUNNING)
-                    ->where(static fn (Builder $q) => $q->whereNull('d.lease_until')->orWhere('d.lease_until', '<', $now))))
-            ->whereNotExists(static fn (Builder $q) => $q
+                    ->where(static fn (Builder $q) => $q->whereNull('d.lease_until')->orWhere('d.lease_until', '<', $now))));
+
+        if ($lane === DeliveryLane::LIVE) {
+            $query->whereNotExists(static fn (Builder $q) => $q
                 ->selectRaw('1')
                 ->from('afina_deliveries as p')
                 ->join('afina_events as pe', 'pe.event_id', '=', 'p.event_id')
                 ->whereColumn('p.consumer_id', 'd.consumer_id')
+                ->where('p.lane', DeliveryLane::LIVE)
                 ->whereColumn('pe.source', 'e.source')
                 ->whereColumn('pe.source_entity_type', 'e.source_entity_type')
                 ->whereColumn('pe.source_entity_id', 'e.source_entity_id')
                 ->whereColumn('pe.aggregate_seq', '<', 'e.aggregate_seq')
                 ->whereNotIn('p.status', DeliveryStatus::SETTLED));
+        }
 
         if ($exclude !== []) {
             $query->whereNotIn('d.id', $exclude);
         }
 
         return $query->orderBy('e.stream_seq')->orderBy('d.consumer_id')->limit($limit)
-            ->pluck('d.id')->map(static fn ($id) => (string) $id)->all();
+            ->get(['d.id', 'd.consumer_id', 'd.next_at', 'd.created_at'])
+            ->map(static fn (object $row) => (object) [
+                'id' => (string) $row->id,
+                'consumer_id' => (string) $row->consumer_id,
+                'ready' => Carbon::parse($row->next_at ?? $row->created_at ?? $now),
+            ])->all();
     }
 
     /** @param bool $probe the caller holds the consumer's probe slot, so a pause does not stop the claim */
@@ -554,8 +777,10 @@ final class DeliveryWorker
     private function claimLocked(DbConnection $db, string $id, Carbon $now, ?DeliveryReport $report, bool $probe): ?Lease
     {
         $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first();
+        $lane = $row === null ? DeliveryLane::LIVE : (string) $row->lane;
 
-        if ($row === null || !self::due($row, $now) || $this->blocked($db, $row)) {
+        // History rows never wait for an earlier event of their aggregate.
+        if ($row === null || !self::due($row, $now) || ($lane === DeliveryLane::LIVE && $this->blocked($db, $row))) {
             return null;
         }
 
@@ -590,6 +815,10 @@ final class DeliveryWorker
             return null;
         }
 
+        if ($lane === DeliveryLane::HISTORY && $this->history->isPaused($db, (string) $row->consumer_id)) {
+            return null;
+        }
+
         $token = bin2hex(random_bytes(16));
         $until = $now->copy()->addSeconds($this->leaseSeconds);
         $updated = $guard->update([
@@ -600,7 +829,7 @@ final class DeliveryWorker
             'updated_at' => $now,
         ]);
 
-        return $updated === 1 ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until) : null;
+        return $updated === 1 ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane) : null;
     }
 
     private static function due(object $row, Carbon $now): bool
@@ -614,7 +843,7 @@ final class DeliveryWorker
     }
 
     /**
-     * Whether an earlier event of the aggregate is still unsettled for this consumer.
+     * Whether an earlier event of the aggregate is still unsettled in this consumer's live lane.
      * A shared lock on those rows keeps an operator redelivery from reopening one
      * between this check and the claim.
      */
@@ -630,6 +859,7 @@ final class DeliveryWorker
         // Status is checked here, not in SQL, so settled rows are locked too (READ COMMITTED unlocks non-matching rows).
         $statuses = $db->table('afina_deliveries')
             ->where('consumer_id', $row->consumer_id)
+            ->where('lane', DeliveryLane::LIVE)
             ->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
                 ->where('source', $event->source)
                 ->where('source_entity_type', $event->source_entity_type)

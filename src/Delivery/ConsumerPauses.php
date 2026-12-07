@@ -122,10 +122,12 @@ final class ConsumerPauses
 
     /**
      * Counts a wait outcome whose fenced completion just succeeded, inside that transaction.
+     * A batch push counts once, whatever the number of its deliveries that waited.
      *
+     * @param int $deferred deliveries of the push that were deferred, for the deferral summary
      * @return list<array{0: string, 1: string, 2: array<string, mixed>}> log entries to write after commit
      */
-    public function waited(DbConnection $db, Lease $lease, DeliveryOutcome $outcome, Carbon $now): array
+    public function waited(DbConnection $db, Lease $lease, DeliveryOutcome $outcome, Carbon $now, int $deferred = 1): array
     {
         $row = $this->lockRow($db, $lease->consumerId, true);
         $waits = (int) $row->waits + 1;
@@ -144,7 +146,7 @@ final class ConsumerPauses
         }
 
         if ($outcome->code === DeliveryOutcome::DEFERRED) {
-            $deferred = (int) $row->deferred + 1;
+            $deferred += (int) $row->deferred;
             $last = $row->deferred_logged_at === null ? null : Carbon::parse($row->deferred_logged_at);
 
             if ($last === null || $last->lessThanOrEqualTo($now->copy()->subSeconds($this->logSeconds))) {

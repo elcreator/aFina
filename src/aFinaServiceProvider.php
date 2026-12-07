@@ -15,6 +15,7 @@ use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\HistoryLane;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
@@ -94,7 +95,15 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery.pause', []),
             self::logger($app),
         ));
-        $this->app->singleton(DeliveryOperations::class, static fn ($app) => new DeliveryOperations(null, $app->make(ConsumerPauses::class)));
+        $this->app->singleton(HistoryLane::class, static fn ($app) => HistoryLane::fromConfig(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.transport.history', []),
+            $app->make(ConsumerPauses::class)->logger(),
+        ));
+        $this->app->singleton(DeliveryOperations::class, static fn ($app) => new DeliveryOperations(
+            null,
+            $app->make(ConsumerPauses::class),
+            $app->make(HistoryLane::class),
+        ));
         $this->app->singleton(DeliveryWorker::class, static function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery', []);
 
@@ -109,6 +118,7 @@ class aFinaServiceProvider extends ServiceProvider
                 $app->make(Minimiser::class),
                 $app->make(RemoteBackfill::class),
                 $app->make(ConsumerPauses::class),
+                $app->make(HistoryLane::class),
             );
         });
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
@@ -142,10 +152,11 @@ class aFinaServiceProvider extends ServiceProvider
             $transport = $app->make(RemoteTransportInterface::class);
 
             if ($transport->capabilities()->enabled) {
-                $batch = (int) $app['config']->get('cms.settings.' . self::NAME . '.transport.batch_size', 1);
+                $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.transport', []);
+                $batch = (int) ($config['batch_size'] ?? 100);
                 // Every environment: the service tells test from live by payload.environment.
                 $registry->register(
-                    new RemoteDeliverySubscriber($transport, max(1, min(EventBatch::MAX_RECORDS, $batch))),
+                    new RemoteDeliverySubscriber($transport, max(1, min(EventBatch::MAX_RECORDS, $batch)), max(0, (int) ($config['linger_seconds'] ?? 30))),
                     '',
                     SubscriptionRegistry::ALL,
                 );
@@ -153,6 +164,7 @@ class aFinaServiceProvider extends ServiceProvider
         });
         $this->app->singleton(RemoteBackfill::class, static function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.transport.backfill', []);
+            $history = (array) $app['config']->get('cms.settings.' . self::NAME . '.transport.history', []);
 
             return new RemoteBackfill(
                 $app->make(SubscriptionRegistry::class),
@@ -160,6 +172,11 @@ class aFinaServiceProvider extends ServiceProvider
                 $app->make(CheckpointRepository::class),
                 max(0, (int) ($config['max_events'] ?? 10000)),
                 max(0, (int) ($config['max_days'] ?? 30)),
+                null,
+                max(1, (int) ($history['chunk'] ?? 200)),
+                max(1, (int) ($history['max_days'] ?? 30)),
+                $app->make(ConsumerPauses::class)->logger(),
+                max(1, (int) round(60 * (float) ($history['log_minutes'] ?? 5))),
             );
         });
         $this->app->singleton(OperationRegistry::class);

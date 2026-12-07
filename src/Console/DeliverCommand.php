@@ -27,7 +27,8 @@ class DeliverCommand extends Command
         $total = new DeliveryReport();
 
         do {
-            $pass = $worker->run($limit - $total->claimed, $stop);
+            // Lingering: partial live batches wait for more events up to `transport.linger_seconds`.
+            $pass = $worker->run($limit - $total->claimed, $stop, true);
             $total->add($pass);
 
             if ($deadline === null || $total->claimed >= $limit) {

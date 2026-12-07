@@ -2,8 +2,8 @@
 
 namespace Elcreator\aFina\Transport;
 
-use Elcreator\aFina\Delivery\BatchRecordSubscriberInterface;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\LaneSubscriberInterface;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -12,20 +12,29 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
  * The `remote` consumer: pushes each delivery's minimised record through the bound
  * transport. Only a durable receipt settles the delivery and only `rejected` buries it.
  * An inactive transport, a deferral or a missing receipt waits without using up an
- * attempt; a thrown error retries through the normal backoff. Per-aggregate order holds.
+ * attempt; a thrown error retries through the normal backoff. Per-aggregate order holds
+ * for live deliveries.
  *
  * With a batch size above 1, the delivery worker pushes up to that many ready
- * records at once, never more than the transport's own maxBatchSize.
+ * records at once, never more than the transport's own maxBatchSize. History records
+ * go in their own pushes, marked EventBatch::HISTORY.
  */
-final class RemoteDeliverySubscriber implements BatchRecordSubscriberInterface
+final class RemoteDeliverySubscriber implements LaneSubscriberInterface
 {
     public const CONSUMER = 'remote';
 
-    /** @param int $batchSize most records per push; 1 pushes each record alone */
-    public function __construct(private RemoteTransportInterface $transport, private int $batchSize = 1)
+    /**
+     * @param int $batchSize most records per push; 1 pushes each record alone
+     * @param int $lingerSeconds how long a lingering worker holds a partial live batch; 0 never
+     */
+    public function __construct(private RemoteTransportInterface $transport, private int $batchSize = 1, private int $lingerSeconds = 0)
     {
         if ($batchSize < 1 || $batchSize > EventBatch::MAX_RECORDS) {
             throw new \InvalidArgumentException('A batch size is 1 to ' . EventBatch::MAX_RECORDS . '.');
+        }
+
+        if ($lingerSeconds < 0) {
+            throw new \InvalidArgumentException('Linger seconds are 0 or more.');
         }
     }
 
@@ -44,6 +53,11 @@ final class RemoteDeliverySubscriber implements BatchRecordSubscriberInterface
         return $this->batchSize === 1 ? 1 : min($this->batchSize, $this->transport->capabilities()->maxBatchSize);
     }
 
+    public function lingerSeconds(): int
+    {
+        return $this->maxBatchSize() > 1 ? $this->lingerSeconds : 0;
+    }
+
     public function handle(IntegrationEvent $event): DeliveryOutcome
     {
         throw new \LogicException('The remote consumer needs the whole record: call handleRecord().');
@@ -56,7 +70,20 @@ final class RemoteDeliverySubscriber implements BatchRecordSubscriberInterface
 
     public function handleBatch(array $records): array
     {
-        $ack = $this->transport->push(new EventBatch($records));
+        return self::outcomes($this->transport->push(new EventBatch($records)), $records);
+    }
+
+    public function handleHistoryBatch(array $records): array
+    {
+        return self::outcomes($this->transport->push(new EventBatch($records, EventBatch::HISTORY)), $records);
+    }
+
+    /**
+     * @param list<EventRecord> $records
+     * @return array<string, DeliveryOutcome>
+     */
+    private static function outcomes(TransportAcknowledgement $ack, array $records): array
+    {
         $outcomes = [];
 
         foreach ($records as $record) {

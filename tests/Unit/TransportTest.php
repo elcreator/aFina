@@ -18,6 +18,7 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Transport\EnrollmentRequest;
 use Elcreator\aFina\Transport\EventBatch;
 use Elcreator\aFina\Transport\EventReceipt;
+use Elcreator\aFina\Transport\HistoryDecision;
 use Elcreator\aFina\Transport\NullRemoteTransport;
 use Elcreator\aFina\Transport\RemoteBackfill;
 use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
@@ -363,9 +364,9 @@ it('hands out the same minimised view the worker pushes', function () {
         ->and($worker->view('0192a4f0-7c1e-7d3a-9b1e-ffffffffffff', 'remote'))->toBeNull();
 });
 
-it('pushes each event alone by default', function () {
+it('pushes each event alone with a batch size of 1', function () {
     $fake = new AfinaFakeTransport();
-    afinaRemoteKernel($this->app, $fake);
+    afinaRemoteKernel($this->app, $fake, ['transport.batch_size' => 1]);
     $publisher = $this->app->make(EventPublisher::class);
     $publisher->publish(afinaRemoteEvent(1, '1001'));
     $publisher->publish(afinaRemoteEvent(2, '1002'));
@@ -470,8 +471,9 @@ it('pushes the deliveries it already claimed when asked to stop', function () {
         ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::QUEUED)->count())->toBe(2);
 });
 
-it('creates remote deliveries for events published while the transport was off, once it is on', function () {
+it('creates remote history deliveries for events published while the transport was off, once it is on', function () {
     (new aFinaServiceProvider($this->app))->register();
+    $this->app->make(RemoteBackfill::class)->decideHistory(HistoryDecision::none('operator:7'));
     $publisher = $this->app->make(EventPublisher::class);
     $early = [
         $publisher->publish(afinaRemoteEvent(1, 'A'))->record->event->event_id,
@@ -492,7 +494,11 @@ it('creates remote deliveries for events published while the transport was off, 
     $report = $worker->run();
     $checkpoints = $this->app->make(CheckpointRepository::class);
 
-    expect(afinaPushedIds($fake))->toBe([[$early[0]], [$early[1]], [$later]])
+    // Live first; the caught-up events follow in one history push, without aggregate order.
+    expect(afinaPushedIds($fake))->toBe([[$later], [$early[0], $early[1]]])
+        ->and(array_map(fn (EventBatch $b) => $b->lane, $fake->batches))->toBe([EventBatch::LIVE, EventBatch::HISTORY])
+        ->and(afinaRemoteRow($early[0])->lane)->toBe('history')
+        ->and(afinaRemoteRow($later)->lane)->toBe('live')
         ->and($report->succeeded)->toBe(3)
         ->and($checkpoints->watermark(RemoteBackfill::scope()))->toBe(3);
 
@@ -506,6 +512,7 @@ it('creates remote deliveries for events published while the transport was off, 
 
 it('bounds the catch-up by event count and age', function (array $config, array $expected) {
     (new aFinaServiceProvider($this->app))->register();
+    $this->app->make(RemoteBackfill::class)->decideHistory(HistoryDecision::none('operator:7'));
     $publisher = $this->app->make(EventPublisher::class);
     $ids = array_map(fn (int $n) => $publisher->publish(afinaRemoteEvent($n, "order-{$n}"))->record->event->event_id, [1, 2, 3, 4]);
     DB::table('afina_events')->whereIn('event_id', [$ids[0], $ids[1]])->update(['created_at' => Carbon::now()->subDays(40)]);
@@ -533,6 +540,7 @@ it('bounds the catch-up by event count and age', function (array $config, array 
 
 it('leaves events that already have a remote delivery alone', function () {
     (new aFinaServiceProvider($this->app))->register();
+    $this->app->make(RemoteBackfill::class)->decideHistory(HistoryDecision::none('operator:7'));
     $publisher = $this->app->make(EventPublisher::class);
     $ids = array_map(fn (int $n) => $publisher->publish(afinaRemoteEvent($n, "order-{$n}"))->record->event->event_id, [1, 2, 3]);
     // Left from an earlier hosted period.
@@ -542,6 +550,7 @@ it('leaves events that already have a remote delivery alone', function () {
     ]);
     $this->app->instance(RemoteTransportInterface::class, new AfinaFakeTransport());
     $this->app->forgetInstance(SubscriptionRegistry::class);
+    $this->app->forgetInstance(RemoteBackfill::class);
 
     expect($this->app->make(RemoteBackfill::class)->catchUp())->toBe(2)
         ->and(afinaRemoteRow($ids[0])->status)->toBe(DeliveryStatus::QUEUED)

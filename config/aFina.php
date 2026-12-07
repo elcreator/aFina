@@ -38,14 +38,27 @@ return [
 
     // Optional hosted transport; without one bound, nothing here has an effect.
     'transport' => [
-        // Most `remote` deliveries afina:deliver pushes at once, capped by the transport's own maximum and
-        // the claim round (`delivery.batch_size`). 1 pushes each event alone.
-        'batch_size' => 1,
-        // Events published while the transport was off get `remote` deliveries once it is on again, looking
-        // back at most `max_events` events (0 turns this off) and `max_days` days (0: no age limit).
+        // Most `remote` deliveries afina:deliver pushes at once, capped by the transport's own maximum.
+        // 1 pushes each event alone.
+        'batch_size' => 100,
+        // afina:deliver holds a partial batch of live events until it is full or its oldest event has been
+        // ready this long, so the service does not get many small requests. 0 sends at once.
+        'linger_seconds' => 30,
+        // Events published while the transport was off get `remote` history deliveries once it is on again,
+        // looking back at most `max_events` events (0 turns this off) and `max_days` days (0: no age limit).
         'backfill' => [
             'max_events' => 10000,
             'max_days' => 30,
+        ],
+        // Older events go through a slow history lane: only after the site owner's decision
+        // (RemoteBackfill::decideHistory()), at most `max_days` back, never more than `max_per_minute` per
+        // minute, in batches between which the lane waits, created `chunk` at a time. Progress is logged at
+        // most every `log_minutes`.
+        'history' => [
+            'max_days' => 30,
+            'max_per_minute' => 60,
+            'chunk' => 200,
+            'log_minutes' => 5,
         ],
     ],
 
