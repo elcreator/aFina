@@ -1,5 +1,6 @@
 <?php
 
+use Carbon\Carbon;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
 use Illuminate\Database\Capsule\Manager as Capsule;
@@ -58,6 +59,12 @@ function afinaBoot(?string $file = null): Container
     }
 
     return $container;
+}
+
+/** Moves the test clock forward. */
+function afinaAdvance(int $seconds): void
+{
+    Carbon::setTestNow(Carbon::now()->addSeconds($seconds));
 }
 
 function afinaRemoveTree(string $path): void

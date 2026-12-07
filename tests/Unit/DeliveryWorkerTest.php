@@ -71,11 +71,6 @@ function afinaDeliveryRow(string $consumerId, string $eventId): object
     return DB::table('afina_deliveries')->where('consumer_id', $consumerId)->where('event_id', $eventId)->first();
 }
 
-function afinaAdvance(int $seconds): void
-{
-    Carbon::setTestNow(Carbon::now()->addSeconds($seconds));
-}
-
 beforeEach(function () {
     $this->app = afinaBoot();
     Carbon::setTestNow('2026-12-06 10:00:00');

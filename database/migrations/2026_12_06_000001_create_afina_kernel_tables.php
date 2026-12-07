@@ -26,8 +26,8 @@ use Illuminate\Support\Facades\Schema;
  *    "unique when present".
  *  - indexed strings stay short so composite keys fit the 3072-byte InnoDB limit
  *    under utf8mb4.
- *  - identity columns (source_entity_id, aggregate_key, external_id, mapping source_key) are
- *    case-sensitive: binary collation on MySQL/MariaDB only, see IdentityCollation.
+ *  - identity columns (source_entity_id, aggregate_key, external_id, mapping source_key,
+ *    idempotency_key) are case-sensitive: binary collation on MySQL/MariaDB only, see IdentityCollation.
  *  - down() is a no-op: production rollback never drops event or operation
  *    records; destructive removal is an explicit, backed-up operational step.
  */
@@ -188,16 +188,16 @@ return new class extends Migration {
         }
 
         if (!Schema::hasTable('afina_operations')) {
-            Schema::create('afina_operations', function (Blueprint $table) {
+            Schema::create('afina_operations', function (Blueprint $table) use ($identity) {
                 $table->char('id', 36)->primary();
-                $table->string('idempotency_key', 191)->unique();
+                $identity($table, 'idempotency_key', 191)->unique();
                 $table->string('class', 64);
                 $table->string('scope', 64)->default('');
                 $table->char('connection_id', 36)->default('');
                 $table->string('environment', 32)->default('');
                 $table->string('account_key', 191)->default('');
                 $table->string('target', 191)->default('');
-                $table->char('request_hash', 64)->default('');
+                $table->char('request_hash', 64)->default(''); // sha256 hex, no prefix
                 $table->text('request')->nullable(); // redacted body or encrypted pointer
                 $table->string('state', 32);
                 $table->json('result')->nullable();
