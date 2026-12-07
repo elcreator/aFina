@@ -124,7 +124,7 @@ final class ConnectionAdmin
                 'update' => $this->update($a, $config, $credentials),
                 'credentials' => $this->answer($this->call(fn (ConnectionManager $m) => $m->setCredentials($this->required($a, 'connection', 64), $credentials,
                     $this->revision($a, 'credentials_revision'), $this->access->actorId()))),
-                'disable' => ['connection' => $this->view($this->call(fn (ConnectionManager $m) => $m->disable($this->required($a, 'connection', 64), $this->revision($a, 'expected_revision'))))],
+                'disable' => ['connection' => $this->view($this->call(fn (ConnectionManager $m) => $m->disable($this->required($a, 'connection', 64), $this->revision($a, 'expected_revision'), $reason)))],
                 'enable' => $this->answer($this->call(fn (ConnectionManager $m) => $m->enable($this->required($a, 'connection', 64), $this->revision($a, 'expected_revision'), $this->access->actorId()))),
                 'delete' => $this->delete($a),
             };

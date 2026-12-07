@@ -67,10 +67,14 @@ it('changes nothing on a second run, then updates what changed in config or env'
 it('disables a connection whose entry is gone, and takes it back when the entry returns', function () {
     ($this->sync)([$this->entry]);
     $removed = ($this->sync)([]);
+    $gone = $this->repo->getByConfigKey('erp-main');
     $twice = ($this->sync)([]);
     $back = ($this->sync)([$this->entry]);
 
     expect($removed['disabled'])->toBe(['erp-main'])
+        ->and($gone->status())->toBe('disabled')
+        ->and($gone->statusReason())->toBe('removed_from_config')
+        ->and($this->repo->getByConfigKey('erp-main')->statusReason())->toBeNull()
         ->and($twice['disabled'])->toBe([])
         ->and($back['updated'])->toBe(['erp-main'])
         ->and($this->repo->getByConfigKey('erp-main')->status())->toBe('active')

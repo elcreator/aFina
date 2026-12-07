@@ -64,7 +64,7 @@ final class ConnectionConfigSync
 
             if ($connection->status() !== 'disabled') {
                 try {
-                    $this->connections->upsert($this->change($connection, 'disabled', null, $key));
+                    $this->connections->transitionStatus($connection->id(), 'disabled', 'removed_from_config');
                     $report['disabled'][] = $key;
                 } catch (ConnectionException $e) {
                     $report['failed'][$key] = $e->getMessage();

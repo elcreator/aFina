@@ -123,8 +123,10 @@ it('shows a refusal on the form and keeps nothing', function () {
 
 it('disables, enables, checks and deletes from the edit panel', function () {
     $c = afinaFakeConnection();
-    $disabled = afinaManagerPost('connectionSave', ['action' => 'disable', 'connection' => $c->id(), 'expected_revision' => (string) $c->configRevision()]);
+    $disabled = afinaManagerPost('connectionSave', ['action' => 'disable', 'connection' => $c->id(), 'expected_revision' => (string) $c->configRevision(),
+        'reason' => 'Supplier contract ended']);
     $panel = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $c->id()])->getContent();
+    $list = (string) afinaManagerGet(['tab' => 'connections'])->getContent();
     afinaManagerPost('connectionSave', ['action' => 'enable', 'connection' => $c->id()]);
     FakeConnector::$health = ['ok' => false, 'message' => 'Service says no'];
     $tested = afinaManagerPost('connectionTest', ['connection' => $c->id()]);
@@ -133,6 +135,7 @@ it('disables, enables, checks and deletes from the edit panel', function () {
 
     expect($disabled->getStatusCode())->toBe(303)
         ->and($panel)->toContain('Enable')
+        ->and($list)->toContain('Reason: Supplier contract ended')
         ->and($tested->headers->get('Location'))->toContain('notice=connection_test')
         ->and($after)->toContain('Service says no')
         ->and($deleted->getStatusCode())->toBe(303)
@@ -199,14 +202,15 @@ it('disables, enables, tests and deletes from the console, deleting only with --
     $c = afinaFakeConnection();
     $m = afinaConnections();
 
-    [$disable, $disableOut] = afinaRunCommand(new ConnectionDisableCommand(), ['connection' => $c->id()], $m);
+    [$disable, $disableOut] = afinaRunCommand(new ConnectionDisableCommand(), ['connection' => $c->id(), '--reason' => 'maintenance'], $m);
+    $reason = $this->repo->get($c->id())->statusReason();
     [$enable] = afinaRunCommand(new ConnectionEnableCommand(), ['connection' => $c->id()], $m);
     FakeConnector::$health = ['status' => 'error', 'message' => 'Down'];
     [$test, $testOut] = afinaRunCommand(new ConnectionTestCommand(), ['connection' => $c->id()], $m);
     [$unforced, $unforcedOut] = afinaRunCommand(new ConnectionDeleteCommand(), ['connection' => $c->id()], $m);
     [$deleted] = afinaRunCommand(new ConnectionDeleteCommand(), ['connection' => $c->id(), '--force' => true], $m);
 
-    expect($disable)->toBe(0)->and($disableOut)->toContain('status disabled')
+    expect($disable)->toBe(0)->and($disableOut)->toContain('status disabled')->and($reason)->toBe('maintenance')
         ->and($enable)->toBe(0)
         ->and($test)->toBe(1)->and($testOut)->toContain('status error')->toContain('Check: Down')
         ->and($unforced)->toBe(1)->and($unforcedOut)->toContain('--force')

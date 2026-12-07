@@ -167,18 +167,24 @@ final class ConnectionRepository
                 throw new StatusTransitionException($id, $connection->status(), $to, array_values($expectFrom));
             }
 
-            $reason = $reason === null ? '' : $this->statusReason($id, $reason);
-
-            $now = Carbon::now();
-            $this->db()->table(self::TABLE)->where('id', $id)->update([
-                'status' => $to,
-                'status_reason' => $reason === '' ? null : $reason,
-                'status_changed_at' => self::utc($now),
-                'updated_at' => $now,
-            ]);
+            $this->moveStatus($id, $to, $reason);
 
             return $this->get($id);
         });
+    }
+
+    /** Status, scrubbed reason and time of change in one write; the caller holds the row lock. */
+    private function moveStatus(string $id, string $to, ?string $reason): void
+    {
+        $reason = $reason === null ? '' : $this->statusReason($id, $reason);
+
+        $now = Carbon::now();
+        $this->db()->table(self::TABLE)->where('id', $id)->update([
+            'status' => $to,
+            'status_reason' => $reason === '' ? null : $reason,
+            'status_changed_at' => self::utc($now),
+            'updated_at' => $now,
+        ]);
     }
 
     /**
@@ -346,20 +352,23 @@ final class ConnectionRepository
     /**
      * Stores the outcome of a connection check and, while the connection is in a status a check
      * may move (not disabled or paused), the status it maps to. An observation, not a change of
-     * settings: the config revision stays.
+     * settings: the config revision stays. A status move works as in transitionStatus() without
+     * a reason (the stored check says why); the same status keeps its reason and time.
      *
      * @param array<string, mixed> $check secret-free, see ConnectionCheck::toArray()
      */
     public function recordCheck(string $id, array $check, ?string $status): Connection
     {
         return $this->withLock($id, function (Connection $connection) use ($id, $check, $status) {
-            $update = ['health' => json_encode($check + ['checked_at' => Carbon::now()->utc()->format('Y-m-d\TH:i:s.v\Z')], JSON_THROW_ON_ERROR)];
+            $this->db()->table(self::TABLE)->where('id', $id)->update([
+                'health' => json_encode($check + ['checked_at' => Carbon::now()->utc()->format('Y-m-d\TH:i:s.v\Z')], JSON_THROW_ON_ERROR),
+                'updated_at' => Carbon::now(),
+            ]);
 
-            if ($status !== null && in_array($status, ConnectionCheck::RESULTS, true) && in_array($connection->status(), ConnectionCheck::RESULTS, true)) {
-                $update['status'] = $status;
+            if ($status !== null && $status !== $connection->status()
+                && in_array($status, ConnectionCheck::RESULTS, true) && in_array($connection->status(), ConnectionCheck::RESULTS, true)) {
+                $this->moveStatus($id, $status, null);
             }
-
-            $this->db()->table(self::TABLE)->where('id', $id)->update($update + ['updated_at' => Carbon::now()]);
 
             return $this->get($id);
         });

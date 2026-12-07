@@ -151,8 +151,11 @@ final class ConnectionManager
         return $connection->hasCredentials() ? array_keys($this->connections->credentials($id)) : [];
     }
 
-    /** Stops the connection's use; disabling a disabled connection changes nothing. */
-    public function disable(string $id, ?int $expectedRevision = null): Connection
+    /**
+     * Stops the connection's use; disabling a disabled connection changes nothing. A status move
+     * only: the config revision stays, and the reason (scrubbed of secrets) is shown with the status.
+     */
+    public function disable(string $id, ?int $expectedRevision = null, ?string $reason = null): Connection
     {
         $connection = $this->editable($id);
 
@@ -160,7 +163,7 @@ final class ConnectionManager
             throw $this->conflict($connection);
         }
 
-        return $connection->status() === 'disabled' ? $connection : $this->write($connection, 'disabled', null, $connection->configRevision());
+        return $this->connections->transitionStatus($id, 'disabled', $reason === '' ? null : $reason);
     }
 
     /** Takes a disabled or paused connection back into use, then checks it. */
@@ -172,8 +175,10 @@ final class ConnectionManager
             throw $this->conflict($connection);
         }
 
-        if (in_array($connection->status(), ['disabled', 'paused'], true)) {
-            $this->write($connection, 'pending_auth', null, $connection->configRevision());
+        try {
+            $this->connections->transitionStatus($id, 'pending_auth', null, ['disabled', 'paused']);
+        } catch (StatusTransitionException) {
+            // Not disabled or paused (any more): the check below is all enabling does then.
         }
 
         return $this->test($id, $actorId);
@@ -484,13 +489,25 @@ final class ConnectionManager
         return $connection;
     }
 
-    /** One upsert of a UI-managed connection at the revision it was read at. */
+    /**
+     * One upsert of a UI-managed connection at the revision and status it was read at. A status
+     * move (transitionStatus) leaves the revision alone, so the status is compared too: writing
+     * back the status read earlier would undo a disable or a connector's needs_reauth.
+     */
     private function write(Connection $connection, string $status, ?array $config, int $revision): Connection
     {
         try {
-            return $this->connections->upsert(new ConnectionChange(
-                $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $status, $config, $revision,
-            ));
+            return $this->connections->withLock($connection->id(), function (Connection $current) use ($connection, $status, $config, $revision) {
+                if ($current->status() !== $connection->status()) {
+                    throw $this->conflict($connection);
+                }
+
+                return $this->connections->upsert(new ConnectionChange(
+                    $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $status, $config, $revision,
+                ));
+            });
+        } catch (ConnectionRefused $e) {
+            throw $e;
         } catch (ConnectionException $e) {
             throw str_contains($e->getMessage(), 'revision') ? $this->conflict($connection) : $e;
         }

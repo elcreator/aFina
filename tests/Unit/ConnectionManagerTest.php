@@ -4,9 +4,15 @@ require_once __DIR__ . '/../connections.php';
 
 use AfinaTests\Connections\FakeConnector;
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ConnectionSource;
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
@@ -156,20 +162,102 @@ it('sets the status the check reports and keeps known secrets out of its reason'
 
 it('never moves a disabled connection by a check, and enables it back into a checked status', function () {
     $c = afinaFakeConnection();
-    $disabled = afinaConnections()->disable($c->id(), $c->configRevision());
-    $again = afinaConnections()->disable($c->id());
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00.250', 'UTC'));
+    $disabled = afinaConnections()->disable($c->id(), $c->configRevision(), 'paused by the owner, key ' . AFINA_MCP_MARKER);
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:05:00', 'UTC'));
+    $again = afinaConnections()->disable($c->id(), null, 'again');
 
     FakeConnector::$health = ['status' => 'error'];
     $tested = afinaConnections()->test($c->id());
     FakeConnector::$health = ['ok' => true];
     $enabled = afinaConnections()->enable($c->id());
 
+    // A status move: an edit form opened before the disable still saves.
     expect($disabled->status())->toBe('disabled')
-        ->and($disabled->configRevision())->toBe($c->configRevision() + 1)
-        ->and($again->configRevision())->toBe($disabled->configRevision())
+        ->and($disabled->configRevision())->toBe($c->configRevision())
+        ->and($disabled->statusReason())->toStartWith('paused by the owner, key ')
+        ->and($disabled->statusReason())->not->toContain(AFINA_MCP_MARKER)
+        ->and($again->statusReason())->toBe($disabled->statusReason())
+        ->and($again->statusChangedAt())->toEqual($disabled->statusChangedAt())
         ->and($tested->connection->status())->toBe('disabled')
+        ->and($tested->connection->statusReason())->toBe($disabled->statusReason())
         ->and($tested->check->status)->toBe('error')
-        ->and($enabled->connection->status())->toBe('active');
+        ->and($enabled->connection->status())->toBe('active')
+        ->and($enabled->connection->statusReason())->toBeNull()
+        ->and($enabled->connection->configRevision())->toBe($c->configRevision());
+});
+
+it('only checks on enable when the connection is not disabled or paused', function () {
+    $c = afinaFakeConnection();
+    FakeConnector::$health = ['status' => 'degraded', 'message' => 'slow'];
+    $enabled = afinaConnections()->enable($c->id(), $c->configRevision());
+
+    expect($enabled->connection->status())->toBe('degraded')
+        ->and($enabled->check->message)->toBe('slow')
+        ->and(afinaRefusal(fn () => afinaConnections()->enable($c->id(), $c->configRevision() + 1))->reason)->toBe(ConnectionRefused::CONFLICT);
+});
+
+it('moves the status by a check like a status transition: new time, no stale reason, same revision', function () {
+    $c = afinaFakeConnection();
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
+    $this->repo->transitionStatus($c->id(), 'needs_reauth', 'invalid_grant');
+    Carbon::setTestNow(Carbon::parse('2026-12-07 11:00:00', 'UTC'));
+    $passed = afinaConnections()->test($c->id());
+
+    expect($passed->connection->status())->toBe('active')
+        ->and($passed->connection->statusReason())->toBeNull()
+        ->and($passed->connection->statusChangedAt()?->format('H:i'))->toBe('11:00')
+        ->and($passed->connection->configRevision())->toBe($c->configRevision());
+
+    Carbon::setTestNow(Carbon::parse('2026-12-07 12:00:00', 'UTC'));
+    $this->repo->transitionStatus($c->id(), 'needs_reauth', 'invalid_grant');
+    Carbon::setTestNow(Carbon::parse('2026-12-07 13:00:00', 'UTC'));
+    FakeConnector::$health = ['status' => 'needs_reauth', 'message' => 'grant revoked'];
+    $kept = afinaConnections()->test($c->id());
+
+    // A check reporting the status the connection is in keeps the connector's reason and time.
+    expect($kept->connection->status())->toBe('needs_reauth')
+        ->and($kept->connection->statusReason())->toBe('invalid_grant')
+        ->and($kept->connection->statusChangedAt()?->format('H:i'))->toBe('12:00')
+        ->and($kept->check->message)->toBe('grant revoked');
+});
+
+it('refuses a settings change that would write back a status changed meanwhile', function () {
+    $racy = new class () implements ConnectionSource {
+        public ?Closure $onSchemas = null;
+
+        public function schemas(): array
+        {
+            if ($this->onSchemas !== null) {
+                [$hook, $this->onSchemas] = [$this->onSchemas, null];
+                $hook();
+            }
+
+            return [new ConnectionSchema('racy', 'erp', ['live'], [new ConnectionField('base_url', required: true)])];
+        }
+
+        public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+        {
+            return null;
+        }
+
+        public function deleteBlockers(Connection $connection): array
+        {
+            return [];
+        }
+    };
+    $this->app->make(ConnectionSources::class)->add($racy);
+    $c = afinaConnections()->create('racy', '', 'live', 'acme', ['base_url' => 'https://erp.example.test'])->connection;
+    // Fires while update() looks up the schema, after it read the connection.
+    $racy->onSchemas = fn () => $this->repo->transitionStatus($c->id(), 'disabled', 'disabled elsewhere');
+
+    $refused = afinaRefusal(fn () => afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test']));
+    $stored = $this->repo->get($c->id());
+
+    expect($refused->reason)->toBe(ConnectionRefused::CONFLICT)
+        ->and($stored->status())->toBe('disabled')
+        ->and($stored->config()['base_url'])->toBe('https://erp.example.test')
+        ->and($stored->configRevision())->toBe($c->configRevision());
 });
 
 it('updates the settings at the revision seen, replaces the whole set and refuses a stale revision', function () {
