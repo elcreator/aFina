@@ -118,6 +118,48 @@ final class ExternalReferenceRepository
         return $query->orderBy('created_at')->orderBy('id')->get()->map(fn ($row) => $this->hydrate($row))->all();
     }
 
+    /**
+     * reverse() for many remote ids of one scope at once: every local binding that points at one of them, oldest
+     * first. A null role matches every role.
+     *
+     * @param list<string> $externalIds
+     * @return list<ExternalReference>
+     */
+    public function reverseMany(string $provider, string $entityType, array $externalIds, string $connectionId = '', string $environment = '', ?string $role = null): array
+    {
+        $found = [];
+
+        foreach (array_chunk(array_values(array_unique(array_map('strval', $externalIds))), 500) as $chunk) {
+            $query = $this->db()->table(self::TABLE)
+                ->where('provider', $provider)
+                ->where('connection_id', $connectionId)
+                ->where('environment', $environment)
+                ->where('entity_type', $entityType)
+                ->whereIn('external_id', $chunk);
+
+            if ($role !== null) {
+                $query->where('role', $role);
+            }
+
+            foreach ($query->get() as $row) {
+                $found[] = $row;
+            }
+        }
+
+        usort($found, static fn (object $a, object $b) => [(string) $a->created_at, (string) $a->id] <=> [(string) $b->created_at, (string) $b->id]);
+
+        return array_map(fn (object $row) => $this->hydrate($row), $found);
+    }
+
+    /** Whether any binding belongs to the connection, such as before deleting it; optionally of one provider only. */
+    public function existsForConnection(string $connectionId, ?string $provider = null): bool
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('connection_id', $connectionId)
+            ->when($provider !== null, static fn ($q) => $q->where('provider', $provider))
+            ->exists();
+    }
+
     private function localScope(ReferenceQuery $q): \Illuminate\Database\Query\Builder
     {
         return $this->db()->table(self::TABLE)

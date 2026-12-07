@@ -83,8 +83,10 @@ final readonly class DeliveryOutcome
      * @param string $reason what it waits for, for the operator; no secrets
      * @param array<mixed> $wakeOn one subject or a list of them: `['source' => 'scommerce', 'entity_type' => 'order',
      *                             'entity_id' => '42']`; an empty list wakes only on the recheck
+     * @param string|null $remedy what the operator can do meanwhile, as for permanent(): a translation key of your
+     *                            package or plain text; kept while the delivery stays parked
      */
-    public static function park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null): self
+    public static function park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null): self
     {
         if (preg_match('/^[A-Z][A-Z0-9_]{2,63}$/D', $code) !== 1) {
             throw new \InvalidArgumentException('A park code is 3 to 64 upper-case letters, digits and underscores, such as AWAITING_PAYMENT_RECORD.');
@@ -94,7 +96,7 @@ final readonly class DeliveryOutcome
             throw new \InvalidArgumentException('A park reason is required.');
         }
 
-        return new self(self::PARKED, trim($reason), code: $code, wakeOn: Subject::list($wakeOn),
+        return new self(self::PARKED, trim($reason), remedy: trim((string) $remedy), code: $code, wakeOn: Subject::list($wakeOn),
             until: $until === null ? null : \DateTimeImmutable::createFromInterface($until));
     }
 

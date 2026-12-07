@@ -6,7 +6,9 @@ connections and recoverable operations between a site and external accounting, E
 > **Status: early development.** This is the package scaffold. The kernel services are added step by step and
 > nothing here is ready for production use yet.
 
-Integrating a package: [docs/integration.md](docs/integration.md).
+Integrating a package: [docs/integration.md](docs/integration.md). The `afina_` table prefix belongs to the kernel:
+packages name their tables with their own prefix (`bmc_`, `avoucher_`, `adolibarr_`) and never read or write
+`afina_*` tables, only through the kernel's services and [read APIs](docs/integration.md#reading-kernel-state).
 
 ## Requirements
 
@@ -183,13 +185,14 @@ The defaults live in the `delivery` section of `config/aFina.php`.
 ### Parked deliveries
 
 A subscriber that has to wait for a known business condition returns
-`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null)`:
+`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null)`:
 
 ```php
 return DeliveryOutcome::park(
     'AWAITING_PAYMENT_RECORD',
     "The shop has not recorded payment {$paymentId} of order {$orderId} yet.",
     ['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId], // or a list of subjects
+    remedy: 'aExample::global.remedy_resend_ledger', // optional: what the operator can do meanwhile
 );
 ```
 
@@ -213,7 +216,9 @@ return DeliveryOutcome::park(
   quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
 - **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
   `park_checks`, and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
-  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them.
+  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
+  translation key of the package or plain text) is kept in `remedy` while the delivery stays parked and shown as
+  "what to do"; a park without one, or any other outcome, clears it. An expired park gets the kernel's remedy.
 - **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones. Each
   is recorded in `afina_delivery_actions` with the operator, the reason and the number changed (`affected`), and a
   bulk action also records its filters (`scope`).
