@@ -94,7 +94,7 @@ final class DeliveryOperations
         $this->pauses->log($logs ?? []);
     }
 
-    /** Queues a dead or ignored delivery again with a fresh attempt budget. */
+    /** Queues a dead or ignored delivery again with a fresh attempt budget and wait limit. */
     public function redeliver(string $deliveryId, string $actorId, string $reason): void
     {
         $now = Carbon::now();
@@ -102,6 +102,8 @@ final class DeliveryOperations
         $this->transition($deliveryId, $actorId, $reason, self::REDELIVER, [DeliveryStatus::DEAD, DeliveryStatus::IGNORED], [
             'status' => DeliveryStatus::QUEUED,
             'attempts' => 0,
+            'waits' => 0,
+            'first_wait_at' => null,
             'next_at' => $now,
             'completed_at' => null,
         ]);

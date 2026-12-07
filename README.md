@@ -85,31 +85,42 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   `DeliveryOperations::pauseHistory($consumerId, $actorId, $reason)` stops only the history lane until
   `resumeHistory()`, and both actions are recorded in `afina_delivery_actions`.
 - **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
-  event id, with a fresh attempt budget. `ignore()` settles a `queued`, `retry` or `dead` delivery without running
-  it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
+  event id, with a fresh attempt budget and wait limit. `ignore()` settles a `queued`, `retry` or `dead` delivery
+  without running it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
 - **Sends and answers.** Each claim counts one send in `afina_deliveries.sends`; unlike `attempts`, a wait gives
   none back, so `sends > 0` means the event was handed out at least once. `answer` (`DeliveryAnswer`) says what the
   last send got: `held` (succeeded), `not_held` (rejected, deferred, or nothing sent because the service was
   inactive) or `unknown` (being sent, a push that threw, no receipt, or a worker that died); null means never sent.
 - **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
-  `waiting` (deliveries that waited in this run), `probes`, `history` (history deliveries claimed), `paused` (paused
-  consumers handled by the process) and `paused_pending` (their queued or retrying deliveries).
+  `waiting` (deliveries that waited for free in this run), `probes`, `history` (history deliveries claimed), `paused`
+  (paused consumers handled by the process) and `paused_pending` (their queued or retrying deliveries).
 - **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`) when
   its service is not taking events. Throwing `ServiceUnavailableException` (with an optional Retry-After) is the same
   as returning an `inactive` wait: connectors throw it for connection failures, timeouts and 503 answers of their
   service, and keep plain `RetryableIntegrationException` for errors of one event, which must never stop the whole
-  consumer. The delivery stays `retry` without using up an attempt, and is due again after the service's Retry-After
-  or one probe interval. Only real errors (exceptions, invalid answers) use up attempts, and only a permanent failure
-  or running out of attempts makes a delivery `dead`, so a consumer that only throws retryable errors during an outage
-  keeps running and spends its attempts. An `inactive` answer pauses the consumer at once, and so do
-  `delivery.pause.after_waits` waits in a row without a success. No worker claims a paused consumer's deliveries,
-  except one probe delivery every `delivery.pause.probe_minutes` (5 by default), taken by exactly one worker. A
-  success lifts the pause. The pause state lives in `afina_consumer_pauses` and is shared by every worker.
+  consumer. The delivery stays `retry` without using up an attempt (see **Wait limit** below), and is due again
+  after the service's Retry-After or one probe interval. Only real errors (exceptions, invalid answers) use up
+  attempts, and only a permanent failure or running out of attempts makes a delivery `dead`, so a consumer that only
+  throws retryable errors during an outage keeps running and spends its attempts. An `inactive` answer pauses the
+  consumer at once, and so do `delivery.pause.after_waits` waits in a row without a success. No worker claims a paused
+  consumer's deliveries, except one probe delivery every `delivery.pause.probe_minutes` (5 by default), taken by
+  exactly one worker. Any answer to the probe other than a wait lifts the pause: a success, but also an error of that
+  one event, such as an unmapped product. The probe delivery then retries or goes dead as usual, and the other
+  deliveries go on. The pause state lives in `afina_consumer_pauses` and is shared by every worker.
   `ConsumerPauses::all()` shows it. `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once
   and records it in `afina_delivery_actions` with an empty `delivery_id` and the `consumer_id`. A delivery still waits
   for its own due time. With batches, waits are counted per push: a push of ten deferred deliveries is one wait. When
   the service takes part of a push and defers the rest, the consumer is not paused. Instead, none of its deliveries
   are claimed until the longest Retry-After has passed. After a history push, only the history lane waits.
+- **Wait limit.** An `inactive` wait (the service is down, `ServiceUnavailableException`) never costs an attempt and
+  never counts for the limit, however long the outage lasts, also as the answer to a probe. Waits of one delivery
+  while the service is up (`deferred`, `no_receipt`) are free only up to `delivery.wait_limit.waits` of them (50 by
+  default) and `delivery.wait_limit.hours` after the first of them (24 by default), both counted since the delivery
+  was last queued (0 turns a limit off). Past either, such a wait is a plain retry: it uses up an attempt, retries
+  with the backoff (or the Retry-After), does not count for the consumer's pause, and as the answer to a probe it
+  lifts the pause. A delivery that runs out of attempts this way goes `dead` with the log code `waits_exhausted`; its
+  error ends with "Gave up after N attempts and M waits". `afina_deliveries.waits` and `first_wait_at` keep the count
+  and the time.
 - **Logs.** Delivery logs go to the site's PSR-3 logger, the `log` service in EVO, or to the channel named in
   `delivery.log_channel`. Without a logger nothing is logged. Each record is a fixed message with a context of
   ids, codes, counts and durations only. Service texts, errors and payloads are never logged:
@@ -120,7 +131,8 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   - info `aFina delivery deferred by the service`: at most every `delivery.pause.log_minutes` per consumer, with
     `deferred` (the count since the last summary), `since_seconds` and `retry_after_seconds`;
   - warning `aFina delivery dead`: `consumer_id`, `delivery_id`, `event_id`, `code` (`rejected`, `permanent`,
-    `attempts_exhausted`, `lease_expired`, `event_missing`, `event_unreadable` or `card_data`) and `attempts`;
+    `attempts_exhausted`, `waits_exhausted`, `lease_expired`, `event_missing`, `event_unreadable` or `card_data`) and
+    `attempts`;
   - info `aFina delivery history lane paused`: `consumer_id`; info `aFina delivery history lane resumed`:
     `consumer_id`, `paused_seconds`;
   - info `aFina history decided`: `consumer_id`, `decision` (`none` or `days`), `days`, `from_seq`, `to_seq`,

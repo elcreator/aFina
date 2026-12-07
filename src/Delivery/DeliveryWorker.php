@@ -56,8 +56,16 @@ use Psr\Log\LogLevel;
  * Outages: a wait outcome keeps the delivery pending without using up an attempt, and
  * repeated waits pause the consumer (ConsumerPauses); a batch push counts as one wait. A
  * paused consumer's deliveries are not claimed, except one probe delivery per probe
- * interval, run on its own. A push the service took only partly, deferring the rest with
- * a Retry-After, slows the consumer down instead (HistoryLane::slowDown()).
+ * interval, run on its own. Any answer to the probe but a free wait lifts the pause; the
+ * probe delivery itself settles as usual. A push the service took only partly, deferring
+ * the rest with a Retry-After, slows the consumer down instead (HistoryLane::slowDown()).
+ *
+ * Wait limit: an `inactive` wait (the service is down) is always free, however long the outage.
+ * Waits of one delivery (`deferred`, `no_receipt`: the service is up) are free only up to
+ * $maxWaits of them and $maxWaitSeconds after the first (0: no limit), counted since the
+ * delivery was last queued. Past either, such a wait is a plain retry: it uses up an attempt,
+ * leaves the pause state alone and, on the last attempt, buries the delivery with the code
+ * `waits_exhausted`.
  */
 final class DeliveryWorker
 {
@@ -80,6 +88,9 @@ final class DeliveryWorker
 
     private string $probeCode = '';
 
+    /** Whether the probe delivery reached its subscriber, so its answer came from the service. */
+    private bool $probeSent = false;
+
     public function __construct(
         private SubscriptionRegistry $subscriptions,
         private EventStore $events,
@@ -92,9 +103,15 @@ final class DeliveryWorker
         private ?CatchUpInterface $catchUp = null,
         ?ConsumerPauses $pauses = null,
         ?HistoryLane $history = null,
+        private int $maxWaits = 50,
+        private int $maxWaitSeconds = 86400,
     ) {
         if ($leaseSeconds < 1 || $batchSize < 1) {
             throw new \InvalidArgumentException('Lease seconds and batch size are positive.');
+        }
+
+        if ($maxWaits < 0 || $maxWaitSeconds < 0) {
+            throw new \InvalidArgumentException('Wait limits are zero (no limit) or positive.');
         }
 
         $this->pauses = $pauses ?? new ConsumerPauses(connection: $connection);
@@ -279,11 +296,13 @@ final class DeliveryWorker
                 $this->runStats['probes']++;
                 $this->probing = $lease->deliveryId;
                 $this->probeCode = '';
+                $this->probeSent = false;
 
                 try {
                     $result = $this->process($lease);
                 } finally {
                     $this->probing = null;
+                    $this->probeSent = false;
                 }
 
                 $report->record($result);
@@ -323,6 +342,10 @@ final class DeliveryWorker
 
         if (is_string($view)) {
             return $view;
+        }
+
+        if ($lease->deliveryId === $this->probing) {
+            $this->probeSent = true;
         }
 
         try {
@@ -513,11 +536,12 @@ final class DeliveryWorker
         foreach ($ready as [$lease, $view]) {
             $outcome = $failure ?? $outcomes[$view->event->event_id] ?? null;
             $outcome = $outcome instanceof DeliveryOutcome ? $outcome : DeliveryOutcome::retry('The subscriber returned no outcome for the event.');
-            $status = $this->settle($lease, $outcome, false);
+            $free = $this->freeWait($lease, $outcome, Carbon::now());
+            $status = $this->settle($lease, $outcome, false, $free);
             $report->record($status);
 
             if ($status !== self::FENCED) {
-                $completed[] = [$lease, $outcome];
+                $completed[] = [$lease, $outcome, $free];
             }
         }
 
@@ -528,9 +552,9 @@ final class DeliveryWorker
      * The pause bookkeeping of one push, from the completions that were not fenced. Any durable
      * receipt counts as a success, and deferred deliveries next to it slow down the push's lane
      * (a live push: the whole consumer) by their longest Retry-After instead of pausing the
-     * consumer. A push without one counts as one wait.
+     * consumer. A push without one counts as one wait; a wait past its delivery's wait limit does not count.
      *
-     * @param list<array{0: Lease, 1: DeliveryOutcome}> $completed
+     * @param list<array{0: Lease, 1: DeliveryOutcome, 2: bool}> $completed with whether the wait was free
      */
     private function countPush(array $completed, string $lane): void
     {
@@ -542,7 +566,7 @@ final class DeliveryWorker
         $db = $this->db();
         $now = Carbon::now();
         $succeeded = array_filter($completed, static fn (array $c) => $c[1]->kind === DeliveryOutcome::SUCCEEDED);
-        $waits = array_values(array_filter($completed, static fn (array $c) => $c[1]->waits));
+        $waits = array_values(array_filter($completed, static fn (array $c) => $c[2]));
         $deferred = array_values(array_filter($waits, static fn (array $c) => $c[1]->code === DeliveryOutcome::DEFERRED));
         $logs = [];
 
@@ -589,8 +613,8 @@ final class DeliveryWorker
     }
 
     /**
-     * Records an outcome if the lease is still current. A wait outcome gives the attempt back
-     * and is due again after its hint, or one probe interval without one.
+     * Records an outcome if the lease is still current. A wait outcome within the delivery's wait
+     * limit gives the attempt back and is due again after its hint, or one probe interval without one.
      *
      * @return string the new status, or self::FENCED when the lease was taken over
      */
@@ -599,12 +623,17 @@ final class DeliveryWorker
         return $this->settle($lease, $outcome, true);
     }
 
-    /** @param bool $count update the consumer's pause state here; a batch does it once per push */
-    private function settle(Lease $lease, DeliveryOutcome $outcome, bool $count): string
+    /**
+     * @param bool $count update the consumer's pause state here; a batch does it once per push
+     * @param bool|null $free whether a wait costs no attempt (freeWait()); null works it out
+     */
+    private function settle(Lease $lease, DeliveryOutcome $outcome, bool $count, ?bool $free = null): string
     {
         $now = Carbon::now();
+        $free ??= $this->freeWait($lease, $outcome, $now);
         // Only a dead-on-arrival outcome keeps a remedy; any other outcome replaces the last one.
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
+        $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
 
         if ($outcome->kind === DeliveryOutcome::SUCCEEDED) {
@@ -628,7 +657,7 @@ final class DeliveryWorker
                 'remedy' => Remedy::store($outcome->remedy),
             ] + $values;
             $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
-        } elseif ($outcome->waits) {
+        } elseif ($free) {
             $status = DeliveryStatus::RETRY;
             $values += [
                 'attempts' => max(0, $lease->attempts - 1),
@@ -639,11 +668,12 @@ final class DeliveryWorker
             ];
         } elseif ($this->backoff->exhausted($lease->attempts)) {
             $status = DeliveryStatus::DEAD;
+            $waited = $outcome->waits ? ' and ' . ($lease->waits + 1) . ' waits' : '';
             $values += [
                 'completed_at' => $now,
-                'last_error' => SecretMask::redact("{$outcome->error} Gave up after {$lease->attempts} attempts."),
+                'last_error' => SecretMask::redact("{$outcome->error} Gave up after {$lease->attempts} attempts{$waited}."),
             ];
-            $code = 'attempts_exhausted';
+            $code = $outcome->waits ? 'waits_exhausted' : 'attempts_exhausted';
         } else {
             $status = DeliveryStatus::RETRY;
             $values += [
@@ -660,18 +690,20 @@ final class DeliveryWorker
             ->where('status', DeliveryStatus::RUNNING)
             ->update(['status' => $status] + $values);
         $logs = [];
+        $probe = $lease->deliveryId === $this->probing;
+        // The service answered the probe with something other than a free wait, such as an error of this one event: it is back.
+        $lifts = $probe && $this->probeSent && !$free;
 
-        if ($count && ($outcome->waits || ($status === DeliveryStatus::SUCCEEDED && $this->pauses->tracks($lease->consumerId)))) {
+        if ($count && ($free || $lifts || ($status === DeliveryStatus::SUCCEEDED && $this->pauses->tracks($lease->consumerId)))) {
             // Same transaction, delivery row first: pause state changes only with a completion that was not fenced.
-            $updated = $db->transaction(function () use ($db, $update, $lease, $outcome, $now, &$logs) {
+            $updated = $db->transaction(function () use ($db, $update, $lease, $outcome, $now, $free, $probe, &$logs) {
                 $logs = [];
                 $updated = $update();
 
                 if ($updated === 1) {
-                    $logs = $outcome->waits
+                    $logs = $free
                         ? $this->pauses->waited($db, $lease, $outcome, $now)
-                        : $this->pauses->succeeded($db, $lease->consumerId, $lease->deliveryId === $this->probing
-                            ? ConsumerPauses::VIA_PROBE : ConsumerPauses::VIA_DELIVERY, $now);
+                        : $this->pauses->succeeded($db, $lease->consumerId, $probe ? ConsumerPauses::VIA_PROBE : ConsumerPauses::VIA_DELIVERY, $now);
                 }
 
                 return $updated;
@@ -690,7 +722,7 @@ final class DeliveryWorker
             $this->probeCode = $code;
         }
 
-        if ($outcome->waits) {
+        if ($free) {
             $this->runStats['waiting']++;
         }
 
@@ -701,6 +733,27 @@ final class DeliveryWorker
         $this->pauses->log($logs);
 
         return $status;
+    }
+
+    /** Whether a wait outcome still costs no attempt: an outage always, a wait of one delivery within its limit. */
+    private function freeWait(Lease $lease, DeliveryOutcome $outcome, Carbon $now): bool
+    {
+        if (!$outcome->waits || $outcome->code === DeliveryOutcome::INACTIVE) {
+            return $outcome->waits;
+        }
+
+        if ($this->maxWaits > 0 && $lease->waits >= $this->maxWaits) {
+            return false;
+        }
+
+        return $this->maxWaitSeconds === 0 || $lease->firstWaitAt === null
+            || $lease->firstWaitAt->getTimestamp() > $now->getTimestamp() - $this->maxWaitSeconds;
+    }
+
+    /** A wait that counts for the delivery's wait limit: the service is up but holds back this delivery. */
+    private static function counted(DeliveryOutcome $outcome): bool
+    {
+        return $outcome->waits && $outcome->code !== DeliveryOutcome::INACTIVE;
     }
 
     /**
@@ -866,7 +919,10 @@ final class DeliveryWorker
             'updated_at' => $now,
         ]);
 
-        return $updated === 1 ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane) : null;
+        return $updated === 1
+            ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane, (int) $row->waits,
+                $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at))
+            : null;
     }
 
     private static function due(object $row, Carbon $now): bool

@@ -26,11 +26,20 @@ return [
         // Service outages. An inactive transport, a deferral or a missing receipt costs no attempt: the delivery
         // waits. An inactive transport pauses its consumer at once; `after_waits` waits in a row without a success
         // pause it too. A paused consumer gets one probe delivery every `probe_minutes`; a success lifts the pause.
-        // A deferral summary is logged at most every `log_minutes` per consumer.
+        // Any other answer to a probe, such as an error of that one event, lifts the pause too. A deferral summary
+        // is logged at most every `log_minutes` per consumer.
         'pause' => [
             'after_waits' => 10,
             'probe_minutes' => 5,
             'log_minutes' => 5,
+        ],
+        // A service outage (inactive) never costs attempts, however long. Waits of one delivery while the service is up
+        // (deferred, no receipt) are free only up to `waits` of them and `hours` after the first (0: no limit), counted
+        // since it was last queued. Past either, such a wait uses up an attempt like an error and does not pause the
+        // consumer; a delivery that runs out of attempts this way goes dead with the code `waits_exhausted`.
+        'wait_limit' => [
+            'waits' => 50,
+            'hours' => 24,
         ],
         // Log channel for delivery logs (pauses, probes, dead deliveries); empty uses the site's default logger.
         'log_channel' => '',

@@ -100,10 +100,16 @@ through MCP), or for creating payments.
    and the reason. Suggest the owner switch the method off in sCommerce until
    the provider is back (there is no tool for that switch); other methods keep working.
 2. A consumer whose service reports itself down pauses by itself
-   (`afina.consumers`: `paused`, `next_probe_at`) and resumes after a successful
-   probe. Once the owner confirms the service is back, `afina.consumer.resume`
+   (`afina.consumers`: `paused`, `next_probe_at`) and resumes once a probe gets
+   any other answer, even an error of that one event (which then retries on its
+   own). Once the owner confirms the service is back, `afina.consumer.resume`
    resumes it at once. Other errors only retry with backoff (`live_retrying`),
-   and use up attempts until the delivery is dead.
+   and use up attempts until the delivery is dead. An outage never kills a
+   delivery nor spends its attempts, however long it lasts. Only a delivery
+   the working service keeps deferring (or answers without a receipt) is
+   limited by `delivery.wait_limit`; past it, it uses up attempts and goes
+   dead, its error ending in `Gave up after … waits.`. Fix the cause, then
+   `afina.delivery.redeliver`.
 3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
    `lane=history`, and `afina.consumer.resume` `lane=history` later.
 

@@ -205,7 +205,7 @@ return [
     'ui_external_id' => 'Their id',
 
     // Consumers.
-    'ui_consumers_intro' => 'Consumers receive the site\'s events, one per connected service. Live deliveries pause by themselves when a service reports that it is down, and resume after a successful probe; other errors retry with backoff, without pausing; the history lane (older events) can be paused by hand.',
+    'ui_consumers_intro' => 'Consumers receive the site\'s events, one per connected service. Live deliveries pause by themselves when a service reports that it is down, and resume once a probe gets any other answer from it; other errors retry with backoff, without pausing; the history lane (older events) can be paused by hand.',
     'ui_consumers_none' => 'No consumer is registered.',
     'ui_not_subscribed' => 'Not subscribed',
     'ui_not_handled_here' => 'No handler in this process',

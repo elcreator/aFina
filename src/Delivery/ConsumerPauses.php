@@ -16,8 +16,9 @@ use Psr\Log\NullLogger;
  * A wait outcome (DeliveryOutcome::wait()) of an inactive transport pauses the consumer
  * at once; $afterWaits waits in a row without a success pause it too. While paused the
  * delivery worker claims none of its deliveries, except one probe delivery every
- * $probeSeconds, taken by exactly one worker. A success, from a probe, from a delivery
- * that was already running, or an operator resume, lifts the pause.
+ * $probeSeconds, taken by exactly one worker. A probe the service answered with anything
+ * but a free wait (DeliveryWorker), a success of a delivery that was already running, or an
+ * operator resume lifts the pause.
  *
  * Every transition is a write under the consumer's row lock, and is logged only by the
  * caller whose write made it, so a transition is logged once whatever the number of workers.

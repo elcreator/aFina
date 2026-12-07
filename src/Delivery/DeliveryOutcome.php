@@ -49,8 +49,10 @@ final readonly class DeliveryOutcome
     }
 
     /**
-     * A retry that does not use up an attempt: the delivery stays pending however long the
-     * service is unavailable. Repeated waits pause the consumer (see ConsumerPauses).
+     * A retry that does not use up an attempt: the delivery stays pending however long the service
+     * is `inactive`; deferred and no-receipt waits only up to the delivery's wait limit
+     * (`delivery.wait_limit`, see DeliveryWorker).
+     * Repeated waits pause the consumer (see ConsumerPauses).
      *
      * @param string $code self::INACTIVE, self::DEFERRED or self::NO_RECEIPT
      * @param int|null $retryAfterSeconds a remote hint such as Retry-After; null waits one probe interval
