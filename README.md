@@ -269,7 +269,7 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
 ## Data minimisation and data subjects
 
 Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
-observe-only: an opaque id, status, amount, currency and time. `allowlist` keeps listed JSON Pointers
+observe-only: an opaque id, status, amount, currency and time (plus the environment and a `backfill: true` marker). `allowlist` keeps listed JSON Pointers
 (optionally masked); `full` must be chosen per consumer. Removed paths are listed in the record's
 `redactions`, and the view's `payload_hash` covers the filtered payload only. Payloads holding a card
 number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
@@ -516,6 +516,8 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
   customer data.
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
+- **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),
+  progress and cancel (see "Existing orders").
 
 `afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refunds are shown, not
 started: they start from the sCommerce order screen. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
@@ -554,8 +556,10 @@ and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_c
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
+| `afina.scommerce.backfill_status` | read | `afina_view` | sCommerce order adapter active |
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
+| `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
@@ -629,11 +633,42 @@ once per operation, with the committed order. Fallbacks are the model events of 
 legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes), which
 `php artisan afina:scommerce:scan` (`--limit`, default 200) runs every minute from the CMS scheduler. It finds a
 change by `updated_at`, so a write that does not move `updated_at` is seen only on the order's next change.
-Its first run starts from the oldest order, so on a shop with history it publishes `OrderCreated` for every order
-aFina has not seen yet, 200 a minute, to every subscribed consumer. Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
+Its first run publishes nothing: it starts at the orders that exist at that moment (see "Existing orders"). Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
 (`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
 state and the journal live in kernel tables.
+
+### Existing orders
+
+Orders that were in the shop before aFina are not sent by default. The first `afina:scommerce:scan` records a
+baseline in its cursor (`baseline_at`, the time, and `baseline_id`, the highest order id then) and moves the cursor
+to the newest order, publishing nothing. Orders created or changed after that are sent as usual; an old order that
+changes later is sent then, as `OrderCreated` (aFina has not seen it before). A scan cursor saved before this version
+has no baseline and keeps working as before.
+
+To send the history, load it explicitly. `OrderBackfill` publishes `OrderCreated` for every order up to
+`baseline_id` that has no revision in aFina (without a baseline: up to the highest id when the run starts);
+soft-deleted orders are left out. Filters: creation period (`from`/`to`, whole days), status codes and order ids.
+A dry run only counts the orders and lists the consumers that would get them. A run is one background job
+(`afina.scommerce.backfill`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
+continues in the next drain run after about 50 seconds. Only one run at a time: a second start is refused until
+the first ends or is cancelled. A cancel stops it between two batches. An order already sent has a revision and is
+skipped, so a repeated run sends nothing twice; an order that fails is counted as an error and left for the next run.
+
+- **Manager**: **Modules → aFina → sCommerce**, "Load existing orders…": period, status codes, "Count" (the number
+  and the consumers), then the reason and a confirmation; progress, the result and "Cancel backfill" are shown there.
+  `afina_manage` only, through the same `Admin\Operations` write path as the other actions.
+- **CLI**: `php artisan afina:scommerce:backfill --from=2025-01-01 --to=2025-12-31 --status=1 --status=2 --dry-run`;
+  without `--dry-run` it asks and starts (`--force` skips the question, `--reason` is kept with the run), `--show`
+  reports progress, `--cancel` stops it, `--id=` limits it to order ids.
+- **AI agents**: `afina.scommerce.backfill` (destructive: `dry_run=true` counts; a start needs `reason` and
+  `confirm=true`; `cancel=true` stops) and `afina.scommerce.backfill_status`.
+
+What a consumer gets: one `OrderCreated` per order, with the usual snapshot payload plus `"backfill": true` at the
+top level of the payload, so it can treat history apart (an ERP connector may skip customer emails or stock moves,
+for example). It reaches every consumer subscribed to `OrderCreated` in the order's environment, on the live lane.
+The observe-only view keeps `backfill`; a consumer with an `allowlist` policy needs `/backfill` in its list to see it.
+Later changes of such an order are ordinary `OrderUpdated` events without the marker.
 
 ### Order snapshot fields
 

@@ -475,7 +475,7 @@ it('registers the provider with eMCP on boot, sCommerce and personal data tools 
 
     expect($tools)->toBe(ToolProvider::CORE)
         ->and($this->app->make(ToolRegistry::class)->rejected)->toBe([])
-        ->and(array_values(array_diff($all, [...ToolProvider::CORE, ...ToolProvider::SCOMMERCE, ...ToolProvider::SUBJECT])))->toBe([]);
+        ->and(array_values(array_diff($all, [...ToolProvider::CORE, ...ToolProvider::SCOMMERCE, ...ToolProvider::SCOMMERCE_ORDERS, ...ToolProvider::SUBJECT])))->toBe([]);
 
     $this->app['config']->set('cms.settings.aFina.mcp.subject_tools', true);
     $this->app['config']->set('cms.settings.aFina.mcp.server', 'shop');
@@ -517,8 +517,8 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
-        'MappingDeleteTool'];
-    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool'];
+        'MappingDeleteTool', 'ScommerceBackfillTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool'];
     $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool'];
     $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
     $names = [];
@@ -555,7 +555,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(20)
+    expect(count(array_unique($names)))->toBe(22)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

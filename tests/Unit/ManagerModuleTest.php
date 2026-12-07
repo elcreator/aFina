@@ -95,6 +95,8 @@ it('shows a viewer no action and refuses every change from them with nothing cha
         ['consumerPause', ['consumer' => 'adolibarr.erp', 'reason' => 'x']],
         ['consumerResume', ['consumer' => 'adolibarr.erp', 'lane' => 'live', 'reason' => 'x']],
         ['paymentMethodAdd', ['connection' => $this->connection->id(), 'method' => 'card', 'reason' => 'x']],
+        ['backfillStart', ['reason' => 'x', 'confirm' => '1']],
+        ['backfillCancel', ['reason' => 'x']],
     ] as [$action, $fields]) {
         $response = afinaManagerPost($action, $fields);
         expect($response->getStatusCode())->toBe(403, $action)
@@ -281,7 +283,7 @@ it('declares reads as GET and every change as POST, all inside the module group'
 
     expect($declared)->toBe([
         'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'mappingSave' => 'post', 'mappingDelete' => 'post',
-        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post',
+        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
 
