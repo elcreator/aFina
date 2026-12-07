@@ -930,7 +930,7 @@ final class Operations
         $this->confirmed($a);
 
         try {
-            return ['backfill' => $backfill->start($filter, $this->access->actorId(), $reason)];
+            return ['backfill' => $backfill->start($filter, $this->access->actorId(), SecretMask::redact($reason, 500))];
         } catch (OrderBackfillException $e) {
             throw $e->reason === OrderBackfillException::RUNNING ? AdminFailure::conflict($e->getMessage()) : AdminFailure::refused($e->getMessage(), 422);
         }
@@ -945,7 +945,7 @@ final class Operations
         $reason = $this->reason($a);
 
         try {
-            return ['backfill' => $backfill->cancel($this->access->actorId(), $reason)];
+            return ['backfill' => $backfill->cancel($this->access->actorId(), SecretMask::redact($reason, 500))];
         } catch (OrderBackfillException $e) {
             throw AdminFailure::conflict($e->getMessage());
         }

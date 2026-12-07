@@ -36,10 +36,11 @@ final class OrderBackfillJob implements JobHandlerInterface
             }
 
             if ($over) {
-                // A cancel noticed by step() still has to end the job as cancelled, not succeeded.
-                return ($state['status'] ?? '') === OrderBackfill::CANCELLED
+                // A non-success settles as cancelled only while the queue holds the cancel; without it, it would be dead.
+                return ($state['status'] ?? '') === OrderBackfill::CANCELLED && $runtime->cancellationRequested()
                     ? JobOutcome::permanent('Cancelled.')
-                    : JobOutcome::succeeded(['published' => (int) ($state['published'] ?? 0), 'errors' => (int) ($state['errors'] ?? 0)]);
+                    : JobOutcome::succeeded(['published' => (int) ($state['published'] ?? 0), 'errors' => (int) ($state['errors'] ?? 0)]
+                        + (($state['status'] ?? '') === OrderBackfill::CANCELLED ? ['cancelled' => true] : []));
             }
         } while (microtime(true) < $deadline);
 

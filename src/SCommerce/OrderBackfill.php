@@ -218,6 +218,12 @@ final class OrderBackfill
 
         $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $over, $lastId) {
             $state = $current->cursor;
+
+            // Closed meanwhile (reconciled after a dead or cancelled job): never reopen it.
+            if (!in_array($state['status'] ?? null, self::ACTIVE, true)) {
+                return null;
+            }
+
             $status = $state['status'] === self::CANCELLING ? self::CANCELLING : ($over ? self::DONE : self::RUNNING);
 
             return ['status' => $status, 'after_id' => $lastId, 'done' => (int) $state['done'] + $done, 'published' => (int) $state['published'] + $published,
@@ -263,11 +269,13 @@ final class OrderBackfill
             return null;
         }
 
-        return match ($job->state) {
-            JobStatus::CANCELLED => ['status' => self::CANCELLED, 'finished_at' => self::now()] + $state,
-            default => ['status' => self::FAILED, 'finished_at' => self::now(),
-                'error' => $job->lastError ?? 'The background job ended before the backfill finished.'] + $state,
-        };
+        // A cancel that met the job between two generations can leave it succeeded: still a cancel.
+        if ($job->state === JobStatus::CANCELLED || $state['status'] === self::CANCELLING) {
+            return ['status' => self::CANCELLED, 'finished_at' => self::now()] + $state;
+        }
+
+        return ['status' => self::FAILED, 'finished_at' => self::now(),
+            'error' => $job->lastError ?? 'The background job ended before the backfill finished.'] + $state;
     }
 
     private function jobFinished(string $id): bool

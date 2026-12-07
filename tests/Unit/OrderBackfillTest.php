@@ -285,7 +285,7 @@ it('sends every order before the baseline without a revision once, marked backfi
         ->and(afinaK32Job()->state)->toBe(JobStatus::SUCCEEDED)
         // The flag lives in the event only: the stored snapshot and the fingerprint are those of any other path.
         ->and(json_decode((string) DB::table('afina_source_journal')->where('aggregate_key', 'order:1')->value('after'), true))->not->toHaveKey('backfill')
-        ->and(DB::table('afina_deliveries')->where('consumer_id', 'adolibarr.erp')->count())->toBe(449);
+        ->and(DB::table('afina_deliveries')->where('consumer_id', 'adolibarr.erp')->where('lane', 'live')->count())->toBe(449);
 
     expect(afinaK32Backfill()->preview(new OrderBackfillFilter())['orders'])->toBe(0)
         ->and(fn () => afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:5'))->toThrow(OrderBackfillException::class, 'No existing order');
@@ -403,6 +403,31 @@ it('closes a run whose job died, so a new one can start', function () {
 
     expect(afinaK32Backfill()->status())->toMatchArray(['status' => 'failed', 'active' => false, 'error' => 'RuntimeException: database gone'])
         ->and(afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:5'))->toMatchArray(['status' => 'queued', 'total' => 3]);
+});
+
+it('closes a cancelled run as cancelled even when its job settled as succeeded meanwhile', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $job = afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:5')['job_id'];
+    // Running when the cancel lands, then settled by a generation that no longer carried the cancel.
+    DB::table('afina_jobs')->where('id', $job)->update(['status' => JobStatus::RUNNING, 'lease_token' => 't', 'lease_until' => '2026-12-06 10:05:00']);
+    $cancelling = afinaK32Backfill()->cancel('manager:6')['status'];
+    DB::table('afina_jobs')->where('id', $job)->update(['status' => JobStatus::SUCCEEDED, 'active_key' => null, 'lease_token' => null]);
+
+    expect($cancelling)->toBe('cancelling')
+        ->and(afinaK32Backfill()->status())->toMatchArray(['status' => 'cancelled', 'error' => null]);
+});
+
+it('keeps secrets out of the reasons it stores and shows', function () {
+    afinaK32History(1);
+    $this->app->make(OrderScanner::class)->scan();
+
+    $started = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['reason' => 'go api_key=' . AFINA_MCP_MARKER, 'confirm' => true])['json'];
+    $cancelled = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['cancel' => true, 'reason' => 'stop token=' . AFINA_MCP_MARKER])['json'];
+
+    expect($started)->not->toContain(AFINA_MCP_MARKER)
+        ->and($cancelled)->not->toContain(AFINA_MCP_MARKER)
+        ->and((string) DB::table('afina_checkpoints')->where('consumer_id', 'scommerce.order-backfill')->value('cursor'))->not->toContain(AFINA_MCP_MARKER);
 });
 
 it('keeps the backfill marker in the observe view, so a consumer without the payload still tells history apart', function () {
