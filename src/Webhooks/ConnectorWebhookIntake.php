@@ -7,9 +7,10 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
- * raw body, replay window, environment binding, durable receipt, handoff. Only the last two happen
+ * raw body, environment binding, replay window, durable receipt, handoff. Only the last two happen
  * after authentication, and the 2xx answer is returned only once the receipt is written. A handoff
- * that leaves the receipt `failed` answers 503, so the sender redelivers and the redelivery retries it.
+ * that leaves the receipt `failed` answers 503, so the sender redelivers and the redelivery retries it,
+ * even past the replay window: a stale delivery is accepted only as a redelivery of an existing receipt.
  * Unknown connections, unusable states and unregistered providers all answer a bare 404.
  */
 final class ConnectorWebhookIntake
@@ -62,10 +63,15 @@ final class ConnectorWebhookIntake
 
         if ($verified->signedAt !== null
             && abs($request->receivedAt->getTimestamp() - $verified->signedAt->getTimestamp()) > $this->replayToleranceSeconds) {
-            return new WebhookResponse(400, ['error' => 'stale']);
-        }
+            // Outside the window only a redelivery of a receipt we already hold is let through, never a new event.
+            $receipt = $this->receipts->existing($connection->id(), $verified, $request->rawBody);
 
-        $receipt = $this->receipts->record($connection->id(), $connection->provider(), $verified, $request->rawBody, $this->storeBody);
+            if ($receipt === null) {
+                return new WebhookResponse(400, ['error' => 'stale']);
+            }
+        } else {
+            $receipt = $this->receipts->record($connection->id(), $connection->provider(), $verified, $request->rawBody, $this->storeBody);
+        }
 
         if ($receipt['duplicate']) {
             if (!$verified->naturalKey && $receipt['body_hash'] !== 'sha256:' . hash('sha256', $request->rawBody)) {
