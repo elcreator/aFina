@@ -9,8 +9,9 @@ use Illuminate\Container\Container;
 /**
  * Offers aFina to AI agents through eMCP (evolution-cms/emcp), a soft dependency: the service
  * provider registers this class only when eMCP is installed, so nothing under Mcp is loaded on
- * a site without it. The sCommerce tools join only while the sCommerce payment bridge is active,
- * the personal data tools only when the owner turned on `mcp.subject_tools`.
+ * a site without it. The sCommerce payment tools join only while the sCommerce payment bridge is
+ * active, the order backfill tools while the order adapter is, the personal data tools only when
+ * the owner turned on `mcp.subject_tools`.
  */
 final class ToolProvider implements Contract
 {
@@ -23,6 +24,9 @@ final class ToolProvider implements Contract
     ];
 
     public const SCOMMERCE = [Tools\PaymentMethodsTool::class, Tools\PaymentMethodAddTool::class];
+
+    /** Listed while the sCommerce order adapter is active, payment bridge or not. */
+    public const SCOMMERCE_ORDERS = [Tools\ScommerceBackfillStatusTool::class, Tools\ScommerceBackfillTool::class];
 
     public const SUBJECT = [Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class];
 
@@ -38,6 +42,7 @@ final class ToolProvider implements Contract
         return [
             ...self::CORE,
             ...(Operations::scommerceActive() ? self::SCOMMERCE : []),
+            ...(Operations::scommerceOrdersActive() ? self::SCOMMERCE_ORDERS : []),
             ...(Operations::subjectToolsEnabled() ? self::SUBJECT : []),
         ];
     }

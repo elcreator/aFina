@@ -809,6 +809,47 @@ it('refuses AFINA_TOO_MANY_ATTEMPTS after five declined attempts of one order pa
         ->and($mock->created)->toHaveCount(5);
 });
 
+it('fires afina.PaymentAttemptRefused when a checkout payment is refused, never while methods are listed or rendered', function () {
+    $seen = new ArrayObject();
+    $this->app->make('events')->listen('afina.PaymentAttemptRefused', static function (array $payload) use ($seen): void {
+        $seen[] = $payload;
+    });
+    $this->app->instance('request', \Illuminate\Http\Request::create('/', 'POST', [], [], [], ['REMOTE_ADDR' => '198.51.100.4']));
+    $card = afinaBridgeAdd('live', 'card');
+    $sepa = afinaBridgeHosted('sepa_debit');
+    $order = afinaBridgeOrder();
+    $czk = afinaBridgeOrder('live', 42, '1250.00', ['currency' => 'CZK']);
+
+    sPaymentMethod::query()->whereKey($card['id'])->update(['active' => false]);
+    $off = (new AFinaPaymentMethod(substr($card['key'], strlen('afina'))))->processPayment($order->toArray());
+    sPaymentMethod::query()->whereKey($card['id'])->update(['active' => true]);
+    $currency = afinaCheckoutMethods()[$sepa]->processPayment($czk->fresh()->toArray());
+    afinaCheckoutList();
+    afinaCheckoutMethods()[$sepa]->payButton($czk->identifier);
+    $paid = afinaCheckoutPay($card['key'], $order);
+    $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order, ['payment_id' => $paid['afina_payment_id']]));
+    $due = afinaCheckoutPay($card['key'], $order);
+
+    expect([$off['error_code'], $currency['error_code'], $paid['success'], $due['error_code']])
+        ->toBe([CheckoutPayments::UNAVAILABLE, CheckoutPayments::CURRENCY_UNSUPPORTED, true, CheckoutPayments::NOTHING_DUE])
+        ->and(array_map(static fn (array $p) => array_diff_key($p, ['at' => true]), $seen->getArrayCopy()))->toBe([
+            ['reason' => 'method_unavailable', 'order_local_id' => null, 'method_code' => null, 'ip' => '198.51.100.4'],
+            ['reason' => 'method_unavailable', 'order_local_id' => (string) $czk->id, 'method_code' => 'sepa_debit', 'ip' => '198.51.100.4'],
+            ['reason' => 'nothing_due', 'order_local_id' => (string) $order->id, 'method_code' => 'card', 'ip' => '198.51.100.4'],
+        ])
+        ->and($seen[0]['at'])->toBe('2026-12-06T10:00:00.000Z')
+        ->and(json_encode($seen->getArrayCopy()))->not->toContain($order->identifier)->not->toContain('ann@example.com');
+});
+
+it('pays as before when a refusal listener throws', function () {
+    $this->app->make('events')->listen('afina.PaymentAttemptRefused', static fn () => throw new RuntimeException('listener down'));
+    $card = afinaBridgeAdd('live', 'card');
+    sPaymentMethod::query()->whereKey($card['id'])->update(['active' => false]);
+
+    expect((new AFinaPaymentMethod(substr($card['key'], strlen('afina'))))->processPayment(afinaBridgeOrder()->toArray()))
+        ->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::UNAVAILABLE]);
+});
+
 it('tells the theme where the latest payment of an order stands, found by the order identifier only', function () {
     $card = afinaBridgeAdd('live', 'card');
     $order = afinaBridgeOrder();

@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Connections;
 use Carbon\Carbon;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -17,6 +18,7 @@ use Illuminate\Support\Str;
 final class ConnectionRepository
 {
     private const TABLE = 'afina_connections';
+    private const STATUS_REASON_BYTES = 255;
 
     public function __construct(private Crypt $crypt)
     {
@@ -106,6 +108,12 @@ final class ConnectionRepository
                 'updated_at' => Carbon::now(),
             ];
 
+            if ($change->status !== $row->status) {
+                // A reason from an earlier transitionStatus() would describe a status that no longer holds.
+                $update['status_reason'] = null;
+                $update['status_changed_at'] = self::utc(Carbon::now());
+            }
+
             if ($change->config !== null) {
                 $update['config'] = json_encode($change->config, JSON_THROW_ON_ERROR);
             }
@@ -113,6 +121,92 @@ final class ConnectionRepository
             $db->table(self::TABLE)->where('id', $row->id)->update($update);
 
             return $this->get($row->id);
+        });
+    }
+
+    /**
+     * Moves the connection to another status without touching its config, credentials or
+     * config_revision, so a form open in the UI still saves afterwards. For connectors and
+     * background processes: needs_reauth after a revoked token, active after a successful
+     * re-check. The reason (a short code or plain text, scrubbed of the connection's credential
+     * values and other secrets and cut to 255 bytes) and the time are kept with the connection until the next status change. Keep
+     * codes under 32 characters: a longer unbroken run looks like a token and is masked.
+     *
+     * A connection already in $to is returned as it is, keeping the first reason and time,
+     * so several workers reporting the same failure change it once.
+     *
+     * @param ?list<string> $expectFrom statuses the connection may be in now; null allows any
+     * @throws \InvalidArgumentException for an unknown status in $to or $expectFrom, or an empty $expectFrom
+     * @throws StatusTransitionException when the current status is not in $expectFrom; nothing changed
+     * @throws ConnectionException when the connection does not exist
+     */
+    public function transitionStatus(string $id, string $to, ?string $reason = null, ?array $expectFrom = null): Connection
+    {
+        if (!in_array($to, Connection::STATUSES, true)) {
+            throw new \InvalidArgumentException("Unknown connection status {$to}.");
+        }
+
+        if ($expectFrom !== null) {
+            if ($expectFrom === []) {
+                throw new \InvalidArgumentException('expectFrom lists no status; pass null to allow any.');
+            }
+
+            foreach ($expectFrom as $status) {
+                if (!is_string($status) || !in_array($status, Connection::STATUSES, true)) {
+                    throw new \InvalidArgumentException('Unknown connection status in expectFrom: ' . (is_string($status) ? $status : get_debug_type($status)) . '.');
+                }
+            }
+        }
+
+        return $this->withLock($id, function (Connection $connection) use ($id, $to, $reason, $expectFrom) {
+            if ($connection->status() === $to) {
+                return $connection;
+            }
+
+            if ($expectFrom !== null && !in_array($connection->status(), $expectFrom, true)) {
+                throw new StatusTransitionException($id, $connection->status(), $to, array_values($expectFrom));
+            }
+
+            $reason = $reason === null ? '' : $this->statusReason($id, $reason);
+
+            $now = Carbon::now();
+            $this->db()->table(self::TABLE)->where('id', $id)->update([
+                'status' => $to,
+                'status_reason' => $reason === '' ? null : $reason,
+                'status_changed_at' => self::utc($now),
+                'updated_at' => $now,
+            ]);
+
+            return $this->get($id);
+        });
+    }
+
+    /**
+     * Records that the provider asked to wait until $until (a rate limit, a Retry-After).
+     * The window only grows: an earlier $until than a stored one that has not passed yet
+     * changes nothing, so workers that got different Retry-After values keep the longest.
+     * Null lifts the window. Stored in UTC with milliseconds; config_revision is untouched.
+     * The kernel does not act on it: callers check Connection::isThrottled() themselves.
+     *
+     * @throws ConnectionException when the connection does not exist
+     */
+    public function throttle(string $id, ?\DateTimeInterface $until): Connection
+    {
+        $until = $until === null ? null : self::toMilliseconds($until);
+
+        return $this->withLock($id, function (Connection $connection) use ($id, $until) {
+            $stored = $connection->throttledUntil();
+
+            if ($until === null ? $stored === null : ($stored !== null && $stored >= $until && $connection->isThrottled())) {
+                return $connection;
+            }
+
+            $this->db()->table(self::TABLE)->where('id', $id)->update([
+                'throttled_until' => $until === null ? null : self::utc($until),
+                'updated_at' => Carbon::now(),
+            ]);
+
+            return $this->get($id);
         });
     }
 
@@ -267,6 +361,31 @@ final class ConnectionRepository
         return json_decode($this->crypt->decrypt($stored, $this->context($id)), true, 512, JSON_THROW_ON_ERROR);
     }
 
+    /**
+     * Masks the connection's own credential values (also URL- and JSON-escaped) before the generic
+     * redaction, which misses short ones. Unreadable credentials cannot be checked: no reason is kept.
+     */
+    private function statusReason(string $id, string $reason): string
+    {
+        try {
+            $values = array_values(array_filter(array_map('strval', $this->readCredentials($id)), static fn (string $v) => $v !== ''));
+        } catch (CryptException|\JsonException) {
+            return '';
+        }
+
+        $secrets = [];
+
+        foreach ($values as $value) {
+            array_push($secrets, $value, rawurlencode($value), urlencode($value), substr(json_encode($value, JSON_UNESCAPED_UNICODE) ?: '""', 1, -1));
+        }
+
+        $secrets = array_unique($secrets);
+        // Longest first, so a value containing another one is masked whole.
+        usort($secrets, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
+
+        return SecretMask::redact(SecretMask::scrub($reason, $secrets), self::STATUS_REASON_BYTES);
+    }
+
     private function hasLivePollLease(string $id): bool
     {
         return $this->db()->table('afina_checkpoints')
@@ -300,7 +419,30 @@ final class ConnectionRepository
             [],
             (string) ($row->sync_mode ?? Connection::SYNC_DIRECT),
             (string) ($row->polling_owner ?? Connection::POLL_INSTANCE),
+            self::readTime($row->throttled_until ?? null),
+            isset($row->status_reason) ? (string) $row->status_reason : null,
+            self::readTime($row->status_changed_at ?? null),
         );
+    }
+
+    /** The column format of the UTC datetime(3) and timestamp(3) columns. */
+    private static function utc(\DateTimeInterface $time): string
+    {
+        return \DateTimeImmutable::createFromInterface($time)->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s.v');
+    }
+
+    private static function toMilliseconds(\DateTimeInterface $time): \DateTimeImmutable
+    {
+        return self::readTime(self::utc($time));
+    }
+
+    private static function readTime(mixed $value): ?\DateTimeImmutable
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return new \DateTimeImmutable((string) $value, new \DateTimeZone('UTC'));
     }
 
     private function db(): DbConnection

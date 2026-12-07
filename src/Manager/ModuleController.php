@@ -26,7 +26,7 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'consumers'];
+    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
@@ -36,11 +36,12 @@ final class ModuleController
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page'],
         'consumers' => [],
+        'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
 
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
-        'retried_now', 'already_due', 'retried', 'woken'];
+        'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled'];
 
     public function index(Request $request): HttpResponse
     {
@@ -132,6 +133,21 @@ final class ModuleController
 
             return [$added, $added['payment_method']['created'] ? 'method_added' : 'method_exists'];
         });
+    }
+
+    /** Starts sending existing sCommerce orders, after the count the form came from and a confirmation. */
+    public function backfillStart(Request $request): HttpResponse
+    {
+        return $this->change($request, 'scommerce', static fn (Operations $o, array $in) => [
+            $o->scommerceBackfill(self::pick($in, ['from', 'to', 'status', 'ids', 'reason', 'confirm'])), 'backfill_started',
+        ]);
+    }
+
+    public function backfillCancel(Request $request): HttpResponse
+    {
+        return $this->change($request, 'scommerce', static fn (Operations $o, array $in) => [
+            $o->scommerceBackfillCancel(self::pick($in, ['reason'])), 'backfill_cancelled',
+        ]);
     }
 
     // ---------------------------------------------------------------- rendering
