@@ -2,8 +2,8 @@
 
 /**
  * The README and the integration guide must not drift from the code: their relative links
- * resolve, and every aFina class, static member, named constructor argument and interface
- * method a code block names exists on this branch.
+ * resolve, and every aFina class, static member, named constructor argument, interface method
+ * and method called on an aFina service a code block names exists on this branch.
  */
 
 /** Markdown files whose links and code blocks are checked. */
@@ -207,6 +207,44 @@ it('uses only static members, constructor arguments and interface methods that e
                         expect($parameters)->toContain($name);
                         $checked++;
                     }
+                }
+            }
+
+            // Instance calls on a variable typed or resolved as an aFina class: `Short $x`, `$x = app(Short::class)`,
+            // `app(Short::class)->method(`. The method exists and takes the named arguments. A variable that stands for
+            // more than one class in the block, or is narrowed with instanceof, is left out.
+            $receivers = [];
+            $typed = [];
+
+            foreach ($imports as $short => $class) {
+                $resolve = '(?:app|\$\w+->make|\$this->app->make)\(\s*' . $short . '::class\s*\)';
+                $receivers[] = [$resolve, $short, $class];
+                preg_match_all('/(?<![\w\\\\])' . $short . '\s+\$(\w+)|\$(\w+)\s*=\s*' . $resolve . '\s*;/', $code, $vars, PREG_SET_ORDER);
+
+                foreach ($vars as $v) {
+                    $typed[($v[1] ?? '') !== '' ? $v[1] : $v[2]][$class] = $short;
+                }
+            }
+
+            foreach ($typed as $var => $classes) {
+                if (count($classes) === 1 && !preg_match('/\$' . $var . '\s+instanceof\b/', $code)) {
+                    $receivers[] = ['\$' . $var . '\b', reset($classes), array_key_first($classes)];
+                }
+            }
+
+            foreach ($receivers as [$receiver, $short, $class]) {
+                preg_match_all('/' . $receiver . '\s*->(\w+)\s*\(/', $code, $calls, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+
+                foreach ($calls as $call) {
+                    $method = $call[1][0];
+                    expect(method_exists($class, $method))->toBeTrue("{$doc}: {$short}->{$method}() does not exist");
+                    $parameters = array_map(static fn (ReflectionParameter $p) => $p->getName(), (new ReflectionMethod($class, $method))->getParameters());
+
+                    foreach (afinaDocsNamedArguments($code, $call[0][1] + strlen($call[0][0]) - 1) as $name) {
+                        expect($parameters)->toContain($name);
+                    }
+
+                    $checked++;
                 }
             }
 

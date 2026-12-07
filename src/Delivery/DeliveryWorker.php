@@ -641,7 +641,7 @@ final class DeliveryWorker
     {
         $now = Carbon::now();
         $free ??= $this->freeWait($lease, $outcome, $now);
-        // Only a dead-on-arrival outcome keeps a remedy; any other outcome replaces the last one.
+        // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
@@ -828,6 +828,7 @@ final class DeliveryWorker
             'next_at' => $recheck->lessThan($deadline) ? $recheck : $deadline->copy(),
             'last_error' => SecretMask::redact("{$outcome->code}: {$reason}"),
             'error_code' => $outcome->code,
+            'remedy' => Remedy::store($outcome->remedy),
         ] + $values, $outcome->code];
     }
 

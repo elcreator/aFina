@@ -83,6 +83,15 @@ it('lists parked deliveries with what they wait for, since when and until when, 
         ->and(afinaMcpOps()->deliveries(['code' => 'PARKED_EXPIRED'])['total'])->toBe(1);
 });
 
+it('shows the remedy a subscriber parked with, so the operator knows what to do without the package', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    DB::table('afina_deliveries')->where('id', $this->parked)->update(['remedy' => 'aExample::global.remedy_resend_ledger']);
+    $listed = afinaMcpOps()->deliveries(['status' => 'parked'])['deliveries'][0];
+
+    expect($listed)->toMatchArray(['remedy' => 'aExample::global.remedy_resend_ledger', 'remedy_key' => 'aExample::global.remedy_resend_ledger'])
+        ->and($listed['park']['code'])->toBe('AWAITING_PAYMENT_RECORD');
+});
+
 it('lets only a manager with afina_manage retry now, retry by code and wake by subject', function () {
     afinaMcpAs(7, [Permissions::VIEW]);
 
