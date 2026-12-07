@@ -126,7 +126,7 @@ final class SubjectData
 
             $eventIds = array_column($rows['events'], 'event_id');
             $summary['deliveries'] = $eventIds === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)
-                ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'updated_at' => $now]);
+                ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'park_reason' => null, 'updated_at' => $now]);
 
             foreach ($rows['webhook_receipts'] as $r) {
                 $summary['webhook_receipts'] += $db->table('afina_webhook_receipts')->where('id', $r['id'])->update([

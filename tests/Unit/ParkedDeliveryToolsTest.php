@@ -69,6 +69,12 @@ it('lists parked deliveries with what they wait for, since when and until when, 
         ])
         ->and($byCode['total'])->toBe(1)
         ->and(afinaMcpOps()->health([])['queue'])->toMatchArray(['parked' => 1, 'queued' => 0])
+        // Due again, but parked on purpose since yesterday: not lag.
+        ->and((function () {
+            Carbon::setTestNow(Carbon::now()->addHours(2));
+
+            return afinaMcpOps()->health([])['lag_seconds'];
+        })())->toBe(0)
         ->and(afinaMcpCall(Tools\DeliveryShowTool::class, ['delivery' => $this->parked])['data']['delivery']['park']['waits_for'])->toBe(['scommerce/payment/p-1']);
 
     // A delivery that went dead waiting keeps what it waited for and is found by its park code too.

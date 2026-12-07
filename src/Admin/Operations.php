@@ -100,7 +100,8 @@ final class Operations
             $history += $row->lane === DeliveryLane::HISTORY && $row->status !== DeliveryStatus::DEAD ? (int) $row->n : 0;
         }
 
-        $oldest = $db->table('afina_deliveries')->where('lane', DeliveryLane::LIVE)->whereIn('status', DeliveryStatus::DUE)
+        // Parked deliveries wait on purpose, sometimes for weeks: they are not lag.
+        $oldest = $db->table('afina_deliveries')->where('lane', DeliveryLane::LIVE)->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RETRY])
             ->where(static fn (Builder $q) => $q->whereNull('next_at')->orWhere('next_at', '<=', $now))->min('created_at');
 
         $workers = [];

@@ -698,24 +698,16 @@ final class DeliveryWorker
         // Leaving a park: its columns go, except on a dead parked_expired, which shows what it waited for.
         $values += $lease->parkedAt !== null && $outcome->kind !== DeliveryOutcome::PARKED ? Parking::RESET : [];
         $db = $this->db();
-        $parks = $outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null;
-        $update = function () use ($db, $lease, $outcome, $status, $values, $parks, $now): int {
-            $updated = $db->table('afina_deliveries')
-                ->where('id', $lease->deliveryId)
-                ->where('lease_token', $lease->token)
-                ->where('status', DeliveryStatus::RUNNING)
-                ->update(['status' => $status] + $values);
-
-            if ($updated === 1 && $parks) {
-                $this->syncWakes($db, $lease, $outcome, $status, $now);
-            }
-
-            return $updated;
-        };
+        $update = static fn () => $db->table('afina_deliveries')
+            ->where('id', $lease->deliveryId)
+            ->where('lease_token', $lease->token)
+            ->where('status', DeliveryStatus::RUNNING)
+            ->update(['status' => $status] + $values);
         $logs = [];
         $probe = $lease->deliveryId === $this->probing;
         // The service answered the probe with something other than a free wait, such as an error of this one event: it is back.
-        $lifts = $probe && $this->probeSent && !$free;
+        // A park says nothing about the service: the subscriber may have decided it without calling it.
+        $lifts = $probe && $this->probeSent && !$free && $outcome->kind !== DeliveryOutcome::PARKED;
 
         if ($count && ($free || $lifts || ($status === DeliveryStatus::SUCCEEDED && $this->pauses->tracks($lease->consumerId)))) {
             // Same transaction, delivery row first: pause state changes only with a completion that was not fenced.
@@ -732,13 +724,17 @@ final class DeliveryWorker
                 return $updated;
             }, 3);
         } else {
-            $updated = $parks ? $db->transaction($update, 3) : $update();
+            $updated = $update();
         }
 
         if ($updated !== 1) {
             $this->settleCancelled($lease, $status, $values);
 
             return self::FENCED;
+        }
+
+        if ($outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null) {
+            $this->syncWakes($db, $lease, $outcome, $status, $now);
         }
 
         if ($lease->deliveryId === $this->probing) {
@@ -823,9 +819,12 @@ final class DeliveryWorker
     }
 
     /**
-     * The wake index after a completion that parked the delivery or ended its park, in the transaction of
-     * the completion. A new park whose subject had an event since the claim is due at once: that event
-     * found the delivery running, so its wake missed it.
+     * The wake index after a completion that parked the delivery or ended its park. It runs after the
+     * delivery row is written, never holding that row while it locks wake rows, which a publisher locks in
+     * the other order. A stale row is harmless: a wake touches only parked deliveries. A park whose subject
+     * had an event since the claim is due at once: that event found the delivery running, so its wake
+     * missed it, and a publisher that read the wake rows before they were written has committed by now
+     * (its locking read holds back the insert).
      */
     private function syncWakes(DbConnection $db, Lease $lease, DeliveryOutcome $outcome, string $status, Carbon $now): void
     {

@@ -420,6 +420,18 @@ it('never pauses the consumer for parks, also as a batch, and still pauses for d
         ->and(array_keys($this->pauses->paused(['erp'])))->toBe(['erp']);
 });
 
+it('keeps a paused consumer paused when its probe delivery parks, since a park says nothing about the service', function () {
+    $erp = ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    ($this->publish)('1001');
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'erp', 'waits' => 2, 'reason' => 'inactive', 'paused_at' => Carbon::now(),
+        'probe_at' => Carbon::now(), 'deferred' => 0, 'updated_at' => Carbon::now()]);
+
+    ($this->worker)()->run();
+
+    expect($erp->seen)->toHaveCount(1)
+        ->and(array_keys($this->pauses->paused(['erp'])))->toBe(['erp']);
+});
+
 // ---------------------------------------------------------------- operator actions
 
 it('retries one delivery now, idempotently and audited, and refuses one that is not waiting', function () {
@@ -579,10 +591,12 @@ it('migrates up idempotently and down by handing parked deliveries back as retri
 
     expect($row)->toMatchObject(['status' => DeliveryStatus::RETRY, 'attempts' => 0, 'park_code' => 'AWAITING_PAYMENT_RECORD'])
         ->and(Carbon::parse($row->next_at)->equalTo(Carbon::now()))->toBeTrue()
-        ->and(Schema::hasTable('afina_delivery_wakes'))->toBeFalse()
+        ->and(Schema::hasTable('afina_delivery_wakes'))->toBeTrue()
+        ->and(DB::table('afina_delivery_wakes')->count())->toBe(0)
         ->and(DB::table('afina_delivery_actions')->value('affected'))->toBe(1);
 
     $migration->up();
+    $migration->down();
 
-    expect(Schema::hasTable('afina_delivery_wakes'))->toBeTrue();
+    expect(Schema::hasColumn('afina_deliveries', 'park_code'))->toBeTrue();
 });

@@ -101,6 +101,7 @@
                     </td>
                     <td>@if($d['error_code'])<code>{{ $d['error_code'] }}</code>@endif</td>
                     <td>
+                        @if($d['status'] === 'parked' && $d['park'] !== null)<div>{{ $d['park']['reason'] }}</div>@endif
                         {{ $d['remedy'] }}
                         @if($d['error'])<details><summary class="af-small">{{ $ui->t('ui_error') }}</summary><pre>{{ $d['error'] }}</pre></details>@endif
                     </td>

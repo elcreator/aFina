@@ -338,7 +338,8 @@ final class DeliveryOperations
     {
         $db->table('afina_delivery_actions')->insert([
             'affected' => $affected,
-            'scope' => $scope === null ? null : SecretMask::redact($scope, 500),
+            // Built from checked codes, ids and subjects only; redact() would mask a long id.
+            'scope' => $scope,
             'id' => (string) Str::uuid(),
             'delivery_id' => $deliveryId,
             'consumer_id' => $consumerId,

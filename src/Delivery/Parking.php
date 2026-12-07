@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\DB;
  * polls for it. A delivery still running when such an event commits is caught when it parks again:
  * an event of a wake subject after the stream position read at its claim makes it due at once. The
  * recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition
- * that changes without an event.
+ * that changes without an event, or a wake() call while the delivery was running.
  */
 final class Parking
 {
@@ -134,19 +134,24 @@ final class Parking
     }
 
     /**
-     * Replaces the wake index rows of a delivery.
+     * Makes the wake index rows of a delivery these subjects, writing only what changed (usually nothing,
+     * when a delivery parks again on the same subjects).
      *
      * @param list<Subject> $subjects
      */
     public static function remember(DbConnection $db, string $deliveryId, array $subjects): void
     {
-        self::forget($db, $deliveryId);
+        $wanted = array_map(static fn (Subject $s) => $s->key(), $subjects);
+        $stored = $db->table('afina_delivery_wakes')->where('delivery_id', $deliveryId)->pluck('subject_key')->map(static fn ($k) => (string) $k)->all();
+        $gone = array_values(array_diff($stored, $wanted));
+        $new = array_values(array_diff($wanted, $stored));
 
-        if ($subjects !== []) {
-            $db->table('afina_delivery_wakes')->insert(array_map(
-                static fn (Subject $s) => ['subject_key' => $s->key(), 'delivery_id' => $deliveryId],
-                $subjects,
-            ));
+        if ($gone !== []) {
+            $db->table('afina_delivery_wakes')->where('delivery_id', $deliveryId)->whereIn('subject_key', $gone)->delete();
+        }
+
+        if ($new !== []) {
+            $db->table('afina_delivery_wakes')->insertOrIgnore(array_map(static fn (string $key) => ['subject_key' => $key, 'delivery_id' => $deliveryId], $new));
         }
     }
 

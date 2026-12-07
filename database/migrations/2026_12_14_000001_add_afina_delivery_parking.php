@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\Schema;
  * operator actions. Idempotent and without foreign keys, for the same reasons as the kernel tables
  * migration.
  *
- * down() keeps every column and audit row, but hands parked deliveries back to code that does not
- * know `parked`: they become `retry`, due at once, and the wake index (derived data) is dropped.
+ * down() keeps every column, table and audit row, but hands parked deliveries back to code that does
+ * not know `parked`: they become `retry`, due at once, and the wake index (derived data) is emptied.
  */
 return new class extends Migration {
     public function up(): void
@@ -53,10 +53,10 @@ return new class extends Migration {
 
     public function down(): void
     {
-        if (Schema::hasColumn('afina_deliveries', 'park_code')) {
-            DB::table('afina_deliveries')->where('status', 'parked')->update(['status' => 'retry', 'next_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
-        }
+        DB::table('afina_deliveries')->where('status', 'parked')->update(['status' => 'retry', 'next_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
 
-        Schema::dropIfExists('afina_delivery_wakes');
+        if (Schema::hasTable('afina_delivery_wakes')) {
+            DB::table('afina_delivery_wakes')->delete();
+        }
     }
 };

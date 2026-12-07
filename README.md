@@ -198,8 +198,9 @@ return DeliveryOutcome::park(
   change the answer. When any event of such a subject is published, from any source, the outbox makes the delivery
   due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
   the delivery is being handled makes the park due at once. A package whose condition is not an event, such as an
-  invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. An empty `$wakeOn` relies on
-  the recheck alone.
+  invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery
+  that is being handled at that moment, and the recheck then picks it up. An empty `$wakeOn` relies on the recheck
+  alone.
 - **Safety recheck.** A parked delivery is also tried again after 1 minute, then 2, 4 and so on, up to
   `delivery.park.recheck_max_minutes` (360). A wake does not reset that interval.
 - **Deadline.** The deadline is `$until`, but never later than `delivery.park.max_days` (90) after the delivery was
