@@ -129,7 +129,8 @@ final class ConnectionRepository
      * config_revision, so a form open in the UI still saves afterwards. For connectors and
      * background processes: needs_reauth after a revoked token, active after a successful
      * re-check. The reason (a short code or plain text, scrubbed of secrets and cut to 255
-     * bytes) and the time are kept with the connection until the next status change.
+     * bytes) and the time are kept with the connection until the next status change. Keep
+     * codes under 32 characters: a longer unbroken run looks like a token and is masked.
      *
      * A connection already in $to is returned as it is, keeping the first reason and time,
      * so several workers reporting the same failure change it once.

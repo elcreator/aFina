@@ -85,10 +85,12 @@ it('keeps the first reason and time when the connection is already in the target
 });
 
 it('scrubs secrets from the reason, caps it and stores an empty one as null', function () {
-    $connection = $this->repo->transitionStatus($this->id, 'error', 'refresh failed: access_token=1000.abcdef0123456789 ' . str_repeat('x', 400));
+    $connection = $this->repo->transitionStatus($this->id, 'error', 'refresh failed: access_token=1000.abcdef0123456789 ' . str_repeat('word ', 80));
+    $code = $this->repo->transitionStatus($this->id, 'needs_reauth', 'oauth_refresh_token_revoked');
 
-    expect($connection->statusReason())->not->toContain('1000.abcdef0123456789')
-        ->and(strlen((string) $connection->statusReason()))->toBeLessThanOrEqual(255)
+    expect($connection->statusReason())->not->toContain('1000.abcdef0123456789')->toStartWith('refresh failed:')->toEndWith('...')
+        ->and(strlen((string) $connection->statusReason()))->toBe(255)
+        ->and($code->statusReason())->toBe('oauth_refresh_token_revoked')
         ->and($this->repo->transitionStatus($this->id, 'active', '   ')->statusReason())->toBeNull();
 });
 
