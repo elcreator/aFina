@@ -739,3 +739,24 @@ it('keeps providers with the original or the F07 findRefund signature working', 
         ->and($still->status)->toBe(RefundStatus::UNKNOWN)
         ->and(AfinaRefundsTwoArgProvider::$seen)->toBe([[null, $recorded]]);
 });
+
+it('backs off a refund whose lookup cannot even start, and keeps it reserved', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500, 'k-1');
+    // The connection is gone, so recover() throws before asking the provider.
+    DB::table('afina_connections')->where('id', afinaFinancePayment($payment)->connection_id)->delete();
+    $refunder = $this->app->make(PaymentRefunder::class);
+    $attempts = static fn () => (int) DB::table('afina_refunds')->value('recover_attempts');
+
+    $runs = [];
+
+    foreach ([0, 30, 30] as $seconds) {
+        afinaAdvance($seconds);
+        $runs[] = [$refunder->recover(), $attempts()];
+    }
+
+    expect($runs)->toBe([[0, 1], [0, 1], [0, 2]])
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refundLookups)->toBe(0);
+});

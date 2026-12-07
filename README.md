@@ -396,8 +396,9 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
 
 - **What the provider sees.** `RefundRequest` carries `operationCreatedAt`, when the refund operation was first
   recorded, and `operationLastDispatchedAt`, when `refund()` was last called for it (in `refund()` itself: now). Both
-  come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund) and are the same
-  in `refund()` and every `findRefund()`. Both are null for a request built by older code.
+  come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund). Read back from
+  the database they may be up to a second earlier than in `refund()`, so a provider keeps a clock margin. Both are
+  null for a request built by older code.
 - **When `unknown` becomes `not_received`.** Only when `findRefund()` returns null, which a provider does only once
   it is certain the request never arrived: its search found nothing, and a request sent at `operationLastDispatchedAt`
   (else `operationCreatedAt`) can no longer be in flight, that is the provider's own timeout and lease plus a clock
