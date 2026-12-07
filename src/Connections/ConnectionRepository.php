@@ -405,6 +405,17 @@ final class ConnectionRepository
                 throw new ConnectionException("Connection {$id} changed: revision conflict.");
             }
 
+            // Pollers take their lease on these rows under a row lock: holding them closes the gap
+            // between the manager's blocker check and the delete.
+            $cursors = $this->db()->table('afina_checkpoints')->where('connection_id', $id)->lockForUpdate()->get(['lease_token', 'lease_until']);
+            $now = Carbon::now();
+
+            foreach ($cursors as $cursor) {
+                if ($cursor->lease_token !== null && ($cursor->lease_until === null || !Carbon::parse((string) $cursor->lease_until)->lessThan($now))) {
+                    throw new ConnectionBusyException("Connection {$id}: a poller holds its checkpoint lease.");
+                }
+            }
+
             $this->db()->table('afina_checkpoints')->where('connection_id', $id)->delete();
             $this->db()->table(self::TABLE)->where('id', $id)->delete();
         });

@@ -339,6 +339,18 @@ it('refuses to delete a connection with waiting deliveries, unsettled operations
         ->and(DB::table('afina_connections')->where('id', $c->id())->exists())->toBeFalse();
 });
 
+it('rechecks the poller lease under the row locks of the delete itself', function () {
+    $c = afinaFakeConnection();
+    $now = Carbon::now();
+    // A lease taken after the manager's blocker check: the repository's delete must still refuse.
+    DB::table('afina_checkpoints')->insert(['id' => (string) Str::uuid(), 'connection_id' => $c->id(), 'environment' => 'live', 'consumer_id' => 'fake.poller',
+        'cursor_type' => 'updated_at', 'lease_token' => 'lease', 'lease_until' => $now->copy()->addMinute()->format('Y-m-d H:i:s.v'), 'created_at' => $now, 'updated_at' => $now]);
+
+    expect(fn () => $this->repo->delete($c->id(), $this->repo->get($c->id())->configRevision()))->toThrow(Elcreator\aFina\Connections\ConnectionBusyException::class)
+        ->and($this->repo->get($c->id()))->not->toBeNull()
+        ->and(DB::table('afina_checkpoints')->where('connection_id', $c->id())->count())->toBe(1);
+});
+
 it('refuses to delete a connection with external references or a running poller, then deletes its cursors and keeps its mappings and receipts', function () {
     $c = afinaFakeConnection();
     $other = afinaFakeConnection('other');

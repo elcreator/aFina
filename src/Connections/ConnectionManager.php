@@ -201,6 +201,9 @@ final class ConnectionManager
 
         try {
             $this->connections->delete($id, $connection->configRevision());
+        } catch (ConnectionBusyException) {
+            throw new ConnectionRefused(ConnectionRefused::IN_USE, 'The connection is still in use: a poller holds its checkpoint lease right now. Disable it instead.', 'connection',
+                ['A poller holds its checkpoint lease right now.']);
         } catch (ConnectionException) {
             throw $this->conflict($connection);
         }

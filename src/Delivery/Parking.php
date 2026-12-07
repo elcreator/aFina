@@ -205,7 +205,8 @@ final class Parking
         }
 
         try {
-            $previous = (int) ($db->selectOne('select @@session.innodb_lock_wait_timeout as lock_wait')->lock_wait ?? 50);
+            // The write PDO: the SET statements below run there, so the value to restore is its own.
+            $previous = (int) ($db->selectOne('select @@session.innodb_lock_wait_timeout as lock_wait', [], false)->lock_wait ?? 50);
             $db->statement('set session innodb_lock_wait_timeout = ' . max(1, $seconds));
         } catch (\Illuminate\Database\QueryException) {
             // Not changeable here: the sync waits as long as the server lets it.
