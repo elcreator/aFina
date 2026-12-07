@@ -40,6 +40,7 @@ final class PaymentRefunded
             $fees,
             $transaction->method_code,
             new PaymentReference($transaction->parent_fact_id, $transaction->parent_provider_ref),
+            extras: PaymentCaptured::orderExtras($payment),
             factId: $transaction->fact_id,
             details: [
                 'parent_fact_id' => $transaction->parent_fact_id,

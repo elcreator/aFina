@@ -39,6 +39,7 @@ final class PaymentCaptured
             self::allocations($payment, $transaction),
             $fees,
             $transaction->method_code,
+            extras: self::orderExtras($payment),
             factId: $transaction->fact_id,
             details: [
                 'parent_fact_id' => null,
@@ -57,17 +58,34 @@ final class PaymentCaptured
 
     /**
      * @internal The order link of a capture or refund row.
+     *
+     * A payment stored before initiation required a commerce source may name an order without one. Its
+     * money is still recorded, never quarantined for a missing label, but without an allocation: guessing a
+     * source could let a consumer such as the shop ledger mark an order of another system paid. The order
+     * id stays visible in `extras.unallocated_order` (see orderExtras()), so no consumer acts on it unasked.
+     *
      * @return list<PaymentAllocation>
      */
     public static function allocations(object $payment, object $transaction): array
     {
-        if ($payment->order_local_id === '') {
+        if ($payment->order_local_id === '' || $payment->commerce_source === '') {
             return [];
         }
 
         // Derived from the fact, so a rebuilt payload keeps the same allocation identity.
         return [new PaymentAllocation($payment->commerce_source, $payment->order_local_id, (int) $transaction->amount_minor,
             self::uuidFrom($transaction->fact_id . '/allocation/0'))];
+    }
+
+    /**
+     * @internal `extras` of a payment whose order has no commerce source; empty otherwise.
+     * @return array{unallocated_order?: array{order_local_id: string, reason: string}}
+     */
+    public static function orderExtras(object $payment): array
+    {
+        return $payment->order_local_id !== '' && $payment->commerce_source === ''
+            ? ['unallocated_order' => ['order_local_id' => $payment->order_local_id, 'reason' => 'no_commerce_source']]
+            : [];
     }
 
     /** @internal Name-based UUID (v5 layout) so derived ids are stable. */

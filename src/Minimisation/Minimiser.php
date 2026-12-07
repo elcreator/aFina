@@ -198,7 +198,7 @@ final class Minimiser
             $value = get_object_vars($value);
         }
 
-        if ($pointer !== '' && self::matches($pointer, $allow)) {
+        if ($pointer !== '' && self::matches($pointer, $allow, allowing: true)) {
             return $value;
         }
 
@@ -246,8 +246,11 @@ final class Minimiser
         }
     }
 
-    /** @param list<string> $patterns */
-    private static function matches(string $pointer, array $patterns, bool $exact = false): bool
+    /**
+     * @param list<string> $patterns
+     * @param bool $allowing allowlist matching, where a `*` never matches the top-level `extras`; masks match it
+     */
+    private static function matches(string $pointer, array $patterns, bool $exact = false, bool $allowing = false): bool
     {
         $segments = explode('/', $pointer);
 
@@ -259,7 +262,7 @@ final class Minimiser
             }
 
             foreach ($p as $i => $segment) {
-                if ($segment === '*' && $i === 1 && $segments[1] === 'extras') {
+                if ($allowing && $segment === '*' && $i === 1 && $segments[1] === 'extras') {
                     continue 2;
                 }
 

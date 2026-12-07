@@ -104,7 +104,12 @@ goes into `extras`.
 
 - **Consumers** (aDolibarr, aZoho, aAnalytics) read the common members only, and `extras` only for a source they
   know. Minimisation keeps `extras` away from them: observe and analytics drop it with `fees`, and an allowlist keeps
-  it only when a pointer names `/extras` (a `*` never matches it).
+  it only when a pointer names `/extras` (a `*` in an allowlist never matches it; masks such as `/*/email` still
+  apply inside an allowed `extras`).
+- **Orders without a commerce source.** A Finance payment stored before initiation required a commerce source
+  may name an order without one. Its money is still recorded, but the events carry no allocation for it: the order
+  id is in `extras.unallocated_order` (`order_local_id`, `reason: no_commerce_source`), so no consumer acts on an
+  order of an unknown system.
 - **Typed reading.** `PaymentFact::fromEvent()` returns the typed payload (`money()`, `allocations`, `fees`,
   `feesIn()`, `refundOf`, `lines`, `extras`, and the type's other members in `details`) and refuses a payload that
   breaks the contract. With `lenient: true` it never throws: use it for a minimised view and for history stored

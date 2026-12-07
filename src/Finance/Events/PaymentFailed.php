@@ -54,9 +54,11 @@ final class PaymentFailed
             $payment->provider,
             $providerRef,
             $context->environment,
-            $payment->order_local_id === '' ? [] : [new PaymentAllocation($payment->commerce_source, $payment->order_local_id)],
+            // Like captures: an order without a commerce source is kept in extras, not allocated.
+            $payment->order_local_id === '' || $payment->commerce_source === '' ? [] : [new PaymentAllocation($payment->commerce_source, $payment->order_local_id)],
             $fees,
             $methodCode,
+            extras: PaymentCaptured::orderExtras($payment),
             details: [
                 'payment_id' => $payment->uuid,
                 'status' => PaymentStatus::FAILED,

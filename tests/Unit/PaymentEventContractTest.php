@@ -73,9 +73,9 @@ function afinaK38Donation(array $override = []): IntegrationEvent
 }
 
 /** Finance's three events for one payment of order 813. */
-function afinaK38Finance(): array
+function afinaK38Finance(string $commerceSource = 'scommerce'): array
 {
-    $payment = (object) ['uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e20', 'order_local_id' => '813', 'commerce_source' => 'scommerce',
+    $payment = (object) ['uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e20', 'order_local_id' => '813', 'commerce_source' => $commerceSource,
         'connection_id' => '', 'provider' => 'mock', 'account_key' => 'acct_demo', 'ledger_kind' => 'final', 'amount_minor' => 4990,
         'currency' => 'EUR', 'method_code' => 'card'];
     $capture = (object) ['fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e21', 'uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e22',
@@ -375,5 +375,24 @@ it('keeps the JSON Schema and the PHP contract in step', function () {
         expect($defs[$type]['required'])->toBe(PaymentContract::REQUIRED)
             ->and(array_keys($defs[$type]['properties']))->toBe(PaymentContract::MEMBERS[$type])
             ->and($defs[$type]['additionalProperties'])->toBeFalse();
+    }
+});
+
+it('masks with a wildcard inside extras a policy allows', function () {
+    $record = EventRecord::forEvent(afinaK38Donation(['extras' => ['family' => 'donation', 'email' => 'jana.novak@example.com']]), 1, 'eu', 1);
+    $view = (new Minimiser(['crm' => ['mode' => Minimiser::ALLOWLIST, 'allow' => ['/extras'], 'mask' => ['/*/email']]]))->project($record, 'crm');
+
+    expect($view->event->payload['extras'])->toBe(['family' => 'donation', 'email' => str_repeat('*', 18) . '.com'])
+        ->and($view->redactions)->toContain(['path' => '/extras/email', 'method' => 'mask']);
+});
+
+it('builds Finance events for a stored payment whose order has no commerce source, keeping the order in extras', function () {
+    [$captured, $refunded, $failed] = afinaK38Finance('');
+    $unallocated = ['unallocated_order' => ['order_local_id' => '813', 'reason' => 'no_commerce_source']];
+
+    foreach ([$captured, $refunded, $failed] as $event) {
+        expect($event->payload['allocations'])->toBe([])
+            ->and($event->payload['extras'])->toBe($unallocated)
+            ->and(PaymentContract::errors($event->event_type, $event->payload))->toBe([]);
     }
 });

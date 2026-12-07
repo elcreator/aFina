@@ -196,6 +196,21 @@ it('publishes the canonical PaymentCaptured payload through the outbox', functio
         ->and($payload['fees'])->toBe([]);
 });
 
+it('journals the capture of a stored payment whose order has no commerce source instead of quarantining it', function () {
+    $payment = afinaFinancePay();
+    // As initiation stored it before the commerce source was required.
+    DB::table('afina_payments')->where('uuid', $payment)->update(['commerce_source' => '']);
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_nosource', 'payment.captured', $payment));
+    $event = (new EventStore())->after(0)[0]->event;
+
+    expect(DB::table('afina_finance_webhook_receipts')->value('status'))->toBe('done')
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaFinancePayment($payment)->status)->toBe('captured')
+        ->and($event->payload['allocations'])->toBe([])
+        ->and($event->payload['extras'])->toBe(['unallocated_order' => ['order_local_id' => '813', 'reason' => 'no_commerce_source']]);
+});
+
 it('fills fees from the provider fact into the PaymentCaptured and the journal metadata', function () {
     $payment = afinaFinancePay();
     afinaFinanceDeliver(afinaFinanceBody('evt_fee', 'payment.captured', $payment, ['fees' => [
