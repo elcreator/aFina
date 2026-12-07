@@ -77,8 +77,10 @@ it('registers the migrations path with the migrator', function () {
 it('has the claim and unique indexes', function () {
     $indexes = fn (string $table) => array_column(Schema::getIndexes($table), 'name');
 
-    expect($indexes('afina_deliveries'))->toContain('afina_deliveries_claim', 'afina_deliveries_event_consumer_unique')
+    expect($indexes('afina_deliveries'))->toContain('afina_deliveries_claim', 'afina_deliveries_event_consumer_unique', 'afina_deliveries_error_code')
         ->and($indexes('afina_jobs'))->toContain('afina_jobs_claim')
+        ->and(Schema::hasColumn('afina_jobs', 'remedy'))->toBeTrue()
+        ->and(Schema::hasColumns('afina_mapping_actions', ['mapping_id', 'action', 'revision', 'actor_id', 'reason']))->toBeTrue()
         ->and(Schema::hasColumns('afina_jobs', ['schema_version', 'principal', 'retry_policy']))->toBeTrue()
         ->and($indexes('afina_operations'))->toContain('afina_operations_idempotency_key_unique');
 });

@@ -21,6 +21,19 @@ it('round-trips and uses a fresh nonce each time', function () {
         ->and($crypt->decrypt($a))->toBe(AFINA_DEMO_SECRET);
 });
 
+it('derives a stable keyed hash per purpose that a bare sha256 does not reproduce', function () {
+    $key = Crypt::generateKey();
+    $crypt = new Crypt($key);
+    $hash = $crypt->keyedHash('customer:42', 'mcp-subject');
+
+    expect($hash)->toMatch('/^[0-9a-f]{64}$/')
+        ->and((new Crypt($key))->keyedHash('customer:42', 'mcp-subject'))->toBe($hash)
+        ->and($hash)->not->toBe(hash('sha256', 'customer:42'))
+        ->and($crypt->keyedHash('customer:42', 'other'))->not->toBe($hash)
+        ->and((new Crypt(Crypt::generateKey()))->keyedHash('customer:42', 'mcp-subject'))->not->toBe($hash)
+        ->and(fn () => $crypt->keyedHash('customer:42', ''))->toThrow(CryptException::class);
+});
+
 it('detects tampering with any part of the ciphertext', function (int $offset) {
     $crypt = new Crypt(Crypt::generateKey());
     $raw = base64_decode(substr($crypt->encrypt(AFINA_DEMO_SECRET), 5));

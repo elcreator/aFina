@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Mappings;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -11,14 +12,21 @@ use Throwable;
 /**
  * Storage for `afina_mappings`: typed JSON values with a revision, scoped by
  * connection, environment and source. Mappings are never deleted; removal is a
- * versioned tombstone so a replay cannot resurrect them.
+ * versioned tombstone so a replay cannot resurrect them. An operator's delete()
+ * is also recorded in `afina_mapping_actions`.
  */
 final class MappingRepository
 {
     private const TABLE = 'afina_mappings';
+    private const ACTIONS = 'afina_mapping_actions';
+
+    public const DELETE = 'delete';
 
     /** @var list<callable(MappingSaved): void> */
     private array $listeners = [];
+
+    /** @var list<callable(MappingDeleted): void> */
+    private array $deleteListeners = [];
 
     /**
      * Registers a "mapping saved" listener, e.g. to requeue UNMAPPED_* failures. It runs
@@ -29,6 +37,17 @@ final class MappingRepository
     public function onSaved(callable $listener): void
     {
         $this->listeners[] = $listener;
+    }
+
+    /**
+     * Registers a "mapping deleted" listener. Same rules as onSaved(): it runs after the commit
+     * and must only schedule work. Saved listeners are not told about a delete.
+     *
+     * @param callable(MappingDeleted): void $listener
+     */
+    public function onDeleted(callable $listener): void
+    {
+        $this->deleteListeners[] = $listener;
     }
 
     public function resolve(MappingQuery $query): ?MappingValue
@@ -145,25 +164,101 @@ final class MappingRepository
         return $value;
     }
 
+    /**
+     * Deletes one local mapping by an operator: a tombstone with the next revision, recorded with
+     * the actor and reason in `afina_mapping_actions` in the same transaction. The revision must
+     * be the current one; config- or hosted-managed mappings are refused.
+     *
+     * @throws MappingException missing, already deleted, managed elsewhere or revision conflict
+     */
+    public function delete(string $connectionId, string $environment, string $domain, string $sourceKey, int $expectedRevision, string $actorId, string $reason, string $source = ''): MappingValue
+    {
+        $actorId = trim($actorId);
+        $reason = trim($reason);
+
+        if ($actorId === '' || strlen($actorId) > 64) {
+            throw new MappingException('An operator id is 1 to 64 bytes.');
+        }
+
+        if ($reason === '') {
+            throw new MappingException('A reason is required.');
+        }
+
+        $value = $this->db()->transaction(function (DbConnection $db) use ($connectionId, $environment, $domain, $sourceKey, $expectedRevision, $actorId, $reason, $source) {
+            $row = $this->scope($db, $domain, $sourceKey, $connectionId, $environment, $source)->lockForUpdate()->first();
+
+            if ($row === null || (bool) $row->tombstone) {
+                throw new MappingException("Mapping {$domain}:{$sourceKey} does not exist.");
+            }
+
+            if ($row->managed_by !== 'local') {
+                throw new MappingException("Mapping {$row->id} is managed by {$row->managed_by}.");
+            }
+
+            if ($expectedRevision !== (int) $row->revision) {
+                throw new MappingException("Mapping {$row->id} changed: revision conflict.");
+            }
+
+            $now = Carbon::now();
+            $revision = (int) $row->revision + 1;
+            $db->table(self::TABLE)->where('id', $row->id)->update([
+                'target_value' => null,
+                'origin' => 'local',
+                'tombstone' => true,
+                'deleted_at' => $now,
+                'revision' => $revision,
+                'updated_at' => $now,
+            ]);
+            $db->table(self::ACTIONS)->insert([
+                'id' => (string) Str::uuid(),
+                'mapping_id' => $row->id,
+                'action' => self::DELETE,
+                'domain' => $row->domain,
+                'source_key' => $row->source_key,
+                'connection_id' => $row->connection_id,
+                'environment' => $row->environment,
+                'source' => $row->source,
+                'revision' => $revision,
+                'actor_id' => $actorId,
+                'reason' => SecretMask::redact($reason, 500),
+                'created_at' => $now,
+            ]);
+
+            return $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first());
+        });
+
+        $this->afterCommit(fn () => $this->dispatch($this->deleteListeners, new MappingDeleted(
+            $value->id, $value->revision, $value->domain, $value->sourceKey, $value->connectionId, $value->environment, $value->source, $actorId,
+        )));
+
+        return $value;
+    }
+
     private function notify(MappingValue $value): void
     {
         $event = new MappingSaved($value->id, $value->revision, $value->domain, $value->sourceKey, $value->connectionId, $value->environment, $value->source);
 
+        $this->afterCommit(fn () => $this->dispatch($this->listeners, $event));
+    }
+
+    private function afterCommit(callable $dispatch): void
+    {
         // Joined to a caller's transaction: wait for its outermost commit.
         if ($this->db()->transactionLevel() > 0) {
-            $this->db()->afterCommit(fn () => $this->dispatch($event));
+            $this->db()->afterCommit($dispatch);
 
             return;
         }
 
-        $this->dispatch($event);
+        $dispatch();
     }
 
-    private function dispatch(MappingSaved $event): void
+    /** @param list<callable> $listeners */
+    private function dispatch(array $listeners, MappingSaved|MappingDeleted $event): void
     {
         $failure = null;
 
-        foreach ($this->listeners as $listener) {
+        foreach ($listeners as $listener) {
             try {
                 $listener($event);
             } catch (Throwable $e) {

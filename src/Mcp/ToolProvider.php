@@ -17,7 +17,7 @@ final class ToolProvider implements Contract
         Tools\HealthTool::class, Tools\ConnectionsTool::class, Tools\DeliveriesTool::class, Tools\DeliveryShowTool::class,
         Tools\ConsumersTool::class, Tools\MappingsTool::class, Tools\PaymentsTool::class, Tools\OperationsTool::class,
         Tools\ConsumerPauseTool::class, Tools\ConsumerResumeTool::class, Tools\RedeliverTool::class, Tools\MappingSaveTool::class,
-        Tools\OperationRunTool::class, Tools\IgnoreTool::class,
+        Tools\OperationRunTool::class, Tools\IgnoreTool::class, Tools\MappingDeleteTool::class,
     ];
 
     public const SCOMMERCE = [Tools\PaymentMethodsTool::class, Tools\PaymentMethodAddTool::class];

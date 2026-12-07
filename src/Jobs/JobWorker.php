@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Jobs;
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
+use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
@@ -185,30 +186,33 @@ final class JobWorker
         if ($outcome->kind === JobOutcome::SUCCEEDED) {
             return [JobStatus::SUCCEEDED, [
                 'last_error' => null,
+                'remedy' => null,
                 'result' => $outcome->result === null ? null
                     : (json_encode($outcome->result, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_UNESCAPED_SLASHES) ?: null),
             ]];
         }
 
-        $error = $outcome->error . ($outcome->remedy === '' ? '' : ' Remedy: ' . $outcome->remedy);
+        $error = $outcome->error;
 
         if ($row->cancel_requested_at !== null) {
-            return [JobStatus::CANCELLED, ['last_error' => self::error("Cancelled during attempt {$lease->attempts}. {$error}")]];
+            return [JobStatus::CANCELLED, ['last_error' => self::error("Cancelled during attempt {$lease->attempts}. {$error}"), 'remedy' => null]];
         }
 
         $backoff = $lease->request->retryPolicy->backoff($this->random);
 
+        // Only a permanent failure keeps a remedy, stored apart and translated when shown (Remedy).
         if ($outcome->kind === JobOutcome::PERMANENT) {
-            return [JobStatus::DEAD, ['last_error' => self::error($error)]];
+            return [JobStatus::DEAD, ['last_error' => self::error($error), 'remedy' => Remedy::store($outcome->remedy)]];
         }
 
         if ($backoff->exhausted($lease->attempts)) {
-            return [JobStatus::DEAD, ['last_error' => self::error("{$error} Gave up after {$lease->attempts} attempts.")]];
+            return [JobStatus::DEAD, ['last_error' => self::error("{$error} Gave up after {$lease->attempts} attempts."), 'remedy' => null]];
         }
 
         return [JobStatus::RETRY, [
             'available_at' => $now->copy()->addSeconds($backoff->delay($lease->attempts, $outcome->retryAfterSeconds)),
             'last_error' => self::error($error),
+            'remedy' => null,
         ]];
     }
 
@@ -287,7 +291,7 @@ final class JobWorker
         $attempts = (int) $row->attempts;
         $guard = static fn (array $more = []) => JobTable::guard($db->table(JobTable::TABLE), $row, ['status', 'attempts', 'generation', 'lease_token', ...$more]);
         $bury = static function (string $status, string $error) use ($row, $now, $guard, $report): void {
-            $settled = $guard(['pending_generation', 'cancel_requested_at'])->update(JobTable::settle($row, $status, ['last_error' => $error], $now));
+            $settled = $guard(['pending_generation', 'cancel_requested_at'])->update(JobTable::settle($row, $status, ['last_error' => $error, 'remedy' => null], $now));
 
             if ($settled === 1 && $report !== null) {
                 $report->record($status);

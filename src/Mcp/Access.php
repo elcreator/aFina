@@ -2,11 +2,15 @@
 
 namespace Elcreator\aFina\Mcp;
 
+use Elcreator\aFina\Security\Permissions;
+
 /**
  * The manager a tool call acts for: eMCP runs the call as the token owner, so the identity is
  * `evo()->getLoginUserID('mgr')` and nothing else; no tool takes a user from its arguments.
  * Permissions are the manager's own (`evo()->hasPermission()`), checked again inside every tool
- * on top of eMCP's RequiresPermission entry gate.
+ * on top of eMCP's RequiresPermission entry gate. Like that gate, the Administrator role (1)
+ * passes for the keys a tool is gated by (afina_view, afina_manage) without an explicit grant;
+ * refund and capture stay an explicit grant even for role 1.
  */
 final class Access
 {
@@ -27,7 +31,18 @@ final class Access
 
     public function can(string $permission): bool
     {
-        return $this->userId > 0 && (bool) evo()->hasPermission($permission, 'mgr');
+        if ($this->userId <= 0) {
+            return false;
+        }
+
+        return (in_array($permission, Permissions::ADMINISTRATOR_DEFAULTS, true) && $this->isAdministrator())
+            || (bool) evo()->hasPermission($permission, 'mgr');
+    }
+
+    /** Role 1, read as eMCP's permission gate reads it: from the session eMCP set up for the token owner. */
+    private function isAdministrator(): bool
+    {
+        return (int) ($_SESSION['mgrRole'] ?? 0) === 1;
     }
 
     /**

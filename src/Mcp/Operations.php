@@ -11,6 +11,7 @@ use Elcreator\aFina\Delivery\DeliveryException;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingChange;
@@ -30,6 +31,8 @@ use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Transport\RemoteBackfill;
@@ -60,9 +63,6 @@ final class Operations
     public const SUBJECT_SETTING = 'cms.settings.aFina.mcp.subject_tools';
 
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
-
-    /** `ShortClass: CODE: message` as subscribers write it; the code leads the message. */
-    private const ERROR_CODE = '/^(?:[A-Za-z]\w*: )?([A-Z][A-Z0-9_]{2,63}):/';
 
     /** `[domain:key]` that subscribers append when a mapping is missing. */
     private const MAPPING_KEY = '/\[([a-z][a-z0-9_]{0,63}):([^\]\s]{1,191})\]/';
@@ -112,12 +112,12 @@ final class Operations
 
         $since = $now->copy()->subHours($hours);
         $dead = $db->table('afina_deliveries')->where('status', DeliveryStatus::DEAD)->where('completed_at', '>=', $since)
-            ->orderByDesc('completed_at')->limit(500)->get(['consumer_id', 'last_error']);
+            ->orderByDesc('completed_at')->limit(500)->get(['consumer_id', 'last_error', 'error_code']);
         $codes = [];
         $consumers = [];
 
         foreach ($dead as $row) {
-            $code = self::errorCode(Remedy::fromRow($row->last_error, null)['error']) ?? 'unspecified';
+            $code = self::rowCode($row) ?? 'unspecified';
             $codes[$code] = ($codes[$code] ?? 0) + 1;
             $consumers[(string) $row->consumer_id] = ($consumers[(string) $row->consumer_id] ?? 0) + 1;
         }
@@ -202,7 +202,8 @@ final class Operations
             if (preg_match('/^[A-Za-z][A-Za-z0-9_]{1,63}$/D', $code) !== 1) {
                 throw McpFailure::invalid('code', 'An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
             }
-            $query->where(static fn (Builder $q) => $q->where('d.last_error', 'like', $code . ':%')->orWhere('d.last_error', 'like', '%: ' . $code . ':%'));
+            // Codes are upper case; rows from before the error_code column are not matched.
+            $query->where('d.error_code', strtoupper($code));
         }
 
         if (($event = $this->text($a, 'event', 64)) !== '') {
@@ -219,7 +220,7 @@ final class Operations
         $total = (clone $query)->count();
         $rows = $query->orderByDesc('d.updated_at')->orderBy('d.id')->offset(($page - 1) * $limit)->limit($limit)
             ->get(['d.id', 'd.event_id', 'd.consumer_id', 'd.status', 'd.lane', 'd.attempts', 'd.next_at', 'd.completed_at', 'd.created_at',
-                'd.updated_at', 'd.last_error', 'd.remedy', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id']);
+                'd.updated_at', 'd.last_error', 'd.remedy', 'd.error_code', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id']);
 
         return [
             'total' => $total,
@@ -246,7 +247,7 @@ final class Operations
                 'type' => (string) $row->event_type,
                 'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
             ],
-            'error_code' => self::errorCode($failure['error']),
+            'error_code' => self::rowCode($row),
             'error' => $failure['error'] === '' ? null : SecretMask::redact($failure['error']),
             'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
             'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
@@ -595,6 +596,50 @@ final class Operations
     }
 
     /** @param array<string, mixed> $a */
+    public function mappingDelete(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $connection = $this->connection($this->required($a, 'connection', 64));
+        $domain = $this->required($a, 'domain', 64);
+        $key = $this->required($a, 'key', 191);
+        $source = $this->text($a, 'source', 64);
+        $reason = $this->reason($a);
+
+        if (!isset($a['expected_revision']) || !is_numeric($a['expected_revision'])) {
+            throw McpFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
+        }
+
+        $this->confirmed($a);
+        $repository = $this->app->make(MappingRepository::class);
+
+        try {
+            $deleted = $repository->delete($connection->id(), $connection->environment(), $domain, $key, (int) $a['expected_revision'],
+                $this->access->actorId(), $reason, $source);
+        } catch (MappingException $e) {
+            $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
+
+            throw match (true) {
+                str_contains($e->getMessage(), 'does not exist') => McpFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
+                str_contains($e->getMessage(), 'revision') => McpFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
+                default => McpFailure::refused($e->getMessage()),
+            };
+        } catch (\Throwable $e) {
+            $now = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
+
+            // Listeners run after the commit: the mapping may be deleted although one of them failed.
+            if ($now !== null && $now->tombstone && $now->revision === (int) $a['expected_revision'] + 1) {
+                throw new McpFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
+                    . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries.', 500);
+            }
+
+            throw $e;
+        }
+
+        return ['mapping' => ['domain' => $deleted->domain, 'key' => $deleted->sourceKey, 'source' => $deleted->source, 'revision' => $deleted->revision, 'deleted' => true]];
+    }
+
+    /** @param array<string, mixed> $a */
     public function operationRun(array $a): array
     {
         $this->writeGate();
@@ -726,7 +771,7 @@ final class Operations
 
             $this->access->require(Permissions::MANAGE);
             $subject = $this->selector($a);
-            $hash = self::subjectHash($subject);
+            $hash = $this->subjectHash($subject);
             $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
 
             $result = $run($subject, $reason);
@@ -763,14 +808,22 @@ final class Operations
         return SubjectSelector::parse(array_slice($list($a['local'] ?? []), 0, 20), array_slice($list($a['external'] ?? []), 0, 20), $this->text($a, 'provider', 64));
     }
 
-    private static function subjectHash(SubjectSelector $s): string
+    /**
+     * Keyed with the aFina secret: a bare hash of `customer:42` would be found by hashing small ids.
+     * Without a secret the call is refused rather than audited with a guessable hash.
+     */
+    private function subjectHash(SubjectSelector $s): string
     {
         $locals = array_map(static fn (array $l) => $l['type'] . ':' . $l['id'], $s->locals);
         $externals = $s->externals;
         sort($locals);
         sort($externals);
 
-        return 'sha256:' . hash('sha256', json_encode([$locals, $externals, $s->provider]));
+        try {
+            return 'hmac-sha256:' . $this->app->make(Crypt::class)->keyedHash((string) json_encode([$locals, $externals, $s->provider]), 'mcp-subject');
+        } catch (CryptException) {
+            throw McpFailure::refused('No aFina secret is configured (AFINA_SECRET or core/custom/afina.secret); personal data tools need it for their audit trail.');
+        }
     }
 
     // ---------------------------------------------------------------- shared
@@ -827,7 +880,15 @@ final class Operations
 
     public static function errorCode(string $error): ?string
     {
-        return preg_match(self::ERROR_CODE, $error, $m) === 1 ? $m[1] : null;
+        return ErrorCode::of($error);
+    }
+
+    /** The stored error code of a delivery row; rows from before that column are parsed. */
+    private static function rowCode(object $row): ?string
+    {
+        $code = (string) ($row->error_code ?? '');
+
+        return $code !== '' ? $code : ErrorCode::of(Remedy::fromRow($row->last_error, null)['error']);
     }
 
     private static function time(mixed $value): ?string
@@ -936,12 +997,12 @@ final class Operations
         $out = [];
 
         foreach ($this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)->whereIn('status', [DeliveryStatus::DEAD, DeliveryStatus::RETRY])
-            ->where('last_error', 'like', '%[%:%]%')->orderByDesc('updated_at')->limit(500)->get(['id', 'last_error']) as $row) {
+            ->where('last_error', 'like', '%[%:%]%')->orderByDesc('updated_at')->limit(500)->get(['id', 'last_error', 'error_code']) as $row) {
             $error = Remedy::fromRow($row->last_error, null)['error'];
 
             if (preg_match_all(self::MAPPING_KEY, $error, $m, PREG_SET_ORDER) > 0) {
                 foreach ($m as $match) {
-                    $out[] = [(string) $row->id, $match[1], $match[2], self::errorCode($error)];
+                    $out[] = [(string) $row->id, $match[1], $match[2], self::rowCode($row)];
                 }
             }
         }
