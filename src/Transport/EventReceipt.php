@@ -16,6 +16,9 @@ final readonly class EventReceipt
     /**
      * @param string $reason service text for deferred or rejected, no secrets
      * @param int|null $retryAfterSeconds a deferral hint; null uses the kernel backoff
+     * @param string|null $receivedAt when the service durably received the event, as it reports it
+     * @param string|null $remoteIdentity the service's own id for the event or receipt
+     * @param string|null $protocolVersion the protocol version the receipt was issued under
      */
     public function __construct(
         public string $eventId,
@@ -24,6 +27,9 @@ final readonly class EventReceipt
         public ?int $ledgerIndex = null,
         public ?string $entryHash = null,
         public ?int $retryAfterSeconds = null,
+        public ?string $receivedAt = null,
+        public ?string $remoteIdentity = null,
+        public ?string $protocolVersion = null,
     ) {
         if (!in_array($status, [self::ACCEPTED, self::DUPLICATE, self::DEFERRED, self::REJECTED], true)) {
             throw new \InvalidArgumentException('A receipt status is accepted, duplicate, deferred or rejected.');
@@ -42,6 +48,9 @@ final readonly class EventReceipt
             'status' => $this->status,
             'ledger_index' => $this->ledgerIndex,
             'entry_hash' => $this->entryHash,
+            'received_at' => $this->receivedAt,
+            'remote_identity' => $this->remoteIdentity,
+            'protocol_version' => $this->protocolVersion,
         ], static fn ($v) => $v !== null);
     }
 }

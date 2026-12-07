@@ -25,6 +25,19 @@ return [
         'batch_size' => 50,
     ],
 
+    // Optional hosted transport; without one bound, nothing here has an effect.
+    'transport' => [
+        // Most `remote` deliveries afina:deliver pushes at once, capped by the transport's own maximum and
+        // the claim round (`delivery.batch_size`). 1 pushes each event alone.
+        'batch_size' => 1,
+        // Events published while the transport was off get `remote` deliveries once it is on again, looking
+        // back at most `max_events` events (0 turns this off) and `max_days` days (0: no age limit).
+        'backfill' => [
+            'max_events' => 10000,
+            'max_days' => 30,
+        ],
+    ],
+
     // Recoverable operations (OperationRunner).
     'operations' => [
         // How long a claim lasts. Longer than the slowest remote call: a lease that runs out

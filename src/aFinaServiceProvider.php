@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina;
 
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Console\DeliverCommand;
@@ -33,7 +34,9 @@ use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Operations\OperationSourceInterface;
+use Elcreator\aFina\Transport\EventBatch;
 use Elcreator\aFina\Transport\NullRemoteTransport;
+use Elcreator\aFina\Transport\RemoteBackfill;
 use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
 use Elcreator\aFina\Transport\RemoteTransportInterface;
 use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
@@ -72,6 +75,10 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(MappingRepository::class);
         $this->app->singleton(SubscriptionRegistry::class);
         $this->app->singleton(EventStore::class);
+        $this->app->singleton(CheckpointRepository::class);
+        $this->app->singleton(Minimiser::class, static fn ($app) => Minimiser::fromConfig(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation', []),
+        ));
         $this->app->singleton(EventPublisher::class, static fn ($app) => new OutboxPublisher(
             $app->make(SubscriptionRegistry::class),
             (string) $app['config']->get('cms.settings.' . self::NAME . '.residency'),
@@ -92,7 +99,8 @@ class aFinaServiceProvider extends ServiceProvider
                 (int) ($config['lease_seconds'] ?? 300),
                 (int) ($config['batch_size'] ?? 50),
                 null,
-                Minimiser::fromConfig((array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation', [])),
+                $app->make(Minimiser::class),
+                $app->make(RemoteBackfill::class),
             );
         });
         $this->app->singleton(OperationRunner::class, static fn ($app) => new DatabaseOperationRunner(
@@ -126,8 +134,25 @@ class aFinaServiceProvider extends ServiceProvider
             $transport = $app->make(RemoteTransportInterface::class);
 
             if ($transport->capabilities()->enabled) {
-                $registry->register(new RemoteDeliverySubscriber($transport));
+                $batch = (int) $app['config']->get('cms.settings.' . self::NAME . '.transport.batch_size', 1);
+                // Every environment: the service tells test from live by payload.environment.
+                $registry->register(
+                    new RemoteDeliverySubscriber($transport, max(1, min(EventBatch::MAX_RECORDS, $batch))),
+                    '',
+                    SubscriptionRegistry::ALL,
+                );
             }
+        });
+        $this->app->singleton(RemoteBackfill::class, static function ($app) {
+            $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.transport.backfill', []);
+
+            return new RemoteBackfill(
+                $app->make(SubscriptionRegistry::class),
+                $app->make(RemoteTransportInterface::class),
+                $app->make(CheckpointRepository::class),
+                max(0, (int) ($config['max_events'] ?? 10000)),
+                max(0, (int) ($config['max_days'] ?? 30)),
+            );
         });
         $this->app->singleton(OperationRegistry::class);
         $this->app->alias(OperationRegistry::class, OperationSourceInterface::class);

@@ -126,7 +126,7 @@ return new class extends Migration {
                 $table->timestamp('completed_at', 3)->nullable();
                 $table->json('remote_receipt')->nullable();
                 $table->unsignedBigInteger('ledger_index')->nullable();
-                $table->char('entry_hash', 64)->nullable();
+                $table->char('entry_hash', 71)->nullable(); // `sha256:` + 64 hex
                 $table->timestamps(3);
 
                 $table->unique(['event_id', 'consumer_id'], 'afina_deliveries_event_consumer_unique');

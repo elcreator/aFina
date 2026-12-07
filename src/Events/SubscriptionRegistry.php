@@ -10,7 +10,8 @@ use Elcreator\aFina\Delivery\EventSubscriberInterface;
  *
  * Events whose payload carries `environment` fan out by it, failing closed: a
  * consumer that declared no environment counts as live, so a test or sandbox
- * event reaches only consumers that declared that same environment.
+ * event reaches only consumers that declared that same environment, or that
+ * explicitly declared self::ALL to take every environment.
  */
 final class SubscriptionRegistry
 {
@@ -52,7 +53,8 @@ final class SubscriptionRegistry
      *
      * @param string $consumerId durable id: package + connection + handler version, never a process id
      * @param list<string> $eventTypes event types, or self::ALL
-     * @param string $environment the only `payload.environment` this consumer takes; '' means live
+     * @param string $environment the only `payload.environment` this consumer takes; '' means live,
+     *        self::ALL takes every environment
      */
     public function subscribe(string $consumerId, array $eventTypes, string $connectionId = '', string $environment = ''): void
     {
@@ -77,7 +79,7 @@ final class SubscriptionRegistry
         unset($this->subscriptions[$consumerId], $this->handlers[$consumerId], $this->environments[$consumerId]);
     }
 
-    /** The environment the consumer takes; live unless it declared another. */
+    /** The environment the consumer takes; live unless it declared another, self::ALL for every one. */
     public function environment(string $consumerId): string
     {
         return $this->environments[$consumerId] ?? self::LIVE;
@@ -92,7 +94,9 @@ final class SubscriptionRegistry
         foreach ($this->subscriptions as $id => $subscription) {
             $types = $subscription['event_types'];
 
-            if ($environment !== null && $environment !== $this->environment((string) $id)) {
+            $declared = $this->environment((string) $id);
+
+            if ($environment !== null && $declared !== self::ALL && $environment !== $declared) {
                 continue;
             }
 

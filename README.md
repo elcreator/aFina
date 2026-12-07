@@ -73,6 +73,13 @@ transient. A delivery can run more than once, so subscriber effects must be idem
   event id, with a fresh attempt budget. `ignore()` settles a `queued`, `retry` or `dead` delivery without running
   it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
 - **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`).
+- **Views.** `DeliveryWorker::view($eventId, $consumerId)` returns the record exactly as that consumer gets it,
+  after its minimisation policy, for example to send the same bytes again.
+- **Batches.** A subscriber implementing `BatchRecordSubscriberInterface` gets its claimed deliveries of one claim
+  round in a single `handleBatch()` call, up to its `maxBatchSize()`. A batch never holds two events of one
+  aggregate, and each delivery keeps its own lease and outcome.
+- **Checkpoints.** `Checkpoints\CheckpointRepository` reads and moves `afina_checkpoints` cursors per
+  `CheckpointScope`. `advanceWatermark()` and `locked()` hold the scope's row lock, and a watermark never moves back.
 
 The defaults live in the `delivery` section of `config/aFina.php`.
 
@@ -205,7 +212,8 @@ deposit operations come later.
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. Payment status never moves back. `php artisan afina:finance-receipts` retries receipts that are due.
 - **Test payments.** Fan-out follows `payload.environment`. A consumer that declares no environment counts as live,
-  so test payments reach only consumers subscribed with `environment: 'test'`.
+  so test payments reach only consumers subscribed with `environment: 'test'`, or with
+  `environment: SubscriptionRegistry::ALL`, which explicitly takes every environment.
 - **Test connection.** `ConnectionTester::test()` runs a read-only health check, recorded as a READ operation. It
   changes no connection, credential or payment and does not switch the site to that connection.
 
@@ -223,6 +231,20 @@ else: no wire format, signatures or HTTP.
   (observe-only by default), with the usual retries, dead letters and per-aggregate order. Only `accepted` or
   `duplicate` settles a delivery; `deferred` retries; `rejected` goes dead. Without a transport, `remote` rows from
   an earlier hosted period stay queued until a transport is enabled again or an operator cancels them.
+- **Environments.** The `remote` consumer takes live, test and sandbox events. The service tells them apart by
+  `payload.environment`, which the observe view keeps. Other consumers still take live events only, unless they
+  declare otherwise.
+- **Receipts.** `EventReceipt` may carry `receivedAt`, `remoteIdentity` and `protocolVersion`. They are kept in
+  `remote_receipt` with the status, ledger index and entry hash. The ledger index and entry hash also go into the
+  `ledger_index` and `entry_hash` columns, in the same fenced update that acknowledges the delivery. A value those
+  columns cannot hold stays in `remote_receipt` only and never blocks the acknowledgement.
+- **Batches.** With `transport.batch_size` above 1, `afina:deliver` pushes up to that many ready `remote` deliveries
+  in one `push()`, capped by the transport's `maxBatchSize` and by the claim round. The default of 1 pushes each
+  event alone.
+- **Catch-up.** Events published while the transport was off get `remote` deliveries once it is on: before each
+  claim round, `afina:deliver` creates the missing rows after the consumer's fan-out watermark, which is kept in
+  `afina_checkpoints`. The look-back is bounded by `transport.backfill.max_events` and `max_days`. Older events are
+  skipped for good.
 - **`Transport\RemoteManagementTransportInterface`**: `enroll()`, `hello()` and `disconnect()`. It is not bound by
   default.
 - **Operation registry.** `Operations\OperationRegistry` lists every operation from the registered connector
