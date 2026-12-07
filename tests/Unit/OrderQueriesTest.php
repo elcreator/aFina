@@ -74,9 +74,14 @@ function afinaK40TaxedRow(): array
     ])]);
 }
 
-/** OrderSnapshot::fingerprint() of the two rows above before K40: what stores hold after K22. */
+/**
+ * OrderSnapshot::fingerprint() of the base, taxed, person and company rows as main computed it before K40
+ * (K22 to K37 code): what stores hold now.
+ */
 const AFINA_PRE_K40_FINGERPRINT = 'sha256:45b35cf7492fb700f72c3a3270f06e81685396f4f3218ef42971a3fbea0d2139';
 const AFINA_PRE_K40_TAXED_FINGERPRINT = 'sha256:a1cb2352bcfe598361e029e1b5fe05326367d8e04fb880a5c0e949093f620d65';
+const AFINA_PRE_K40_PERSON_FINGERPRINT = 'sha256:71666867138d408fb4a69c520e66de31e6d8636b908b89328a49f208f6051aa4';
+const AFINA_PRE_K40_COMPANY_FINGERPRINT = 'sha256:95c5df7850248a349d4d8199e0b64c38840b6b089812d136e8e60bb92f75ae8c';
 
 /** A sCommerce 1.5 checkout as `saveOrder()` stores it: registered person, Slovak storefront. */
 function afinaK40PersonRow(array $override = []): array
@@ -314,6 +319,8 @@ it('keeps the pre-K40 fingerprint as the first prior fingerprint', function () {
 
     expect($mapper->snapshot(afinaK40BaseRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_FINGERPRINT)
         ->and($mapper->snapshot(afinaK40TaxedRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_TAXED_FINGERPRINT)
+        ->and($mapper->snapshot(afinaK40PersonRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_PERSON_FINGERPRINT)
+        ->and($mapper->snapshot(afinaK40CompanyRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_COMPANY_FINGERPRINT)
         ->and($mapper->snapshot(afinaK40BaseRow())->fingerprint())->not->toBe(AFINA_PRE_K40_FINGERPRINT);
 });
 
@@ -322,13 +329,17 @@ it('publishes no OrderUpdated for unchanged orders stored before K40, and still 
     $ingest->ingest(afinaK40BaseRow());
     $ingest->ingest(array_replace(afinaK40TaxedRow(), ['id' => 16]));
     $ingest->ingest(afinaK40TaxedRow());
+    $ingest->ingest(afinaK40CompanyRow());
     // As a K22..K39 store left them.
     DB::table('afina_source_state')->where('local_id', '15')->update(['last_fingerprint' => AFINA_PRE_K40_TAXED_FINGERPRINT]);
     DB::table('afina_source_state')->where('local_id', '16')->update(['last_fingerprint' => AFINA_PRE_K40_TAXED_FINGERPRINT]);
+    DB::table('afina_source_state')->where('local_id', '21')->update(['last_fingerprint' => AFINA_PRE_K40_COMPANY_FINGERPRINT]);
     $before = DB::table('afina_events')->count();
     $state = static fn (string $id) => DB::table('afina_source_state')->where('local_id', $id)->first();
 
-    expect($ingest->ingest(afinaK40TaxedRow()))->toBeNull()
+    expect($ingest->ingest(afinaK40CompanyRow()))->toBeNull()
+        ->and($state('21')->last_fingerprint)->toBe((new OrderMapper())->snapshot(afinaK40CompanyRow())->fingerprint())
+        ->and($ingest->ingest(afinaK40TaxedRow()))->toBeNull()
         ->and($state('15')->last_fingerprint)->toBe((new OrderMapper())->snapshot(afinaK40TaxedRow())->fingerprint())
         ->and((int) $state('15')->revision)->toBe(2)
         ->and(json_decode($state('15')->last_snapshot, true)['customer']['email'])->toBe('ann@example.com')
@@ -525,4 +536,44 @@ it('keeps third-party order providers that implement only get() working', functi
         ->and($snapshot->toArray())->toHaveKeys(OrderSnapshot::K40_KEYS)
         ->and($snapshot->toArray()['lines'][0])->toHaveKeys(OrderLine::K40_KEYS)
         ->and(fn () => $this->adapter->get('404'))->toThrow(NotFoundException::class);
+});
+
+it('binds OrderQueryProviderInterface to the adapter', function () {
+    expect($this->app->bound(OrderQueryProviderInterface::class))->toBeTrue()
+        ->and($this->app->make(OrderQueryProviderInterface::class))->toBe($this->adapter)
+        ->and($this->app->make(OrderProviderInterface::class))->toBe($this->adapter);
+});
+
+it('keeps an order query source bound before the adapter registers', function () {
+    Artisan::forgetBootstrappers();
+    $app = afinaBoot();
+    $app->instance('events', new Dispatcher($app));
+    $app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
+    $other = new class implements OrderQueryProviderInterface {
+        public function get(string $localId): OrderSnapshot
+        {
+            throw new NotFoundException($localId);
+        }
+
+        public function list(OrderQuery $query): OrderPage
+        {
+            return new OrderPage([], null);
+        }
+
+        public function changes(ChangeQuery $query): ChangePage
+        {
+            return new ChangePage([], 'erp', false);
+        }
+
+        public function openOrders(OrderQuery $query): OrderPage
+        {
+            return new OrderPage([], null);
+        }
+    };
+    $app->instance(OrderQueryProviderInterface::class, $other);
+
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+
+    expect($app->make(OrderQueryProviderInterface::class))->toBe($other)
+        ->and($app->make(OrderProviderInterface::class))->toBeInstanceOf(SCommerceAdapter::class);
 });
