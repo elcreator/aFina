@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\Data;
 
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
 
@@ -25,6 +26,8 @@ final readonly class ProviderFact
      * @param string|null $refundRef for a refund kind: the aFina refund uuid echoed back from refund() metadata;
      *        null for a refund made outside aFina (e.g. in the provider's dashboard)
      * @param string|null $captureRef for a refund kind: providerFactId of the capture it returns, when the provider names it
+     * @param list<PaymentFee> $fees fees the provider reported for this money movement; empty when it reported none.
+     *        They reach the event's `fees` and the journal row's metadata.
      */
     public function __construct(
         public FactKind $kind,
@@ -38,6 +41,7 @@ final readonly class ProviderFact
         public string $reason = '',
         public ?string $refundRef = null,
         public ?string $captureRef = null,
+        public array $fees = [],
     ) {
         if ($providerFactId === '' || strlen($providerFactId) > 191 || $remotePaymentId === '' || strlen($remotePaymentId) > 191) {
             throw new FinanceException('Provider fact and payment ids are 1 to 191 bytes.');
@@ -57,6 +61,10 @@ final readonly class ProviderFact
 
         if ($reason !== '' && !preg_match(self::REASON, $reason)) {
             throw new FinanceException('A failure reason is a lowercase code of at most 64 bytes.');
+        }
+
+        if (!array_is_list($fees) || array_filter($fees, static fn ($fee) => !$fee instanceof PaymentFee) !== []) {
+            throw new FinanceException('Provider fees are a list of PaymentFee.');
         }
     }
 }

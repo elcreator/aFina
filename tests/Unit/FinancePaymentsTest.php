@@ -224,7 +224,7 @@ it('publishes one minimised PaymentFailed with outcome rejected for a refused cr
             'payment_id' => $uuid, 'status' => 'failed', 'outcome' => 'rejected', 'reason' => 'declined', 'provider' => 'mock',
             'provider_ref' => null, 'amount_minor' => 12500, 'currency' => 'EUR', 'failed_at' => '2026-12-06T10:00:00.000Z',
             'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'test',
-            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']],
+            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']], 'fees' => [],
         ])
         ->and(json_encode($event->payload))->not->toContain('acct_demo')
         ->and(json_encode($event->payload))->not->toContain('evo-web-user');

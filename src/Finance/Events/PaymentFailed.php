@@ -3,6 +3,10 @@
 namespace Elcreator\aFina\Finance\Events;
 
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Payments\PaymentAllocation;
+use Elcreator\aFina\Events\Payments\PaymentEvents;
+use Elcreator\aFina\Events\Payments\PaymentFact;
+use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
@@ -25,7 +29,7 @@ final class PaymentFailed
     public static function event(object $payment, ProviderFact $fact, string $reason, ExecutionContext $context, string $eventId, string $recordedAt): IntegrationEvent
     {
         return self::build($payment, $fact->kind->value, $reason, $fact->providerFactId, $fact->occurredAt,
-            $fact->methodCode !== '' ? $fact->methodCode : $payment->method_code, $context, $eventId, $recordedAt);
+            $fact->methodCode !== '' ? $fact->methodCode : $payment->method_code, $context, $eventId, $recordedAt, $fact->fees);
     }
 
     /**
@@ -38,39 +42,31 @@ final class PaymentFailed
         return self::build($payment, self::REJECTED, $reason, null, $recordedAt, $payment->method_code, $context, $eventId, $recordedAt);
     }
 
+    /** @param list<PaymentFee> $fees */
     private static function build(object $payment, string $outcome, string $reason, ?string $providerRef, string $failedAt, string $methodCode,
-        ExecutionContext $context, string $eventId, string $recordedAt): IntegrationEvent
+        ExecutionContext $context, string $eventId, string $recordedAt, array $fees = []): IntegrationEvent
     {
-        return new IntegrationEvent(
-            $eventId,
+        $fact = new PaymentFact(
             self::TYPE,
-            1,
-            PaymentCaptured::SOURCE,
-            PaymentCaptured::ENTITY,
-            $payment->uuid,
-            $payment->connection_id === '' ? null : $payment->connection_id,
-            $failedAt,
-            $recordedAt,
-            $context->correlationId,
-            $context->causationId,
-            [
+            (int) $payment->amount_minor,
+            $payment->currency,
+            $payment->ledger_kind,
+            $payment->provider,
+            $providerRef,
+            $context->environment,
+            $payment->order_local_id === '' ? [] : [new PaymentAllocation($payment->commerce_source, $payment->order_local_id)],
+            $fees,
+            $methodCode,
+            details: [
                 'payment_id' => $payment->uuid,
                 'status' => PaymentStatus::FAILED,
                 'outcome' => $outcome,
                 'reason' => $reason,
-                'provider' => $payment->provider,
-                'provider_ref' => $providerRef,
-                'amount_minor' => (int) $payment->amount_minor,
-                'currency' => $payment->currency,
                 'failed_at' => $failedAt,
-                'ledger_kind' => $payment->ledger_kind,
-                'method_code' => $methodCode,
-                'environment' => $context->environment,
-                'allocations' => $payment->order_local_id === '' ? [] : [[
-                    'commerce_source' => $payment->commerce_source,
-                    'order_local_id' => $payment->order_local_id,
-                ]],
             ],
         );
+
+        return PaymentEvents::event($fact, PaymentCaptured::SOURCE, $payment->uuid, $failedAt, $payment->connection_id === '' ? null : $payment->connection_id,
+            $eventId, $recordedAt, $context->correlationId, $context->causationId, PaymentCaptured::ENTITY);
     }
 }

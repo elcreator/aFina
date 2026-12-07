@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Testing;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
@@ -32,7 +33,7 @@ use Elcreator\aFina\Operations\Recovery;
  * never registered automatically.
  *
  * Notifications are JSON `{id, type, livemode, account, data: {payment_id,
- * payment_ref, capture_id, amount_minor, currency, method, occurred_at, failure_code?, refund_id?, refund_ref?}}`
+ * payment_ref, capture_id, amount_minor, currency, method, occurred_at, failure_code?, refund_id?, refund_ref?, fees?}}`
  * of type payment.pending, payment.captured, payment.failed, payment.expired, payment.canceled,
  * refund.succeeded or refund.failed, signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
  * under the connection secret `webhook_secret`.
@@ -255,6 +256,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             is_string($data['failure_code'] ?? null) && preg_match(ProviderFact::REASON, $data['failure_code']) ? $data['failure_code'] : '',
             $refund && isset($data['refund_ref']) ? (string) $data['refund_ref'] : null,
             $refund && isset($data['capture_id']) ? (string) $data['capture_id'] : null,
+            array_map(static fn ($fee) => PaymentFee::fromArray($fee), array_values(is_array($data['fees'] ?? null) ? $data['fees'] : [])),
         ));
     }
 
