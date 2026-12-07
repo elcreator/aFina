@@ -268,6 +268,39 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
   exists; an unseen stale event is still refused. The queued handoff answers 2xx and leaves the retries to its job. A
   custom handoff reports a crash by also implementing `ReportingWebhookHandoff`; a plain `WebhookHandoff` is answered 2xx.
 
+## Connection status and throttling
+
+For connectors that notice, while working, that their connection needs attention. Both calls take the connection
+row lock, leave config, credentials and `config_revision` as they are, and so never cause a revision conflict for an
+owner who saves the connection form at the same time.
+
+- **Status.** `ConnectionRepository::transitionStatus($id, $to, $reason = null, $expectFrom = null)` moves the
+  connection to one of `Connection::STATUSES`, for example to `needs_reauth` when the provider answers `invalid_grant`
+  or reports the token revoked, and back to `active` after a successful re-check. Pass `$expectFrom` with the statuses
+  you are allowed to move from (`['active', 'degraded']`): from any other status, such as `disabled` set by the owner,
+  it changes nothing and throws `StatusTransitionException` with `current`, `to` and `expected`. A connection already
+  in `$to` is returned unchanged, so several workers that hit the same failure change it once and keep the first
+  reason. An unknown status, also in `$expectFrom`, throws `InvalidArgumentException`.
+- **Reason.** Give a short code or a plain sentence (`invalid_grant`, `Token revoked in Zoho`), never a provider
+  response body. Every value stored in the connection's credentials is masked in it, however short, and other
+  secret-looking text is scrubbed; if the credentials cannot be decrypted, no reason is kept. It is cut to 255
+  bytes and shown to managers and AI agents as `status_reason` with `status_changed_at` (UTC). Keep codes under 32 characters: a longer run of letters, digits
+  and underscores looks like a token and is masked. An `upsert()` that changes the status clears the reason.
+- **Throttling.** `ConnectionRepository::throttle($id, $until)` records that the provider asked to wait until
+  `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier
+  `$until` than a stored one that has not passed yet changes nothing, so workers that got different Retry-After values
+  keep the longest. `throttle($id, null)` lifts it. It is stored in UTC with milliseconds and read back as
+  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time.
+- **What the kernel does with them.** Nothing on its own: it neither sets these values nor schedules a status change
+  back. The delivery worker does not look at the connection status or the throttle window; a subscriber that finds
+  its connection in `needs_reauth` or throttled answers `DeliveryOutcome::wait()` (`inactive`, or `deferred` with the
+  seconds left as Retry-After, capped by `delivery.backoff_max_seconds`; see **Service outages** and **Wait limit**)
+  or throws `ServiceUnavailableException`. Finance refuses new payments and refunds on a connection that is not
+  `active`, the sCommerce checkout hides its payment methods, and Finance provider webhooks to a `disabled`
+  connection are not processed. Connector webhooks (`afina/webhooks/...`) are answered 404 unless the connection is
+  `active` or `degraded`, so a connection in `needs_reauth` or `paused` takes none. The status, its reason and a
+  throttle window still in the future are shown on the Connections tab and in `afina.connections`.
+
 ## Data minimisation and data subjects
 
 Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
@@ -501,7 +534,8 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
 - **Overview**: delivery and job workers (with the cron line to add while one is not running: `afina:deliver` needs
   its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
   24 hours by error code and consumer.
-- **Connections**: provider, environment, status, sync mode and whether credentials are present, never the
+- **Connections**: provider, environment, status (with the reason and time of its last change by the connector and
+  the end of a rate-limit window still in the future), sync mode and whether credentials are present, never the
   credentials or settings. With the sCommerce payment bridge active, the aFina payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.
 - **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in

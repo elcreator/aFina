@@ -122,6 +122,29 @@ it('lets nobody without afina_view or without a manager session in', function ()
         ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::DEAD);
 });
 
+it('shows the reason of the last status change and a live throttle window on the connections tab, read only', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $repository->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant', ['active']);
+    $repository->throttle($this->connection->id(), new DateTimeImmutable('2026-12-07 11:00:00', new DateTimeZone('UTC')));
+
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $html = (string) afinaManagerGet(['tab' => 'connections'])->getContent();
+
+    expect($html)->toContain('Reason: invalid_grant')
+        ->toContain('Since 2026-12-07 10:00:00 UTC')
+        ->toContain('Rate-limited until 2026-12-07 11:00:00 UTC')
+        ->and(str_contains($html, 'method="post"'))->toBeFalse();
+
+    Carbon::setTestNow(Carbon::parse('2026-12-07 11:00:01', 'UTC'));
+
+    expect((string) afinaManagerGet(['tab' => 'connections'])->getContent())->toContain('Reason: invalid_grant')->not->toContain('Rate-limited until');
+
+    afinaMcpAs(7, ['afina_refund']);
+
+    expect(afinaManagerGet(['tab' => 'connections'])->getStatusCode())->toBe(403);
+});
+
 it('gives the Administrator role the actions without an explicit grant, never refund or capture', function () {
     afinaMcpAs(9, [], 1);
     $html = (string) afinaManagerGet(['tab' => 'deliveries'])->getContent();
