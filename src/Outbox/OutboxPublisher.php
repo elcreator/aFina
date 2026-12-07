@@ -10,6 +10,8 @@ use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\PublishResult;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Minimisation\ForbiddenDataException;
+use Elcreator\aFina\Minimisation\PanScanner;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -44,6 +46,13 @@ final class OutboxPublisher implements EventPublisher
 
     public function publish(IntegrationEvent $event): PublishResult
     {
+        // Before the counter, the serialization and the hash: card data is never stored or hashed.
+        $hit = PanScanner::find($event->payload);
+
+        if ($hit !== null) {
+            throw new ForbiddenDataException($hit);
+        }
+
         $db = $this->db();
         $joined = $db->transactionLevel() > 0;
 

@@ -84,7 +84,8 @@ it('registers afina:deliver with artisan and a configured delivery worker', func
     Artisan::forgetBootstrappers();
     $backoff = (new ReflectionProperty(DeliveryWorker::class, 'backoff'))->getValue($this->app->make(DeliveryWorker::class));
 
-    expect($artisan->commands)->toBe([DeliverCommand::class])
+    expect($artisan->commands)->toHaveCount(4)->and($artisan->commands[0])->toBe(DeliverCommand::class)
+        ->and($artisan->commands)->toContain('Elcreator'.chr(92).'aFina'.chr(92).'Console'.chr(92).'SubjectEraseCommand')
         ->and($backoff->maxAttempts)->toBe(3)
         ->and($backoff->baseSeconds)->toBe(30);
 });

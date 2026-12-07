@@ -6,6 +6,8 @@ use Carbon\Carbon;
 use Elcreator\aFina\Events\InvalidEventException;
 use Elcreator\aFina\Events\JcsException;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Minimisation\ForbiddenDataException;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
@@ -49,6 +51,7 @@ final class DeliveryWorker
         private int $leaseSeconds = 300,
         private int $batchSize = 50,
         private ?string $connection = null,
+        private ?Minimiser $minimiser = null,
     ) {
         if ($leaseSeconds < 1 || $batchSize < 1) {
             throw new \InvalidArgumentException('Lease seconds and batch size are positive.');
@@ -130,7 +133,14 @@ final class DeliveryWorker
         }
 
         try {
-            $outcome = $subscriber->handle($record->event);
+            // Observe-only unless the consumer is configured otherwise; card data fails the delivery.
+            $view = ($this->minimiser ??= new Minimiser())->project($record, $lease->consumerId);
+        } catch (ForbiddenDataException $e) {
+            return $this->complete($lease, DeliveryOutcome::permanent(self::describe($e), 'Remove the card data at the source; it is never sent.'));
+        }
+
+        try {
+            $outcome = $subscriber->handle($view->event);
         } catch (PermanentIntegrationException $e) {
             $outcome = DeliveryOutcome::permanent(self::describe($e), $e->remedy);
         } catch (RetryableIntegrationException $e) {

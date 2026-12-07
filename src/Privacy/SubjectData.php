@@ -1,0 +1,261 @@
+<?php
+
+namespace Elcreator\aFina\Privacy;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Events\EventValidator;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Jcs;
+use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Finds, exports and erases the personal data of one subject.
+ *
+ * Locations: external refs, webhook receipts, deliveries, facts, events, source state and
+ * journal. The subject is expanded through refs (local id <-> external id) and then matched
+ * against whole JSON string values, never substrings.
+ *
+ * Erasure keeps afina_events append-only in effect: the row stays, its payload is replaced by
+ * a tombstone (only `erase_keep` keys survive, the rest is listed in `redactions`), and the
+ * canonical bytes and hashes are rebuilt for it. The original bytes are gone, so a replay or
+ * redelivery can only read the tombstone, and republishing the original content fails as a
+ * different-content conflict. Crypto-shredding was not chosen: payloads are stored in clear
+ * (nothing encrypts per subject yet), and it would leave undecryptable rows that still hash
+ * personal data. Erased identifiers are remembered as hashes; ExternalReferenceRepository refuses them.
+ */
+final class SubjectData
+{
+    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal'];
+
+    /** @param list<string> $keep payload keys an erased event keeps */
+    public function __construct(
+        private array $keep = ['amount_minor', 'currency', 'status'],
+        private ?Erasures $erasures = null,
+        private ?string $connection = null,
+    ) {
+        $this->erasures ??= new Erasures();
+    }
+
+    /**
+     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>}
+     */
+    public function find(SubjectSelector $subject): array
+    {
+        $db = $this->db();
+        [$identifiers, $typed] = $this->expand($db, $subject);
+        $needles = $this->needles($identifiers);
+
+        $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
+            ->orWhere(function (Builder $q) use ($typed) {
+                foreach ($typed as [$type, $id]) {
+                    $q->orWhere(fn (Builder $q) => $q->where('source_entity_id', $id)
+                        ->when($type !== null, fn (Builder $q) => $q->where('source_entity_type', $type)));
+                }
+            }))->get();
+        $eventIds = $events->pluck('event_id')->all();
+
+        $rows = [
+            'external_refs' => collect($this->refs($db, $subject, $identifiers)),
+            'webhook_receipts' => $db->table('afina_webhook_receipts')->where(fn (Builder $q) => $this->orLike($q, 'body', $needles)
+                ->orWhereIn('dedup_key', $identifiers))->get(),
+            'deliveries' => $eventIds === [] ? collect() : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)->get(),
+            'facts' => $db->table('afina_facts')->where(fn (Builder $q) => $this->orLike($q, 'context', $needles)
+                ->orWhereIn('receipt_id', $identifiers)->orWhereIn('evidence_ref', $identifiers)->orWhereIn('canonical_event_id', $eventIds))->get(),
+            'events' => $events,
+            'source_state' => $db->table('afina_source_state')->where(fn (Builder $q) => $this->orLike($q, 'last_snapshot', $needles)
+                ->orWhereIn('local_id', $identifiers))->get(),
+            'source_journal' => $db->table('afina_source_journal')->where(function (Builder $q) use ($needles, $eventIds) {
+                $this->orLike($q, 'before', $needles);
+                $this->orLike($q, 'after', $needles);
+                $q->orWhereIn('event_id', $eventIds);
+            })->get(),
+        ];
+
+        return [
+            'identifiers' => $identifiers,
+            'rows' => array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows),
+        ];
+    }
+
+    /** @return array<string, int> rows per location */
+    public function counts(SubjectSelector $subject): array
+    {
+        return array_map('count', $this->find($subject)['rows']);
+    }
+
+    /**
+     * Everything held about the subject, one list per location. Personal data by design:
+     * hand it only to the subject.
+     *
+     * @return array<string, mixed>
+     */
+    public function export(SubjectSelector $subject): array
+    {
+        $found = $this->find($subject);
+
+        return ['exported_at' => Carbon::now()->toIso8601String(), 'identifiers' => $found['identifiers'], 'locations' => $found['rows']];
+    }
+
+    /** @return array{erasure_id: string, summary: array<string, int>} */
+    public function erase(SubjectSelector $subject, string $actorId, string $reason): array
+    {
+        $actorId = trim($actorId);
+        $reason = trim($reason);
+
+        if ($actorId === '' || $reason === '') {
+            throw new \InvalidArgumentException('Erasure needs an actor and a reason.');
+        }
+
+        return $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason) {
+            $found = $this->find($subject);
+            $rows = $found['rows'];
+            $now = Carbon::now();
+            $summary = array_fill_keys(self::LOCATIONS, 0);
+
+            $erasureId = (string) Str::uuid();
+
+            foreach ($rows['events'] as $event) {
+                if ($event['erased_at'] === null) {
+                    $this->tombstone($db, $event, $now);
+                    $summary['events']++;
+                }
+            }
+
+            $eventIds = array_column($rows['events'], 'event_id');
+            $summary['deliveries'] = $eventIds === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)
+                ->update(['remote_receipt' => null, 'last_error' => null, 'updated_at' => $now]);
+
+            foreach ($rows['webhook_receipts'] as $r) {
+                $summary['webhook_receipts'] += $db->table('afina_webhook_receipts')->where('id', $r['id'])->update([
+                    'body' => null, 'body_hash' => 'sha256:' . hash('sha256', 'erased:' . $r['id']), 'reason' => null, 'updated_at' => $now,
+                ]);
+            }
+
+            foreach ($rows['facts'] as $f) {
+                $summary['facts'] += $db->table('afina_facts')->where('fact_id', $f['fact_id'])
+                    ->update(['context' => null, 'conflict' => null, 'evidence_ref' => '', 'updated_at' => $now]);
+            }
+
+            foreach ($rows['source_state'] as $s) {
+                $summary['source_state'] += $db->table('afina_source_state')->where('id', $s['id'])->update(['last_snapshot' => null, 'updated_at' => $now]);
+            }
+
+            foreach ($rows['source_journal'] as $j) {
+                $summary['source_journal'] += $db->table('afina_source_journal')->where('id', $j['id'])->update(['before' => null, 'after' => null]);
+            }
+
+            foreach ($rows['external_refs'] as $ref) {
+                $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
+            }
+
+            $db->table('afina_erasures')->insert([
+                'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
+                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'created_at' => $now,
+            ]);
+            $this->erasures->remember($erasureId, $found['identifiers']);
+
+            return ['erasure_id' => $erasureId, 'summary' => $summary];
+        });
+    }
+
+    /** @param array<string, mixed> $row */
+    private function tombstone(DbConnection $db, array $row, Carbon $now): void
+    {
+        $event = IntegrationEvent::fromJson($row['canonical_bytes']);
+        $kept = array_intersect_key($event->payload, array_flip($this->keep));
+        $redactions = array_map(static fn ($key) => ['path' => '/' . str_replace(['~', '/'], ['~0', '~1'], (string) $key), 'method' => 'drop'],
+            array_keys(array_diff_key($event->payload, $kept)));
+        $tombstone = $event->withPayload($kept);
+        $bytes = $tombstone->toJson();
+
+        $db->table('afina_events')->where('event_id', $row['event_id'])->update([
+            'payload' => Jcs::encode($tombstone->toArray()['payload']),
+            'payload_hash' => EventValidator::payloadHash($kept),
+            'redactions' => json_encode($redactions, JSON_THROW_ON_ERROR),
+            'canonical_bytes' => $bytes,
+            'canonical_hash' => 'sha256:' . hash('sha256', $bytes),
+            'erased_at' => $now,
+        ]);
+    }
+
+    /**
+     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>} identifiers, and those with an entity type
+     */
+    private function expand(DbConnection $db, SubjectSelector $subject): array
+    {
+        $typed = array_map(static fn (array $l) => [$l['type'], $l['id']], $subject->locals);
+        $typed = [...$typed, ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
+
+        foreach ($this->refs($db, $subject) as $ref) {
+            $typed[] = [$ref['local_type'], (string) $ref['local_id']];
+            $typed[] = [$ref['entity_type'], (string) $ref['external_id']];
+        }
+
+        $identifiers = array_values(array_unique(array_map(static fn (array $t) => $t[1], $typed)));
+
+        return [$identifiers, $typed];
+    }
+
+    /**
+     * @param list<string>|null $identifiers
+     * @return list<array<string, mixed>>
+     */
+    private function refs(DbConnection $db, SubjectSelector $subject, ?array $identifiers = null): array
+    {
+        $query = $db->table('afina_external_refs')->where(function (Builder $q) use ($subject, $identifiers) {
+            foreach ($subject->locals as $l) {
+                $q->orWhere(fn (Builder $q) => $q->where('local_type', $l['type'])->where('local_id', $l['id']));
+            }
+
+            if ($subject->externals !== []) {
+                $q->orWhereIn('external_id', $subject->externals);
+            }
+
+            if ($identifiers !== null) {
+                $q->orWhereIn('external_id', $identifiers)->orWhereIn('local_id', $identifiers);
+            }
+        });
+
+        if ($subject->provider !== '') {
+            $query->where('provider', $subject->provider);
+        }
+
+        return $query->get()->map(static fn ($r) => (array) $r)->all();
+    }
+
+    /**
+     * JSON-encoded string values: a whole value matches, a longer one containing it does not.
+     *
+     * @param list<string> $identifiers
+     * @return list<string>
+     */
+    private function needles(array $identifiers): array
+    {
+        $needles = [];
+
+        foreach ($identifiers as $id) {
+            $needles[] = Jcs::encode($id);
+            $needles[] = json_encode($id, JSON_THROW_ON_ERROR);
+        }
+
+        return array_values(array_unique($needles));
+    }
+
+    /** @param list<string> $needles */
+    private function orLike(Builder $q, string $column, array $needles): Builder
+    {
+        foreach ($needles as $needle) {
+            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
+        }
+
+        return $q;
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection($this->connection);
+    }
+}
