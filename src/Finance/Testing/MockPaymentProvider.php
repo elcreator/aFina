@@ -88,6 +88,9 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     /** @var (\Closure(RefundRequest, RefundResult): void)|null */
     public ?\Closure $beforeRefundAnswer = null;
 
+    /** @var list<PaymentFee> fees the simulated provider reports with a confirmed refund */
+    public array $refundFees = [];
+
     public static function manifestDefinition(): ProviderManifest
     {
         return new ProviderManifest(
@@ -162,7 +165,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         $id = 're_mock_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
         $applied = $this->nextRefund === OutcomeStatus::PENDING
             ? RefundResult::pending($id, ['simulated' => true])
-            : RefundResult::confirmed($id, Timestamp::format(Carbon::now()), ['simulated' => true]);
+            : RefundResult::confirmed($id, Timestamp::format(Carbon::now()), ['simulated' => true], $this->refundFees);
         $this->remoteRefunds[$request->idempotencyKey] = $applied->toArray();
 
         if ($this->beforeRefundAnswer !== null) {

@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance\Data;
 
+use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
 
@@ -13,6 +14,7 @@ final readonly class RefundResult
      * @param string|null $refundedAt required for CONFIRMED: provider time, RFC 3339 UTC with milliseconds
      * @param string|null $errorCode for REJECTED: a lowercase code such as `charge_already_refunded`, never message text
      * @param array<string, scalar|null> $evidence normalized, without secrets or card data
+     * @param list<PaymentFee> $fees for CONFIRMED: fees the provider reported for the refund, carried into PaymentRefunded
      */
     public function __construct(
         public OutcomeStatus $status,
@@ -20,6 +22,7 @@ final readonly class RefundResult
         public ?string $refundedAt = null,
         public ?string $errorCode = null,
         public array $evidence = [],
+        public array $fees = [],
     ) {
         if ($providerRefundId !== null && ($providerRefundId === '' || strlen($providerRefundId) > 191)) {
             throw new FinanceException('A provider refund id is 1 to 191 bytes.');
@@ -36,11 +39,16 @@ final readonly class RefundResult
         if ($errorCode !== null && !preg_match(ProviderFact::REASON, $errorCode)) {
             throw new FinanceException('A refund error code is a lowercase code of at most 64 bytes.');
         }
+
+        if (!array_is_list($fees) || array_filter($fees, static fn ($fee) => !$fee instanceof PaymentFee) !== []) {
+            throw new FinanceException('Refund fees are a list of PaymentFee.');
+        }
     }
 
-    public static function confirmed(string $providerRefundId, string $refundedAt, array $evidence = []): self
+    /** @param list<PaymentFee> $fees */
+    public static function confirmed(string $providerRefundId, string $refundedAt, array $evidence = [], array $fees = []): self
     {
-        return new self(OutcomeStatus::CONFIRMED, $providerRefundId, $refundedAt, null, $evidence);
+        return new self(OutcomeStatus::CONFIRMED, $providerRefundId, $refundedAt, null, $evidence, $fees);
     }
 
     public static function pending(?string $providerRefundId = null, array $evidence = []): self
@@ -67,6 +75,7 @@ final readonly class RefundResult
             isset($data['refunded_at']) ? (string) $data['refunded_at'] : null,
             isset($data['error_code']) ? (string) $data['error_code'] : null,
             (array) ($data['evidence'] ?? []),
+            array_map(static fn ($fee) => PaymentFee::fromArray($fee), array_values((array) ($data['fees'] ?? []))),
         );
     }
 
@@ -78,6 +87,6 @@ final readonly class RefundResult
             'refunded_at' => $this->refundedAt,
             'error_code' => $this->errorCode,
             'evidence' => $this->evidence,
-        ];
+        ] + ($this->fees === [] ? [] : ['fees' => array_map(static fn (PaymentFee $fee) => $fee->toArray(), $this->fees)]);
     }
 }

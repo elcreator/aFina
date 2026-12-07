@@ -719,6 +719,9 @@ The registry checks that the class implements the contract of every declared cap
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. |
 
+Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
+`PaymentFee`, which reach the event's `fees`.
+
 The most important rule: **answer `unknown` when you do not know.** A timeout after sending is
 `OutcomeStatus::UNKNOWN` (or `RefundResult::unknown()`), never a guess and never `REJECTED`. aFina then recovers through
 your recovery callback or `findRefund()` instead of opening a second payment or refunding twice. Money is recorded only

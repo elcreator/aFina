@@ -482,6 +482,15 @@ it('names the capture in refund_of and carries the fees the provider reported fo
         ->and(json_decode(DB::table('afina_transactions')->where('type', 'refund')->value('metadata'), true)['fees'])->toHaveCount(1);
 });
 
+it('carries the fees of the refund answer into the PaymentRefunded', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->refundFees = [new \Elcreator\aFina\Events\Payments\PaymentFee(new Money(30, 'EUR'))];
+
+    expect(afinaRefund($payment, 5000)->status)->toBe(RefundStatus::CONFIRMED)
+        ->and(afinaRefundEvents()[0]->payload['fees'])->toBe([['amount_minor' => 30, 'currency' => 'EUR', 'kind' => 'processing']])
+        ->and(\Elcreator\aFina\Finance\Data\RefundResult::fromArray(end($this->mock->remoteRefunds))->fees[0]->money->amount_minor)->toBe(30);
+});
+
 it('quarantines a refund fact that would return more than was captured', function () {
     $payment = afinaRefundsCaptured();
 

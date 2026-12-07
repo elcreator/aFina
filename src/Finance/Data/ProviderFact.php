@@ -63,6 +63,10 @@ final readonly class ProviderFact
             throw new FinanceException('A failure reason is a lowercase code of at most 64 bytes.');
         }
 
+        if (strlen($methodCode) > 64) {
+            throw new FinanceException('A method code is at most 64 bytes.');
+        }
+
         if (!array_is_list($fees) || array_filter($fees, static fn ($fee) => !$fee instanceof PaymentFee) !== []) {
             throw new FinanceException('Provider fees are a list of PaymentFee.');
         }

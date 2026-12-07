@@ -577,8 +577,9 @@ operations come later.
   or account, and an unknown payment are quarantined, never matched by amount.
 - **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
-  provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) go into the
-  event's `fees` and the journal row's metadata. Facts are
+  provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
+  confirmed refund answer (`RefundResult::confirmed()` argument `fees`) go into the event's `fees` and the journal
+  row's metadata. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. Payment status never moves back, except that a provider failure fails a `pending` payment.
   `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.

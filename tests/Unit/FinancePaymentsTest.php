@@ -8,9 +8,11 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\FinanceException;
@@ -364,6 +366,17 @@ it('refuses a context that does not match the connection', function () {
 
     expect(fn () => $this->app->make(PaymentInitiator::class)->initiate($initiation))->toThrow(FinanceException::class)
         ->and(DB::table('afina_payments')->count())->toBe(0);
+});
+
+it('refuses a payment for an order without its commerce source, and a provider method code over 64 bytes', function () {
+    $test = afinaFinanceConnectionFor('test');
+    $context = new ExecutionContext('test', $test->id(), $test->accountKey(), AFINA_FINANCE_CORRELATION);
+    $initiation = new PaymentInitiation($context, new Money(100, 'EUR'), '', 'order', '1', 'i');
+
+    expect(fn () => $this->app->make(PaymentInitiator::class)->initiate($initiation))->toThrow(FinanceException::class, 'names its commerce source')
+        ->and(DB::table('afina_payments')->count())->toBe(0)
+        ->and(fn () => new ProviderFact(FactKind::CAPTURE, 'cap_1', 'pi_1', null, new Money(100, 'EUR'), '2026-12-06T10:00:00.000Z', str_repeat('m', 65)))
+        ->toThrow(FinanceException::class, 'method code');
 });
 
 it('rejects an unknown environment in the execution context', function () {
