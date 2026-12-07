@@ -81,11 +81,11 @@ function afinaSourceTables(): void
         $t->unsignedBigInteger('product');
         $t->string('sku');
     });
-    Schema::create('web_users', function (Blueprint $t) {
+    Schema::create('users', function (Blueprint $t) {
         $t->id();
         $t->string('username');
     });
-    Schema::create('web_user_attributes', function (Blueprint $t) {
+    Schema::create('user_attributes', function (Blueprint $t) {
         $t->unsignedBigInteger('internalKey');
         $t->string('fullname')->default('');
         $t->string('email')->default('');
@@ -264,8 +264,8 @@ it('reports not found and the stored revision', function () {
 });
 
 it('reads customers and guests', function () {
-    DB::table('web_users')->insert(['id' => 3, 'username' => 'ann']);
-    DB::table('web_user_attributes')->insert(['internalKey' => 3, 'fullname' => 'Ann Smith', 'email' => 'ann@x.test', 'phone' => '1']);
+    DB::table('users')->insert(['id' => 3, 'username' => 'ann']);
+    DB::table('user_attributes')->insert(['internalKey' => 3, 'fullname' => 'Ann Smith', 'email' => 'ann@x.test', 'phone' => '1']);
     $order = afinaNewOrder();
     $token = $this->adapter->get((string) $order->id)->guestIdentity;
 
@@ -274,6 +274,8 @@ it('reads customers and guests', function () {
 
     expect($customer->localId)->toBe('3')
         ->and($customer->name)->toBe('Ann Smith')
+        ->and($customer->email)->toBe('ann@x.test')
+        ->and($customer->phone)->toBe('1')
         ->and($guest->localId)->toBeNull()
         ->and($guest->email)->toBe('ann@example.com')
         ->and(fn () => $this->adapter->getCustomer('77'))->toThrow(NotFoundException::class)

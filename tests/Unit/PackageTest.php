@@ -39,6 +39,11 @@ it('requires no commerce engine, payment provider or optional extension', functi
     }
 });
 
+it('suggests the released sCommerce that carries supportsIntegration()', function () {
+    expect(afinaManifest()['suggest'])->toHaveKey('seiger/scommerce')
+        ->and(afinaManifest()['suggest']['seiger/scommerce'])->toStartWith('^1.4.2');
+});
+
 it('ships public defaults without secrets', function () {
     $config = require afinaPath('config/aFina.php');
     $keys = array_keys(iterator_to_array(new RecursiveIteratorIterator(new RecursiveArrayIterator($config))));
