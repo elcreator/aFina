@@ -9,13 +9,18 @@ use Elcreator\aFina\Connections\Connection;
  * quarantined and answered 2xx. A crash leaves the receipt `failed` and is answered 503, as no
  * worker retries it: the sender's redelivery processes it again.
  */
-final class SynchronousWebhookHandoff implements WebhookHandoff
+final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
 {
     public function __construct(private WebhookRegistry $registry, private WebhookReceipts $receipts)
     {
     }
 
-    public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
+    public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+    {
+        $this->handoffReporting($receiptId, $connection, $webhook, $rawBody);
+    }
+
+    public function handoffReporting(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
     {
         $processor = $this->registry->processor($connection->provider());
 

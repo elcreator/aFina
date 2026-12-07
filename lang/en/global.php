@@ -149,6 +149,10 @@ return [
     'ui_credentials' => 'Credentials',
     'ui_credentials_present' => 'Present',
     'ui_credentials_missing' => 'Missing',
+    // Last status change made by the connector (reason as it gave it) and its rate-limit window.
+    'ui_status_reason' => 'Reason: :reason',
+    'ui_status_changed_at' => 'Since :time',
+    'ui_throttled_until' => 'Rate-limited until :time',
     'ui_payment_methods_title' => 'sCommerce payment methods',
     'ui_payment_methods_intro' => 'Payment methods in the sCommerce checkout backed by an aFina payment connection. Titles, order and on/off are edited in sCommerce.',
     'ui_method' => 'Method',

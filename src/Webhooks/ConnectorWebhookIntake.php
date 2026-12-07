@@ -2,15 +2,18 @@
 
 namespace Elcreator\aFina\Webhooks;
 
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Hooks\SoftEvents;
 
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
- * raw body, replay window, environment binding, durable receipt, handoff. Only the last two happen
+ * raw body, environment binding, replay window, durable receipt, handoff. Only the last two happen
  * after authentication, and the 2xx answer is returned only once the receipt is written. A handoff
- * that leaves the receipt `failed` answers 503, so the sender redelivers and the redelivery retries it.
+ * that reports (ReportingWebhookHandoff) leaving the receipt `failed` answers 503, so the sender
+ * redelivers and the redelivery retries it, even past the replay window: a stale delivery is
+ * accepted only as a redelivery of an existing receipt.
  * Unknown connections, unusable states and unregistered providers all answer a bare 404.
  * Size, connection, signature and replay refusals also fire `afina.WebhookRejected` (no body, no headers).
  */
@@ -67,10 +70,15 @@ final class ConnectorWebhookIntake
 
         if ($verified->signedAt !== null
             && abs($request->receivedAt->getTimestamp() - $verified->signedAt->getTimestamp()) > $this->replayToleranceSeconds) {
-            return self::rejected(new WebhookResponse(400, ['error' => 'stale']), $connection->provider(), $publicId, 'replay');
-        }
+            // Outside the window only a redelivery of a receipt we already hold is let through, never a new event.
+            $receipt = $this->receipts->existing($connection->id(), $verified, $request->rawBody);
 
-        $receipt = $this->receipts->record($connection->id(), $connection->provider(), $verified, $request->rawBody, $this->storeBody);
+            if ($receipt === null) {
+                return self::rejected(new WebhookResponse(400, ['error' => 'stale']), $connection->provider(), $publicId, 'replay');
+            }
+        } else {
+            $receipt = $this->receipts->record($connection->id(), $connection->provider(), $verified, $request->rawBody, $this->storeBody);
+        }
 
         if ($receipt['duplicate']) {
             if (!$verified->naturalKey && $receipt['body_hash'] !== 'sha256:' . hash('sha256', $request->rawBody)) {
@@ -80,14 +88,14 @@ final class ConnectorWebhookIntake
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
             if (in_array($receipt['state'], ['received', 'failed'], true)
-                && $this->handoff->handoff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+                && $this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
                 return self::retryLater();
             }
 
             return new WebhookResponse(200, ['status' => 'duplicate']);
         }
 
-        if ($this->handoff->handoff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+        if ($this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
             return self::retryLater();
         }
 
@@ -105,6 +113,18 @@ final class ConnectorWebhookIntake
         SoftEvents::webhookRejected(self::ROUTE, $provider, $publicId, $reason);
 
         return $response;
+    }
+
+    /** The state the handoff left, or null when it does not report one (answered 2xx, as before). */
+    private function handOff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): ?string
+    {
+        if ($this->handoff instanceof ReportingWebhookHandoff) {
+            return $this->handoff->handoffReporting($receiptId, $connection, $webhook, $rawBody);
+        }
+
+        $this->handoff->handoff($receiptId, $connection, $webhook, $rawBody);
+
+        return null;
     }
 
     private static function retryLater(): WebhookResponse

@@ -184,6 +184,10 @@ final class Operations
             'polling_owner' => $c->pollingOwner(),
             'managed_by' => $c->managedBy(),
             'has_credentials' => $c->hasCredentials(),
+            // Null once the window has passed: only a live throttle is worth showing.
+            'throttled_until' => $c->isThrottled() ? self::time(Carbon::instance($c->throttledUntil())) : null,
+            'status_reason' => $c->statusReason(),
+            'status_changed_at' => $c->statusChangedAt() === null ? null : self::time(Carbon::instance($c->statusChangedAt())),
         ], $this->connectionRepository()->list($provider === '' ? null : $provider, $status === '' ? null : $status))];
     }
 
