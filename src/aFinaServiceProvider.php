@@ -25,5 +25,6 @@ class aFinaServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
     }
 }
