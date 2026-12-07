@@ -1,0 +1,32 @@
+<?php
+
+namespace Elcreator\aFina\Mcp\Tools;
+
+use Elcreator\aFina\Mcp\AfinaTool;
+use Elcreator\aFina\Mcp\Operations;
+use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Laravel\Mcp\Server\Attributes\Description;
+use Laravel\Mcp\Server\Attributes\Name;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
+
+#[Name('afina.connections')]
+#[Description('Read-only. Connections to external services: id, provider, type, environment (test or live), account, status, sync mode and whether credentials are stored (yes or no). Never returns credentials, webhook secrets or settings. Use for "webhooks do not arrive" or a provider that stopped working.')]
+#[IsReadOnly]
+class ConnectionsTool extends AfinaTool
+{
+    protected function run(Operations $operations, array $args): array
+    {
+        return $operations->connections($args);
+    }
+
+    /**
+     * @return array<string, \Illuminate\Contracts\JsonSchema\JsonSchema>
+     */
+    public function schema(JsonSchema $schema): array
+    {
+        return [
+            'provider' => $schema->string()->description('Only this provider id'),
+            'status' => $schema->string()->description('Only this status, such as active or needs_reauth'),
+        ];
+    }
+}

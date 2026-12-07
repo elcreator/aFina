@@ -1,0 +1,100 @@
+<?php
+
+require_once __DIR__ . '/../Support/FakeModels.php';
+require_once __DIR__ . '/../Support/SCommerceStubs.php';
+require_once __DIR__ . '/../finance.php';
+require_once __DIR__ . '/../mcp.php';
+
+use AfinaTests\Fake\FakeOrder;
+use AfinaTests\Fake\FakeOrderPayment;
+use Carbon\Carbon;
+use Illuminate\Console\Application as Artisan;
+use Elcreator\aFina\Finance\Payments\PaymentInitiator;
+use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Mcp\ToolProvider;
+use Elcreator\aFina\Mcp\Tools;
+use Elcreator\aFina\SCommerce\SCommerceBootstrap;
+use Elcreator\aFina\Security\Permissions;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Translation\ArrayLoader;
+use Illuminate\Translation\Translator;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use Seiger\sCommerce\Models\sPaymentMethod;
+
+/** The sCommerce tools exist only while the payment bridge is wired; there they wrap PaymentMethodCatalog. */
+
+function afinaMcpBridge($app): void
+{
+    Schema::create('s_payment_methods', function (Blueprint $t) {
+        $t->id();
+        $t->uuid('uuid')->nullable();
+        $t->string('name');
+        $t->string('class');
+        $t->string('identifier')->default('');
+        $t->boolean('active')->default(false);
+        $t->unsignedInteger('position')->default(0);
+        $t->text('title')->default('[]');
+        $t->text('description')->default('[]');
+        $t->text('settings')->default('[]');
+        $t->text('credentials')->default('[]');
+        $t->string('mode')->default('');
+        $t->timestamps();
+    });
+    FakeOrder::flushEventListeners();
+    FakeOrderPayment::flushEventListeners();
+    FakeOrder::setEventDispatcher(new Dispatcher($app));
+    FakeOrderPayment::setEventDispatcher(new Dispatcher($app));
+    $app->instance('events', new Dispatcher($app));
+    $app->singleton(PaymentInitiator::class);
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+}
+
+beforeEach(function () {
+    $this->app = afinaFinanceBoot();
+    $this->app->instance('translator', new Translator(new ArrayLoader(), 'en'));
+    $this->app->instance(LoggerInterface::class, new NullLogger());
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $this->live = afinaFinanceConnectionFor('live');
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+    // Booting registers static Artisan bootstrappers that would keep this container alive.
+    Artisan::forgetBootstrappers();
+});
+
+it('leaves the sCommerce tools out without the payment bridge and refuses a direct call', function () {
+    expect((new ToolProvider())->tools())->not->toContain(Tools\PaymentMethodsTool::class)
+        ->and((new Tools\PaymentMethodsTool())->shouldRegister())->toBeFalse()
+        ->and(afinaMcpCall(Tools\PaymentMethodsTool::class)['data']['error'])->toBe('refused')
+        ->and(afinaMcpCall(Tools\PaymentMethodAddTool::class, ['connection' => $this->live->id(), 'method' => 'card', 'reason' => 'x'])['data']['error'])->toBe('refused');
+});
+
+it('adds a method idempotently from the live connection and lists it with its availability', function () {
+    afinaMcpBridge($this->app);
+
+    $added = afinaMcpCall(Tools\PaymentMethodAddTool::class, ['connection' => $this->live->id(), 'method' => 'card', 'reason' => 'owner wants cards'])['data'];
+    sPaymentMethod::query()->whereKey($added['payment_method']['id'])->update(['active' => false]);
+    $again = afinaMcpCall(Tools\PaymentMethodAddTool::class, ['connection' => $this->live->id(), 'method' => 'card', 'active' => true, 'reason' => 'again'])['data'];
+    $listed = afinaMcpCall(Tools\PaymentMethodsTool::class);
+    $test = afinaMcpCall(Tools\PaymentMethodAddTool::class, ['connection' => afinaFinanceConnectionFor('test')->id(), 'method' => 'card', 'reason' => 'x'])['data'];
+
+    expect((new ToolProvider())->tools())->toContain(Tools\PaymentMethodsTool::class, Tools\PaymentMethodAddTool::class)
+        ->and($added['payment_method'])->toMatchArray(['created' => true, 'active' => true, 'method' => 'card'])
+        ->and($again['payment_method'])->toMatchArray(['created' => false, 'active' => false])
+        ->and($listed['data']['payment_methods'])->toBe([[
+            'id' => $added['payment_method']['id'], 'method' => 'card', 'provider' => 'mock', 'connection_id' => $this->live->id(),
+            'position' => 1, 'active' => false, 'available' => false, 'reason' => 'method_disabled',
+        ]])
+        ->and($listed['json'])->not->toContain($this->live->publicId())
+        ->and($listed['json'])->not->toContain(AFINA_FINANCE_SECRET)
+        ->and($test['error'])->toBe('refused');
+
+    sPaymentMethod::query()->whereKey($added['payment_method']['id'])->update(['active' => true]);
+
+    expect(Operations::current()->paymentMethods([])['payment_methods'][0])->toMatchArray(['active' => true, 'available' => true, 'reason' => ''])
+        ->and(Operations::current()->health([])['scommerce'])->toBe(['adapter' => true, 'payment_methods' => true]);
+});

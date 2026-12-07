@@ -65,7 +65,10 @@ transient. A delivery can run more than once, so subscriber effects must be idem
   of that. A permanent failure goes `dead` at once, and so does a delivery that runs out of `max_attempts`. If the
   final attempt loses its lease, for example because the subscriber crashed the worker, the row also goes `dead`
   instead of running again. The last error keeps the exception class and message only, with credentials masked,
-  and is capped at 1000 bytes.
+  and is capped at 1000 bytes. The remedy of a permanent failure is kept apart in `afina_deliveries.remedy`: a
+  translation key such as `aDolibarr::global.error_order_source_missing` as it is, or plain text. It is translated
+  only when shown (`Delivery\Remedy::text()`, in the current language with English as the fallback; an unknown key
+  is shown as it is), and `afina:deliver` lists the deliveries it buried with their remedy.
 - **Order.** A consumer receives event n+1 of an aggregate only after its delivery of event n is `succeeded` or
   `ignored`. A failing or dead delivery holds back later events of that aggregate for that consumer only. Other
   consumers and other aggregates carry on. This applies to the `live` lane; see **Lanes**.
@@ -323,6 +326,58 @@ else: no wire format, signatures or HTTP.
   both under a row lock, and only with a `HandoverAcknowledgement` from the hosted side for that exact target and
   revision. Polling leaves the instance only while no local poller holds a live checkpoint lease, so two pollers
   are never active at once. Switching does not change the account, environment or financial authority.
+
+## AI agents (MCP)
+
+With [eMCP](https://github.com/evolution-cms/evo-mcp) (`evolution-cms/emcp` 0.4, EVO 3.5.2+) installed, an AI agent
+can look after the shop's integrations through `afina.*` tools on eMCP's `content` server (`mcp.server` in
+`config/aFina.php`), acting as the manager whose token it holds: the identity is that manager, never an argument.
+Without eMCP nothing of `src/Mcp` is loaded; `mcp.enabled = false` switches the tools off. The `afina` skill in
+`skills/afina/` teaches the agent the diagnosis order and what it must not do.
+
+Every tool checks the manager's permission itself, on top of eMCP's gate. Answers never contain credentials, webhook
+secrets, connection settings, raw payloads, receipts, payment context or customer data; events are shown in the
+observe view of the minimisation policy only. Refusals are eMCP `ToolError` results (`forbidden`, `not_found`,
+`invalid`, `refused`, `ambiguous`, `afina.conflict`, `afina.operation_failed`, `afina.requeue_failed`). Every change
+needs a `reason`, recorded with the manager (`mcp:<user id>`) in `afina_delivery_actions` or the mapping metadata.
+
+| Tool | Kind | Permission | Gate |
+|---|---|---|---|
+| `afina.health` | read | `afina_view` | |
+| `afina.connections` | read | `afina_view` | credentials only as yes/no |
+| `afina.deliveries` | read | `afina_view` | filters: order, status, consumer, code, event, lane; 50 per page |
+| `afina.delivery.show` | read | `afina_view` | observe view of the event only |
+| `afina.consumers` | read | `afina_view` | |
+| `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
+| `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
+| `afina.operations` | read | `afina_view` | |
+| `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
+| `afina.consumer.pause` | write | `afina_manage` | history lane only |
+| `afina.consumer.resume` | write | `afina_manage` | |
+| `afina.delivery.redeliver` | write | `afina_manage` | |
+| `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
+| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
+| `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
+| `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
+| `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
+| `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
+| `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
+
+Write tools need eMCP's write tools enabled and the `mcp:write` scope; destructive ones also the destructive switch
+and `mcp:destructive`. On an eMCP too old to gate writes they are refused.
+
+`afina.operation.run` starts a registered connector operation only if its package registered a runner for it in
+`Operations\OperationHandlers` (an `OperationHandlerInterface`); listed operations without one are refused. Read and
+normal-write operations need `afina_manage`; financial operations need `afina_refund` (refunds) or `afina_capture`
+(captures), other money moves and irreversible operations are refused, and so are checkout-only scopes. The handler
+gets a `LocalAuthorization` with the manager and the reason.
+
+**Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
+`core/custom/config/cms/settings/aFina.php`; there is no settings screen) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on
+sends customers' personal data to the AI provider behind the agent; the shop owner decides whether that is lawful
+and is responsible for it (GDPR). While it is off the tools are not listed and a direct call is refused. Every
+call is logged (`aFina MCP subject tool`: tool, actor, a hash of the subject reference, reason, outcome), never the
+data itself.
 
 ## Permissions
 

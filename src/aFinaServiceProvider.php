@@ -28,6 +28,7 @@ use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\Operations\OperationHandlers;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Outbox\EventStore;
@@ -180,6 +181,7 @@ class aFinaServiceProvider extends ServiceProvider
             );
         });
         $this->app->singleton(OperationRegistry::class);
+        $this->app->singleton(OperationHandlers::class);
         $this->app->alias(OperationRegistry::class, OperationSourceInterface::class);
 
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
@@ -249,8 +251,28 @@ class aFinaServiceProvider extends ServiceProvider
             SCommerceBootstrap::register($this->app);
         }
 
+        // After the sCommerce guard: the provider lists the sCommerce tools only while the bridge is bound.
+        $this->registerMcpTools();
+
         if ($this->app->bound('router')) {
             $this->loadRoutesFrom(dirname(__DIR__) . '/routes/webhooks.php');
         }
+    }
+
+    /**
+     * Offers aFina to AI agents when eMCP (evolution-cms/emcp) is installed. A soft dependency:
+     * the tool classes extend Laravel MCP's Tool, which exists only alongside eMCP.
+     */
+    private function registerMcpTools(): void
+    {
+        $registry = 'EvolutionCMS\eMCP\Services\ToolRegistry';
+
+        if (!$this->app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true)
+            || !interface_exists('EvolutionCMS\eMCP\Contracts\ToolProvider') || !class_exists($registry)) {
+            return;
+        }
+
+        Mcp\Compat::ensure();
+        $this->app->make($registry)->register(new Mcp\ToolProvider());
     }
 }

@@ -6,7 +6,10 @@ use Elcreator\aFina\Connectors\ConnectorInterface;
 use Elcreator\aFina\Connectors\ConnectorManifest;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\LocalAuthorization;
 use Elcreator\aFina\Operations\OperationDescriptor;
+use Elcreator\aFina\Operations\OperationHandlerInterface;
+use Elcreator\aFina\Operations\OperationHandlers;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Operations\OperationSourceInterface;
 
@@ -89,4 +92,35 @@ it('is the container operation source', function () {
     (new aFinaServiceProvider($this->app))->register();
 
     expect($this->app->make(OperationSourceInterface::class))->toBe($this->app->make(OperationRegistry::class));
+});
+
+final class AfinaOpsHandler implements OperationHandlerInterface
+{
+    public static int $built = 0;
+
+    public function __construct()
+    {
+        self::$built++;
+    }
+
+    public function handle(OperationDescriptor $descriptor, array $arguments, LocalAuthorization $authorization): array
+    {
+        return ['ran' => $descriptor->operation];
+    }
+}
+
+it('keeps one runner per operation, built on first use', function () {
+    (new aFinaServiceProvider($this->app))->register();
+    $handlers = $this->app->make(OperationHandlers::class);
+    $handlers->register('dolibarr', 'sync_customer', AfinaOpsHandler::class);
+    AfinaOpsHandler::$built = 0;
+
+    expect($handlers->has('dolibarr', 'sync_customer'))->toBeTrue()
+        ->and($handlers->has('', 'sync_customer'))->toBeFalse()
+        ->and(AfinaOpsHandler::$built)->toBe(0)
+        ->and($handlers->get('dolibarr', 'sync_customer'))->toBe($handlers->get('dolibarr', 'sync_customer'))
+        ->and(AfinaOpsHandler::$built)->toBe(1)
+        ->and($handlers->get('dolibarr', 'other'))->toBeNull()
+        ->and($this->app->make(OperationHandlers::class))->toBe($handlers)
+        ->and(fn () => $handlers->register('dolibarr', 'sync_customer', new AfinaOpsHandler()))->toThrow(InvalidArgumentException::class);
 });

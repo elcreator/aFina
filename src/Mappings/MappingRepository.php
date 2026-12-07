@@ -62,6 +62,22 @@ final class MappingRepository
         return $row ? $this->hydrate($row) : null;
     }
 
+    /**
+     * Live mappings of one connection and environment (tombstones left out), by domain and key.
+     *
+     * @return list<MappingValue>
+     */
+    public function list(string $connectionId, string $environment, int $limit = 200): array
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('connection_id', $connectionId)
+            ->where('environment', $environment)
+            ->where('tombstone', false)
+            ->orderBy('domain')->orderBy('source_key')->orderBy('source')
+            ->limit(max(1, $limit))
+            ->get()->map(fn (object $row) => $this->hydrate($row))->all();
+    }
+
     public function put(MappingChange $change): MappingValue
     {
         if (!in_array($change->managedBy, MappingChange::MANAGED_BY, true) || !in_array($change->origin, MappingChange::ORIGINS, true)) {

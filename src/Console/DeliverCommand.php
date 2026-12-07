@@ -2,9 +2,13 @@
 
 namespace Elcreator\aFina\Console;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Delivery\DeliveryReport;
+use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\Remedy;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Drains due deliveries in a bounded run, for cron or a supervisor. Leases are
@@ -16,6 +20,9 @@ class DeliverCommand extends Command
         {--limit=100 : Most deliveries to attempt in this run}
         {--max-seconds=0 : Keep polling for new work this long; 0 makes a single pass}';
 
+    /** Most dead deliveries listed after a run. */
+    private const DEAD_LINES = 10;
+
     protected $description = 'Deliver queued aFina integration events to their subscribers, with retry and dead-lettering.';
 
     public function handle(DeliveryWorker $worker): int
@@ -25,6 +32,7 @@ class DeliverCommand extends Command
         $deadline = $maxSeconds > 0 ? microtime(true) + $maxSeconds : null;
         $stop = $deadline === null ? null : static fn () => microtime(true) >= $deadline;
         $total = new DeliveryReport();
+        $startedAt = Carbon::now();
 
         do {
             // Lingering: partial live batches wait for more events up to `transport.linger_seconds`.
@@ -49,7 +57,27 @@ class DeliverCommand extends Command
             $total->fenced,
         ));
 
+        if ($total->dead > 0) {
+            $this->reportDead($startedAt);
+        }
+
         return self::SUCCESS;
+    }
+
+    /** The deliveries that went dead in this run, with the remedy in the operator's language. */
+    private function reportDead(Carbon $since): void
+    {
+        $rows = DB::table('afina_deliveries')->where('status', DeliveryStatus::DEAD)->where('completed_at', '>=', $since)
+            ->orderBy('completed_at')->limit(self::DEAD_LINES)->get(['id', 'consumer_id', 'last_error', 'remedy']);
+
+        foreach ($rows as $row) {
+            $failure = Remedy::fromRow($row->last_error, $row->remedy);
+            $this->warn(sprintf('[afina:deliver] dead %s (%s): %s', $row->id, $row->consumer_id, $failure['error']));
+
+            if ($failure['remedy'] !== '') {
+                $this->line('  ' . Remedy::text($failure['remedy']));
+            }
+        }
     }
 
     /** Idle wait between polls. */

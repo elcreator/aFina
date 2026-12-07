@@ -82,6 +82,16 @@ return [
         'enabled' => true,
     ],
 
+    // AI agents through eMCP (evolution-cms/emcp), when it is installed.
+    'mcp' => [
+        'enabled' => true,
+        // eMCP server handle the tools join.
+        'server' => 'content',
+        // Personal data tools (afina.subject.find|export|erase). They send customers' personal
+        // data to the AI provider; the shop owner is responsible for that (GDPR). Off by default.
+        'subject_tools' => false,
+    ],
+
     // Connector webhooks (POST afina/webhooks/{connection public id}).
     'webhooks' => [
         // Larger bodies are refused with 413 before any processing.

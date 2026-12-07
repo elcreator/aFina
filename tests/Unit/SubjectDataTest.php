@@ -79,7 +79,7 @@ beforeEach(function () {
         'receipt_id' => 'ch_1', 'money' => '{"amount_minor":100,"currency":"EUR"}', 'occurred_at' => $now, 'state' => 'verified',
         'context' => '{"payer":"cus_JANA","name":"Jana Novakova"}',
     ]);
-    DB::table('afina_deliveries')->where('event_id', $this->jana->event_id)->update(['remote_receipt' => '{"to":"jana@example.com"}']);
+    DB::table('afina_deliveries')->where('event_id', $this->jana->event_id)->update(['remote_receipt' => '{"to":"jana@example.com"}', 'remedy' => 'Ask jana@example.com to confirm.']);
 
     $this->jana = new SubjectSelector([['type' => 'customer', 'id' => '42']]);
     $this->worker = fn (?Minimiser $m = null) => new DeliveryWorker(
@@ -124,6 +124,7 @@ it('replaces personal data with a tombstone and audits the erasure', function ()
         ->and(DB::table('afina_webhook_receipts')->where('id', 'r1')->value('body'))->toBeNull()
         ->and(DB::table('afina_facts')->value('context'))->toBeNull()
         ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remote_receipt'))->toBeNull()
+        ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remedy'))->toBeNull()
         ->and(DB::table('afina_external_refs')->where('local_id', '42')->count())->toBe(0)
         ->and(DB::table('afina_events')->where('source_entity_id', '420')->value('erased_at'))->toBeNull()
         ->and(DB::table('afina_external_refs')->where('local_id', '420')->count())->toBe(1);

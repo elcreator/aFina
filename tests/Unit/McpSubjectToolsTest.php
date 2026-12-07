@@ -1,0 +1,89 @@
+<?php
+
+require_once __DIR__ . '/../mcp.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mcp\McpFailure;
+use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Mcp\ToolProvider;
+use Elcreator\aFina\Mcp\Tools;
+use Elcreator\aFina\Security\Permissions;
+use Illuminate\Support\Facades\DB;
+
+/** The personal data tools: off unless the owner turns them on, audited without the data. */
+
+beforeEach(function () {
+    $this->app = afinaMcpBoot();
+    $this->app->make(SubscriptionRegistry::class)->subscribe('erp', [SubscriptionRegistry::ALL]);
+    $this->event = afinaMcpEvent('42', 'CustomerUpdated', 'customer');
+    $this->subject = ['local' => ['customer:42']];
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('is off by default: not listed, not shown, and a direct call is refused naming the setting', function () {
+    foreach ([Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class] as $class) {
+        $answer = afinaMcpCall($class, $this->subject + ['reason' => 'request', 'confirm' => true]);
+
+        expect($answer['data'])->toMatchArray(['error' => 'refused'])
+            ->and($answer['data']['message'])->toContain(Operations::SUBJECT_SETTING)
+            ->and((new $class())->shouldRegister())->toBeFalse()
+            ->and((new ToolProvider())->tools())->not->toContain($class);
+    }
+
+    expect(DB::table('afina_events')->where('event_id', $this->event)->value('payload'))->toContain(AFINA_MCP_MARKER)
+        ->and(collect(afinaMcpLog()->records)->pluck('context.outcome')->all())->toBe(['refused', 'refused', 'refused']);
+});
+
+it('finds and exports for a manager once enabled, and never logs the data', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+
+    $found = afinaMcpCall(Tools\SubjectFindTool::class, $this->subject)['data'];
+    $exported = afinaMcpCall(Tools\SubjectExportTool::class, $this->subject + ['reason' => 'data subject request #12']);
+    $noReason = afinaMcpCall(Tools\SubjectExportTool::class, $this->subject)['data'];
+    $log = json_encode(afinaMcpLog()->records);
+
+    expect($found['locations']['events'])->toBe(1)
+        ->and($found['subject'])->toStartWith('sha256:')
+        ->and($exported['json'])->toContain(AFINA_MCP_MARKER . '@example.com')
+        ->and($noReason['error'])->toBe('invalid')
+        ->and((new Tools\SubjectExportTool())->shouldRegister())->toBeTrue()
+        ->and(afinaMcpLog()->records[1]['context'])->toMatchArray(['tool' => 'afina.subject.export', 'actor_id' => 'mcp:5',
+            'subject' => $found['subject'], 'reason' => 'data subject request #12', 'outcome' => 'ok'])
+        ->and($log)->not->toContain(AFINA_MCP_MARKER)
+        ->and($log)->not->toContain('customer:42');
+});
+
+it('erases only as a confirmed, reasoned, destructive call of a manager', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    $viewer = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data'];
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $unconfirmed = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request'])['data'];
+    $erased = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'erasure request #12', 'confirm' => true])['data'];
+
+    expect($viewer['error'])->toBe('forbidden')
+        ->and($unconfirmed['error'])->toBe('invalid')
+        ->and($erased['erasure']['summary']['events'])->toBe(1)
+        ->and(DB::table('afina_events')->where('event_id', $this->event)->value('payload'))->not->toContain(AFINA_MCP_MARKER)
+        ->and(DB::table('afina_erasures')->value('actor_id'))->toBe('mcp:5')
+        ->and(Tools\SubjectEraseTool::reversible())->toBeFalse();
+});
+
+it('refuses an empty or malformed subject', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+
+    foreach ([[], ['local' => ['42']], ['local' => 'customer']] as $subject) {
+        try {
+            Operations::current()->subjectFind($subject);
+            $error = null;
+        } catch (McpFailure $e) {
+            $error = $e->error;
+        }
+
+        expect($error)->toBe('invalid');
+    }
+});

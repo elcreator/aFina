@@ -157,7 +157,8 @@ it('buries a permanent failure at once with its remedy', function (Closure $hand
         ->and((int) $row->attempts)->toBe(1)
         ->and($row->completed_at)->not->toBeNull()
         ->and($row->last_error)->toContain('Account 4711 is not mapped')
-        ->and($row->last_error)->toContain('Remedy: Map the account');
+        ->and($row->last_error)->not->toContain('Remedy')
+        ->and($row->remedy)->toBe('Map the account in the connection settings.');
 
     afinaAdvance(86400);
     expect(($this->worker)()->run()->claimed)->toBe(0)
@@ -514,7 +515,7 @@ it('buries a delivery whose stored event cannot be read', function () {
 
     expect($row->status)->toBe(DeliveryStatus::DEAD)
         ->and($row->last_error)->toStartWith('JsonException:')
-        ->and($row->last_error)->toContain('Remedy: Restore the stored event');
+        ->and($row->remedy)->toBe('Restore the stored event or ignore the delivery.');
 });
 
 it('keeps an error message that is not valid UTF-8', function () {

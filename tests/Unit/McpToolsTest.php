@@ -1,0 +1,479 @@
+<?php
+
+require_once __DIR__ . '/../mcp.php';
+
+use AfinaTests\Mcp\SchemaRecorder;
+use Carbon\Carbon;
+use Illuminate\Console\Application as Artisan;
+use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Mappings\MappingSaved;
+use Elcreator\aFina\Mcp\AfinaTool;
+use Elcreator\aFina\Mcp\Compat;
+use Elcreator\aFina\Mcp\McpFailure;
+use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Mcp\ToolProvider;
+use Elcreator\aFina\Mcp\Tools;
+use Elcreator\aFina\Operations\LocalAuthorization;
+use Elcreator\aFina\Operations\OperationDescriptor;
+use Elcreator\aFina\Operations\OperationHandlerInterface;
+use Elcreator\aFina\Operations\OperationHandlers;
+use Elcreator\aFina\Operations\OperationRegistry;
+use Elcreator\aFina\Security\Permissions;
+use EvolutionCMS\eMCP\Contracts\DestructiveSite;
+use EvolutionCMS\eMCP\Contracts\WritesSite;
+use EvolutionCMS\eMCP\Services\ToolRegistry;
+use Illuminate\Container\Container;
+use Illuminate\Support\Facades\DB;
+use Laravel\Mcp\Server\Attributes\Name;
+
+/** A connector operation runner that records what it was given. */
+final class AfinaMcpRefundHandler implements OperationHandlerInterface
+{
+    public array $calls = [];
+
+    public function handle(OperationDescriptor $descriptor, array $arguments, LocalAuthorization $authorization): array
+    {
+        $this->calls[] = [$descriptor->operation, $arguments, $authorization->actorId, $authorization->reason];
+
+        return ['refund_id' => 're_1', 'api_key' => AFINA_MCP_MARKER];
+    }
+}
+
+function afinaMcpError(string $operation, array $args = []): McpFailure
+{
+    try {
+        afinaMcpOps()->{$operation}($args);
+    } catch (McpFailure $e) {
+        return $e;
+    }
+
+    throw new RuntimeException("{$operation} did not fail.");
+}
+
+beforeEach(function () {
+    $this->app = afinaMcpBoot();
+    $this->connection = afinaMcpConnection();
+    $this->registry = $this->app->make(SubscriptionRegistry::class);
+    $this->registry->subscribe('adolibarr.erp', ['OrderCreated', 'PaymentCaptured'], $this->connection->id());
+    Compat::$missing = [];
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+    // Booting registers static Artisan bootstrappers that would keep this container alive.
+    Artisan::forgetBootstrappers();
+    Compat::$missing = [];
+});
+
+const AFINA_MCP_READS = ['health', 'connections', 'deliveries', 'consumers', 'payments', 'operations'];
+const AFINA_MCP_WRITES = ['consumerPause', 'consumerResume', 'redeliver', 'ignore', 'mappingSave', 'operationRun'];
+
+it('refuses every tool without a manager identity, whatever the arguments say', function () {
+    afinaMcpAs(0, [Permissions::VIEW, Permissions::MANAGE]);
+
+    foreach ([...AFINA_MCP_READS, ...AFINA_MCP_WRITES, 'deliveryShow', 'mappings'] as $operation) {
+        expect(afinaMcpError($operation, ['user_id' => AFINA_MCP_MANAGER, 'reason' => 'x'])->error)->toBe('forbidden', $operation);
+    }
+
+    expect(afinaMcpCall(Tools\HealthTool::class, ['user_id' => AFINA_MCP_MANAGER])['data'])
+        ->toMatchArray(['ok' => false, 'error' => 'forbidden', 'status' => 403]);
+});
+
+it('needs afina_view to read and afina_manage to change anything', function () {
+    afinaMcpAs(7, []);
+
+    foreach (AFINA_MCP_READS as $operation) {
+        expect(afinaMcpError($operation)->error)->toBe('forbidden', $operation);
+    }
+
+    afinaMcpAs(7, [Permissions::VIEW]);
+
+    foreach (AFINA_MCP_READS as $operation) {
+        expect(afinaMcpOps()->{$operation}([]))->toBeArray();
+    }
+
+    foreach (AFINA_MCP_WRITES as $operation) {
+        expect(afinaMcpError($operation, ['reason' => 'x', 'consumer' => 'adolibarr.erp'])->error)->toBe('forbidden', $operation);
+    }
+});
+
+it('requires a reason for every change', function () {
+    $event = afinaMcpEvent();
+    $dead = afinaMcpDelivery($event, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
+
+    foreach ([
+        ['consumerPause', ['consumer' => 'adolibarr.erp']],
+        ['consumerResume', ['consumer' => 'adolibarr.erp']],
+        ['redeliver', ['delivery' => $dead]],
+        ['ignore', ['delivery' => $dead, 'confirm' => true]],
+        ['mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '17']],
+        ['operationRun', ['operation' => 'refund']],
+    ] as [$operation, $args]) {
+        $e = afinaMcpError($operation, $args + ['reason' => '   ']);
+        expect($e->error)->toBe('invalid', $operation)->and($e->extra['errors'])->toHaveKey('reason');
+    }
+
+    expect(DB::table('afina_deliveries')->where('id', $dead)->value('status'))->toBe(DeliveryStatus::DEAD);
+});
+
+it('lists deliveries of an order with error code and translated remedy, 50 at most per page', function () {
+    $event = afinaMcpEvent('813');
+    afinaMcpDelivery($event, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD, 'remedy' => 'aDolibarr::global.error_order_source_missing',
+        'last_error' => 'PermanentIntegrationException: ORDER_SOURCE_MISSING: no sCommerce adapter. api_key=' . AFINA_MCP_MARKER]);
+    $unknown = afinaMcpEvent('814');
+    afinaMcpDelivery($unknown, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD, 'remedy' => 'aDolibarr::global.error_not_there',
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1]']);
+
+    for ($i = 0; $i < 58; $i++) {
+        afinaMcpEvent((string) (1000 + $i));
+    }
+
+    $order = afinaMcpCall(Tools\DeliveriesTool::class, ['order' => '813'])['data'];
+    $byCode = afinaMcpOps()->deliveries(['code' => 'UNMAPPED_PRODUCT']);
+    $page = afinaMcpOps()->deliveries(['limit' => 500]);
+    $second = afinaMcpOps()->deliveries(['limit' => 50, 'page' => 2]);
+
+    expect($order['total'])->toBe(1)
+        ->and($order['deliveries'][0])->toMatchArray(['status' => 'dead', 'consumer' => 'adolibarr.erp', 'error_code' => 'ORDER_SOURCE_MISSING',
+            'remedy' => 'Install sCommerce or fix the order source, then redeliver.', 'remedy_key' => 'aDolibarr::global.error_order_source_missing'])
+        ->and($order['deliveries'][0]['event'])->toMatchArray(['type' => 'OrderCreated', 'entity' => 'order:813'])
+        ->and($byCode['deliveries'][0]['remedy'])->toBe('aDolibarr::global.error_not_there')
+        ->and($byCode['total'])->toBe(1)
+        ->and(count($page['deliveries']))->toBe(Operations::PAGE_LIMIT)
+        ->and($page)->toMatchArray(['total' => 60, 'limit' => 50, 'has_more' => true])
+        ->and(count($second['deliveries']))->toBe(10)
+        ->and($second['has_more'])->toBeFalse()
+        ->and(afinaMcpError('deliveries', ['status' => 'lost'])->error)->toBe('invalid');
+});
+
+it('finds the capture of an order through its payment, as in "paid but not in the ERP"', function () {
+    $payment = afinaMcpPayment($this->connection, '813');
+    $capture = afinaMcpEvent('813', 'PaymentCaptured', 'payment', $payment);
+    afinaMcpDelivery($capture, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 [product_sku:A-1]']);
+    afinaMcpEvent('813');
+    afinaMcpEvent('900', 'PaymentCaptured', 'payment', afinaMcpPayment($this->connection, '900'));
+
+    $found = afinaMcpOps()->deliveries(['order' => '813', 'event' => 'PaymentCaptured']);
+    $all = afinaMcpOps()->deliveries(['order' => '813']);
+
+    expect($found['total'])->toBe(1)
+        ->and($found['deliveries'][0])->toMatchArray(['status' => 'dead', 'error_code' => 'UNMAPPED_PRODUCT'])
+        ->and($found['deliveries'][0]['event'])->toMatchArray(['id' => $capture, 'entity' => 'payment:' . $payment])
+        ->and($all['total'])->toBe(2);
+});
+
+it('shows one delivery with its actions and only the observe view of the event', function () {
+    $event = afinaMcpEvent();
+    $id = afinaMcpDelivery($event, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD, 'remote_receipt' => json_encode(['secret' => AFINA_MCP_MARKER])]);
+    // The consumer's own policy is `full`; the tool still shows the observe view.
+    $this->app['config']->set('cms.settings.aFina.minimisation.recipients', ['adolibarr.erp' => ['mode' => 'full']]);
+    $this->app->make(DeliveryOperations::class)->redeliver($id, 'mcp:5', 'first try');
+
+    $show = afinaMcpCall(Tools\DeliveryShowTool::class, ['delivery' => $id])['data']['delivery'];
+
+    expect($show['event']['view'])->toBe(['id' => $event, 'status' => 'paid', 'amount_minor' => 4990, 'currency' => 'EUR',
+        'occurred_at' => '2026-12-06T09:00:00.000Z', 'environment' => 'live'])
+        ->and($show['actions'][0])->toMatchArray(['action' => 'redeliver', 'from_status' => 'dead', 'actor' => 'mcp:5', 'reason' => 'first try'])
+        ->and(afinaMcpError('deliveryShow', ['delivery' => '00000000-0000-4000-8000-000000000000'])->error)->toBe('not_found')
+        ->and(afinaMcpError('deliveryShow', ['delivery' => 'nope'])->error)->toBe('invalid');
+});
+
+it('never puts a secret, raw payload, payment context or customer data into any answer', function () {
+    $event = afinaMcpEvent('813');
+    $dead = afinaMcpDelivery($event, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
+        'last_error' => 'RuntimeException: UNMAPPED_PRODUCT: token=' . AFINA_MCP_MARKER . ' [product_sku:A-1]',
+        'remote_receipt' => json_encode(['password' => AFINA_MCP_MARKER])]);
+    afinaMcpPayment($this->connection, '813');
+    $this->app->make(MappingRepository::class)->put(new MappingChange('account', 'sales', ['code' => '701', 'api_token' => AFINA_MCP_MARKER],
+        $this->connection->id(), 'live'));
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', new AfinaMcpRefundHandler());
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+
+    $answers = [
+        afinaMcpCall(Tools\HealthTool::class),
+        afinaMcpCall(Tools\ConnectionsTool::class),
+        afinaMcpCall(Tools\DeliveriesTool::class),
+        afinaMcpCall(Tools\DeliveriesTool::class, ['order' => '813']),
+        afinaMcpCall(Tools\DeliveryShowTool::class, ['delivery' => $dead]),
+        afinaMcpCall(Tools\ConsumersTool::class),
+        afinaMcpCall(Tools\MappingsTool::class, ['connection' => $this->connection->id()]),
+        afinaMcpCall(Tools\PaymentsTool::class, ['order' => '813']),
+        afinaMcpCall(Tools\OperationsTool::class),
+        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100]]),
+        afinaMcpCall(Tools\MappingsTool::class, ['connection' => 'missing']),
+        afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed']),
+    ];
+
+    expect($answers[2]['ok'])->toBeTrue()
+        ->and($answers[1]['data']['connections'][0])->toMatchArray(['provider' => 'dolibarr', 'has_credentials' => true])
+        ->and($answers[7]['data']['payments'][0])->toMatchArray(['status' => 'captured', 'captured_minor' => 4990, 'order' => ['source' => 'scommerce', 'type' => 'order', 'id' => '813']])
+        ->and($answers[9]['data']['result']['refund_id'])->toBe('re_1')
+        ->and($answers[10]['data']['error'])->toBe('not_found');
+
+    foreach ($answers as $i => $answer) {
+        expect($answer['json'])->not->toContain(AFINA_MCP_MARKER, "answer {$i}")
+            ->and($answer['json'])->not->toContain('evo-web-user')
+            ->and($answer['json'])->not->toContain($this->connection->publicId());
+    }
+});
+
+it('redelivers and ignores for the manager, recorded with the identity and reason', function () {
+    $dead = afinaMcpDelivery(afinaMcpEvent('813'), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
+    $queued = afinaMcpDelivery(afinaMcpEvent('814'), 'adolibarr.erp', ['status' => DeliveryStatus::QUEUED]);
+
+    $redelivered = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed'])['data'];
+    $again = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'again'])['data'];
+    $unconfirmed = afinaMcpError('ignore', ['delivery' => $queued, 'reason' => 'duplicate order']);
+    $ignored = afinaMcpCall(Tools\IgnoreTool::class, ['delivery' => $queued, 'reason' => 'duplicate order', 'confirm' => true])['data'];
+
+    expect($redelivered)->toBe(['delivery' => $dead, 'status' => 'queued'])
+        ->and($again)->toMatchArray(['error' => 'afina.conflict', 'status' => 409])
+        ->and($unconfirmed->extra['errors'])->toHaveKey('confirm')
+        ->and($ignored['status'])->toBe('ignored')
+        ->and(DB::table('afina_delivery_actions')->orderBy('action')->get(['action', 'actor_id', 'reason'])->map(fn ($r) => (array) $r)->all())->toBe([
+            ['action' => 'ignore', 'actor_id' => 'mcp:5', 'reason' => 'duplicate order'],
+            ['action' => 'redeliver', 'actor_id' => 'mcp:5', 'reason' => 'mapping fixed'],
+        ]);
+});
+
+it('pauses and resumes the history lane, resumes a live outage pause, and refuses a manual live pause', function () {
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'adolibarr.erp', 'waits' => 5, 'deferred' => 0, 'reason' => 'inactive',
+        'paused_at' => Carbon::now(), 'probe_at' => Carbon::now()->addMinutes(5)]);
+
+    $consumers = afinaMcpCall(Tools\ConsumersTool::class)['data']['consumers'];
+    $live = afinaMcpError('consumerPause', ['consumer' => 'adolibarr.erp', 'lane' => 'live', 'reason' => 'gateway down']);
+    $paused = afinaMcpOps()->consumerPause(['consumer' => 'adolibarr.erp', 'reason' => 'catch-up slows the ERP']);
+    $twice = afinaMcpError('consumerPause', ['consumer' => 'adolibarr.erp', 'reason' => 'again']);
+    $history = afinaMcpOps()->consumerResume(['consumer' => 'adolibarr.erp', 'lane' => 'history', 'reason' => 'night']);
+    $resumed = afinaMcpOps()->consumerResume(['consumer' => 'adolibarr.erp', 'reason' => 'service is back']);
+
+    expect($consumers[0])->toMatchArray(['consumer' => 'adolibarr.erp', 'subscribed' => true, 'paused' => true, 'pause_reason' => 'inactive',
+        'connection_id' => $this->connection->id(), 'next_probe_at' => '2026-12-06T10:05:00.000Z'])
+        ->and($live->error)->toBe('refused')
+        ->and($paused)->toMatchArray(['lane' => 'history', 'paused' => true])
+        ->and($twice->error)->toBe('afina.conflict')
+        ->and($history['lane'])->toBe('history')
+        ->and($resumed['lane'])->toBe('live')
+        ->and(DB::table('afina_consumer_pauses')->value('paused_at'))->toBeNull()
+        ->and(afinaMcpOps()->consumers([])['consumers'][0]['recent_actions'][0]['actor'])->toBe('mcp:5');
+});
+
+it('shows the keys deliveries failed on and requeues them when the mapping is saved', function () {
+    $dead = afinaMcpDelivery(afinaMcpEvent('813'), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
+        'last_error' => 'PermanentIntegrationException: UNMAPPED_PRODUCT: SKU A-1 is not mapped. [product_sku:A-1]']);
+    // What aDolibarr's requeueOnMapping does.
+    $this->app->make(MappingRepository::class)->onSaved(function (MappingSaved $saved) use ($dead) {
+        if (DB::table('afina_deliveries')->where('id', $dead)->value('status') === DeliveryStatus::DEAD) {
+            $this->app->make(DeliveryOperations::class)->redeliver($dead, 'adolibarr', "Mapping {$saved->domain}:{$saved->sourceKey} saved.");
+        }
+    });
+
+    $before = afinaMcpCall(Tools\MappingsTool::class, ['connection' => $this->connection->id()])['data'];
+    $saved = afinaMcpCall(Tools\MappingSaveTool::class, ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1',
+        'value' => '{"id": 17}', 'json' => true, 'reason' => 'owner gave the ERP id'])['data'];
+    $replace = afinaMcpError('mappingSave', ['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '18', 'reason' => 'x']);
+    $replaced = afinaMcpOps()->mappingSave(['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => '18',
+        'expected_revision' => 1, 'reason' => 'x']);
+
+    expect($before['missing'])->toBe([['domain' => 'product_sku', 'key' => 'A-1', 'error_code' => 'UNMAPPED_PRODUCT', 'deliveries' => 1,
+        'sample' => [$dead], 'mapped_now' => false]])
+        ->and($saved)->toBe(['mapping' => ['domain' => 'product_sku', 'key' => 'A-1', 'source' => '', 'revision' => 1], 'requeued' => 1, 'still_dead' => 0])
+        ->and($replace->error)->toBe('afina.conflict')
+        ->and($replace->extra['current_revision'])->toBe(1)
+        ->and($replaced['mapping']['revision'])->toBe(2)
+        ->and(afinaMcpOps()->mappings(['connection' => $this->connection->id()])['mappings'][0]['value'])->toBe('18');
+});
+
+it('runs an operation only within the class the manager may start and with the money key it needs', function () {
+    $registry = $this->app->make(OperationRegistry::class);
+    $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
+    $registry->register(new OperationDescriptor('payout', 'FINANCIAL_WRITE', 'payments.payout', 1, 'mock'));
+    $registry->register(new OperationDescriptor('close_books', 'IRREVERSIBLE', 'ledger.close', 1, 'mock'));
+    $registry->register(new OperationDescriptor('sync', 'NORMAL_WRITE', 'customers.sync', 1, 'mock'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'payout', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'close_books', $handler);
+    $run = static fn (string $op) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked'])['data'];
+
+    $withoutKey = $run('refund');
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND, Permissions::CAPTURE]);
+    $refund = $run('refund');
+    $payout = $run('payout');
+    $irreversible = $run('close_books');
+    $noRunner = $run('sync');
+    $unknown = $run('teleport');
+    $listed = collect(afinaMcpOps()->operations([])['operations'])->keyBy('operation');
+
+    expect($withoutKey)->toMatchArray(['error' => 'forbidden'])
+        ->and($refund['result'])->toBe(['refund_id' => 're_1', 'api_key' => '********'])
+        ->and($handler->calls)->toBe([['refund', [], 'mcp:5', 'owner asked']])
+        ->and($payout['error'])->toBe('refused')
+        ->and($irreversible['error'])->toBe('refused')
+        ->and($noRunner['error'])->toBe('refused')
+        ->and($unknown['error'])->toBe('not_found')
+        ->and(count($unknown['candidates']))->toBe(4)
+        ->and($listed['refund'])->toMatchArray(['permission' => 'afina_refund', 'runnable' => true, 'allowed_for_you' => true])
+        ->and($listed['close_books'])->toMatchArray(['permission' => null, 'runnable' => false])
+        ->and($listed['sync'])->toMatchArray(['permission' => 'afina_manage', 'runnable' => false]);
+});
+
+it('refuses writes on an eMCP that cannot gate them', function () {
+    $dead = afinaMcpDelivery(afinaMcpEvent(), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
+
+    Compat::$missing = ['DestructiveSite'];
+    expect(afinaMcpError('ignore', ['delivery' => $dead, 'reason' => 'x', 'confirm' => true])->error)->toBe('refused')
+        ->and(afinaMcpOps()->redeliver(['delivery' => $dead, 'reason' => 'x'])['status'])->toBe('queued');
+
+    Compat::$missing = ['WritesSite'];
+    expect(afinaMcpError('redeliver', ['delivery' => $dead, 'reason' => 'x'])->error)->toBe('refused');
+});
+
+it('reports health: workers, queue, lag, pauses, recent errors and optional parts', function () {
+    afinaMcpDelivery(afinaMcpEvent(), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD, 'completed_at' => Carbon::now(),
+        'last_error' => 'PermanentIntegrationException: ORDER_SOURCE_MISSING: no adapter']);
+    afinaMcpEvent('814');
+    DB::table('afina_heartbeats')->insert(['worker' => 'afina:deliver', 'host' => 'web-1', 'pid' => 10, 'beat_at' => Carbon::now()->subSeconds(30),
+        'stats' => json_encode(['claimed' => 2, 'note' => 'x'])]);
+    afinaAdvance(60);
+
+    $health = afinaMcpCall(Tools\HealthTool::class)['data'];
+
+    expect($health['queue'])->toMatchArray(['queued' => 1, 'dead' => 1])
+        ->and($health['lag_seconds'])->toBe(60)
+        ->and($health['workers'])->toBe([['worker' => 'afina:deliver', 'beat_at' => '2026-12-06T09:59:30.000Z', 'age_seconds' => 90, 'stats' => ['claimed' => 2]]])
+        ->and($health['errors'])->toMatchArray(['dead' => 1, 'by_code' => ['ORDER_SOURCE_MISSING' => 1], 'by_consumer' => ['adolibarr.erp' => 1]])
+        ->and($health['scommerce'])->toBe(['adapter' => false, 'payment_methods' => false])
+        ->and($health['finance'])->toBeTrue()
+        ->and($health['version'])->toBeString()
+        ->and($health['remote_transport'])->toBeFalse();
+});
+
+// ---------------------------------------------------------------------------
+// Registration and the protocol contract, against the eMCP / Laravel MCP stand-ins.
+// ---------------------------------------------------------------------------
+
+/** @return array<class-string, ReflectionClass> every tool class under src/Mcp/Tools */
+function afinaMcpToolClasses(): array
+{
+    $out = [];
+
+    foreach (glob(afinaPath('src/Mcp/Tools/*.php')) as $file) {
+        $class = 'Elcreator\\aFina\\Mcp\\Tools\\' . basename($file, '.php');
+        $out[$class] = new ReflectionClass($class);
+    }
+
+    return $out;
+}
+
+it('registers the provider with eMCP on boot, sCommerce and personal data tools only when active', function () {
+    $this->app->singleton(ToolRegistry::class);
+    $provider = new aFinaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+
+    $tools = $this->app->make(ToolRegistry::class)->toolsFor('content');
+    $all = array_keys(afinaMcpToolClasses());
+
+    expect($tools)->toBe(ToolProvider::CORE)
+        ->and($this->app->make(ToolRegistry::class)->rejected)->toBe([])
+        ->and(array_values(array_diff($all, [...ToolProvider::CORE, ...ToolProvider::SCOMMERCE, ...ToolProvider::SUBJECT])))->toBe([]);
+
+    $this->app['config']->set('cms.settings.aFina.mcp.subject_tools', true);
+    $this->app['config']->set('cms.settings.aFina.mcp.server', 'shop');
+
+    expect((new ToolProvider())->tools())->toBe([...ToolProvider::CORE, ...ToolProvider::SUBJECT])
+        ->and((new ToolProvider())->server())->toBe('shop');
+});
+
+it('stays off when the site turns MCP off', function () {
+    $this->app['config']->set('cms.settings.aFina.mcp.enabled', false);
+    $this->app->singleton(ToolRegistry::class);
+    $provider = new aFinaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+
+    expect($this->app->make(ToolRegistry::class)->tools)->toBe([]);
+});
+
+it('loads no MCP class on a site without eMCP', function () {
+    $out = [];
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(afinaPath('tests/Support/no-emcp.php')) . ' 2>&1', $out, $code);
+
+    expect($code)->toBe(0)
+        ->and(implode("\n", $out))->toBe('[]');
+});
+
+it('loads the tools on an eMCP without the extension contracts, but would refuse writes there', function () {
+    $out = [];
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(afinaPath('tests/Support/old-emcp.php')) . ' 2>&1', $out, $code);
+
+    expect($code)->toBe(0)
+        ->and(json_decode(implode("\n", $out), true))->toBe([
+            'missing' => ['WritesSite', 'DestructiveSite', 'RequiresPermission', 'HasDefinitionRevision'],
+            'declared' => true,
+            'writes' => false,
+            'destructive' => false,
+        ]);
+});
+
+it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
+    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool'];
+    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool'];
+    $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
+    $names = [];
+
+    foreach (afinaMcpToolClasses() as $class => $reflection) {
+        $short = $reflection->getShortName();
+        $tool = new $class();
+        $name = $reflection->getAttributes(Name::class)[0]->newInstance()->value;
+        $names[] = $name;
+        $annotations = $tool->annotations();
+
+        expect($name)->toMatch('/^afina\.[a-z_]+(\.[a-z_]+)*$/')
+            ->and($tool)->toBeInstanceOf(AfinaTool::class)
+            ->and($class::permission())->toBe(in_array($short, $manage, true) ? Permissions::MANAGE : Permissions::VIEW, $short)
+            ->and($tool instanceof WritesSite)->toBe(in_array($short, $writes, true), $short)
+            ->and($tool instanceof DestructiveSite)->toBe(in_array($short, $destructive, true), $short)
+            ->and($tool->definitionRevision())->toBe(Operations::revision());
+
+        if (in_array($short, $destructive, true)) {
+            expect($class::reversible())->toBeFalse();
+        }
+
+        if (!in_array($short, $writes, true)) {
+            expect($annotations)->toBe(['readOnlyHint' => true], $short);
+        } elseif (in_array($short, $additive, true)) {
+            expect($annotations['destructiveHint'] ?? null)->toBeFalse($short);
+        } else {
+            expect($annotations)->not->toHaveKey('destructiveHint');
+        }
+
+        foreach ($tool->schema(new SchemaRecorder()) as $field => $spec) {
+            expect($spec->spec['description'] ?? '')->not->toBe('', "{$short}.{$field}")
+                ->and($field)->not->toBeIn(['user', 'user_id', 'owner_id', 'actor', 'actor_id']);
+        }
+    }
+
+    expect(count(array_unique($names)))->toBe(19)
+        ->and(Operations::revision())->toStartWith('afina-');
+});
+
+it('answers a refusal as a ToolError result an agent can branch on', function () {
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+
+    $result = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => '00000000-0000-4000-8000-000000000000', 'reason' => 'x']);
+    $missing = afinaMcpCall(Tools\MappingsTool::class, ['connection' => 'nope']);
+
+    expect($result['ok'])->toBeFalse()
+        ->and($result['data'])->toBe(['ok' => false, 'error' => 'forbidden', 'message' => 'The manager lacks the permission afina_manage.', 'status' => 403])
+        ->and($missing['data']['candidates'])->toBe([['id' => $this->connection->id(), 'title' => 'dolibarr live acct_dolibarr']]);
+});

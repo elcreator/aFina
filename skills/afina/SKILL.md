@@ -1,0 +1,157 @@
+---
+name: afina
+description: Diagnoses and operates an Evolution CMS shop's integrations (ERP, accounting, payments) through aFina eMCP tools. Use when orders do not reach the ERP, webhooks stop, a payment gateway fails or deliveries are dead. Do NOT use for editing orders or content.
+version: "1.0.0"
+license: GPL-3.0-or-later
+compatibility: Evolution CMS 3.5.2+ with evolution-cms/emcp and elcreator/afina installed; an MCP client connected to the site's eMCP server
+metadata:
+  tags:
+    - evolution-cms
+    - mcp
+    - integrations
+    - payments
+    - erp
+  package: elcreator/afina
+---
+
+# aFina via eMCP
+
+## Purpose
+
+aFina carries a shop's events (orders, payments, customers) to external services
+such as Dolibarr, accounting or a hosted sync service, and records payments from
+providers such as Stripe. Each event becomes one delivery per consumer; a failed
+delivery says why (error code) and what the owner has to change (remedy). The
+tools let you find out what is stuck, fix the cause and send it again, acting as
+the manager who owns the eMCP token.
+
+## When to Use
+
+Use when the owner says an order is paid but missing in the ERP, invoices stopped,
+webhooks do not arrive, a payment gateway is down, a connector shows errors, or
+asks what aFina is doing.
+
+Do NOT use for editing orders, products or prices (sCommerce), for creating or
+connecting accounts (done on the connector's settings page, credentials never go
+through MCP), or for creating payments.
+
+## Prerequisites
+
+- `tools/list` contains `afina.*` tools. Otherwise eMCP or aFina is missing, or
+  the manager lacks `afina_view`.
+- Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
+  `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`
+  and `afina.subject.erase` also destructive tools and `mcp:destructive`.
+- Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
+- A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
+  `afina.health` shows its last heartbeat.
+
+## Instructions
+
+1. **Start with `afina.health`.** Old or missing worker heartbeat: deliveries are
+   not processed at all; tell the owner to start `afina:deliver`. Note paused
+   consumers and dead deliveries by code.
+2. **Narrow down with `afina.deliveries`** (by `order`, `status=dead`, `code`),
+   then `afina.delivery.show` for one. Read `error_code` and `remedy`: the remedy
+   is already translated for the owner; quote it.
+3. **Fix the cause, then redeliver.** A missing mapping (`UNMAPPED_*`, `[domain:key]`
+   in the error): `afina.mappings` lists the failing keys; ask the owner for the
+   target value, save it with `afina.mapping.save`. Connectors redeliver deliveries
+   that failed on that key by themselves (`requeued` in the answer); otherwise
+   `afina.delivery.redeliver`. A connection problem is fixed on the site first.
+4. **Every change needs `reason`**: the owner's words, kept in the audit trail.
+5. **Never ignore a delivery on your own.** `afina.delivery.ignore` drops the data
+   for that service for good. Explain what is lost, wait for the owner's explicit
+   yes, then call with `confirm=true`.
+6. **Money only on request.** `afina.operation.run` for a refund or capture only
+   when the owner asked for exactly that amount and order; say what will happen first.
+7. **Do not ask for secrets.** Never ask the owner for API keys, webhook secrets or
+   passwords, and never put them into a mapping or reason. Credentials are entered
+   on the site's connection page.
+
+## Typical cases
+
+### "The order is paid but not in Dolibarr"
+
+1. `afina.deliveries` `{"order": "813"}`: find the delivery of the `PaymentCaptured`
+   event to the ERP consumer.
+2. `dead` with `UNMAPPED_PRODUCT` and `[product_sku:A-1]`: `afina.mappings`
+   `{"connection": "<id>"}` confirms the missing key; ask the owner for the ERP
+   product id; `afina.mapping.save` with `domain`, `key`, `value`, `reason`.
+3. Check `requeued`, then `afina.deliveries` `{"order": "813"}` again after a
+   minute; `succeeded` means it is in the ERP.
+4. Other codes: follow the `remedy` text; after the owner fixed it,
+   `afina.delivery.redeliver`.
+
+### "Webhooks do not arrive"
+
+1. `afina.health`, then `afina.connections`: the provider's connection should be
+   `active` with `has_credentials: true` in the right environment (test or live).
+2. `needs_reauth`, `degraded` or no credentials: the owner reconnects on the
+   connector's page and checks the webhook URL and secret in the provider's
+   dashboard. You never see or send the secret.
+
+### "The payment gateway is down"
+
+1. `afina.scommerce.payment_methods` shows each aFina method with `available`
+   and the reason. Suggest the owner switch the method off in sCommerce until
+   the provider is back (there is no tool for that switch); other methods keep working.
+2. A consumer whose service is down pauses by itself (`afina.consumers`:
+   `paused`, `next_probe_at`) and resumes after a successful probe. Once the
+   owner confirms the service is back, `afina.consumer.resume` resumes it at once.
+3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
+   `lane=history`, and `afina.consumer.resume` `lane=history` later.
+
+## Tools
+
+| Tool | Kind | Key arguments |
+|---|---|---|
+| `afina.health` | read | `hours` |
+| `afina.connections` | read | `provider`, `status` |
+| `afina.deliveries` | read | `order`, `status`, `consumer`, `code`, `event`, `lane`, `page`, `limit` (max 50) |
+| `afina.delivery.show` | read | `delivery`* |
+| `afina.consumers` | read | none |
+| `afina.mappings` | read | `connection`* |
+| `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
+| `afina.operations` | read | none |
+| `afina.scommerce.payment_methods` | read | none (sCommerce only) |
+| `afina.consumer.pause` | write | `consumer`*, `lane` (`history`), `reason`* |
+| `afina.consumer.resume` | write | `consumer`*, `lane` (`live` or `history`), `reason`* |
+| `afina.delivery.redeliver` | write | `delivery`*, `reason`* |
+| `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
+| `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
+| `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
+| `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
+| `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
+| `afina.subject.export` | personal data | same, `reason`* (off by default) |
+| `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |
+
+`*` required.
+
+## Personal data tools
+
+`afina.subject.*` exist only when the owner set `cms.settings.aFina.mcp.subject_tools`
+to `true` in the site's `core/custom/config/cms/settings/aFina.php`. They send customers' personal data to the AI provider; the
+shop owner is responsible for that (GDPR). Use them only on the owner's explicit
+request for a data subject request, ask before every export and erasure, and do
+not keep or repeat exported data beyond what the owner asked for. Erasure cannot
+be undone.
+
+## Limitations
+
+- Live deliveries cannot be paused by hand; they pause themselves on outages.
+- Operations run only when their package registered a runner; irreversible
+  operations and money moves other than refunds and captures are refused.
+- No tool returns credentials, webhook secrets, raw payloads or customer data
+  (apart from the opt-in personal data tools).
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No `afina.*` tools | eMCP or aFina missing, or no `afina_view` | Install, grant the permission |
+| `forbidden` | Manager lacks `afina_manage` / `afina_refund` / `afina_capture`, or no manager identity | Ask the owner to grant it |
+| HTTP `403` `tool_denied` / `scope_denied` | Write or destructive tools off, or token lacks the scope | Enable in MCP settings; recreate the token |
+| `afina.conflict` | The state changed (already redelivered, paused, mapping revision moved) | Re-read and decide again |
+| `refused` naming `mcp.subject_tools` | Personal data tools are off | Only the owner can turn them on |
+| Delivery stays `queued` | No worker | Start `afina:deliver` |
