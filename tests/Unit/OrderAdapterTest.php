@@ -7,6 +7,8 @@ use AfinaTests\Fake\FakeOrderPayment;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Commerce\IdentityConflictException;
 use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\ProductMatch;
 use Elcreator\aFina\Commerce\SkuQuery;
 use Elcreator\aFina\Events\EventPublisher;
@@ -486,6 +488,30 @@ it('registers once per container', function () {
     expect(afinaEventTypes())->toBe(['OrderCreated']);
 });
 
+it('binds OrderProviderInterface to the adapter', function () {
+    expect($this->app->bound(OrderProviderInterface::class))->toBeTrue()
+        ->and($this->app->make(OrderProviderInterface::class))->toBe($this->adapter);
+});
+
+it('keeps an order source bound to OrderProviderInterface before it', function () {
+    Artisan::forgetBootstrappers();
+    $app = afinaBoot();
+    $app->instance('events', new Dispatcher($app));
+    $app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
+    $other = new class implements OrderProviderInterface {
+        public function get(string $localId): OrderSnapshot
+        {
+            throw new NotFoundException($localId);
+        }
+    };
+    $app->instance(OrderProviderInterface::class, $other);
+
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+
+    expect($app->make(OrderProviderInterface::class))->toBe($other)
+        ->and($app->make(SCommerceAdapter::class))->toBeInstanceOf(SCommerceAdapter::class);
+});
+
 it('does not load the adapter or touch boot without sCommerce', function () {
     $app = afinaBoot();
     $app->instance('events', new Dispatcher($app));
@@ -495,6 +521,7 @@ it('does not load the adapter or touch boot without sCommerce', function () {
     $provider->boot();
 
     expect($app->bound(SCommerceAdapter::class))->toBeFalse()
+        ->and($app->bound(OrderProviderInterface::class))->toBeFalse()
         ->and($app['events']->hasListeners('evolution.sCommerceAfterOrderSave'))->toBeFalse()
         ->and(class_exists(SCommerceBootstrap::ORDER_MODEL, false))->toBeFalse()
         ->and(afinaScheduled($app, 'afina:scommerce:scan'))->toBe([])
