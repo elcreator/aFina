@@ -734,7 +734,20 @@ final class DeliveryWorker
         }
 
         if ($outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null) {
-            $this->syncWakes($db, $lease, $status, $now);
+            try {
+                $this->syncWakes($db, $lease, $status, $now);
+            } catch (QueryException $e) {
+                // The row is written already: a lock wait that gave up must not fail the completion. A park
+                // that may have missed a wake runs again at once; a stale wake row is harmless.
+                if (!$this->causedByConcurrencyError($e)) {
+                    throw $e;
+                }
+
+                if ($status === DeliveryStatus::PARKED) {
+                    $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
+                        ->update(['next_at' => $now]);
+                }
+            }
         }
 
         if ($lease->deliveryId === $this->probing) {
@@ -851,26 +864,13 @@ final class DeliveryWorker
             return;
         }
 
+        // Waits until publishers in flight have committed.
+        $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value');
+
         // An older stream position than a newer claim's only wakes a delivery that need not have been woken.
-        if (!$this->publishersSettled($db) || Parking::publishedAfter($db, $subjects, $lease->streamSeq)) {
+        if (Parking::publishedAfter($db, $subjects, $lease->streamSeq)) {
             $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
                 ->update(['next_at' => $now]);
-        }
-    }
-
-    /** Waits until publishers in flight have committed; false when the wait failed, so the caller assumes one published. */
-    private function publishersSettled(DbConnection $db): bool
-    {
-        try {
-            $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value');
-
-            return true;
-        } catch (QueryException $e) {
-            if ($this->causedByConcurrencyError($e)) {
-                return false;
-            }
-
-            throw $e;
         }
     }
 

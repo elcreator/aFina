@@ -391,6 +391,26 @@ it('checks the stream for events of its subjects only after the wake rows are in
     expect(array_values(array_filter($log)))->toBe(['settled', 'barrier', 'events']);
 });
 
+it('completes a park whose wake index sync gives up on a lock wait, and makes it due at once', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $lease = $worker->claimNext();
+    $thrown = false;
+    DB::listen(function ($query) use (&$thrown) {
+        if (!$thrown && str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, '"afina_delivery_wakes"')) {
+            $thrown = true;
+
+            throw new Illuminate\Database\QueryException('sqlite', $query->sql, $query->bindings,
+                new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'));
+        }
+    });
+
+    expect($worker->complete($lease, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED)
+        ->and($thrown)->toBeTrue()
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+});
+
 it('keeps the wake rows of a newer park when an older completion of the delivery syncs the index late', function (string $older) {
     ($this->subscribe)('erp', fn (IntegrationEvent $e, int $call) => match (true) {
         $e->source_entity_type !== 'order' => DeliveryOutcome::succeeded(),
