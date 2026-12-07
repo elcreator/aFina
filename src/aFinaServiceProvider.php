@@ -20,6 +20,8 @@ use Elcreator\aFina\Delivery\HistoryLane;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
+use Elcreator\aFina\Hooks\EdgeBypass;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\DatabaseTaskQueue;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
@@ -258,7 +260,18 @@ class aFinaServiceProvider extends ServiceProvider
             $this->loadRoutesFrom(dirname(__DIR__) . '/routes/webhooks.php');
         }
 
+        $this->registerSoftListeners();
         $this->registerManagerModule();
+    }
+
+    /** Answers to string events of packages aFina never requires; nobody fires them unless those packages exist. */
+    private function registerSoftListeners(): void
+    {
+        // Once per container, however often the provider boots.
+        if ($this->app->bound('events') && !$this->app->bound(EdgeBypass::class)) {
+            $this->app->instance(EdgeBypass::class, new EdgeBypass());
+            $this->app->make('events')->listen(SoftEvents::COLLECT_BYPASS, $this->app->make(EdgeBypass::class));
+        }
     }
 
     /**

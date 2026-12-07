@@ -15,7 +15,7 @@ use Elcreator\aFina\Jobs\TaskQueue;
  * Redeliveries of a receipt still `received` or `failed` fold into its one active job, or start a new
  * one once that job is dead. The sender is answered 2xx: the queue owns the retries.
  */
-final class QueuedWebhookHandoff implements WebhookHandoff
+final class QueuedWebhookHandoff implements ReportingWebhookHandoff
 {
     public function __construct(private TaskQueue $queue, bool $storeBody)
     {
@@ -24,7 +24,12 @@ final class QueuedWebhookHandoff implements WebhookHandoff
         }
     }
 
-    public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
+    public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+    {
+        $this->handoffReporting($receiptId, $connection, $webhook, $rawBody);
+    }
+
+    public function handoffReporting(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
     {
         $this->queue->enqueue(new JobRequest(
             WebhookJobHandler::TYPE,

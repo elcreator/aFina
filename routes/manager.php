@@ -19,3 +19,5 @@ Route::post('/mappings/delete', [ModuleController::class, 'mappingDelete'])->nam
 Route::post('/consumers/pause', [ModuleController::class, 'consumerPause'])->name('afina.manager.consumer_pause');
 Route::post('/consumers/resume', [ModuleController::class, 'consumerResume'])->name('afina.manager.consumer_resume');
 Route::post('/payment-methods/add', [ModuleController::class, 'paymentMethodAdd'])->name('afina.manager.payment_method_add');
+Route::post('/scommerce/backfill', [ModuleController::class, 'backfillStart'])->name('afina.manager.backfill_start');
+Route::post('/scommerce/backfill/cancel', [ModuleController::class, 'backfillCancel'])->name('afina.manager.backfill_cancel');

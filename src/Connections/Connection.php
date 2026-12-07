@@ -2,6 +2,9 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Carbon\Carbon;
+use Elcreator\aFina\Events\Timestamp;
+
 /** Read model without credentials: safe to hand to the UI and to logs. */
 final class Connection implements ConnectionInterface
 {
@@ -33,6 +36,9 @@ final class Connection implements ConnectionInterface
         private array $capabilities = [],
         private string $syncMode = self::SYNC_DIRECT,
         private string $pollingOwner = self::POLL_INSTANCE,
+        private ?\DateTimeImmutable $throttledUntil = null,
+        private ?string $statusReason = null,
+        private ?\DateTimeImmutable $statusChangedAt = null,
     ) {
     }
 
@@ -131,6 +137,30 @@ final class Connection implements ConnectionInterface
         return $this->pollingOwner === self::POLL_INSTANCE;
     }
 
+    /** UTC end of the provider's rate-limit window as last recorded by throttle(); it may be in the past. */
+    public function throttledUntil(): ?\DateTimeImmutable
+    {
+        return $this->throttledUntil;
+    }
+
+    /** Whether the provider asked to wait until after $now (default: the current time). */
+    public function isThrottled(?\DateTimeImmutable $now = null): bool
+    {
+        return $this->throttledUntil !== null && $this->throttledUntil > ($now ?? Carbon::now()->toDateTimeImmutable());
+    }
+
+    /** Reason given with the last status change through transitionStatus(); null after a change by upsert(). */
+    public function statusReason(): ?string
+    {
+        return $this->statusReason;
+    }
+
+    /** UTC time of the last status change, null when it never changed since this was recorded. */
+    public function statusChangedAt(): ?\DateTimeImmutable
+    {
+        return $this->statusChangedAt;
+    }
+
     /** @return array<string, mixed> */
     public function toArray(): array
     {
@@ -150,6 +180,9 @@ final class Connection implements ConnectionInterface
             'sync_mode' => $this->syncMode,
             'polling_owner' => $this->pollingOwner,
             'has_credentials' => $this->hasCredentials,
+            'throttled_until' => $this->throttledUntil === null ? null : Timestamp::format($this->throttledUntil),
+            'status_reason' => $this->statusReason,
+            'status_changed_at' => $this->statusChangedAt === null ? null : Timestamp::format($this->statusChangedAt),
         ];
     }
 }
