@@ -9,11 +9,19 @@ final readonly class OrderLine
     /** Keys added in K22; the fingerprint of earlier snapshots is computed without them. */
     public const TAX_KEYS = ['tax_rate', 'tax_code', 'tax_amount', 'prices_include_tax', 'discount_amount'];
 
+    /** Keys added in K40; see OrderSnapshot::priorFingerprints(). */
+    public const K40_KEYS = ['variant_sku', 'unit_price_net', 'unit_price_gross', 'tax_net', 'tax_gross'];
+
     /**
      * @param string $quantity decimal string
      * @param string|null $taxRate percent as a decimal string ("21", "8.5"); null when the source gave none
      * @param Money|null $taxAmount tax of the whole line
      * @param Money|null $discountAmount discount of the whole line, when the source keeps one per line
+     * @param string|null $variantSku the effective SKU when it differs from the base product SKU
+     * @param Money|null $unitPriceNet unit price without tax, as the source stored it
+     * @param Money|null $unitPriceGross unit price with tax, as the source stored it
+     * @param Money|null $taxNet whole line without tax, as the source stored it
+     * @param Money|null $taxGross whole line with tax, as the source stored it
      */
     public function __construct(
         public string $lineKey,
@@ -32,6 +40,11 @@ final readonly class OrderLine
         public ?Money $taxAmount = null,
         public ?bool $pricesIncludeTax = null,
         public ?Money $discountAmount = null,
+        public ?string $variantSku = null,
+        public ?Money $unitPriceNet = null,
+        public ?Money $unitPriceGross = null,
+        public ?Money $taxNet = null,
+        public ?Money $taxGross = null,
     ) {
     }
 
@@ -55,6 +68,11 @@ final readonly class OrderLine
             'tax_amount' => $this->taxAmount?->toArray(),
             'prices_include_tax' => $this->pricesIncludeTax,
             'discount_amount' => $this->discountAmount?->toArray(),
+            'variant_sku' => $this->variantSku,
+            'unit_price_net' => $this->unitPriceNet?->toArray(),
+            'unit_price_gross' => $this->unitPriceGross?->toArray(),
+            'tax_net' => $this->taxNet?->toArray(),
+            'tax_gross' => $this->taxGross?->toArray(),
         ];
     }
 }

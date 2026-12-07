@@ -8,12 +8,22 @@ use Elcreator\aFina\Events\Money;
 /** Immutable view of an order as the source holds it. Statuses are the source's own codes. */
 final readonly class OrderSnapshot
 {
+    /** Keys added in K40; see priorFingerprints(). */
+    public const K40_KEYS = ['customer', 'billing_address', 'delivery_required', 'payment_schedule', 'meta', 'lang', 'domain'];
+
     /**
      * @param list<OrderLine> $lines
      * @param array<string, mixed> $contact scalar fields only
      * @param array<string, mixed> $shipping scalar fields only
      * @param string|null $reference the shop's business order number, e.g. DEMO-1001
      * @param OrderTotals|null $totals totals the source stored; null when it stored none
+     * @param OrderCustomer|null $customer the buyer, personal data
+     * @param PostalAddress|null $billingAddress personal data
+     * @param bool|null $deliveryRequired whether anything is shipped; null when the source cannot tell
+     * @param list<PaymentInstallment>|null $paymentSchedule null when the order is paid in one payment
+     * @param array<string, mixed>|null $meta allowlisted, non-personal keys of the source's order metadata
+     * @param string|null $lang the source's language code of the order
+     * @param string|null $domain the source's site or domain key of the order
      */
     public function __construct(
         public string $source,
@@ -35,14 +45,27 @@ final readonly class OrderSnapshot
         public bool $deleted,
         public ?string $reference = null,
         public ?OrderTotals $totals = null,
+        public ?OrderCustomer $customer = null,
+        public ?PostalAddress $billingAddress = null,
+        public ?bool $deliveryRequired = null,
+        public ?array $paymentSchedule = null,
+        public ?array $meta = null,
+        public ?string $lang = null,
+        public ?string $domain = null,
     ) {
+        if ($paymentSchedule !== null && (!array_is_list($paymentSchedule)
+            || array_filter($paymentSchedule, static fn ($item) => !$item instanceof PaymentInstallment) !== [])) {
+            throw new \InvalidArgumentException('A payment schedule is a list of PaymentInstallment.');
+        }
     }
 
     public function withRevision(int $revision): self
     {
         return new self($this->source, $this->localId, $this->publicUuid, $revision, $this->environment, $this->customerId,
             $this->guestIdentity, $this->contact, $this->shipping, $this->status, $this->paymentStatus, $this->createdAt,
-            $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals);
+            $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals,
+            $this->customer, $this->billingAddress, $this->deliveryRequired, $this->paymentSchedule, $this->meta, $this->lang,
+            $this->domain);
     }
 
     /** @return array<string, mixed> */
@@ -68,6 +91,14 @@ final readonly class OrderSnapshot
             'deleted' => $this->deleted,
             'reference' => $this->reference,
             'totals' => $this->totals?->toArray(),
+            'customer' => $this->customer?->toArray(),
+            'billing_address' => $this->billingAddress?->toArray(),
+            'delivery_required' => $this->deliveryRequired,
+            'payment_schedule' => $this->paymentSchedule === null ? null
+                : array_map(static fn (PaymentInstallment $item) => $item->toArray(), $this->paymentSchedule),
+            'meta' => $this->meta,
+            'lang' => $this->lang,
+            'domain' => $this->domain,
         ];
     }
 
@@ -81,15 +112,33 @@ final readonly class OrderSnapshot
     }
 
     /**
-     * The fingerprint as stored before K22, without the reference, totals and line tax keys.
-     * OrderIngest matches it once to move a stored order to fingerprint() without an event.
+     * Fingerprints earlier versions stored for this content, newest first: before K40 (without the K40
+     * keys), then before K22. OrderIngest matches them once to move a stored order to fingerprint()
+     * without a revision or an event, so a deploy that adds fields publishes nothing for unchanged orders.
+     *
+     * @return list<string>
      */
+    public function priorFingerprints(): array
+    {
+        return [Jcs::hash($this->withoutKeys(self::K40_KEYS, OrderLine::K40_KEYS)), $this->legacyFingerprint()];
+    }
+
+    /** The fingerprint as stored before K22, without the reference, totals, line tax keys and the K40 keys. */
     public function legacyFingerprint(): string
     {
-        $data = $this->toArray();
-        unset($data['revision'], $data['updated_at'], $data['reference'], $data['totals']);
-        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip(OrderLine::TAX_KEYS)), $data['lines']);
+        return Jcs::hash($this->withoutKeys([...self::K40_KEYS, 'reference', 'totals'], [...OrderLine::K40_KEYS, ...OrderLine::TAX_KEYS]));
+    }
 
-        return Jcs::hash($data);
+    /**
+     * @param list<string> $keys
+     * @param list<string> $lineKeys
+     * @return array<string, mixed>
+     */
+    private function withoutKeys(array $keys, array $lineKeys): array
+    {
+        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...$keys]));
+        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip($lineKeys)), $data['lines']);
+
+        return $data;
     }
 }

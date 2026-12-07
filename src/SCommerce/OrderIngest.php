@@ -57,8 +57,8 @@ final class OrderIngest
 
             $now = Carbon::now();
 
-            // Stored before K22 and unchanged since: take the new fingerprint without a revision or an event.
-            if ($state !== null && $state->last_fingerprint === $draft->legacyFingerprint()) {
+            // Stored by an earlier version (before K22 or K40) and unchanged since: take the new fingerprint without a revision or an event.
+            if ($state !== null && in_array($state->last_fingerprint, $draft->priorFingerprints(), true)) {
                 $db->table('afina_source_state')->where('id', $state->id)->update(['last_fingerprint' => $fingerprint,
                     'last_snapshot' => json_encode($draft->withRevision((int) $state->revision)->toArray(), JSON_THROW_ON_ERROR), 'updated_at' => $now]);
 
@@ -101,6 +101,23 @@ final class OrderIngest
 
             return $result;
         });
+    }
+
+    /**
+     * Stored revisions of many orders in one query, keyed `<environment>:<localId>`; absent: never ingested.
+     *
+     * @param list<string> $localIds
+     * @return array<string, int>
+     */
+    public function revisions(array $localIds): array
+    {
+        if ($localIds === []) {
+            return [];
+        }
+
+        return $this->db()->table('afina_source_state')->where(['source' => OrderMapper::SOURCE, 'local_type' => self::TYPE])
+            ->whereIn('local_id', $localIds)->get(['environment', 'local_id', 'revision'])
+            ->mapWithKeys(static fn ($row) => [$row->environment . ':' . $row->local_id => (int) $row->revision])->all();
     }
 
     /** The stored revision, 0 for an order never ingested. */

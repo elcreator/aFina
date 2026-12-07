@@ -4,6 +4,7 @@ namespace Elcreator\aFina\SCommerce;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -55,6 +56,7 @@ final class SCommerceBootstrap
                 static fn (string $key): bool => class_exists($facade) && method_exists($facade, 'supportsIntegration') && $facade::supportsIntegration($key));
         });
         $app->bindIf(OrderProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));
+        $app->bindIf(OrderQueryProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));
         $app->singleton(OrderScanner::class, static fn ($app) => new OrderScanner($app->make(SCommerceAdapter::class), $app->make(OrderIngest::class)));
         $app->singleton(OrderBackfill::class, static fn ($app) => new OrderBackfill(
             $app->make(SCommerceAdapter::class),
