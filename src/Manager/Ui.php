@@ -126,11 +126,14 @@ final class Ui
     {
         $code = match ($e->error) {
             'forbidden', 'not_found', 'invalid', 'refused' => $e->error,
+            'afina.mapping_invalid' => 'invalid',
             'afina.conflict', 'ambiguous' => 'conflict',
             default => 'failed',
         };
         $field = array_key_first((array) ($e->extra['errors'] ?? []));
         $detail = match (true) {
+            // The connector's own, already translated reason beats the generic field text.
+            $e->error === 'afina.mapping_invalid' => $e->getMessage(),
             is_string($field) && $this->has('invalid_' . $field) => $this->t('invalid_' . $field),
             isset($e->extra['current_revision']) => $this->t('ui_conflict_revision', ['revision' => (int) $e->extra['current_revision']]),
             default => $e->getMessage(),

@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.mapping.save')]
-#[Description('Create or replace one mapping of a connection, such as a product SKU to an ERP product id. Replacing needs expected_revision from afina.mappings. Connectors redeliver their dead deliveries that failed on this key by themselves; the answer says how many were requeued.')]
+#[Description('Create or replace one mapping of a connection, such as a product SKU to an ERP product id. Replacing needs expected_revision from afina.mappings. A connector may check the value first: an invalid one is not saved (error afina.mapping_invalid, often with suggested_value to confirm with the owner), and one it cannot check is not saved either (afina.mapping_unchecked; reason unavailable, permission_denied or failed). Connectors redeliver their dead deliveries that failed on this key by themselves; the answer says how many were requeued.')]
 class MappingSaveTool extends AfinaTool implements WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;

@@ -6,6 +6,10 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Connectors\MappingCheck;
+use Elcreator\aFina\Connectors\MappingCheckFailed;
+use Elcreator\aFina\Connectors\MappingValueValidator;
 use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryException;
 use Elcreator\aFina\Delivery\DeliveryLane;
@@ -628,6 +632,16 @@ final class Operations
                 ['current_revision' => $current->revision]);
         }
 
+        $check = $this->checkMapping($connection, $domain, $key, $value);
+
+        if ($check->normalized) {
+            $value = $check->value;
+
+            if (strlen((string) json_encode($value)) > 4096) {
+                throw AdminFailure::invalid('value', 'A mapping value is at most 4 KiB of JSON.');
+            }
+        }
+
         $before = $this->deadOn($connection, $domain, $key);
 
         try {
@@ -650,11 +664,78 @@ final class Operations
         }
 
         return [
-            'mapping' => ['domain' => $saved->domain, 'key' => $saved->sourceKey, 'source' => $saved->source, 'revision' => $saved->revision],
+            'mapping' => ['domain' => $saved->domain, 'key' => $saved->sourceKey, 'source' => $saved->source, 'revision' => $saved->revision]
+                + ($check->normalized ? ['normalized' => true] : []),
             // Connectors requeue their dead deliveries on the saved key themselves (MappingRepository::onSaved).
             'requeued' => max(0, $before - $this->deadOn($connection, $domain, $key)),
             'still_dead' => $this->deadOn($connection, $domain, $key),
         ];
+    }
+
+    /**
+     * The connector's check of a mapping value ({@see MappingValueValidator}); valid when the
+     * connection's connector has none. An invalid value or a failed check saves nothing.
+     */
+    private function checkMapping(Connection $connection, string $domain, string $key, mixed $value): MappingCheck
+    {
+        $registry = $this->app->make(ConnectorRegistry::class);
+        $class = $registry->has($connection->provider()) ? $registry->get($connection->provider())->connectorClass : null;
+
+        if ($class === null || !is_subclass_of($class, MappingValueValidator::class)) {
+            return MappingCheck::valid();
+        }
+
+        try {
+            $check = $this->app->make($class)->validateMapping($connection, $domain, $key, $value);
+        } catch (AdminFailure $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            // Only the reason reaches the answer; the connector's text may carry service details.
+            $reason = $e instanceof MappingCheckFailed ? $e->reason : MappingCheckFailed::UNAVAILABLE;
+            $this->logger()->warning('aFina: a connector could not check a mapping value.', ['connector' => $connection->provider(), 'domain' => $domain,
+                'reason' => $reason, 'error' => $e::class]);
+            [$textKey, $text, $status] = match ($reason) {
+                MappingCheckFailed::PERMISSION_DENIED => ['mapping_unchecked_permission_denied', 'The connected service refused to check this value: its API user lacks a right'
+                    . ' or its key is rejected. Nothing was saved. Fix the access in the service, then save again.', 502],
+                MappingCheckFailed::FAILED => ['mapping_unchecked_failed', 'The connected service could not check this value, so it was not saved.', 502],
+                default => ['mapping_unchecked', 'The connected service could not check this value, so it was not saved. Try again when the service answers.', 503],
+            };
+
+            throw new AdminFailure('afina.mapping_unchecked', $this->translated('aFina::global.' . $textKey, [], $text), $status, ['reason' => $reason]);
+        }
+
+        if (!$check->ok) {
+            $message = $this->translated($check->messageKey, $check->replace, $check->message);
+
+            throw new AdminFailure('afina.mapping_invalid', $message, 422,
+                ['errors' => ['value' => [$message]]] + ($check->suggestion === null ? [] : ['suggested_value' => $check->suggestion]));
+        }
+
+        return $check;
+    }
+
+    /** A translation key (any namespace) with placeholders, in the current locale, else English, else $fallback. */
+    private function translated(string $key, array $replace, string $fallback): string
+    {
+        try {
+            $translator = $key !== '' && $this->app->bound('translator') ? $this->app->make('translator') : null;
+
+            foreach ($translator === null ? [] : array_unique([$translator->getLocale(), 'en']) as $locale) {
+                if ($translator->has($key, $locale, false)) {
+                    return SecretMask::redact((string) $translator->get($key, $replace, $locale, false), 500);
+                }
+            }
+        } catch (\Throwable) {
+            // The plain text below still explains the refusal.
+        }
+
+        $pairs = [];
+
+        foreach ($replace as $name => $text) {
+            $pairs[':' . $name] = (string) $text;
+        }
+
+        return SecretMask::redact(strtr($fallback, $pairs), 500);
     }
 
     /** @param array<string, mixed> $a */
