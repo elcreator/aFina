@@ -128,8 +128,8 @@ final class ConnectionRepository
      * Moves the connection to another status without touching its config, credentials or
      * config_revision, so a form open in the UI still saves afterwards. For connectors and
      * background processes: needs_reauth after a revoked token, active after a successful
-     * re-check. The reason (a short code or plain text, scrubbed of secrets and cut to 255
-     * bytes) and the time are kept with the connection until the next status change. Keep
+     * re-check. The reason (a short code or plain text, scrubbed of the connection's credential
+     * values and other secrets and cut to 255 bytes) and the time are kept with the connection until the next status change. Keep
      * codes under 32 characters: a longer unbroken run looks like a token and is masked.
      *
      * A connection already in $to is returned as it is, keeping the first reason and time,
@@ -158,8 +158,6 @@ final class ConnectionRepository
             }
         }
 
-        $reason = $reason === null ? '' : SecretMask::redact($reason, self::STATUS_REASON_BYTES);
-
         return $this->withLock($id, function (Connection $connection) use ($id, $to, $reason, $expectFrom) {
             if ($connection->status() === $to) {
                 return $connection;
@@ -168,6 +166,8 @@ final class ConnectionRepository
             if ($expectFrom !== null && !in_array($connection->status(), $expectFrom, true)) {
                 throw new StatusTransitionException($id, $connection->status(), $to, array_values($expectFrom));
             }
+
+            $reason = $reason === null ? '' : $this->statusReason($id, $reason);
 
             $now = Carbon::now();
             $this->db()->table(self::TABLE)->where('id', $id)->update([
@@ -359,6 +359,31 @@ final class ConnectionRepository
         }
 
         return json_decode($this->crypt->decrypt($stored, $this->context($id)), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * Masks the connection's own credential values (also URL- and JSON-escaped) before the generic
+     * redaction, which misses short ones. Unreadable credentials cannot be checked: no reason is kept.
+     */
+    private function statusReason(string $id, string $reason): string
+    {
+        try {
+            $values = array_values(array_filter(array_map('strval', $this->readCredentials($id)), static fn (string $v) => $v !== ''));
+        } catch (CryptException|\JsonException) {
+            return '';
+        }
+
+        $secrets = [];
+
+        foreach ($values as $value) {
+            array_push($secrets, $value, rawurlencode($value), urlencode($value), substr(json_encode($value, JSON_UNESCAPED_UNICODE) ?: '""', 1, -1));
+        }
+
+        $secrets = array_unique($secrets);
+        // Longest first, so a value containing another one is masked whole.
+        usort($secrets, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
+
+        return SecretMask::redact(SecretMask::scrub($reason, $secrets), self::STATUS_REASON_BYTES);
     }
 
     private function hasLivePollLease(string $id): bool

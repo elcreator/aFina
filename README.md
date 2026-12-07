@@ -280,8 +280,9 @@ owner who saves the connection form at the same time.
   in `$to` is returned unchanged, so several workers that hit the same failure change it once and keep the first
   reason. An unknown status, also in `$expectFrom`, throws `InvalidArgumentException`.
 - **Reason.** Give a short code or a plain sentence (`invalid_grant`, `Token revoked in Zoho`), never a provider
-  response body. It is scrubbed of credentials, cut to 255 bytes and shown to managers and AI agents as
-  `status_reason` with `status_changed_at` (UTC). Keep codes under 32 characters: a longer run of letters, digits
+  response body. Every value stored in the connection's credentials is masked in it, however short, and other
+  secret-looking text is scrubbed; if the credentials cannot be decrypted, no reason is kept. It is cut to 255
+  bytes and shown to managers and AI agents as `status_reason` with `status_changed_at` (UTC). Keep codes under 32 characters: a longer run of letters, digits
   and underscores looks like a token and is masked. An `upsert()` that changes the status clears the reason.
 - **Throttling.** `ConnectionRepository::throttle($id, $until)` records that the provider asked to wait until
   `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier

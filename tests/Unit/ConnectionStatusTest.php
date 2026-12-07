@@ -94,6 +94,23 @@ it('scrubs secrets from the reason, caps it and stores an empty one as null', fu
         ->and($this->repo->transitionStatus($this->id, 'active', '   ')->statusReason())->toBeNull();
 });
 
+it('masks the connection\'s own credential values in the reason, however short', function () {
+    $this->repo->replaceCredentials($this->id, 1, ['api_key' => 'k3y9', 'password' => 'p@ss/w0rd']);
+
+    $connection = $this->repo->transitionStatus($this->id, 'needs_reauth', 'Revoked in Zoho: demo-refresh (k3y9, p%40ss%2Fw0rd, p@ss\/w0rd)');
+
+    expect($connection->statusReason())->toBe('Revoked in Zoho: ******** (********, ********, ********)')
+        ->and($this->repo->credentials($this->id))->toBe(['refresh_token' => 'demo-refresh', 'api_key' => 'k3y9', 'password' => 'p@ss/w0rd']);
+});
+
+it('keeps no free-text reason when the credentials cannot be read to check it', function () {
+    $other = new ConnectionRepository(new Crypt(Crypt::generateKey()));
+
+    $connection = $other->transitionStatus($this->id, 'needs_reauth', 'Revoked in Zoho: demo-refresh');
+
+    expect($connection->status())->toBe('needs_reauth')->and($connection->statusReason())->toBeNull();
+});
+
 it('lets a UI save after a transition without a revision conflict, and that save clears the stale reason', function () {
     $form = $this->repo->get($this->id); // the owner opens the form
     $this->repo->transitionStatus($this->id, 'needs_reauth', 'invalid_grant');
