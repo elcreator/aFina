@@ -12,7 +12,7 @@ class ConnectionDeleteCommand extends ConnectionCommand
         {connection : Connection id}
         {--force : Confirm: the connection and its secrets are gone for good}';
 
-    protected $description = 'Delete an aFina connection without waiting deliveries, operations or payments.';
+    protected $description = 'Delete an aFina connection that no delivery, operation, payment, external reference or poller depends on.';
 
     protected function perform(ConnectionManager $manager): int
     {

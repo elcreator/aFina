@@ -19,6 +19,7 @@ use Elcreator\aFina\Console\SubjectFindCommand;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\HistoryLane;
@@ -26,6 +27,7 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
+use Elcreator\aFina\Facts\FactQueries;
 use Elcreator\aFina\Hooks\EdgeBypass;
 use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -126,6 +128,7 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(ConsumerPauses::class),
             $app->make(HistoryLane::class),
         ));
+        $this->app->singleton(DeliveryQueries::class, static fn ($app) => new DeliveryQueries($app->make(Minimiser::class)));
         $this->app->singleton(DeliveryWorker::class, static function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME . '.delivery', []);
             $waitLimit = (array) ($config['wait_limit'] ?? []);
@@ -210,6 +213,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->alias(OperationRegistry::class, OperationSourceInterface::class);
 
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
+        $this->app->singleton(FactQueries::class);
         $this->app->singleton(WebhookRegistry::class);
         $this->app->singleton(WebhookReceipts::class);
         // Inline by default; `queued` fails closed without store_body.

@@ -6,7 +6,9 @@ connections and recoverable operations between a site and external accounting, E
 > **Status: early development.** This is the package scaffold. The kernel services are added step by step and
 > nothing here is ready for production use yet.
 
-Integrating a package: [docs/integration.md](docs/integration.md).
+Integrating a package: [docs/integration.md](docs/integration.md). The `afina_` table prefix belongs to the kernel:
+packages name their tables with their own prefix (`bmc_`, `avoucher_`, `adolibarr_`) and never read or write
+`afina_*` tables, only through the kernel's services and [read APIs](docs/integration.md#reading-kernel-state).
 
 ## Requirements
 
@@ -235,13 +237,14 @@ The defaults live in the `delivery` section of `config/aFina.php`.
 ### Parked deliveries
 
 A subscriber that has to wait for a known business condition returns
-`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null)`:
+`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null)`:
 
 ```php
 return DeliveryOutcome::park(
     'AWAITING_PAYMENT_RECORD',
     "The shop has not recorded payment {$paymentId} of order {$orderId} yet.",
     ['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId], // or a list of subjects
+    remedy: 'aExample::global.remedy_resend_ledger', // optional: what the operator can do meanwhile
 );
 ```
 
@@ -251,7 +254,11 @@ return DeliveryOutcome::park(
 - **Wakes on events.** `$wakeOn` names the subjects (event `source`, `entity_type`, `entity_id`) whose news may
   change the answer. When any event of such a subject is published, from any source, the outbox makes the delivery
   due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
-  the delivery is being handled makes the park due at once. A package whose condition is not an event, such as an
+  the delivery is being handled makes the park due at once. To see such an event, the worker waits after the park
+  for publishers still in their transaction. On MySQL and MariaDB it waits at most 3 seconds, its session's
+  `innodb_lock_wait_timeout` for that step only, and a park whose wait gives up is made due at once. So while a shop
+  transaction that has published runs long, parks on any subject run again every few seconds, and a batch of parks
+  waits up to 3 seconds for each. A package whose condition is not an event, such as an
   invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery
   that is being handled at that moment, and the recheck then picks it up. An empty `$wakeOn` relies on the recheck
   alone.
@@ -265,10 +272,15 @@ return DeliveryOutcome::park(
   quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
 - **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
   `park_checks`, and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
-  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them.
+  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
+  translation key of the package or plain text) is kept in `remedy` while the delivery stays parked and shown as
+  "what to do"; a park without one, or any other outcome, clears it. An expired park gets the kernel's remedy.
 - **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones. Each
   is recorded in `afina_delivery_actions` with the operator, the reason and the number changed (`affected`), and a
-  bulk action also records its filters (`scope`).
+  bulk action also records its filters (`scope`). An action that changes a delivery and its wake rows locks the wake
+  rows first, in the publisher's order, so the two cannot deadlock on InnoDB. A bulk action picks its deliveries
+  with a plain read and changes them by id, with status, code and due time checked again; a delivery that only
+  starts to match during the call is left to the next call.
   - `DeliveryOperations::retryNow($deliveryId, $actorId, $reason): bool` runs a `queued`, `retry` or `parked` delivery
     now and queues a `dead` one again.
   - `retryCode($code, $actorId, $reason, ?array $consumers = null, ?Subject $subject = null): int` retries every
@@ -798,9 +810,15 @@ so the rules are the same everywhere:
   or paused connection.
 - Settings a package stored itself outside its schema are kept as they are by every update.
 - Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
-  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then.
-- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled
-  or payments refer to it; disable it instead.
+  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then. An
+  `expected_revision` given to disable or enable is compared under the same row lock as the status move.
+- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled,
+  payments refer to it, external references link its records to the service's, or a poller holds its checkpoint
+  lease; disable it instead. External references are never removed by a delete, so a connection that has synced
+  records cannot be deleted at all: a new connection would not find them and could create the records again. A
+  delete removes the connection's checkpoints with it. Its mappings stay (mappings are never deleted, only
+  tombstoned) and so do its webhook receipts (raw evidence under `retention`; a queued one is quarantined as
+  `no_connection`); nothing reaches either through the deleted id.
 - Connections managed in config are read-only in the manager, the console and the agent tools.
 
 Packages that are neither connectors nor payment providers declare their connection kinds with a
@@ -823,7 +841,9 @@ disables, enables or deletes. Needs `afina_manage`.
 
 Secrets are named by environment variable only and read when the sync runs; an unset variable keeps the stored
 secret and is reported by name. A new key creates the connection, a changed entry or secret updates it, an entry
-that is gone disables its connection with the reason `removed_from_config` (never deletes it). A run without changes writes nothing. A key keeps its
+that is gone disables its connection with the reason `removed_from_config` (never deletes it), and an entry that
+returns takes it back by a status move, `config_revision` unchanged. A status set meanwhile by a connector or a
+worker is never overwritten by a settings change. A run without changes writes nothing. A key keeps its
 binding: for another account or environment give the entry a new key.
 
 **Console.** `afina:connection:create <provider> [--environment=] [--account=] [--config=key=value ...]`,

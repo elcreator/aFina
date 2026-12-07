@@ -641,7 +641,7 @@ final class DeliveryWorker
     {
         $now = Carbon::now();
         $free ??= $this->freeWait($lease, $outcome, $now);
-        // Only a dead-on-arrival outcome keeps a remedy; any other outcome replaces the last one.
+        // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
@@ -735,7 +735,7 @@ final class DeliveryWorker
 
         if ($outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null) {
             try {
-                $this->syncWakes($db, $lease, $status, $now);
+                Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, fn () => $this->syncWakes($db, $lease, $status, $now));
             } catch (QueryException $e) {
                 // The row is written already: a lock wait that gave up must not fail the completion. A park
                 // that may have missed a wake runs again at once; a stale wake row is harmless.
@@ -828,6 +828,7 @@ final class DeliveryWorker
             'next_at' => $recheck->lessThan($deadline) ? $recheck : $deadline->copy(),
             'last_error' => SecretMask::redact("{$outcome->code}: {$reason}"),
             'error_code' => $outcome->code,
+            'remedy' => Remedy::store($outcome->remedy),
         ] + $values, $outcome->code];
     }
 

@@ -10,7 +10,9 @@ use Elcreator\aFina\Security\CryptException;
  * `{key, provider, type, environment, account_key, config, credentials_env: {secret: ENV_NAME}}`.
  *
  * A new key creates a config-managed connection, a changed entry or secret updates it, and a
- * config-managed connection whose key is gone is disabled, never deleted. Secrets are read from
+ * config-managed connection whose key is gone is disabled, never deleted; its entry coming back takes
+ * it back by a status move. A settings write keeps the status stored under its row lock, so a status
+ * a connector set meanwhile stays. Secrets are read from
  * the named environment variables only, compared with the stored ones and never printed or
  * logged; an unset variable leaves the stored secret alone. A second run without changes writes
  * nothing. A connection is checked only when something about it changed.
@@ -118,9 +120,19 @@ final class ConnectionConfigSync
 
         $changed = false;
 
-        if ($config !== $connection->config() || $connection->status() === 'disabled') {
-            $this->connections->upsert($this->change($connection, $connection->status() === 'disabled' ? 'pending_auth' : $connection->status(), $config, $key));
+        if ($config !== $connection->config()) {
+            // The status stored now, under the row lock: a status moved since the read above stays.
+            $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->upsert($this->change($connection, $current->status(), $config, $key)));
             $changed = true;
+        }
+
+        if ($connection->status() === 'disabled') {
+            try {
+                $this->connections->transitionStatus($connection->id(), 'pending_auth', null, ['disabled']);
+                $changed = true;
+            } catch (StatusTransitionException) {
+                // Moved out of disabled meanwhile: that status stands.
+            }
         }
 
         $stored = $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [];

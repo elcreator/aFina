@@ -197,6 +197,31 @@ it('only checks on enable when the connection is not disabled or paused', functi
         ->and(afinaRefusal(fn () => afinaConnections()->enable($c->id(), $c->configRevision() + 1))->reason)->toBe(ConnectionRefused::CONFLICT);
 });
 
+it('compares the revision of a disable or enable under the row lock of the status move', function (string $action) {
+    $c = afinaFakeConnection();
+
+    if ($action === 'enable') {
+        $this->repo->transitionStatus($c->id(), 'disabled');
+    }
+
+    $bumped = false;
+    // A settings save lands after the connection was read for the action and before its status moves.
+    DB::listen(function ($query) use (&$bumped, $c) {
+        if (!$bumped && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"afina_connections"') && in_array($c->id(), $query->bindings, true)) {
+            $bumped = true;
+            DB::table('afina_connections')->where('id', $c->id())->increment('config_revision');
+        }
+    });
+
+    $refused = afinaRefusal(fn () => $action === 'disable'
+        ? afinaConnections()->disable($c->id(), $c->configRevision(), 'stop')
+        : afinaConnections()->enable($c->id(), $c->configRevision()));
+
+    expect($bumped)->toBeTrue()
+        ->and($refused->reason)->toBe(ConnectionRefused::CONFLICT)
+        ->and($this->repo->get($c->id())->status())->toBe($action === 'disable' ? 'active' : 'disabled');
+})->with(['disable', 'enable']);
+
 it('moves the status by a check like a status transition: new time, no stale reason, same revision', function () {
     $c = afinaFakeConnection();
     Carbon::setTestNow(Carbon::parse('2026-12-07 10:00:00', 'UTC'));
@@ -312,6 +337,54 @@ it('refuses to delete a connection with waiting deliveries, unsettled operations
         ->and($busy->details)->toBe(['1 deliveries of its consumers (fake.erp) are still waiting.', '1 operations on it are not settled.'])
         ->and($payments->details)->toBe(['1 payments refer to it; refunds and payment records need it.'])
         ->and(DB::table('afina_connections')->where('id', $c->id())->exists())->toBeFalse();
+});
+
+it('rechecks the poller lease under the row locks of the delete itself', function () {
+    $c = afinaFakeConnection();
+    $now = Carbon::now();
+    // A lease taken after the manager's blocker check: the repository's delete must still refuse.
+    DB::table('afina_checkpoints')->insert(['id' => (string) Str::uuid(), 'connection_id' => $c->id(), 'environment' => 'live', 'consumer_id' => 'fake.poller',
+        'cursor_type' => 'updated_at', 'lease_token' => 'lease', 'lease_until' => $now->copy()->addMinute()->format('Y-m-d H:i:s.v'), 'created_at' => $now, 'updated_at' => $now]);
+
+    expect(fn () => $this->repo->delete($c->id(), $this->repo->get($c->id())->configRevision()))->toThrow(Elcreator\aFina\Connections\ConnectionBusyException::class)
+        ->and($this->repo->get($c->id()))->not->toBeNull()
+        ->and(DB::table('afina_checkpoints')->where('connection_id', $c->id())->count())->toBe(1);
+});
+
+it('refuses to delete a connection with external references or a running poller, then deletes its cursors and keeps its mappings and receipts', function () {
+    $c = afinaFakeConnection();
+    $other = afinaFakeConnection('other');
+    $now = Carbon::now();
+    $ref = fn (string $connectionId) => DB::table('afina_external_refs')->insert(['id' => (string) Str::uuid(), 'provider' => 'fakeerp', 'connection_id' => $connectionId,
+        'environment' => 'live', 'entity_type' => 'invoice', 'local_type' => 'order', 'local_id' => '813', 'external_id' => 'INV-1', 'created_at' => $now, 'updated_at' => $now]);
+    $cursor = fn (string $connectionId, ?string $leaseUntil) => DB::table('afina_checkpoints')->insert(['id' => (string) Str::uuid(), 'connection_id' => $connectionId,
+        'environment' => 'live', 'consumer_id' => 'fake.poller', 'cursor_type' => 'updated_at', 'lease_token' => $leaseUntil === null ? null : 'lease',
+        'lease_until' => $leaseUntil, 'created_at' => $now, 'updated_at' => $now]);
+    $ref($c->id());
+    $ref($other->id());
+    $cursor($c->id(), $now->copy()->addMinute()->format('Y-m-d H:i:s.v'));
+    $cursor($other->id(), null);
+    DB::table('afina_mappings')->insert(['id' => (string) Str::uuid(), 'domain' => 'product', 'source_key' => 'SKU-1', 'target_value' => '"42"',
+        'connection_id' => $c->id(), 'environment' => 'live', 'created_at' => $now, 'updated_at' => $now]);
+    DB::table('afina_webhook_receipts')->insert(['id' => (string) Str::uuid(), 'connection_id' => $c->id(), 'provider' => 'fakeerp', 'dedup_key' => 'evt-1',
+        'body_hash' => 'sha256:x', 'body_size' => 2, 'state' => 'processed', 'received_at' => $now, 'created_at' => $now, 'updated_at' => $now]);
+
+    $busy = afinaRefusal(fn () => afinaConnections()->delete($c->id()));
+
+    DB::table('afina_external_refs')->where('connection_id', $c->id())->delete();
+    DB::table('afina_checkpoints')->where('connection_id', $c->id())->update(['lease_until' => $now->copy()->subMinute()->format('Y-m-d H:i:s.v')]);
+    afinaConnections()->delete($c->id());
+
+    expect($busy->reason)->toBe(ConnectionRefused::IN_USE)
+        ->and($busy->details)->toBe([
+            '1 external references link its records to records at the service; they are kept for good, and a new connection would not find them and could create duplicates.',
+            'A poller holds its checkpoint lease right now.',
+        ])
+        ->and(DB::table('afina_connections')->where('id', $c->id())->exists())->toBeFalse()
+        ->and(DB::table('afina_checkpoints')->pluck('connection_id')->all())->toBe([$other->id()])
+        ->and(DB::table('afina_external_refs')->pluck('connection_id')->all())->toBe([$other->id()])
+        ->and(DB::table('afina_mappings')->where('connection_id', $c->id())->count())->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->where('connection_id', $c->id())->count())->toBe(1);
 });
 
 it('keeps connections managed in config read-only for every change but a check', function () {
