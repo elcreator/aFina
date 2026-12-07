@@ -18,11 +18,12 @@ final class PaymentStatus
     private const RANK = [
         self::CREATED => 0,
         // Outcomes of create(); verified provider state still supersedes them.
+        // A recovered unknown create may still prove failed.
         self::UNKNOWN => 1,
-        self::FAILED => 1,
-        self::PENDING => 2,
-        self::PARTIALLY_CAPTURED => 3,
-        self::CAPTURED => 4,
+        self::FAILED => 2,
+        self::PENDING => 3,
+        self::PARTIALLY_CAPTURED => 4,
+        self::CAPTURED => 5,
     ];
 
     /** The status to store when $next is observed while $current is stored. */

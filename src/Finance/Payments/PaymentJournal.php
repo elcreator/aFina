@@ -55,25 +55,34 @@ final class PaymentJournal
         };
     }
 
+    /**
+     * Links by the remote payment id, which must agree with the fact's own payment
+     * reference when it has one. When no payment of this connection has that remote
+     * id, the reference alone links it, so another remote object of the same payment
+     * (e.g. a PaymentIntent of a Checkout Session) still reaches it. Never by amount
+     * or customer data.
+     */
     private function lockPayment(ConnectionInterface $connection, ProviderFact $fact): object
     {
-        $query = DB::table('afina_payments')->where('connection_id', $connection->id());
+        $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());
+        $byRef = $fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->lockForUpdate()->first();
 
-        // Linked by our own id or the remote payment id only, never by amount or customer data.
-        $payment = $fact->paymentRef !== null
-            ? $query->where('uuid', $fact->paymentRef)->lockForUpdate()->first()
-            : $query->where('remote_payment_id', $fact->remotePaymentId)->lockForUpdate()->first();
+        if ($fact->paymentRef !== null && $byRef === null) {
+            throw new QuarantineException('unknown_payment');
+        }
+
+        $payment = $query()->where('remote_payment_id', $fact->remotePaymentId)->lockForUpdate()->first() ?? $byRef;
 
         if ($payment === null) {
             throw new QuarantineException('unknown_payment');
         }
 
-        if ($payment->environment !== $connection->environment() || $payment->account_key !== $connection->accountKey()) {
-            throw new QuarantineException('environment_mismatch');
+        if ($byRef !== null && (int) $byRef->id !== (int) $payment->id) {
+            throw new QuarantineException('remote_payment_mismatch');
         }
 
-        if ($payment->remote_payment_id !== null && $payment->remote_payment_id !== $fact->remotePaymentId) {
-            throw new QuarantineException('remote_payment_mismatch');
+        if ($payment->environment !== $connection->environment() || $payment->account_key !== $connection->accountKey()) {
+            throw new QuarantineException('environment_mismatch');
         }
 
         return $payment;
