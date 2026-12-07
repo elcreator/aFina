@@ -610,7 +610,7 @@ constructor; they return read-only objects and change nothing.
 | A fact recorded earlier | `Facts\FactQueries::find(...)` or `findByAlias(...)`: a `StoredFact` or null |
 | The local side of many remote ids | `References\ExternalReferenceRepository::reverseMany(...)` |
 | Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)` |
-| The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`: none without Finance |
+| The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`, optionally with `commerceSource`, `orderLocalType` and `offset` for paging: none without Finance |
 | Whether the kernel tables exist yet | `Connections\ConnectionRepository::installed()` |
 
 ```php

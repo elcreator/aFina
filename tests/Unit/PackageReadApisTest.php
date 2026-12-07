@@ -374,8 +374,8 @@ it('reverses many remote ids at once and tells whether a connection holds refere
 // ---------------------------------------------------------------- payments
 
 it('lists the payments of an order in one environment, newest first, and none without Finance tables', function () {
-    $row = static fn (string $uuid, string $order, string $environment, string $source = 'scommerce') => DB::table('afina_payments')->insert([
-        'uuid' => $uuid, 'connection_id' => 'c-1', 'provider' => 'stripe', 'environment' => $environment, 'commerce_source' => $source, 'order_local_type' => 'order',
+    $row = static fn (string $uuid, string $order, string $environment, string $source = 'scommerce', string $type = 'order') => DB::table('afina_payments')->insert([
+        'uuid' => $uuid, 'connection_id' => 'c-1', 'provider' => 'stripe', 'environment' => $environment, 'commerce_source' => $source, 'order_local_type' => $type,
         'order_local_id' => $order, 'context' => '{}', 'amount_minor' => 1500, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured',
         'captured_minor' => 1500, 'refunded_minor' => 500, 'create_operation_key' => 'k-' . $uuid, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
     ]);
@@ -392,6 +392,25 @@ it('lists the payments of an order in one environment, newest first, and none wi
         ->and(array_map(static fn ($p) => $p->id, $payments->forOrder('813', 'live', 'scommerce')))->toBe(['p-1'])
         ->and(array_map(static fn ($p) => $p->id, $payments->forOrder('813', 'live', limit: 1)))->toBe(['p-3'])
         ->and($payments->forOrder('', 'live'))->toBe([]);
+});
+
+it('tells orders of another type apart and pages past the limit', function () {
+    $row = static fn (string $uuid, string $type) => DB::table('afina_payments')->insert([
+        'uuid' => $uuid, 'connection_id' => 'c-1', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce', 'order_local_type' => $type,
+        'order_local_id' => '813', 'context' => '{}', 'amount_minor' => 1500, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured',
+        'captured_minor' => 1500, 'refunded_minor' => 0, 'create_operation_key' => 'k-' . $uuid, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+    ]);
+    $row('p-1', 'order');
+    $row('p-2', 'subscription');
+    $row('p-3', 'order');
+    $row('p-4', 'order');
+    $payments = new PaymentQueries();
+    $ids = static fn (array $list) => array_map(static fn ($p) => $p->id, $list);
+
+    expect($ids($payments->forOrder('813', 'live', 'scommerce', 'order')))->toBe(['p-4', 'p-3', 'p-1'])
+        ->and($ids($payments->forOrder('813', 'live', 'scommerce', 'subscription')))->toBe(['p-2'])
+        ->and($ids($payments->forOrder('813', 'live', 'scommerce', 'order', limit: 2)))->toBe(['p-4', 'p-3'])
+        ->and($ids($payments->forOrder('813', 'live', 'scommerce', 'order', limit: 2, offset: 2)))->toBe(['p-1']);
 
     Schema::drop('afina_payments');
 
