@@ -735,7 +735,7 @@ final class DeliveryWorker
 
         if ($outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null) {
             try {
-                $this->syncWakes($db, $lease, $status, $now);
+                Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, fn () => $this->syncWakes($db, $lease, $status, $now));
             } catch (QueryException $e) {
                 // The row is written already: a lock wait that gave up must not fail the completion. A park
                 // that may have missed a wake runs again at once; a stale wake row is harmless.
