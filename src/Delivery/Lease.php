@@ -12,6 +12,7 @@ final readonly class Lease
         public string $token,
         public int $attempts,
         public \DateTimeInterface $until,
+        public string $lane = DeliveryLane::LIVE,
     ) {
     }
 }

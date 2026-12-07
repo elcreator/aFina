@@ -32,11 +32,21 @@ it('is idempotent', function () {
     afinaMigration()->up();
     (require afinaPath('database/migrations/2026_12_06_000002_create_afina_delivery_worker_tables.php'))->up();
     (require afinaPath('database/migrations/2026_12_07_000001_create_afina_consumer_pauses.php'))->up();
+    (require afinaPath('database/migrations/2026_12_07_000002_add_afina_delivery_lanes.php'))->up();
 
     expect(Schema::hasTable('afina_jobs'))->toBeTrue()
         ->and(Schema::hasTable('afina_heartbeats'))->toBeTrue()
         ->and(Schema::hasColumns('afina_delivery_actions', ['delivery_id', 'consumer_id']))->toBeTrue()
-        ->and(Schema::hasColumns('afina_consumer_pauses', ['consumer_id', 'waits', 'reason', 'paused_at', 'probe_at', 'deferred', 'deferred_logged_at']))->toBeTrue();
+        ->and(Schema::hasColumns('afina_consumer_pauses', ['consumer_id', 'waits', 'reason', 'paused_at', 'probe_at', 'deferred', 'deferred_logged_at']))->toBeTrue()
+        ->and(Schema::hasColumns('afina_consumer_pauses', ['history_paused_at', 'history_next_at', 'slow_until']))->toBeTrue()
+        ->and(Schema::hasColumn('afina_deliveries', 'lane'))->toBeTrue();
+});
+
+it('puts existing and new deliveries in the live lane unless told otherwise', function () {
+    DB::table('afina_deliveries')->insert(['id' => 'a', 'event_id' => 'e1', 'consumer_id' => 'c1', 'status' => 'queued']);
+
+    expect(DB::table('afina_deliveries')->value('lane'))->toBe('live')
+        ->and(array_column(Schema::getIndexes('afina_deliveries'), 'name'))->toContain('afina_deliveries_lane');
 });
 
 it('keeps data on down', function () {

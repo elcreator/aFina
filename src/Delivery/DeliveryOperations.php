@@ -9,9 +9,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * Operator actions on single deliveries (R-12), and resume of a paused consumer. Each
- * one is a conditional update plus an append-only row in afina_delivery_actions with
- * the actor and reason.
+ * Operator actions on single deliveries (R-12), resume of a paused consumer, and pause or
+ * resume of a consumer's history lane. Each one is a conditional update plus an
+ * append-only row in afina_delivery_actions with the actor and reason.
  *
  * Redelivery reuses the same row and event id, so subscriber idempotency on the
  * event id still holds; it never creates a new event.
@@ -21,12 +21,53 @@ final class DeliveryOperations
     public const REDELIVER = 'redeliver';
     public const IGNORE = 'ignore';
     public const RESUME = 'resume';
+    public const PAUSE_HISTORY = 'pause_history';
+    public const RESUME_HISTORY = 'resume_history';
 
     private ConsumerPauses $pauses;
 
-    public function __construct(private ?string $connection = null, ?ConsumerPauses $pauses = null)
+    private HistoryLane $history;
+
+    public function __construct(private ?string $connection = null, ?ConsumerPauses $pauses = null, ?HistoryLane $history = null)
     {
         $this->pauses = $pauses ?? new ConsumerPauses(connection: $connection);
+        $this->history = $history ?? new HistoryLane(connection: $connection);
+    }
+
+    /**
+     * Stops claiming the consumer's history deliveries until resumeHistory(); live deliveries
+     * carry on. Recorded like resume(), with the consumer_id.
+     */
+    public function pauseHistory(string $consumerId, string $actorId, string $reason): void
+    {
+        $this->historyLane($consumerId, $actorId, $reason, self::PAUSE_HISTORY);
+    }
+
+    /** Lets the consumer's history deliveries go again, within the history rate. */
+    public function resumeHistory(string $consumerId, string $actorId, string $reason): void
+    {
+        $this->historyLane($consumerId, $actorId, $reason, self::RESUME_HISTORY);
+    }
+
+    private function historyLane(string $consumerId, string $actorId, string $reason, string $action): void
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $db = $this->db();
+        $logs = [];
+
+        $db->transaction(function () use ($db, $consumerId, $actorId, $reason, $action, &$logs) {
+            $now = Carbon::now();
+            $pause = $action === self::PAUSE_HISTORY;
+            $logs = $pause ? $this->history->pauseLocked($db, $consumerId, $now) : $this->history->resumeLocked($db, $consumerId, $now);
+
+            if ($logs === null) {
+                throw new DeliveryException("The history lane of {$consumerId} is " . ($pause ? 'paused already.' : 'not paused.'));
+            }
+
+            $this->record($db, '', $consumerId, $action, $pause ? 'running' : 'paused', $actorId, $reason, $now);
+        });
+
+        $this->history->log($logs ?? []);
     }
 
     /**

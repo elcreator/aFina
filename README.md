@@ -68,13 +68,21 @@ transient. A delivery can run more than once, so subscriber effects must be idem
   and is capped at 1000 bytes.
 - **Order.** A consumer receives event n+1 of an aggregate only after its delivery of event n is `succeeded` or
   `ignored`. A failing or dead delivery holds back later events of that aggregate for that consumer only. Other
-  consumers and other aggregates carry on.
+  consumers and other aggregates carry on. This applies to the `live` lane; see **Lanes**.
+- **Lanes.** Each delivery is `live` (fan-out when the event is published) or `history` (older events created by a
+  catch-up, see **History** under Optional transport). A claim round takes live deliveries first. History deliveries
+  go only with what is left of the round, one batch per consumer at a time, at most `transport.history.max_per_minute`
+  rows a minute across all workers, with a pause between batches. History keeps stream order but not aggregate order:
+  a live delivery never waits for a history one, and a history delivery never waits for a live one. The service drops
+  duplicates by event id. A consumer pause (see **Service outages**) stops both lanes.
+  `DeliveryOperations::pauseHistory($consumerId, $actorId, $reason)` stops only the history lane until
+  `resumeHistory()`, and both actions are recorded in `afina_delivery_actions`.
 - **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
   event id, with a fresh attempt budget. `ignore()` settles a `queued`, `retry` or `dead` delivery without running
   it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
 - **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
-  `waiting` (deliveries that waited in this run), `probes`, `paused` (paused consumers handled by the process) and
-  `paused_pending` (their queued or retrying deliveries).
+  `waiting` (deliveries that waited in this run), `probes`, `history` (history deliveries claimed), `paused` (paused
+  consumers handled by the process) and `paused_pending` (their queued or retrying deliveries).
 - **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`)
   when its service is not taking events. The delivery stays `retry` without using up an attempt, and is due again
   after the service's Retry-After or one probe interval. Only real errors (exceptions, invalid answers) use up
@@ -85,7 +93,9 @@ transient. A delivery can run more than once, so subscriber effects must be idem
   `afina_consumer_pauses` and is shared by every worker. `ConsumerPauses::all()` shows it.
   `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once and records it in
   `afina_delivery_actions` with an empty `delivery_id` and the `consumer_id`. A delivery still waits for its own
-  due time.
+  due time. With batches, waits are counted per push: a push of ten deferred deliveries is one wait. When the
+  service takes part of a push and defers the rest, the consumer is not paused. Instead, none of its deliveries are
+  claimed until the longest Retry-After has passed. After a history push, only the history lane waits.
 - **Logs.** Delivery logs go to the site's PSR-3 logger, the `log` service in EVO, or to the channel named in
   `delivery.log_channel`. Without a logger nothing is logged. Each record is a fixed message with a context of
   ids, codes, counts and durations only. Service texts, errors and payloads are never logged:
@@ -96,12 +106,25 @@ transient. A delivery can run more than once, so subscriber effects must be idem
   - info `aFina delivery deferred by the service`: at most every `delivery.pause.log_minutes` per consumer, with
     `deferred` (the count since the last summary), `since_seconds` and `retry_after_seconds`;
   - warning `aFina delivery dead`: `consumer_id`, `delivery_id`, `event_id`, `code` (`rejected`, `permanent`,
-    `attempts_exhausted`, `lease_expired`, `event_missing`, `event_unreadable` or `card_data`) and `attempts`.
+    `attempts_exhausted`, `lease_expired`, `event_missing`, `event_unreadable` or `card_data`) and `attempts`;
+  - info `aFina delivery history lane paused`: `consumer_id`; info `aFina delivery history lane resumed`:
+    `consumer_id`, `paused_seconds`;
+  - info `aFina history decided`: `consumer_id`, `decision` (`none` or `days`), `days`, `from_seq`, `to_seq`,
+    `events` (in the shared range) and `cancelled` (unsent history deliveries a `none` decision cancelled);
+  - info `aFina history catch-up started`: `consumer_id`, `kind` (`history` or `reconnect`), `from_seq`, `to_seq`,
+    `events`, and `since` and `until`, the oldest and newest event times in the range;
+  - info `aFina history catch-up progress`: at most every `transport.history.log_minutes`, with `kind`, `created`,
+    `pending`, `remaining` (stream positions still to scan) and `seconds`;
+  - info `aFina history catch-up finished`: `kind`, `from_seq`, `to_seq`, `created`, `seconds` and `stopped`.
 - **Views.** `DeliveryWorker::view($eventId, $consumerId)` returns the record exactly as that consumer gets it,
   after its minimisation policy, for example to send the same bytes again.
 - **Batches.** A subscriber implementing `BatchRecordSubscriberInterface` gets its claimed deliveries of one claim
-  round in a single `handleBatch()` call, up to its `maxBatchSize()`. A batch never holds two events of one
-  aggregate, and each delivery keeps its own lease and outcome.
+  round in a single `handleBatch()` call, up to its `maxBatchSize()`. A live batch never holds two events of one
+  aggregate, and each delivery keeps its own lease and outcome. A claim round reads at least the largest batch size
+  of the consumers it serves. A `LaneSubscriberInterface` subscriber gets its history deliveries in separate
+  `handleHistoryBatch()` calls. `afina:deliver` also holds a partial live batch of such a subscriber until it is full
+  or its oldest ready delivery has waited `lingerSeconds()`. A plain `DeliveryWorker::run()` sends whatever is due,
+  unless its third argument asks it to linger.
 - **Checkpoints.** `Checkpoints\CheckpointRepository` reads and moves `afina_checkpoints` cursors per
   `CheckpointScope`. `advanceWatermark()` and `locked()` hold the scope's row lock, and a watermark never moves back.
 
@@ -264,13 +287,30 @@ else: no wire format, signatures or HTTP.
   `remote_receipt` with the status, ledger index and entry hash. The ledger index and entry hash also go into the
   `ledger_index` and `entry_hash` columns, in the same fenced update that acknowledges the delivery. A value those
   columns cannot hold stays in `remote_receipt` only and never blocks the acknowledgement.
-- **Batches.** With `transport.batch_size` above 1, `afina:deliver` pushes up to that many ready `remote` deliveries
-  in one `push()`, capped by the transport's `maxBatchSize` and by the claim round. The default of 1 pushes each
-  event alone.
-- **Catch-up.** Events published while the transport was off get `remote` deliveries once it is on: before each
-  claim round, `afina:deliver` creates the missing rows after the consumer's fan-out watermark, which is kept in
-  `afina_checkpoints`. The look-back is bounded by `transport.backfill.max_events` and `max_days`. Older events are
-  skipped for good.
+- **Batches.** `afina:deliver` pushes up to `transport.batch_size` (100 by default) ready `remote` deliveries in one
+  `push()`, capped by the transport's `maxBatchSize`. To avoid many small requests, it holds a partial batch of
+  live events until the batch is full or the oldest event has been ready for `transport.linger_seconds` (30 by
+  default; 0 sends at once). History pushes carry `EventBatch::HISTORY` in `EventBatch::$lane` and are never mixed
+  with live ones. They are always full, except the last one. A full history batch is the batch size, capped by
+  `transport.history.max_per_minute`, so 60 by default. A batch size of 1 pushes each event alone.
+- **History.** When the transport is connected, the adapter asks the site owner whether the service may have
+  events from before the connection, and records the answer with `RemoteBackfill::decideHistory()`:
+  `HistoryDecision::none($actorId)` or `HistoryDecision::days($n, $actorId)`, with `$n` at most
+  `transport.history.max_days` (30 by default). The site owner decides whether sharing older data is lawful for
+  their data. There is no silent default: until a decision is recorded, no older event is sent, while current
+  events go as usual. `none` puts the start mark at the stream head at that moment. `days(N)` sends events recorded
+  in the N days before it. The decision, actor and time are kept in `afina_checkpoints` (`RemoteBackfill::history()`)
+  and in `afina_delivery_actions` (action `history`, the earlier decision in `from_status`). History rows are
+  created `transport.history.chunk` (200) at a time, and only once fewer than that are unsent, so the backlog stays
+  small. They go through the slow history lane (see **Lanes** under Delivery).
+- **Catch-up.** Events published while the transport was off also go through the history lane once the transport
+  is on again, after a decision is recorded. Before each claim round, `afina:deliver` creates the next portion of
+  missing rows after the consumer's fan-out watermark in `afina_checkpoints`. The look-back is bounded by
+  `transport.backfill.max_events` and `max_days`. Older events are skipped for good.
+- **Stopping a catch-up.** `DeliveryOperations::pauseHistory('remote', $actorId, $reason)` holds it, and
+  `resumeHistory()` lets it go on. To stop for good, record `HistoryDecision::none()` again: this moves the start
+  mark to the stream head and cancels the history deliveries not yet acknowledged, including any being sent at that
+  moment. A later `days()` decision starts over and queues the cancelled ones again.
 - **`Transport\RemoteManagementTransportInterface`**: `enroll()`, `hello()` and `disconnect()`. It is not bound by
   default.
 - **Operation registry.** `Operations\OperationRegistry` lists every operation from the registered connector
