@@ -75,18 +75,19 @@ final class SCommerceAdapter implements OrderProviderInterface, CustomerProvider
             : $query;
     }
 
+    /** EVO 3.x tables `users` / `user_attributes` (renamed from web_users); the query builder applies the prefix. */
     public function getCustomer(string $localId): CustomerSnapshot
     {
-        $user = ctype_digit($localId) && Schema::hasTable('web_users')
-            ? DB::table('web_users')->where('id', (int) $localId)->first()
+        $user = ctype_digit($localId) && Schema::hasTable('users')
+            ? DB::table('users')->where('id', (int) $localId)->first()
             : null;
 
         if ($user === null) {
             throw new NotFoundException("sCommerce customer {$localId} does not exist.");
         }
 
-        $attributes = Schema::hasTable('web_user_attributes')
-            ? DB::table('web_user_attributes')->where('internalKey', $user->id)->first()
+        $attributes = Schema::hasTable('user_attributes')
+            ? DB::table('user_attributes')->where('internalKey', $user->id)->first()
             : null;
 
         return new CustomerSnapshot(OrderMapper::SOURCE, (string) $user->id, null,
