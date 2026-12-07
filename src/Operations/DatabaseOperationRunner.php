@@ -151,7 +151,7 @@ final class DatabaseOperationRunner implements OperationRunner
     {
         $lease = $this->claim($row, OperationState::RUNNING, (int) $row->attempts + 1);
 
-        return $lease === null ? $this->current($row) : $this->invoke($lease, $request, $effect);
+        return $lease === null ? $this->current($row) : $this->invoke($lease, $request, $effect, self::createdAt($row));
     }
 
     private function recover(object $row, OperationRequest $request, callable $effect, callable $recover): OperationResult
@@ -168,7 +168,7 @@ final class DatabaseOperationRunner implements OperationRunner
         }
 
         try {
-            $outcome = $recover(new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request));
+            $outcome = $recover(new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, self::createdAt($row)));
 
             if (!$outcome instanceof Recovery) {
                 throw new \UnexpectedValueException('A recovery callback returns a ' . Recovery::class . '.');
@@ -208,12 +208,12 @@ final class DatabaseOperationRunner implements OperationRunner
             return $this->current($row, fenced: true);
         }
 
-        return $this->invoke(new OperationLease($lease->operationId, $lease->token, $lease->attempts + 1, $until), $request, $effect);
+        return $this->invoke(new OperationLease($lease->operationId, $lease->token, $lease->attempts + 1, $until), $request, $effect, self::createdAt($row));
     }
 
-    private function invoke(OperationLease $lease, OperationRequest $request, callable $effect): OperationResult
+    private function invoke(OperationLease $lease, OperationRequest $request, callable $effect, ?\DateTimeImmutable $createdAt): OperationResult
     {
-        $context = new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request);
+        $context = new OperationContext($lease->operationId, $request->idempotencyKey, $lease->attempts, $request, $createdAt);
 
         try {
             $value = $effect($context);
@@ -339,6 +339,12 @@ final class DatabaseOperationRunner implements OperationRunner
             $recovered,
             $fenced,
         );
+    }
+
+    /** When the row was first recorded, read in the timezone it was written in (the application's). */
+    private static function createdAt(object $row): ?\DateTimeImmutable
+    {
+        return $row->created_at === null || $row->created_at === '' ? null : Carbon::parse((string) $row->created_at)->toDateTimeImmutable();
     }
 
     private static function leaseLive(object $row): bool

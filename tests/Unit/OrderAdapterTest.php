@@ -17,7 +17,9 @@ use Elcreator\aFina\SCommerce\OrderIngest;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\OrderScanner;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
+use Illuminate\Console\Application as Artisan;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
@@ -123,6 +125,11 @@ beforeEach(function () {
     $this->app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
     SCommerceBootstrap::register($this->app, FakeOrder::class, FakeOrderPayment::class);
     $this->adapter = $this->app->make(SCommerceAdapter::class);
+});
+
+afterEach(function () {
+    // register() adds an artisan bootstrapper, which is static.
+    Artisan::forgetBootstrappers();
 });
 
 function afinaFireHook(object $order): void
@@ -367,6 +374,54 @@ it('recovers query-builder writes by scan and does not repeat them', function ()
         ->and(afinaEventTypes())->toBe(['OrderCreated', 'OrderCreated', 'OrderUpdated']);
 });
 
+it('publishes a query-builder update through afina:scommerce:scan once', function () {
+    $order = afinaNewOrder();
+    $scanner = $this->app->make(OrderScanner::class);
+    // A first run moves the cursor past the existing orders, so the update below is what the next run finds.
+    $warm = afinaRunCommand(new ScanCommand(), [], $scanner);
+
+    DB::table('s_orders')->where('id', $order->id)->update(['status' => 6, 'updated_at' => date('Y-m-d H:i:s', time() + 5)]);
+    $run = afinaRunCommand(new ScanCommand(), ['--limit' => '50'], $scanner);
+    $again = afinaRunCommand(new ScanCommand(), [], $scanner);
+
+    expect($warm)->toBe([0, '[afina:scommerce:scan] published 0.'])
+        ->and($run)->toBe([0, '[afina:scommerce:scan] published 1.'])
+        ->and($again)->toBe([0, '[afina:scommerce:scan] published 0.'])
+        ->and(afinaEventTypes())->toBe(['OrderCreated', 'OrderUpdated']);
+});
+
+it('schedules afina:scommerce:scan every minute, once, and registers it with artisan', function () {
+    Artisan::forgetBootstrappers();
+    $app = afinaBoot();
+    $app->instance('events', new Dispatcher($app));
+    $app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
+    afinaSchedule($app);
+
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+
+    $artisan = new class {
+        public array $commands = [];
+
+        public function resolveCommands(array $commands): void
+        {
+            array_push($this->commands, ...$commands);
+        }
+    };
+
+    foreach ((new ReflectionProperty(Artisan::class, 'bootstrappers'))->getValue() as $bootstrapper) {
+        $bootstrapper($artisan);
+    }
+
+    Artisan::forgetBootstrappers();
+    $events = afinaScheduled($app, 'afina:scommerce:scan');
+
+    expect($events)->toHaveCount(1)
+        ->and($events[0]->expression)->toBe('* * * * *')
+        ->and($events[0]->withoutOverlapping)->toBeTrue()
+        ->and($artisan->commands)->toBe([ScanCommand::class]);
+});
+
 it('reports not found and the stored revision', function () {
     expect(fn () => $this->adapter->get('999'))->toThrow(NotFoundException::class)
         ->and(fn () => $this->adapter->get('abc'))->toThrow(NotFoundException::class);
@@ -428,11 +483,14 @@ it('registers once per container', function () {
 it('does not load the adapter or touch boot without sCommerce', function () {
     $app = afinaBoot();
     $app->instance('events', new Dispatcher($app));
+    afinaSchedule($app);
     $provider = new aFinaServiceProvider($app);
     $provider->register();
     $provider->boot();
 
     expect($app->bound(SCommerceAdapter::class))->toBeFalse()
         ->and($app['events']->hasListeners('evolution.sCommerceAfterOrderSave'))->toBeFalse()
-        ->and(class_exists(SCommerceBootstrap::ORDER_MODEL, false))->toBeFalse();
+        ->and(class_exists(SCommerceBootstrap::ORDER_MODEL, false))->toBeFalse()
+        ->and(afinaScheduled($app, 'afina:scommerce:scan'))->toBe([])
+        ->and(afinaScheduled($app, 'afina:jobs:drain'))->toHaveCount(1);
 });

@@ -46,6 +46,8 @@ through MCP), or for creating payments.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
   `afina.health` shows its last heartbeat.
+- The CMS cron runs `php artisan schedule:run` every minute: background jobs, the
+  sCommerce order scan, Finance receipts and refund recovery run only from it.
 
 ## Instructions
 

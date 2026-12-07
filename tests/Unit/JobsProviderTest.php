@@ -11,10 +11,6 @@ use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookJobHandler;
 use Illuminate\Console\Application as Artisan;
-use Illuminate\Console\Scheduling\Event;
-use Illuminate\Console\Scheduling\EventMutex;
-use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Console\Scheduling\SchedulingMutex;
 
 beforeEach(function () {
     $this->app = afinaBoot();
@@ -60,35 +56,7 @@ it('fails closed when the queued handoff is configured without store_body', func
 });
 
 it('schedules afina:jobs:drain every minute, once', function () {
-    // The Schedule builds its mutexes from the global container.
-    $this->app->instance(EventMutex::class, new class implements EventMutex {
-        public function create(Event $event): bool
-        {
-            return true;
-        }
-
-        public function exists(Event $event): bool
-        {
-            return false;
-        }
-
-        public function forget(Event $event): void
-        {
-        }
-    });
-    $this->app->instance(SchedulingMutex::class, new class implements SchedulingMutex {
-        public function create(Event $event, DateTimeInterface $time): bool
-        {
-            return true;
-        }
-
-        public function exists(Event $event, DateTimeInterface $time): bool
-        {
-            return false;
-        }
-    });
-    $this->app->singleton(Schedule::class, fn () => new Schedule('UTC'));
-    $this->app->make(Schedule::class);
+    afinaSchedule($this->app);
 
     $provider = new aFinaServiceProvider($this->app);
     $provider->register();
@@ -97,12 +65,21 @@ it('schedules afina:jobs:drain every minute, once', function () {
     $provider->boot();
     Artisan::forgetBootstrappers();
 
-    $events = array_values(array_filter(
-        $this->app->make(Schedule::class)->events(),
-        fn ($event) => str_contains((string) $event->command, 'afina:jobs:drain'),
-    ));
+    $events = afinaScheduled($this->app, 'afina:jobs:drain');
 
     expect($events)->toHaveCount(1)
         ->and($events[0]->expression)->toBe('* * * * *')
-        ->and($events[0]->withoutOverlapping)->toBeTrue();
+        ->and($events[0]->withoutOverlapping)->toBeTrue()
+        ->and(afinaScheduled($this->app, 'afina:scommerce:scan'))->toBe([]);
+});
+
+it('schedules afina:jobs:drain once when the Schedule is resolved only after boot', function () {
+    $provider = new aFinaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+    $provider->boot();
+    Artisan::forgetBootstrappers();
+    afinaSchedule($this->app);
+
+    expect(afinaScheduled($this->app, 'afina:jobs:drain'))->toHaveCount(1);
 });

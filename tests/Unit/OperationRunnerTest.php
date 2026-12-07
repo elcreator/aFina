@@ -293,6 +293,63 @@ it('never retries an unknown outcome blindly', function () {
         ->and($this->remote->writes)->toBe(1);
 });
 
+it('carries the time the operation was first recorded into every attempt and recovery', function (string $timezone) {
+    $previous = date_default_timezone_get();
+    date_default_timezone_set($timezone);
+
+    try {
+        Carbon::setTestNow('2026-12-06 10:00:00');
+        $recorded = Carbon::now()->getTimestamp();
+        $seen = [];
+        $effect = function (OperationContext $op) use (&$seen) {
+            $seen[] = ['effect', $op->attempt, $op->createdAt];
+
+            return count($seen) === 1 ? throw new RuntimeException('timeout') : ['id' => 'R-1'];
+        };
+        $recover = function (Recovery $answer) use (&$seen) {
+            return function (OperationContext $op) use (&$seen, $answer) {
+                $seen[] = ['recover', $op->attempt, $op->createdAt];
+
+                return $answer;
+            };
+        };
+
+        $this->runner->run(afinaOperation(), $effect, $recover(Recovery::absent()));
+        afinaAdvance(3600);
+        $this->runner->run(afinaOperation(), $effect, $recover(Recovery::inconclusive('search down')));
+        afinaAdvance(2 * 86400);
+        $this->runner->run(afinaOperation(), $effect, $recover(Recovery::inconclusive('search down')));
+        afinaAdvance(60);
+        $result = $this->runner->run(afinaOperation(), $effect, $recover(Recovery::absent()));
+    } finally {
+        date_default_timezone_set($previous);
+    }
+
+    expect($result->succeeded())->toBeTrue()
+        ->and(array_map(static fn (array $s) => [$s[0], $s[1], $s[2] instanceof DateTimeImmutable ? $s[2]->getTimestamp() : null], $seen))->toBe([
+            ['effect', 1, $recorded],
+            ['recover', 1, $recorded],
+            ['recover', 1, $recorded],
+            ['recover', 1, $recorded],
+            ['effect', 2, $recorded],
+        ]);
+})->with(['UTC', 'Europe/Bratislava']);
+
+it('gives a null createdAt for a row recorded without one, and keeps the old constructor', function () {
+    $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
+    DB::table('afina_operations')->update(['created_at' => null]);
+    $seen = false;
+
+    $this->runner->run(afinaOperation(), $this->effect, function (OperationContext $op) use (&$seen) {
+        $seen = $op->createdAt;
+
+        return Recovery::inconclusive('search down');
+    });
+
+    expect($seen)->toBeNull()
+        ->and((new OperationContext('op-1', 'key-1', 1, afinaOperation()))->createdAt)->toBeNull();
+});
+
 it('settles an unknown outcome the remote reports as rejected', function () {
     $this->runner->run(afinaOperation(), fn () => throw new RuntimeException('timeout'), $this->recover);
 

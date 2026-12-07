@@ -107,9 +107,11 @@ it('writes the receipt before the handoff runs', function () {
         {
         }
 
-        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
         {
             $this->seen = DB::table('afina_webhook_receipts')->where('id', $receiptId)->value('state');
+
+            return 'received';
         }
     };
 
@@ -177,16 +179,60 @@ it('quarantines when no processor is registered', function () {
     expect($response->status)->toBe(200)->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('quarantined');
 });
 
-it('keeps a receipt as failed when processing crashes, still answering 2xx', function () {
-    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class implements ConnectorWebhookProcessorInterface {
+/** Registers a processor that crashes on its first $failures calls, then records like AfinaFactProcessor. */
+function afinaFlakyProcessor(object $test, int $failures): void
+{
+    $test->registry->register('dolibarr', new AfinaHmacVerifier(), new class ($failures, $test->processor) implements ConnectorWebhookProcessorInterface {
+        public int $calls = 0;
+
+        public function __construct(private int $failures, private AfinaFactProcessor $inner)
+        {
+        }
+
         public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
         {
-            throw new RuntimeException('db down');
+            if (++$this->calls <= $this->failures) {
+                throw new RuntimeException('db down');
+            }
+
+            $this->inner->process($connection, $webhook, $rawBody);
         }
     });
+}
 
-    expect($this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1']))->status)->toBe(200)
-        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed');
+it('answers 503 when synchronous processing crashes, and processes the redelivery once', function () {
+    afinaFlakyProcessor($this, 2);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+
+    $first = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    $failed = DB::table('afina_webhook_receipts')->first();
+    $second = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    $third = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    $settled = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($first->status)->toBe(503)
+        ->and($first->body)->toBe(['error' => 'processing_failed'])
+        ->and($failed->state)->toBe('failed')
+        ->and($failed->reason)->toBe(RuntimeException::class)
+        ->and($second->status)->toBe(503)
+        ->and($third->status)->toBe(200)
+        ->and($third->body)->toBe(['status' => 'duplicate'])
+        ->and($settled->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1)
+        ->and(DB::table('afina_facts')->count())->toBe(1);
+});
+
+it('passes the 503 of a failed processing through the webhook route', function () {
+    afinaFlakyProcessor($this, 1);
+    $controller = new WebhookController($this->intake, 0);
+    $request = afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]);
+    $send = fn () => $controller->receive(Request::create('/afina/webhooks/x', 'POST', [], [], [], ['HTTP_X_SIGNATURE' => $request->header('X-Signature')], $request->rawBody), $this->connection->publicId());
+
+    expect($send()->getStatusCode())->toBe(503)
+        ->and($send()->getStatusCode())->toBe(200)
+        ->and($this->processor->results)->toHaveCount(1);
 });
 
 it('acknowledges a redelivery without processing twice, and refuses changed bytes', function () {
@@ -306,6 +352,30 @@ it('retries a queued webhook whose processing crashed', function () {
 
     expect($first->retried)->toBe(1)->and($failed)->toBe('failed')
         ->and($second->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('answers 2xx to a redelivery of a failed queued webhook and keeps one job', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    afinaFlakyProcessor($this, 1);
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+
+    $first = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $crashed = $worker->run();
+    $redelivery = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $jobs = DB::table('afina_jobs')->count();
+    afinaAdvance(30);
+    $worker->run();
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($first->status)->toBe(200)
+        ->and($crashed->retried)->toBe(1)
+        ->and($redelivery->status)->toBe(200)
+        ->and($redelivery->body)->toBe(['status' => 'duplicate'])
+        ->and($jobs)->toBe(1)
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
         ->and($this->processor->results)->toHaveCount(1);
 });

@@ -2,8 +2,11 @@
 
 namespace Elcreator\aFina\SCommerce;
 
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\Payments\PaymentBridge;
+use Illuminate\Console\Application as Artisan;
 use Illuminate\Contracts\Container\Container;
 
 /**
@@ -15,6 +18,7 @@ final class SCommerceBootstrap
     public const ORDER_MODEL = 'Seiger\sCommerce\Models\sOrder';
     public const PAYMENT_MODEL = 'Seiger\sCommerce\Models\sOrderPayment';
     public const FACADE = 'Seiger\sCommerce\sCommerce';
+    public const SCAN_COMMAND = 'afina:scommerce:scan';
 
     /** sCommerce domain events (`order-events`) of orders and their ledger; each carries `orderId`. */
     public const DOMAIN_EVENTS = [
@@ -23,9 +27,10 @@ final class SCommerceBootstrap
     ];
 
     /**
-     * Idempotent per container: listeners, observers, the legacy hook and the adapter binding are added once.
-     * Domain events are the primary source (committed, coalesced per operation); the observers, the hook and
-     * the scan are fallbacks. All of them go through OrderIngest, so one change gives one event.
+     * Idempotent per container: listeners, observers, the legacy hook, the adapter binding and the scan command
+     * (`afina:scommerce:scan`, every minute in the CMS scheduler) are added once. Domain events are the primary
+     * source (committed, coalesced per operation); the observers, the hook and the scan are fallbacks. All of them
+     * go through OrderIngest, so one change gives one event.
      */
     public static function register(Container $app, string $orderModel = self::ORDER_MODEL, string $paymentModel = self::PAYMENT_MODEL): void
     {
@@ -84,6 +89,10 @@ final class SCommerceBootstrap
                 }
             }
         });
+
+        // The scan is the fallback of every path above, so it has to run on its own.
+        Artisan::starting(static fn ($artisan) => $artisan->resolveCommands([ScanCommand::class]));
+        Schedules::everyMinute($app, self::SCAN_COMMAND);
 
         PaymentBridge::register($app);
     }

@@ -8,7 +8,8 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
  * raw body, replay window, environment binding, durable receipt, handoff. Only the last two happen
- * after authentication, and the 2xx answer is returned only once the receipt is written.
+ * after authentication, and the 2xx answer is returned only once the receipt is written. A handoff
+ * that leaves the receipt `failed` answers 503, so the sender redelivers and the redelivery retries it.
  * Unknown connections, unusable states and unregistered providers all answer a bare 404.
  */
 final class ConnectorWebhookIntake
@@ -72,16 +73,24 @@ final class ConnectorWebhookIntake
                 return new WebhookResponse(409, ['error' => 'conflict']);
             }
 
-            // A redelivery of something still unprocessed completes it; anything settled is just acknowledged.
-            if ($receipt['state'] === 'received') {
-                $this->handoff->handoff($receipt['id'], $connection, $verified, $request->rawBody);
+            // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
+            if (in_array($receipt['state'], ['received', 'failed'], true)
+                && $this->handoff->handoff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+                return self::retryLater();
             }
 
             return new WebhookResponse(200, ['status' => 'duplicate']);
         }
 
-        $this->handoff->handoff($receipt['id'], $connection, $verified, $request->rawBody);
+        if ($this->handoff->handoff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+            return self::retryLater();
+        }
 
         return new WebhookResponse(200, ['status' => 'accepted']);
+    }
+
+    private static function retryLater(): WebhookResponse
+    {
+        return new WebhookResponse(503, ['error' => 'processing_failed']);
     }
 }

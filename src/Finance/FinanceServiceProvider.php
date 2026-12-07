@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
@@ -53,5 +54,8 @@ class FinanceServiceProvider extends ServiceProvider
     {
         require __DIR__ . '/routes.php';
         $this->commands([ProcessReceiptsCommand::class, RecoverCommand::class]);
+        // Stored receipts and unclear refunds settle only through these runs.
+        Schedules::everyMinute($this->app, 'afina:finance-receipts');
+        Schedules::everyMinute($this->app, 'afina:finance:recover');
     }
 }

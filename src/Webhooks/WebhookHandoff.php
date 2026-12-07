@@ -11,5 +11,9 @@ use Elcreator\aFina\Connections\Connection;
  */
 interface WebhookHandoff
 {
-    public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void;
+    /**
+     * @return string the receipt state this handoff left: `processed` or `quarantined` when settled, `received`
+     *                while queued, `failed` when processing crashed (the intake then answers 503 so the sender retries)
+     */
+    public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string;
 }

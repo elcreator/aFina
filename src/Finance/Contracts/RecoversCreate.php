@@ -18,6 +18,9 @@ interface RecoversCreate
      * The OperationRunner recovery callback for this request. It must only read the remote.
      * Recovery::found() carries PaymentResult::toArray() of the remote payment;
      * absent() lets the kernel send create() again with the same idempotency key.
+     * OperationContext::$createdAt is when the create was first recorded, unchanged across
+     * attempts: search the remote from then (less a clock-skew margin), not from now.
+     * It is null only for a runner that does not know it.
      *
      * @return \Closure(OperationContext): Recovery
      */

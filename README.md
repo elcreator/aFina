@@ -25,6 +25,25 @@ aFina is a Composer package that you install into an Evolution CMS core. Its ser
 through Laravel package discovery. Public defaults live in `config/aFina.php`
 and are merged under `cms.settings.aFina`. Credentials never go into configuration files.
 
+### Scheduled tasks
+
+aFina adds these commands to the CMS scheduler, each every minute without overlapping:
+
+| Command | Registered | What it does |
+| --- | --- | --- |
+| `afina:jobs:drain` | always | runs queued background jobs (see "Background jobs") |
+| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see "sCommerce adapter") |
+| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due |
+| `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
+
+They run only if the server's cron calls the CMS scheduler every minute, for example:
+
+```
+* * * * * cd /path/to/site/core && php artisan schedule:run >> /dev/null 2>&1
+```
+
+`afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see "Delivery").
+
 ## Secrets
 
 Connection credentials are encrypted with AES-256-GCM (`ext-openssl`). The key comes from the `AFINA_SECRET`
@@ -59,7 +78,8 @@ that waits and pauses the consumer instead (see **Service outages**). Any other 
 delivery can run more than once, so subscriber effects must be idempotent on the event id.
 
 - **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). With
-  `--max-seconds=N` it keeps polling for N seconds. Schedule it with cron or keep it running under a supervisor.
+  `--max-seconds=N` it keeps polling for N seconds. The CMS scheduler does not run it: give it its own cron line
+  or keep it running under a supervisor.
 - **Leases and fencing.** A claim moves the row to `running` with a random lease token and `lease_until`. The
   outcome write matches that token, so after a lease runs out and another worker reclaims the row, the first worker
   cannot complete, retry or bury it.
@@ -190,8 +210,10 @@ unknown.
   With `RecoveryStrategy::NONE`, an unknown operation waits for manual resolution.
 - **Irreversible operations** run only with an explicit `LocalAuthorization` (an actor and a reason), which is
   stored with the request. They are refused before anything is recorded.
-- **Provider idempotency.** The effect gets an `OperationContext` with the operation id, idempotency key and
-  attempt number. Pass the key on as the provider's idempotency key wherever the remote supports one.
+- **Provider idempotency.** The effect and the recovery callback get an `OperationContext` with the operation id,
+  idempotency key, attempt number and `createdAt`, when the operation was first recorded (the same in every attempt;
+  null only from a runner that does not know it). Pass the key on as the provider's idempotency key wherever the
+  remote supports one, and let a recovery search the remote from `createdAt`, not from now.
 
 The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
 slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
@@ -240,7 +262,9 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
   a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. Processing goes
   through `WebhookHandoff`: inline by default, or on the task queue with `webhooks.handoff = queued`, which needs
   `webhooks.store_body` and refuses to start without it. An authentic event that cannot be processed is answered 2xx
-  and quarantined.
+  and quarantined. If inline processing crashes, the receipt stays `failed` and the answer is 503, so the sender
+  delivers again; a redelivery processes a `received` or `failed` receipt and only acknowledges a settled one. The
+  queued handoff answers 2xx and leaves the retries to its job.
 
 ## Data minimisation and data subjects
 
@@ -297,7 +321,7 @@ operations come later.
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. Payment status never moves back, except that a provider failure fails a `pending` payment.
-  `php artisan afina:finance-receipts` retries receipts that are due.
+  `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.
 - **Pending stage.** A `pending` payment also has `pending_stage` (`afina_payments.pending_stage`, in
   `afina.payments` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
   customer may only have seen the payment page. A provider fact of kind `FactKind::PENDING` moves it to `processing`:
@@ -343,7 +367,7 @@ money went back: only a provider fact records a refund.
   capture, even while an outcome is unclear. The caller's idempotency key becomes the provider's key: the same key
   returns the stored refund and never calls the provider twice; the same key with another amount is refused.
 - **Unknown outcome.** A timeout or an unclear answer leaves the refund `unknown` and the amount reserved. A repeat
-  with the same key, or `php artisan afina:finance:recover` (schedule it, e.g. every five minutes), asks the provider
+  with the same key, or `php artisan afina:finance:recover` (every minute from the CMS scheduler), asks the provider
   with `findRefund()` and never sends again. Found gives the refund; certainly not received fails it and releases the
   amount; still unclear keeps it reserved. A `pending` refund is resolved by the provider's notification or by the
   same command. A refund only reserved for more than 15 minutes and never sent is failed (`not_dispatched`) so its
@@ -602,7 +626,9 @@ Changes reach the outbox as `OrderCreated` and `OrderUpdated`. The main source i
 (`order-events`: `sCommerce.OrderCreated`, `OrderUpdated`, `OrderStatusChanged`, `OrderPaymentStatusChanged`,
 `OrderCancelled`, `OrderDeleted`, `PaymentRecorded`, `PaymentStatusChanged`). They are dispatched after commit,
 once per operation, with the committed order. Fallbacks are the model events of `sOrder` and `sOrderPayment`, the
-legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes). Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
+legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes), which
+`php artisan afina:scommerce:scan` (`--limit`, default 200) runs every minute from the CMS scheduler. It finds a
+change by `updated_at`, so a write that does not move `updated_at` is seen only on the order's next change. Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
 (`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
 state and the journal live in kernel tables.
