@@ -11,7 +11,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
-use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Operations\OperationHandlers;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Outbox\OutboxPublisher;
@@ -95,7 +95,7 @@ function afinaMcpCall(string $class, array $args = []): array
 
 function afinaMcpOps(): Operations
 {
-    return Operations::current();
+    return \Elcreator\aFina\Mcp\AfinaTool::operations();
 }
 
 function afinaMcpLog(): AfinaMcpLog

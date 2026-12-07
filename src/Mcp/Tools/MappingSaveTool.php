@@ -3,7 +3,7 @@
 namespace Elcreator\aFina\Mcp\Tools;
 
 use Elcreator\aFina\Mcp\AfinaTool;
-use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Security\Permissions;
 use EvolutionCMS\eMCP\Contracts\WritesSite;
 use Illuminate\Contracts\JsonSchema\JsonSchema;

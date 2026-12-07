@@ -82,6 +82,11 @@ return [
         'enabled' => true,
     ],
 
+    // The aFina module under Modules in the manager (afina_view to read, afina_manage to act).
+    'manager' => [
+        'enabled' => true,
+    ],
+
     // AI agents through eMCP (evolution-cms/emcp), when it is installed.
     'mcp' => [
         'enabled' => true,

@@ -64,8 +64,11 @@ use Psr\Log\NullLogger;
  */
 class aFinaServiceProvider extends ServiceProvider
 {
-    /** Translation and view namespace, and the config key under `cms.settings`. */
+    /** Translation and view namespace, the config key under `cms.settings` and the manager module name. */
     public const NAME = 'aFina';
+
+    /** Font Awesome 5 icon of the module menu entry (the 3.5 manager ships FA 5 free). */
+    public const MODULE_ICON = 'fa fa-exchange-alt';
 
     public function register(): void
     {
@@ -230,6 +233,8 @@ class aFinaServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
+        $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
         $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
@@ -256,6 +261,33 @@ class aFinaServiceProvider extends ServiceProvider
 
         if ($this->app->bound('router')) {
             $this->loadRoutesFrom(dirname(__DIR__) . '/routes/webhooks.php');
+        }
+
+        $this->registerManagerModule();
+    }
+
+    /**
+     * The module under Modules in the manager. `registerRoutingModule()` refuses outside the
+     * backend and wraps the routes in the `mgr` middleware (session, CSRF) and the module ACL.
+     */
+    private function registerManagerModule(): void
+    {
+        if ($this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
+            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
+        }
+    }
+
+    /** Only English ships: a manager in another language reads English, not raw keys. */
+    private function ensureTranslationFallback(): void
+    {
+        try {
+            $translator = $this->app->bound('translator') ? $this->app['translator'] : null;
+
+            if ($translator !== null && method_exists($translator, 'getFallback') && (string) $translator->getFallback() === '') {
+                $translator->setFallback('en');
+            }
+        } catch (\Throwable) {
+            // No translator yet: nothing to set.
         }
     }
 

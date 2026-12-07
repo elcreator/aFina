@@ -2,10 +2,14 @@
 
 namespace Elcreator\aFina\Mcp;
 
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Security\Permissions;
 use EvolutionCMS\eMCP\Contracts\HasDefinitionRevision;
 use EvolutionCMS\eMCP\Contracts\RequiresPermission;
 use EvolutionCMS\eMCP\Support\ToolError;
+use Illuminate\Container\Container;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
@@ -26,13 +30,13 @@ abstract class AfinaTool extends Tool implements RequiresPermission, HasDefiniti
     /**
      * @param array<string, mixed> $args
      * @return array<string, mixed>
-     * @throws McpFailure
+     * @throws AdminFailure
      */
     abstract protected function run(Operations $operations, array $args): array;
 
     public function handle(Request $request): Response|ResponseFactory
     {
-        return self::respond(fn () => $this->run(Operations::current(), $request->all()));
+        return self::respond(fn () => $this->run(self::operations(), $request->all()));
     }
 
     /** @param callable(): array<string, mixed> $call */
@@ -40,7 +44,7 @@ abstract class AfinaTool extends Tool implements RequiresPermission, HasDefiniti
     {
         try {
             return Response::structured($call());
-        } catch (McpFailure $e) {
+        } catch (AdminFailure $e) {
             $payload = $e->payload();
 
             // An eMCP without ToolError gets the same JSON object.
@@ -48,6 +52,12 @@ abstract class AfinaTool extends Tool implements RequiresPermission, HasDefiniti
                 ? ToolError::make($payload['error'], $payload['message'], $payload['status'], array_diff_key($payload, array_flip(['ok', 'error', 'message', 'status'])))
                 : Response::error((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR));
         }
+    }
+
+    /** The shared operations as the manager eMCP runs the call as, behind the eMCP write gate. */
+    public static function operations(): Operations
+    {
+        return new Operations(Container::getInstance(), Access::current(Access::MCP), new CompatWriteGate());
     }
 
     public static function permission(): string|array

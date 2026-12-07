@@ -4,13 +4,14 @@ require_once __DIR__ . '/../Support/FakeModels.php';
 require_once __DIR__ . '/../Support/SCommerceStubs.php';
 require_once __DIR__ . '/../finance.php';
 require_once __DIR__ . '/../mcp.php';
+require_once __DIR__ . '/../manager.php';
 
 use AfinaTests\Fake\FakeOrder;
 use AfinaTests\Fake\FakeOrderPayment;
 use Carbon\Carbon;
 use Illuminate\Console\Application as Artisan;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
-use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
 use Elcreator\aFina\Mcp\Tools;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
@@ -95,6 +96,29 @@ it('adds a method idempotently from the live connection and lists it with its av
 
     sPaymentMethod::query()->whereKey($added['payment_method']['id'])->update(['active' => true]);
 
-    expect(Operations::current()->paymentMethods([])['payment_methods'][0])->toMatchArray(['active' => true, 'available' => true, 'reason' => ''])
-        ->and(Operations::current()->health([])['scommerce'])->toBe(['adapter' => true, 'payment_methods' => true]);
+    expect(\Elcreator\aFina\Mcp\AfinaTool::operations()->paymentMethods([])['payment_methods'][0])->toMatchArray(['active' => true, 'available' => true, 'reason' => ''])
+        ->and(\Elcreator\aFina\Mcp\AfinaTool::operations()->health([])['scommerce'])->toBe(['adapter' => true, 'payment_methods' => true]);
+});
+
+it('offers the live connection in the manager and adds its method through the same operation', function () {
+    afinaMcpBridge($this->app);
+    afinaManagerViews($this->app);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $viewer = (string) afinaManagerGet(['tab' => 'connections'])->getContent();
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $offers = \Elcreator\aFina\Mcp\AfinaTool::operations()->paymentMethods([])['offers'];
+    $before = (string) afinaManagerGet(['tab' => 'connections'])->getContent();
+    $added = afinaManagerPost('paymentMethodAdd', ['connection' => $this->live->id(), 'method' => 'card', 'reason' => 'owner wants cards']);
+    $after = (string) afinaManagerGet(['tab' => 'connections', 'notice' => 'method_added'])->getContent();
+
+    expect($offers)->toBe([['connection_id' => $this->live->id(), 'provider' => 'mock', 'status' => 'active', 'methods' => ['card'], 'added' => []]])
+        ->and($viewer)->toContain('sCommerce payment methods')->not->toContain('payment-methods/add')->not->toContain('method="post"')
+        ->and($before)->toContain('Add payment method to sCommerce')->toContain('payment-methods/add')
+        ->and($added->getStatusCode())->toBe(303)
+        ->and((string) $added->headers->get('Location'))->toContain('notice=method_added')
+        ->and(sPaymentMethod::query()->count())->toBe(1)
+        ->and($after)->toContain('Payment method added to sCommerce')->not->toContain('payment-methods/add')
+        ->and($after)->not->toContain(AFINA_FINANCE_SECRET)->not->toContain($this->live->publicId());
 });

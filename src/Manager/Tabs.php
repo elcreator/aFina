@@ -1,0 +1,93 @@
+<?php
+
+namespace Elcreator\aFina\Manager;
+
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
+
+/**
+ * What each tab of the module shows: the shared reads of {@see Operations}, called with the tab's
+ * filters. A refused part of a tab (an unknown connection or delivery) is returned as its failure
+ * so the rest of the tab still shows.
+ */
+final class Tabs
+{
+    public const PAGE_SIZE = 50;
+
+    public function __construct(private Operations $operations)
+    {
+    }
+
+    /** @param array<string, string> $filters */
+    public function overview(array $filters): array
+    {
+        return ['health' => $this->operations->health([])];
+    }
+
+    /** @param array<string, string> $filters */
+    public function connections(array $filters): array
+    {
+        return [
+            'connections' => $this->operations->connections([])['connections'],
+            'payment_methods' => Operations::scommerceActive() ? $this->operations->paymentMethods([]) : null,
+        ];
+    }
+
+    /** @param array<string, string> $filters */
+    public function deliveries(array $filters): array
+    {
+        $list = $this->operations->deliveries(array_intersect_key($filters, array_flip(['consumer', 'status', 'code', 'order', 'page'])) + ['limit' => self::PAGE_SIZE]);
+        [$show, $showFailure] = isset($filters['delivery'])
+            ? self::attempt(fn () => $this->operations->deliveryShow(['delivery' => $filters['delivery']])['delivery'])
+            : [null, null];
+
+        return [
+            'list' => $list,
+            'consumers' => array_column($this->operations->consumers([])['consumers'], 'consumer'),
+            'show' => $show,
+            'show_failure' => $showFailure,
+        ];
+    }
+
+    /** @param array<string, string> $filters */
+    public function mappings(array $filters): array
+    {
+        $connections = $this->operations->connections([])['connections'];
+        $connection = $filters['connection'] ?? (string) ($connections[0]['id'] ?? '');
+        [$mappings, $failure] = $connection === '' ? [null, null] : self::attempt(fn () => $this->operations->mappings(['connection' => $connection]));
+
+        return ['connections' => $connections, 'connection' => $connection, 'mappings' => $mappings, 'mappings_failure' => $failure];
+    }
+
+    /** @param array<string, string> $filters */
+    public function payments(array $filters): array
+    {
+        [$list, $failure] = self::attempt(fn () => $this->operations->payments(array_intersect_key($filters, array_flip(['order', 'status', 'page'])) + ['limit' => self::PAGE_SIZE]));
+
+        // The only refusal of payments(): no Finance tables on this site.
+        if ($failure !== null && $failure->error !== 'refused') {
+            throw $failure;
+        }
+
+        return ['finance' => $failure === null, 'list' => $list];
+    }
+
+    /** @param array<string, string> $filters */
+    public function consumers(array $filters): array
+    {
+        return $this->operations->consumers([]);
+    }
+
+    /**
+     * @param callable(): mixed $read
+     * @return array{0: mixed, 1: ?AdminFailure}
+     */
+    private static function attempt(callable $read): array
+    {
+        try {
+            return [$read(), null];
+        } catch (AdminFailure $e) {
+            return [null, $e];
+        }
+    }
+}

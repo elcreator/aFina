@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Mcp;
 
+use Elcreator\aFina\Admin\Operations;
 use EvolutionCMS\eMCP\Contracts\ToolProvider as Contract;
 use Illuminate\Container\Container;
 

@@ -15,8 +15,8 @@ use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Mcp\AfinaTool;
 use Elcreator\aFina\Mcp\Compat;
-use Elcreator\aFina\Mcp\McpFailure;
-use Elcreator\aFina\Mcp\Operations;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
 use Elcreator\aFina\Mcp\Tools;
 use Elcreator\aFina\Operations\LocalAuthorization;
@@ -45,11 +45,11 @@ final class AfinaMcpRefundHandler implements OperationHandlerInterface
     }
 }
 
-function afinaMcpError(string $operation, array $args = []): McpFailure
+function afinaMcpError(string $operation, array $args = []): AdminFailure
 {
     try {
         afinaMcpOps()->{$operation}($args);
-    } catch (McpFailure $e) {
+    } catch (AdminFailure $e) {
         return $e;
     }
 
@@ -436,7 +436,9 @@ it('reports health: workers, queue, lag, pauses, recent errors and optional part
 
     expect($health['queue'])->toMatchArray(['queued' => 1, 'dead' => 1])
         ->and($health['lag_seconds'])->toBe(60)
-        ->and($health['workers'])->toBe([['worker' => 'afina:deliver', 'beat_at' => '2026-12-06T09:59:30.000Z', 'age_seconds' => 90, 'stats' => ['claimed' => 2]]])
+        ->and($health['workers'])->toBe([['worker' => 'afina:deliver', 'beat_at' => '2026-12-06T09:59:30.000Z', 'age_seconds' => 90, 'stale' => false, 'stats' => ['claimed' => 2]]])
+        // The real worker names are 'deliver' and 'jobs'; this row is another worker's.
+        ->and($health['worker_state'])->toBe(['deliver' => 'never', 'jobs' => 'never'])
         ->and($health['errors'])->toMatchArray(['dead' => 1, 'by_code' => ['ORDER_SOURCE_MISSING' => 1], 'by_consumer' => ['adolibarr.erp' => 1]])
         ->and($health['scommerce'])->toBe(['adapter' => false, 'payment_methods' => false])
         ->and($health['finance'])->toBeTrue()

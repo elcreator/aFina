@@ -1,6 +1,6 @@
 <?php
 
-namespace Elcreator\aFina\Mcp;
+namespace Elcreator\aFina\Admin;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
@@ -11,9 +11,11 @@ use Elcreator\aFina\Delivery\DeliveryException;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingException;
 use Elcreator\aFina\Mappings\MappingQuery;
@@ -47,14 +49,15 @@ use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 /**
- * What every aFina MCP tool does, as plain methods over the services the commands use.
+ * What a manager can read and do in aFina, as plain methods over the services the commands use.
+ * The AI agent tools and the manager module pages are thin layers over this one class, so both
+ * apply the same permissions, argument checks, limits and audit trail.
  *
- * Kept free of Laravel MCP and eMCP on purpose: the tool classes only map the protocol onto these
- * methods, so permissions, argument checks, limits and the shape of every answer run in the
- * ordinary test suite. Every method checks the manager's permission itself (eMCP's entry gate
- * may be missing on an old eMCP) and answers from an allowlist of fields: no credentials, webhook
- * secrets, connection config, raw payloads, receipts, payment context or customer data. Event
- * payloads are shown only through the observe view of the minimisation policy.
+ * Kept free of any protocol or UI: permissions, argument checks and the shape of every answer run
+ * in the ordinary test suite. Every method checks the manager's permission itself and answers from
+ * an allowlist of fields: no credentials, webhook secrets, connection config, raw payloads,
+ * receipts, payment context or customer data. Event payloads are shown only through the observe
+ * view of the minimisation policy. Changes are recorded under the actor of {@see Access}.
  */
 final class Operations
 {
@@ -62,18 +65,16 @@ final class Operations
 
     public const SUBJECT_SETTING = 'cms.settings.aFina.mcp.subject_tools';
 
+    /** A worker whose last heartbeat is older than this is reported stale. */
+    public const WORKER_STALE_SECONDS = 600;
+
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
 
     /** `[domain:key]` that subscribers append when a mapping is missing. */
     private const MAPPING_KEY = '/\[([a-z][a-z0-9_]{0,63}):([^\]\s]{1,191})\]/';
 
-    public function __construct(private Container $app, private Access $access)
+    public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
     {
-    }
-
-    public static function current(): self
-    {
-        return new self(Container::getInstance(), Access::current());
     }
 
     // ---------------------------------------------------------------- reads
@@ -98,16 +99,21 @@ final class Operations
             ->where(static fn (Builder $q) => $q->whereNull('next_at')->orWhere('next_at', '<=', $now))->min('created_at');
 
         $workers = [];
+        $state = [DeliveryWorker::WORKER => 'never', JobWorker::WORKER => 'never'];
 
         foreach ($db->table('afina_heartbeats')->orderBy('worker')->get() as $row) {
             $beat = $row->beat_at === null ? null : Carbon::parse($row->beat_at);
             $stats = json_decode((string) $row->stats, true);
+            $age = $beat === null ? null : (int) $beat->diffInSeconds($now, true);
+            $stale = $age === null || $age > self::WORKER_STALE_SECONDS;
             $workers[] = [
                 'worker' => (string) $row->worker,
                 'beat_at' => self::time($beat),
-                'age_seconds' => $beat === null ? null : (int) $beat->diffInSeconds($now, true),
+                'age_seconds' => $age,
+                'stale' => $stale,
                 'stats' => is_array($stats) ? array_filter($stats, 'is_int') : [],
             ];
+            $state[(string) $row->worker] = $stale ? 'stale' : 'running';
         }
 
         $since = $now->copy()->subHours($hours);
@@ -129,6 +135,8 @@ final class Operations
             'version' => self::version(),
             'now' => self::time($now),
             'workers' => $workers,
+            // running, stale or never, for afina:deliver (own cron line or supervisor) and afina:jobs:drain (CMS scheduler).
+            'worker_state' => ['deliver' => $state[DeliveryWorker::WORKER], 'jobs' => $state[JobWorker::WORKER]],
             'queue' => $queue + ['history_pending' => $history],
             'lag_seconds' => $oldest === null ? 0 : (int) Carbon::parse($oldest)->diffInSeconds($now, true),
             'paused_consumers' => array_values(array_map(static fn (array $p) => [
@@ -189,7 +197,7 @@ final class Operations
         if (($status = $this->text($a, 'status', 16)) !== '') {
             if (!in_array($status, [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::SUCCEEDED,
                 DeliveryStatus::DEAD, DeliveryStatus::IGNORED, DeliveryStatus::CANCELLED], true)) {
-                throw McpFailure::invalid('status', 'Unknown status; use queued, running, retry, succeeded, dead, ignored or cancelled.');
+                throw AdminFailure::invalid('status', 'Unknown status; use queued, running, retry, succeeded, dead, ignored or cancelled.');
             }
             $query->where('d.status', $status);
         }
@@ -200,7 +208,7 @@ final class Operations
 
         if (($code = $this->text($a, 'code', 64)) !== '') {
             if (preg_match('/^[A-Za-z][A-Za-z0-9_]{1,63}$/D', $code) !== 1) {
-                throw McpFailure::invalid('code', 'An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
+                throw AdminFailure::invalid('code', 'An error code is letters, digits and underscores, such as UNMAPPED_PRODUCT.');
             }
             // Codes are upper case; rows from before the error_code column are not matched.
             $query->where('d.error_code', strtoupper($code));
@@ -267,7 +275,7 @@ final class Operations
             ->first(['d.*', 'e.event_type', 'e.source_entity_type', 'e.source_entity_id', 'e.source', 'e.occurred_at']);
 
         if ($row === null) {
-            throw McpFailure::notFound("Delivery {$id} does not exist.");
+            throw AdminFailure::notFound("Delivery {$id} does not exist.");
         }
 
         $out = $this->deliveryView($row) + ['lease_until' => $row->status === DeliveryStatus::RUNNING ? self::time($row->lease_until) : null];
@@ -389,7 +397,7 @@ final class Operations
         $this->access->require(Permissions::VIEW);
 
         if (!Schema::hasTable('afina_payments')) {
-            throw McpFailure::refused('aFina Finance has no payments table on this site.');
+            throw AdminFailure::refused('aFina Finance has no payments table on this site.');
         }
 
         [$page, $limit] = $this->paging($a);
@@ -409,6 +417,7 @@ final class Operations
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
+        $references = $this->orderReferences($rows->all());
 
         return [
             'total' => $total,
@@ -441,8 +450,46 @@ final class Operations
                     'occurred_at' => (string) $t->occurred_at,
                     'event_id' => $t->event_id === null ? null : (string) $t->event_id,
                 ])->values()->all(),
+                'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),
             ])->all(),
         ];
+    }
+
+    /**
+     * What external services hold for the orders of these payments (an ERP order id, for
+     * example): identity columns only, never the binding's metadata.
+     *
+     * @param list<object> $payments
+     * @return array<string, list<array<string, string>>> by `type:id` of the order
+     */
+    private function orderReferences(array $payments): array
+    {
+        $orders = [];
+
+        foreach ($payments as $p) {
+            if ((string) $p->order_local_id !== '') {
+                $orders[(string) $p->order_local_type][] = (string) $p->order_local_id;
+            }
+        }
+
+        $out = [];
+
+        foreach ($orders as $type => $ids) {
+            foreach ($this->db()->table('afina_external_refs')->where('local_type', $type)->whereIn('local_id', array_values(array_unique($ids)))
+                ->orderBy('provider')->orderBy('entity_type')->limit(200)
+                ->get(['provider', 'connection_id', 'environment', 'entity_type', 'local_type', 'local_id', 'external_id', 'role']) as $r) {
+                $out[$r->local_type . ':' . $r->local_id][] = [
+                    'provider' => (string) $r->provider,
+                    'connection_id' => (string) $r->connection_id,
+                    'environment' => (string) $r->environment,
+                    'entity_type' => (string) $r->entity_type,
+                    'external_id' => (string) $r->external_id,
+                    'role' => (string) $r->role,
+                ];
+            }
+        }
+
+        return $out;
     }
 
     /** @param array<string, mixed> $a */
@@ -469,7 +516,9 @@ final class Operations
         $this->access->require(Permissions::VIEW);
         $this->requireSCommerce();
 
-        return ['payment_methods' => $this->app->make(PaymentMethodCatalog::class)->methods($this->app->make(CheckoutPayments::class))];
+        $catalog = $this->app->make(PaymentMethodCatalog::class);
+
+        return ['payment_methods' => $catalog->methods($this->app->make(CheckoutPayments::class)), 'offers' => $catalog->offers()];
     }
 
     // ---------------------------------------------------------------- writes
@@ -480,7 +529,7 @@ final class Operations
         [$consumer, $reason] = $this->consumerWrite($a);
 
         if ($this->lane($a, DeliveryLane::HISTORY) === DeliveryLane::LIVE) {
-            throw McpFailure::refused('Live deliveries pause by themselves while the service is down and resume after a successful probe; an operator pause applies to the history lane only (lane=history).');
+            throw AdminFailure::refused('Live deliveries pause by themselves while the service is down and resume after a successful probe; an operator pause applies to the history lane only (lane=history).');
         }
 
         $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->pauseHistory($consumer, $this->access->actorId(), $reason));
@@ -540,7 +589,7 @@ final class Operations
         $reason = $this->reason($a);
 
         if (!array_key_exists('value', $a) || $a['value'] === null || $a['value'] === '' || $a['value'] === []) {
-            throw McpFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mappings.');
+            throw AdminFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mappings.');
         }
 
         $value = $a['value'];
@@ -549,12 +598,12 @@ final class Operations
             try {
                 $value = json_decode($value, true, 32, JSON_THROW_ON_ERROR);
             } catch (\JsonException) {
-                throw McpFailure::invalid('value', 'With json=true the value is valid JSON text.');
+                throw AdminFailure::invalid('value', 'With json=true the value is valid JSON text.');
             }
         }
 
         if (strlen((string) json_encode($value)) > 4096) {
-            throw McpFailure::invalid('value', 'A mapping value is at most 4 KiB of JSON.');
+            throw AdminFailure::invalid('value', 'A mapping value is at most 4 KiB of JSON.');
         }
 
         $repository = $this->app->make(MappingRepository::class);
@@ -562,7 +611,7 @@ final class Operations
         $expected = array_key_exists('expected_revision', $a) && $a['expected_revision'] !== null ? (int) $a['expected_revision'] : null;
 
         if ($current !== null && !$current->tombstone && $expected === null) {
-            throw McpFailure::conflict("The mapping {$domain}:{$key} exists (revision {$current->revision}); call again with expected_revision to replace it.",
+            throw AdminFailure::conflict("The mapping {$domain}:{$key} exists (revision {$current->revision}); call again with expected_revision to replace it.",
                 ['current_revision' => $current->revision]);
         }
 
@@ -573,14 +622,14 @@ final class Operations
                 $current === null ? null : ($expected ?? $current->revision), metadata: ['saved_by' => $this->access->actorId(), 'reason' => SecretMask::redact($reason, 200)]));
         } catch (MappingException $e) {
             throw str_contains($e->getMessage(), 'revision')
-                ? McpFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision])
-                : McpFailure::refused($e->getMessage());
+                ? AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision])
+                : AdminFailure::refused($e->getMessage());
         } catch (\Throwable $e) {
             $now = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             // Listeners run after the commit: the mapping may be saved although one of them failed.
             if ($now !== null && $now->revision !== ($current?->revision ?? 0)) {
-                throw new McpFailure('afina.requeue_failed', "The mapping {$domain}:{$key} was saved (revision {$now->revision}), but requeueing its deliveries failed ("
+                throw new AdminFailure('afina.requeue_failed', "The mapping {$domain}:{$key} was saved (revision {$now->revision}), but requeueing its deliveries failed ("
                     . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries and redeliver by hand.', 500);
             }
 
@@ -607,7 +656,7 @@ final class Operations
         $reason = $this->reason($a);
 
         if (!isset($a['expected_revision']) || !is_numeric($a['expected_revision'])) {
-            throw McpFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
+            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
         }
 
         $this->confirmed($a);
@@ -620,16 +669,16 @@ final class Operations
             $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             throw match (true) {
-                str_contains($e->getMessage(), 'does not exist') => McpFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
-                str_contains($e->getMessage(), 'revision') => McpFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
-                default => McpFailure::refused($e->getMessage()),
+                str_contains($e->getMessage(), 'does not exist') => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
+                str_contains($e->getMessage(), 'revision') => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
+                default => AdminFailure::refused($e->getMessage()),
             };
         } catch (\Throwable $e) {
             $now = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             // Listeners run after the commit: the mapping may be deleted although one of them failed.
             if ($now !== null && $now->tombstone && $now->revision === (int) $a['expected_revision'] + 1) {
-                throw new McpFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
+                throw new AdminFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
                     . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries.', 500);
             }
 
@@ -651,21 +700,21 @@ final class Operations
         $arguments = $a['arguments'] ?? [];
 
         if (!is_array($arguments)) {
-            throw McpFailure::invalid('arguments', 'Operation arguments are a JSON object.');
+            throw AdminFailure::invalid('arguments', 'Operation arguments are a JSON object.');
         }
 
         $registry = $this->app->make(OperationRegistry::class);
         $found = array_values(array_filter($registry->find($connector, $name), static fn (OperationDescriptor $d) => $scope === '' || $d->scope === $scope));
 
         if ($found === []) {
-            throw McpFailure::notFound("No registered operation {$connector}:{$name}" . ($scope === '' ? '' : " ({$scope})") . '.', ['candidates' => array_map(
+            throw AdminFailure::notFound("No registered operation {$connector}:{$name}" . ($scope === '' ? '' : " ({$scope})") . '.', ['candidates' => array_map(
                 static fn (OperationDescriptor $d) => ['id' => $d->connector . ':' . $d->operation . ':' . $d->scope, 'title' => $d->class],
                 array_slice($registry->all(), 0, 10),
             )]);
         }
 
         if (count($found) > 1) {
-            throw new McpFailure('ambiguous', 'The operation has several scopes; call again with one of them as scope.', 409, ['candidates' => array_map(
+            throw new AdminFailure('ambiguous', 'The operation has several scopes; call again with one of them as scope.', 409, ['candidates' => array_map(
                 static fn (OperationDescriptor $d) => ['id' => $d->scope, 'title' => $d->class],
                 $found,
             )]);
@@ -675,7 +724,7 @@ final class Operations
         $permission = self::permissionFor($descriptor);
 
         if ($permission === null) {
-            throw McpFailure::refused(in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)
+            throw AdminFailure::refused(in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)
                 ? 'This operation runs only from the checkout.'
                 : "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.");
         }
@@ -684,17 +733,17 @@ final class Operations
         $handler = $this->handlers()->get($descriptor->connector, $descriptor->operation);
 
         if ($handler === null) {
-            throw McpFailure::refused("The operation {$connector}:{$name} has no runner on this site; it is listed but can only be run by its package.");
+            throw AdminFailure::refused("The operation {$connector}:{$name} has no runner on this site; it is listed but can only be run by its package.");
         }
 
         try {
             $result = $handler->handle($descriptor, $arguments, new LocalAuthorization($this->access->actorId(), $reason));
         } catch (\InvalidArgumentException $e) {
-            throw McpFailure::invalid('arguments', SecretMask::redact($e->getMessage(), 300));
+            throw AdminFailure::invalid('arguments', SecretMask::redact($e->getMessage(), 300));
         } catch (OperationConflictException $e) {
-            throw McpFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+            throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
         } catch (\Throwable $e) {
-            throw new McpFailure('afina.operation_failed', (new \ReflectionClass($e))->getShortName() . ': ' . SecretMask::redact($e->getMessage(), 300), 502);
+            throw new AdminFailure('afina.operation_failed', (new \ReflectionClass($e))->getShortName() . ': ' . SecretMask::redact($e->getMessage(), 300), 502);
         }
 
         return ['operation' => $descriptor->toArray() + ['connector' => $descriptor->connector], 'result' => SecretMask::tree($result, [], 500)];
@@ -713,7 +762,7 @@ final class Operations
         try {
             $added = $this->app->make(PaymentMethodCatalog::class)->add($connection->id(), $method, array_key_exists('active', $a) ? ['active' => $this->flag($a, 'active')] : []);
         } catch (\InvalidArgumentException $e) {
-            throw McpFailure::refused($e->getMessage(), 422);
+            throw AdminFailure::refused($e->getMessage(), 422);
         }
 
         return ['payment_method' => ['id' => $added['id'], 'created' => $added['created'], 'active' => $added['active'], 'method' => $method, 'connection_id' => $connection->id()]];
@@ -766,7 +815,7 @@ final class Operations
 
         try {
             if (!self::subjectToolsEnabled()) {
-                throw McpFailure::refused('Personal data tools are off on this site; the owner enables them with the setting ' . self::SUBJECT_SETTING . '.');
+                throw AdminFailure::refused('Personal data tools are off on this site; the owner enables them with the setting ' . self::SUBJECT_SETTING . '.');
             }
 
             $this->access->require(Permissions::MANAGE);
@@ -778,14 +827,14 @@ final class Operations
             $outcome = 'ok';
 
             return $result + ['subject' => $hash];
-        } catch (McpFailure $e) {
+        } catch (AdminFailure $e) {
             $outcome = $e->error;
 
             throw $e;
         } catch (\InvalidArgumentException $e) {
             $outcome = 'invalid';
 
-            throw McpFailure::invalid('subject', $e->getMessage());
+            throw AdminFailure::invalid('subject', $e->getMessage());
         } finally {
             $this->logger()->info('aFina MCP subject tool', [
                 'tool' => $tool,
@@ -822,7 +871,7 @@ final class Operations
         try {
             return 'hmac-sha256:' . $this->app->make(Crypt::class)->keyedHash((string) json_encode([$locals, $externals, $s->provider]), 'mcp-subject');
         } catch (CryptException) {
-            throw McpFailure::refused('No aFina secret is configured (AFINA_SECRET or core/custom/afina.secret); personal data tools need it for their audit trail.');
+            throw AdminFailure::refused('No aFina secret is configured (AFINA_SECRET or core/custom/afina.secret); personal data tools need it for their audit trail.');
         }
     }
 
@@ -904,15 +953,10 @@ final class Operations
         }
     }
 
-    /**
-     * A write tool on an eMCP that cannot gate writes (or destructive calls) is refused rather
-     * than run ungated (Compat).
-     */
+    /** The channel's own gate for changes (the MCP layer refuses writes its eMCP cannot gate). */
     private function writeGate(bool $destructive = false): void
     {
-        if (!Compat::gatesWrites() || ($destructive && !Compat::gatesDestructive())) {
-            throw McpFailure::refused('This eMCP is too old to gate ' . ($destructive ? 'destructive' : 'write') . ' tools; update evolution-cms/emcp.');
-        }
+        $this->gate?->check($destructive);
     }
 
     /** @return array{0: string, 1: string} consumer id and reason */
@@ -930,9 +974,9 @@ final class Operations
         try {
             $action($this->app->make(DeliveryOperations::class));
         } catch (DeliveryException $e) {
-            throw str_contains($e->getMessage(), 'does not exist') ? McpFailure::notFound($e->getMessage()) : McpFailure::conflict($e->getMessage());
+            throw str_contains($e->getMessage(), 'does not exist') ? AdminFailure::notFound($e->getMessage()) : AdminFailure::conflict($e->getMessage());
         } catch (\InvalidArgumentException $e) {
-            throw McpFailure::invalid('reason', $e->getMessage());
+            throw AdminFailure::invalid('reason', $e->getMessage());
         }
     }
 
@@ -942,7 +986,7 @@ final class Operations
         $lane = $this->text($a, 'lane', 8);
 
         if ($lane !== '' && !in_array($lane, [DeliveryLane::LIVE, DeliveryLane::HISTORY], true)) {
-            throw McpFailure::invalid('lane', 'The lane is live or history.');
+            throw AdminFailure::invalid('lane', 'The lane is live or history.');
         }
 
         return $lane === '' ? $default : $lane;
@@ -952,14 +996,14 @@ final class Operations
     private function confirmed(array $a): void
     {
         if (!$this->flag($a, 'confirm')) {
-            throw McpFailure::invalid('confirm', 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.');
+            throw AdminFailure::invalid('confirm', 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.');
         }
     }
 
     private function requireSCommerce(): void
     {
         if (!self::scommerceActive()) {
-            throw McpFailure::refused('sCommerce payment methods are not active on this site (sCommerce with payment methods and aFina Finance are needed).');
+            throw AdminFailure::refused('sCommerce payment methods are not active on this site (sCommerce with payment methods and aFina Finance are needed).');
         }
     }
 
@@ -973,7 +1017,7 @@ final class Operations
             try {
                 return $repository->getByPublicId($reference);
             } catch (ConnectionException) {
-                throw McpFailure::notFound('No aFina connection has this id.', ['candidates' => array_map(
+                throw AdminFailure::notFound('No aFina connection has this id.', ['candidates' => array_map(
                     static fn (Connection $c) => ['id' => $c->id(), 'title' => $c->provider() . ' ' . $c->environment() . ' ' . $c->accountKey()],
                     array_slice($repository->list(), 0, 10),
                 )]);
@@ -1097,7 +1141,7 @@ final class Operations
         }
 
         if (!is_numeric($value)) {
-            throw McpFailure::invalid($key, "{$key} is a number.");
+            throw AdminFailure::invalid($key, "{$key} is a number.");
         }
 
         return max($min, min($max, (int) $value));
@@ -1109,7 +1153,7 @@ final class Operations
         $value = is_scalar($value) ? trim((string) $value) : '';
 
         if (strlen($value) > $max) {
-            throw McpFailure::invalid($key, "{$key} is at most {$max} bytes.");
+            throw AdminFailure::invalid($key, "{$key} is at most {$max} bytes.");
         }
 
         return $value;
@@ -1120,7 +1164,7 @@ final class Operations
         $value = $this->text($a, $key, $max);
 
         if ($value === '') {
-            throw McpFailure::invalid($key, "{$key} is required.");
+            throw AdminFailure::invalid($key, "{$key} is required.");
         }
 
         return $value;
@@ -1131,7 +1175,7 @@ final class Operations
         $value = strtolower($this->required($a, $key, 36));
 
         if (preg_match(self::UUID, $value) !== 1) {
-            throw McpFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.deliveries.");
+            throw AdminFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.deliveries.");
         }
 
         return $value;
@@ -1142,7 +1186,7 @@ final class Operations
         $reason = $this->text($a, 'reason', 500);
 
         if ($reason === '') {
-            throw McpFailure::invalid('reason', 'A reason is required: say why, in the owner\'s words; it is kept in the audit trail.');
+            throw AdminFailure::invalid('reason', 'A reason is required: say why, in the owner\'s words; it is kept in the audit trail.');
         }
 
         return $reason;
