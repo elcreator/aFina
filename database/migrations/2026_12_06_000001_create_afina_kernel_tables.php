@@ -308,6 +308,79 @@ return new class extends Migration {
                 $table->index(['backend', 'status', 'available_at', 'lease_until'], 'afina_jobs_claim');
             });
         }
+        // Canonical financial facts (kernel section 6). Identity scope: provider + account + environment + kind + receipt.
+        if (!Schema::hasTable('afina_facts')) {
+            Schema::create('afina_facts', function (Blueprint $table) use ($identity) {
+                $table->char('fact_id', 36)->primary();
+                $table->string('kind', 64);
+                $table->string('producer', 64);
+                $table->string('provider', 64);
+                $table->string('account_key', 191)->default('');
+                $table->string('environment', 32)->default('');
+                $identity($table, 'receipt_id', 191);
+                $table->json('money'); // {amount_minor, currency}
+                $table->timestamp('occurred_at', 3);
+                $table->string('evidence_hash', 80)->default('');
+                $table->string('evidence_ref', 255)->default('');
+                $table->char('canonical_event_id', 36)->nullable(); // null while quarantined
+                $table->string('state', 16); // verified|quarantined
+                // '' for the accepted row; a content digest for a quarantined conflicting replay, so it
+                // gets its own row without breaking the natural-scope uniqueness of the accepted one.
+                $table->char('quarantine_key', 64)->default('');
+                $table->json('conflict')->nullable();
+                $table->json('context')->nullable();
+                $table->timestamps(3);
+
+                $table->unique(
+                    ['provider', 'account_key', 'environment', 'kind', 'receipt_id', 'quarantine_key'],
+                    'afina_facts_scope_unique'
+                );
+                $table->index('state');
+            });
+        }
+
+        if (!Schema::hasTable('afina_event_aliases')) {
+            Schema::create('afina_event_aliases', function (Blueprint $table) use ($identity) {
+                $table->char('id', 36)->primary();
+                $table->char('fact_id', 36);
+                $table->string('provider', 64);
+                $table->string('account_key', 191)->default('');
+                $table->string('environment', 32)->default('');
+                $table->string('kind', 64);
+                $table->string('alias_type', 64);
+                $identity($table, 'alias_value', 191);
+                $table->timestamps(3);
+
+                $table->unique(
+                    ['provider', 'account_key', 'environment', 'kind', 'alias_type', 'alias_value'],
+                    'afina_event_aliases_unique'
+                );
+                $table->index('fact_id');
+            });
+        }
+
+        // Durable receipt of a verified connector webhook, written before the 2xx answer.
+        if (!Schema::hasTable('afina_webhook_receipts')) {
+            Schema::create('afina_webhook_receipts', function (Blueprint $table) use ($identity) {
+                $table->char('id', 36)->primary();
+                $table->char('connection_id', 36);
+                $table->string('provider', 64);
+                $table->string('environment', 32)->default('');
+                $identity($table, 'dedup_key', 191); // provider event id, else the body hash
+                $table->string('event_type', 128)->default('');
+                $table->string('body_hash', 80);
+                $table->unsignedInteger('body_size');
+                $table->longText('body')->nullable(); // stored only when explicitly enabled
+                $table->string('state', 16); // received|processed|quarantined|failed
+                $table->string('reason', 255)->nullable();
+                $table->timestamp('received_at', 3);
+                $table->timestamp('processed_at', 3)->nullable();
+                $table->timestamps(3);
+
+                $table->unique(['connection_id', 'dedup_key'], 'afina_webhook_receipts_dedup');
+                $table->index(['state', 'received_at']);
+            });
+        }
     }
 
     public function down(): void

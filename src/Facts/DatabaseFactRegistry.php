@@ -1,0 +1,191 @@
+<?php
+
+namespace Elcreator\aFina\Facts;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Events\Timestamp;
+use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Records facts under row locks; unique indexes on the natural scope and on aliases are the
+ * last line of defence, so a lost race re-reads and answers `existing` instead of duplicating.
+ *
+ * A candidate that clashes with an accepted identity in amount, currency or account, or whose
+ * alias is claimed by another fact, is stored as a `quarantined` row and never accepted. The
+ * canonical event id is allocated here; publishing the event is the caller's step.
+ */
+final class DatabaseFactRegistry implements CanonicalFactRegistry
+{
+    private const RECEIPT_ALIAS = 'receipt';
+
+    public function record(FactCandidate $candidate): CanonicalFactResult
+    {
+        try {
+            return $this->attempt($candidate);
+        } catch (UniqueConstraintViolationException) {
+            // A concurrent writer committed the same identity or alias first.
+            return $this->attempt($candidate);
+        }
+    }
+
+    private function attempt(FactCandidate $c): CanonicalFactResult
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($c) {
+            $own = $db->table('afina_facts')
+                ->where('provider', $c->provider)->where('account_key', $c->accountKey)
+                ->where('environment', $c->environment)->where('kind', $c->kind)
+                ->where('receipt_id', $c->receiptId)->where('quarantine_key', '')
+                ->lockForUpdate()->first();
+
+            if ($own !== null) {
+                return $this->compare($db, $c, $own, 'receipt');
+            }
+
+            // Aliases are looked up across accounts: a different account for a known alias is a conflict.
+            $hits = [];
+
+            foreach ($this->aliasesOf($c) as $type => $value) {
+                $rows = $db->table('afina_event_aliases')
+                    ->where('provider', $c->provider)->where('environment', $c->environment)
+                    ->where('kind', $c->kind)->where('alias_type', $type)->where('alias_value', $value)
+                    ->lockForUpdate()->get();
+
+                foreach ($rows as $row) {
+                    $hits[$row->fact_id] = $type;
+                }
+            }
+
+            if (count($hits) > 1) {
+                return $this->quarantine($db, $c, null, 'alias_ambiguous', ['facts' => array_keys($hits)]);
+            }
+
+            if ($hits !== []) {
+                $fact = $db->table('afina_facts')->where('fact_id', array_key_first($hits))->lockForUpdate()->first();
+
+                // A different receipt behind a shared alias is only the same money if account and amount agree.
+                $result = $this->compare($db, $c, $fact, 'alias:' . reset($hits));
+
+                if ($result->status === CanonicalFactResult::EXISTING) {
+                    $this->attachAliases($db, $c, $fact->fact_id);
+                }
+
+                return $result;
+            }
+
+            return $this->create($db, $c);
+        });
+    }
+
+    private function compare(DbConnection $db, FactCandidate $c, object $fact, string $via): CanonicalFactResult
+    {
+        $stored = json_decode($fact->money, true);
+        $diff = [];
+
+        if ($fact->account_key !== $c->accountKey) {
+            $diff[] = 'account';
+        }
+
+        if (($stored['amount_minor'] ?? null) !== $c->money->amount_minor) {
+            $diff[] = 'amount';
+        }
+
+        if (($stored['currency'] ?? null) !== $c->money->currency) {
+            $diff[] = 'currency';
+        }
+
+        if ($diff === []) {
+            return new CanonicalFactResult($fact->fact_id, $fact->canonical_event_id, CanonicalFactResult::EXISTING);
+        }
+
+        return $this->quarantine($db, $c, $fact->fact_id, 'mismatch', ['fields' => $diff, 'via' => $via]);
+    }
+
+    private function create(DbConnection $db, FactCandidate $c): CanonicalFactResult
+    {
+        $factId = (string) Str::uuid();
+        $eventId = IntegrationEvent::newId();
+
+        $db->table('afina_facts')->insert($this->row($c, $factId, $eventId, 'verified', '', null));
+        $this->attachAliases($db, $c, $factId);
+
+        return new CanonicalFactResult($factId, $eventId, CanonicalFactResult::CREATED);
+    }
+
+    /** @param array<string, mixed> $detail */
+    private function quarantine(DbConnection $db, FactCandidate $c, ?string $against, string $reason, array $detail): CanonicalFactResult
+    {
+        $conflict = ['reason' => $reason, 'against' => $against] + $detail;
+        // One row per distinct conflicting content: a repeated replay lands on the same row.
+        $key = hash('sha256', Jcs::encode([
+            'a' => $c->accountKey, 'm' => $c->money->toArray(), 'r' => $c->receiptId, 'x' => $reason,
+        ]));
+
+        $existing = $db->table('afina_facts')
+            ->where('provider', $c->provider)->where('account_key', $c->accountKey)
+            ->where('environment', $c->environment)->where('kind', $c->kind)
+            ->where('receipt_id', $c->receiptId)->where('quarantine_key', $key)
+            ->lockForUpdate()->first();
+
+        $factId = $existing->fact_id ?? (string) Str::uuid();
+
+        if ($existing === null) {
+            $db->table('afina_facts')->insert($this->row($c, $factId, null, 'quarantined', $key, $conflict));
+        }
+
+        return new CanonicalFactResult($factId, null, CanonicalFactResult::QUARANTINED, $conflict);
+    }
+
+    /** @return array<string, string> */
+    private function aliasesOf(FactCandidate $c): array
+    {
+        return [self::RECEIPT_ALIAS => $c->receiptId] + $c->aliases;
+    }
+
+    private function attachAliases(DbConnection $db, FactCandidate $c, string $factId): void
+    {
+        $now = Carbon::now();
+
+        foreach ($this->aliasesOf($c) as $type => $value) {
+            $exists = $db->table('afina_event_aliases')
+                ->where('provider', $c->provider)->where('account_key', $c->accountKey)
+                ->where('environment', $c->environment)->where('kind', $c->kind)
+                ->where('alias_type', $type)->where('alias_value', $value)->exists();
+
+            if (!$exists) {
+                $db->table('afina_event_aliases')->insert([
+                    'id' => (string) Str::uuid(), 'fact_id' => $factId, 'provider' => $c->provider,
+                    'account_key' => $c->accountKey, 'environment' => $c->environment, 'kind' => $c->kind,
+                    'alias_type' => $type, 'alias_value' => $value, 'created_at' => $now, 'updated_at' => $now,
+                ]);
+            }
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function row(FactCandidate $c, string $factId, ?string $eventId, string $state, string $key, ?array $conflict): array
+    {
+        $now = Carbon::now();
+
+        return [
+            'fact_id' => $factId, 'kind' => $c->kind, 'producer' => $c->producer, 'provider' => $c->provider,
+            'account_key' => $c->accountKey, 'environment' => $c->environment, 'receipt_id' => $c->receiptId,
+            'money' => Jcs::encode($c->money->toArray()),
+            'occurred_at' => Timestamp::parse($c->occurredAt)?->format('Y-m-d H:i:s.v'),
+            'evidence_hash' => $c->evidenceHash, 'evidence_ref' => $c->evidenceRef,
+            'canonical_event_id' => $eventId, 'state' => $state, 'quarantine_key' => $key,
+            'conflict' => $conflict === null ? null : json_encode($conflict),
+            'context' => $c->context === [] ? null : json_encode($c->context),
+            'created_at' => $now, 'updated_at' => $now,
+        ];
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection();
+    }
+}

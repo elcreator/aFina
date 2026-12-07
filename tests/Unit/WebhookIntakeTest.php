@@ -1,0 +1,243 @@
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Facts\CanonicalFactResult;
+use Elcreator\aFina\Facts\DatabaseFactRegistry;
+use Elcreator\aFina\Facts\FactCandidate;
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
+use Elcreator\aFina\Webhooks\ConnectorWebhookProcessorInterface;
+use Elcreator\aFina\Webhooks\ConnectorWebhookVerifierInterface;
+use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
+use Elcreator\aFina\Webhooks\UnprocessableWebhookException;
+use Elcreator\aFina\Webhooks\VerifiedWebhook;
+use Elcreator\aFina\Webhooks\WebhookController;
+use Elcreator\aFina\Webhooks\WebhookHandoff;
+use Elcreator\aFina\Webhooks\WebhookReceipts;
+use Elcreator\aFina\Webhooks\WebhookRegistry;
+use Elcreator\aFina\Webhooks\WebhookRejectedException;
+use Elcreator\aFina\Webhooks\WebhookRequest;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+const AFINA_HOOK_KEY = 'demo-whsec-0123456789abcdef';
+
+/** HMAC over the raw body, bound to the connection's environment. */
+final class AfinaHmacVerifier implements ConnectorWebhookVerifierInterface
+{
+    public function __construct(private string $environment = 'live')
+    {
+    }
+
+    public function verify(WebhookRequest $request, Connection $connection): VerifiedWebhook
+    {
+        $expected = hash_hmac('sha256', $request->rawBody, AFINA_HOOK_KEY);
+
+        if (!hash_equals($expected, (string) $request->header('X-Signature'))) {
+            throw new WebhookRejectedException('Bad signature.');
+        }
+
+        $data = json_decode($request->rawBody, true) ?: [];
+        $signed = isset($data['ts']) ? new DateTimeImmutable('@' . $data['ts']) : null;
+
+        return new VerifiedWebhook($this->environment, (string) ($data['type'] ?? ''), $data['id'] ?? null, $signed, (bool) ($data['natural'] ?? false));
+    }
+}
+
+/** Records a fact for `payment`, refuses everything else. */
+final class AfinaFactProcessor implements ConnectorWebhookProcessorInterface
+{
+    public array $results = [];
+
+    public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+    {
+        $data = json_decode($rawBody, true);
+
+        if ($webhook->eventType !== 'payment') {
+            throw new UnprocessableWebhookException('unknown_type');
+        }
+
+        $this->results[] = (new DatabaseFactRegistry())->record(new FactCandidate(
+            'PaymentCaptured', 'adolibarr', $connection->provider(), $connection->accountKey(), $connection->environment(),
+            $data['receipt'], new Money($data['amount'], 'EUR'), '2026-12-01T10:00:00.000Z',
+        ));
+    }
+}
+
+function afinaSigned(array $data, ?string $key = null): WebhookRequest
+{
+    $body = json_encode($data);
+
+    return new WebhookRequest($body, ['x-signature' => hash_hmac('sha256', $body, $key ?? AFINA_HOOK_KEY)]);
+}
+
+beforeEach(function () {
+    $this->app = afinaBoot();
+    $repo = new ConnectionRepository(new Crypt(Crypt::generateKey()));
+    $this->connection = $repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'active'));
+    $this->registry = new WebhookRegistry();
+    $this->processor = new AfinaFactProcessor();
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), $this->processor);
+    $receipts = new WebhookReceipts();
+    $this->make = fn (int $max = 262144, bool $store = false, ?WebhookHandoff $handoff = null) => new ConnectorWebhookIntake(
+        $repo, $this->registry, $receipts, $handoff ?? new SynchronousWebhookHandoff($this->registry, $receipts), $max, 300, $store,
+    );
+    $this->intake = ($this->make)();
+});
+
+it('records a durable receipt and a fact, answering 200', function () {
+    $response = $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $receipt = DB::table('afina_webhook_receipts')->first();
+
+    expect($response->status)->toBe(200)
+        ->and($receipt->state)->toBe('processed')
+        ->and($receipt->body)->toBeNull()
+        ->and($receipt->body_hash)->toStartWith('sha256:')
+        ->and($this->processor->results[0]->status)->toBe(CanonicalFactResult::CREATED);
+});
+
+it('writes the receipt before the handoff runs', function () {
+    $seen = null;
+    $handoff = new class ($seen) implements WebhookHandoff {
+        public function __construct(private &$seen)
+        {
+        }
+
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->seen = DB::table('afina_webhook_receipts')->where('id', $receiptId)->value('state');
+        }
+    };
+
+    ($this->make)(262144, false, $handoff)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment']));
+
+    expect($seen)->toBe('received');
+});
+
+it('stores the body only when enabled', function () {
+    ($this->make)(262144, true)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+
+    expect(DB::table('afina_webhook_receipts')->value('body'))->not->toBeNull();
+});
+
+it('answers 4xx and writes no receipt for a bad signature', function () {
+    $response = $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment'], 'wrong-key'));
+
+    expect($response->status)->toBe(401)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0)
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('answers 404 for unknown connections, unusable states and unregistered providers', function () {
+    $repo = new ConnectionRepository(new Crypt(Crypt::generateKey()));
+    $paused = $repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'paused-acct', 'paused'));
+    $other = $repo->upsert(new ConnectionChange('nobody', 'erp', 'live', 'x', 'active'));
+    $request = afinaSigned(['id' => 'e1']);
+
+    expect($this->intake->handle('00000000-0000-4000-8000-000000000000', $request)->status)->toBe(404)
+        ->and($this->intake->handle($paused->publicId(), $request)->status)->toBe(404)
+        ->and($this->intake->handle($other->publicId(), $request)->status)->toBe(404)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});
+
+it('rejects an oversized body before any processing', function () {
+    $intake = ($this->make)(64);
+    $response = $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'pad' => str_repeat('x', 100)]));
+
+    expect($response->status)->toBe(413)->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});
+
+it('rejects a stale signed timestamp and a wrong environment', function () {
+    $stale = $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'ts' => time() - 3600]));
+
+    $this->registry->register('dolibarr', new AfinaHmacVerifier('sandbox'), $this->processor);
+    $wrongEnv = $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e2']));
+
+    expect($stale->status)->toBe(400)->and($wrongEnv->status)->toBe(401)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});
+
+it('answers 2xx and quarantines a verified but unprocessable event', function () {
+    $response = $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'mystery']));
+    $receipt = DB::table('afina_webhook_receipts')->first();
+
+    expect($response->status)->toBe(200)
+        ->and($receipt->state)->toBe('quarantined')
+        ->and($receipt->reason)->toBe('unknown_type');
+});
+
+it('quarantines when no processor is registered', function () {
+    $this->registry->register('dolibarr', new AfinaHmacVerifier());
+    $response = $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment']));
+
+    expect($response->status)->toBe(200)->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('quarantined');
+});
+
+it('keeps a receipt as failed when processing crashes, still answering 2xx', function () {
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class implements ConnectorWebhookProcessorInterface {
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            throw new RuntimeException('db down');
+        }
+    });
+
+    expect($this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1']))->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed');
+});
+
+it('acknowledges a redelivery without processing twice, and refuses changed bytes', function () {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    $again = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    $changed = $this->intake->handle($this->connection->publicId(), afinaSigned(array_replace($body, ['amount' => 999])));
+
+    expect($again->status)->toBe(200)->and($again->body['status'])->toBe('duplicate')
+        ->and($this->processor->results)->toHaveCount(1)
+        ->and($changed->status)->toBe(409)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(1);
+});
+
+it('acknowledges a re-signed retry under a natural key as a redelivery', function () {
+    $body = ['id' => 'payment|r1', 'natural' => true, 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'attempt' => 1];
+    $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    $retry = $this->intake->handle($this->connection->publicId(), afinaSigned(array_replace($body, ['attempt' => 2])));
+
+    expect($retry->status)->toBe(200)->and($retry->body['status'])->toBe('duplicate')
+        ->and($this->processor->results)->toHaveCount(1)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(1);
+});
+
+it('sends the same receipt id with a different amount to quarantine through a webhook', function () {
+    $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e2', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 501]));
+
+    expect($this->processor->results[1]->status)->toBe(CanonicalFactResult::QUARANTINED);
+});
+
+it('serves the controller with JSON and refuses a declared oversize body', function () {
+    $controller = new WebhookController(($this->make)(64), 0);
+    $big = Request::create('/x', 'POST', [], [], [], ['CONTENT_LENGTH' => '500'], 'x');
+    $ok = Request::create('/x', 'POST', [], [], [], [], json_encode(['id' => 'e1', 'type' => 'mystery']));
+    $ok->headers->set('X-Signature', hash_hmac('sha256', $ok->getContent(), AFINA_HOOK_KEY));
+
+    expect($controller->receive($big, $this->connection->publicId())->getStatusCode())->toBe(413)
+        ->and($controller->receive($ok, $this->connection->publicId())->getStatusCode())->toBe(200);
+});
+
+it('declares the webhook route with a CSRF exemption for that route only', function () {
+    $router = new Illuminate\Routing\Router(new Illuminate\Events\Dispatcher($this->app), $this->app);
+    $this->app->instance('router', $router);
+    Illuminate\Support\Facades\Facade::clearResolvedInstance('router');
+
+    require afinaPath('routes/webhooks.php');
+    $router->getRoutes()->refreshNameLookups();
+    $route = $router->getRoutes()->getByName('afina.webhooks.receive');
+
+    expect($route->uri())->toBe('afina/webhooks/{publicId}')
+        ->and($route->methods())->toContain('POST')
+        ->and($route->excludedMiddleware())->toContain('EvolutionCMS\\Middleware\\VerifyCsrfToken')
+        ->and($route->uri())->not->toContain('mgr');
+});
