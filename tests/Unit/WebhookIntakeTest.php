@@ -107,17 +107,40 @@ it('writes the receipt before the handoff runs', function () {
         {
         }
 
-        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
         {
             $this->seen = DB::table('afina_webhook_receipts')->where('id', $receiptId)->value('state');
-
-            return 'received';
         }
     };
 
-    ($this->make)(262144, false, $handoff)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment']));
+    $response = ($this->make)(262144, false, $handoff)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment']));
 
-    expect($seen)->toBe('received');
+    expect($seen)->toBe('received')->and($response->status)->toBe(200);
+});
+
+it('keeps answering 2xx through a handoff that does not report its outcome', function () {
+    $handoff = new class ($this->receipts) implements WebhookHandoff {
+        public int $calls = 0;
+
+        public function __construct(private WebhookReceipts $receipts)
+        {
+        }
+
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->calls++;
+            $this->receipts->mark($receiptId, 'failed', 'legacy');
+        }
+    };
+    $intake = ($this->make)(262144, false, $handoff);
+    $body = ['id' => 'e1', 'type' => 'payment'];
+
+    $first = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect([$first->status, $again->status])->toBe([200, 200])
+        ->and($again->body)->toBe(['status' => 'duplicate'])
+        ->and($handoff->calls)->toBe(2);
 });
 
 it('stores the body only when enabled', function () {

@@ -265,7 +265,8 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
   and quarantined. If inline processing crashes, the receipt stays `failed` and the answer is 503, so the sender
   delivers again; a redelivery processes a `received` or `failed` receipt and only acknowledges a settled one. A
   redelivery that keeps its original signed timestamp is accepted past the replay window only when its receipt already
-  exists; an unseen stale event is still refused. The queued handoff answers 2xx and leaves the retries to its job.
+  exists; an unseen stale event is still refused. The queued handoff answers 2xx and leaves the retries to its job. A
+  custom handoff reports a crash by also implementing `ReportingWebhookHandoff`; a plain `WebhookHandoff` is answered 2xx.
 
 ## Data minimisation and data subjects
 
