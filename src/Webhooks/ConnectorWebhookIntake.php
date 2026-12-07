@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Webhooks;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Hooks\SoftEvents;
 
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
@@ -14,9 +15,13 @@ use Elcreator\aFina\Connections\ConnectionRepository;
  * redelivers and the redelivery retries it, even past the replay window: a stale delivery is
  * accepted only as a redelivery of an existing receipt.
  * Unknown connections, unusable states and unregistered providers all answer a bare 404.
+ * Size, connection, signature and replay refusals also fire `afina.WebhookRejected` (no body, no headers).
  */
 final class ConnectorWebhookIntake
 {
+    /** The route's URI template, as `afina.WebhookRejected` names it. */
+    public const ROUTE = 'afina/webhooks/{publicId}';
+
     public function __construct(
         private ConnectionRepository $connections,
         private WebhookRegistry $registry,
@@ -36,31 +41,31 @@ final class ConnectorWebhookIntake
     public function handle(string $publicId, WebhookRequest $request): WebhookResponse
     {
         if (strlen($request->rawBody) > $this->maxBodyBytes) {
-            return new WebhookResponse(413, ['error' => 'payload_too_large']);
+            return $this->tooLarge($publicId);
         }
 
         try {
             $connection = $this->connections->getByPublicId($publicId);
         } catch (ConnectionException) {
-            return new WebhookResponse(404);
+            return self::rejected(new WebhookResponse(404), null, $publicId, 'unknown_connection');
         }
 
         $verifier = $this->registry->verifier($connection->provider());
 
         if ($verifier === null || !in_array($connection->status(), ['active', 'degraded'], true)) {
-            return new WebhookResponse(404);
+            return self::rejected(new WebhookResponse(404), $connection->provider(), $publicId, 'unknown_connection');
         }
 
         try {
             $verified = $verifier->verify($request, $connection);
         } catch (WebhookRejectedException) {
-            return new WebhookResponse(401, ['error' => 'invalid_signature']);
+            return self::rejected(new WebhookResponse(401, ['error' => 'invalid_signature']), $connection->provider(), $publicId, 'signature');
         } catch (\Throwable) {
             return new WebhookResponse(400, ['error' => 'bad_request']);
         }
 
         if ($verified->environment !== $connection->environment()) {
-            return new WebhookResponse(401, ['error' => 'invalid_signature']);
+            return self::rejected(new WebhookResponse(401, ['error' => 'invalid_signature']), $connection->provider(), $publicId, 'signature');
         }
 
         if ($verified->signedAt !== null
@@ -69,7 +74,7 @@ final class ConnectorWebhookIntake
             $receipt = $this->receipts->existing($connection->id(), $verified, $request->rawBody);
 
             if ($receipt === null) {
-                return new WebhookResponse(400, ['error' => 'stale']);
+                return self::rejected(new WebhookResponse(400, ['error' => 'stale']), $connection->provider(), $publicId, 'replay');
             }
         } else {
             $receipt = $this->receipts->record($connection->id(), $connection->provider(), $verified, $request->rawBody, $this->storeBody);
@@ -95,6 +100,19 @@ final class ConnectorWebhookIntake
         }
 
         return new WebhookResponse(200, ['status' => 'accepted']);
+    }
+
+    /** 413 for a body over the limit, also when the controller refuses it by its declared length. */
+    public function tooLarge(string $publicId): WebhookResponse
+    {
+        return self::rejected(new WebhookResponse(413, ['error' => 'payload_too_large']), null, $publicId, 'too_large');
+    }
+
+    private static function rejected(WebhookResponse $response, ?string $provider, string $publicId, string $reason): WebhookResponse
+    {
+        SoftEvents::webhookRejected(self::ROUTE, $provider, $publicId, $reason);
+
+        return $response;
     }
 
     /** The state the handoff left, or null when it does not report one (answered 2xx, as before). */

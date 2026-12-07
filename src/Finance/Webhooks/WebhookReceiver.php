@@ -11,6 +11,7 @@ use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +29,9 @@ final class WebhookReceiver
 {
     public const MAX_BODY_BYTES = 262144;
 
+    /** The route's URI template, as `afina.WebhookRejected` names it. */
+    public const ROUTE = 'afina/finance/webhooks/{connection}';
+
     /** Encrypted payload has to fit comfortably in the receipt row. */
     private const MAX_NOTIFICATION_BYTES = 65536;
 
@@ -44,19 +48,19 @@ final class WebhookReceiver
     public function receive(string $publicId, string $rawBody, array $headers): WebhookResponse
     {
         if (strlen($rawBody) > self::MAX_BODY_BYTES) {
-            return new WebhookResponse(413, 'too_large');
+            return self::rejected(new WebhookResponse(413, 'too_large'), null, $publicId, 'too_large');
         }
 
         try {
             $connection = $this->connections->getByPublicId($publicId);
         } catch (ConnectionException) {
-            return new WebhookResponse(404, 'not_found');
+            return self::rejected(new WebhookResponse(404, 'not_found'), null, $publicId, 'unknown_connection');
         }
 
         $provider = $connection->status() === 'disabled' ? null : $this->providers->webhookProvider($connection->provider());
 
         if ($provider === null) {
-            return new WebhookResponse(404, 'not_found');
+            return self::rejected(new WebhookResponse(404, 'not_found'), $connection->provider(), $publicId, 'unknown_connection');
         }
 
         $request = new WebhookRequest(
@@ -70,15 +74,15 @@ final class WebhookReceiver
         try {
             $notification = $provider->verify($request);
         } catch (WebhookVerificationException) {
-            // TODO: bounded, redacted security telemetry for rejected requests.
-            return new WebhookResponse(401, 'unverified');
+            // A stale signed timestamp fails here too: providers do not tell it apart from a bad signature.
+            return self::rejected(new WebhookResponse(401, 'unverified'), $connection->provider(), $publicId, 'signature');
         } catch (\Throwable) {
             // Could not check (e.g. the secret was unreadable): not a rejection, so the provider retries.
             return new WebhookResponse(503, 'retry_later');
         }
 
         if (!hash_equals(VerifiedNotification::hashBody($rawBody), $notification->bodyHash)) {
-            return new WebhookResponse(401, 'unverified');
+            return self::rejected(new WebhookResponse(401, 'unverified'), $connection->provider(), $publicId, 'signature');
         }
 
         try {
@@ -97,6 +101,13 @@ final class WebhookReceiver
         }
 
         return new WebhookResponse(200, $outcome === ReceiptProcessor::RECEIVED ? 'accepted' : $outcome);
+    }
+
+    private static function rejected(WebhookResponse $response, ?string $provider, string $publicId, string $reason): WebhookResponse
+    {
+        SoftEvents::webhookRejected(self::ROUTE, $provider, $publicId, $reason);
+
+        return $response;
     }
 
     /** @return array{int, string} receipt id and received|duplicate|quarantined */

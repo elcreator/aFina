@@ -2,22 +2,26 @@
 
 namespace Elcreator\aFina\Console;
 
+use Elcreator\aFina\Privacy\SharedSubject;
 use Elcreator\aFina\Privacy\SubjectData;
 
-/** Erases the subject's personal data, leaving an audited tombstone. Without --force it only reports. */
+/**
+ * Erases the subject's personal data, leaving an audited tombstone. Without --force it only reports.
+ * With `privacy.shared_subject` on, packages that answer evo.SubjectData erase theirs too (after
+ * aFina's own erasure) or, without --force, report what they would erase.
+ */
 class SubjectEraseCommand extends SubjectCommand
 {
-    protected $signature = 'afina:subject:erase
-        {--local=* : Local identity as type:id}
-        {--external=* : External id}
-        {--provider= : Limit refs to a provider}
+    protected const SHARED_ACTION = 'erase';
+
+    protected $signature = 'afina:subject:erase' . self::SUBJECT_OPTIONS . '
         {--actor= : Who requested the erasure}
         {--reason= : Why (recorded in the audit)}
         {--force : Erase; without it nothing changes}';
 
     protected $description = 'Erase a data subject: personal data is replaced by a tombstone and an audit record.';
 
-    public function handle(SubjectData $data): int
+    public function handle(SubjectData $data, SharedSubject $shared = new SharedSubject()): int
     {
         $subject = $this->subject();
 
@@ -30,6 +34,7 @@ class SubjectEraseCommand extends SubjectCommand
                 $this->line(sprintf('%-17s %d', $location, $count));
             }
 
+            $this->shared($shared, true);
             $this->warn('Nothing erased. Repeat with --force, --actor and --reason to erase.');
 
             return self::FAILURE;
@@ -49,6 +54,23 @@ class SubjectEraseCommand extends SubjectCommand
             $this->line(sprintf('%-17s %d', $location, $count));
         }
 
+        $this->shared($shared, false, [
+            'actor' => trim((string) $this->option('actor')),
+            'reason' => trim((string) $this->option('reason')),
+            'erasure_id' => $result['erasure_id'],
+        ]);
+
         return self::SUCCESS;
+    }
+
+    private function shared(SharedSubject $shared, bool $dryRun, array $extra = []): void
+    {
+        if (!SharedSubject::shares('erase')) {
+            $this->notShared();
+
+            return;
+        }
+
+        $this->packageLines($shared->ask('erase', $this->sharedSubject(), $dryRun, $extra), $dryRun ? 'found' : 'erased');
     }
 }
