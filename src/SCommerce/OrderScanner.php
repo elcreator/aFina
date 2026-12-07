@@ -32,9 +32,7 @@ final class OrderScanner
         $cursor = $this->cursor();
         $at = $cursor['updated_at'];
 
-        $rows = $this->adapter->orders()
-            ->where(static fn ($q) => $q->where('updated_at', '>', $at)->orWhere(static fn ($q) => $q->where('updated_at', $at)->where('id', '>', $cursor['id'])))
-            ->orderBy('updated_at')->orderBy('id')->limit(max(1, $limit))->get();
+        $rows = $this->adapter->changedAfter($at, $cursor['id'])->limit(max(1, $limit))->get();
 
         $published = 0;
 
@@ -82,7 +80,7 @@ final class OrderScanner
 
     private function format(mixed $time): string
     {
-        return ($time instanceof \DateTimeInterface ? Carbon::instance(\DateTime::createFromInterface($time)) : Carbon::parse((string) $time))->format('Y-m-d H:i:s');
+        return SCommerceAdapter::keysetTime($time);
     }
 
     private function db(): ConnectionInterface

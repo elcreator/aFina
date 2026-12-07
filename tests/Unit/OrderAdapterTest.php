@@ -240,9 +240,9 @@ it('lifts a nested address object and recipient fields, and lets flat fields win
 
 it('keeps the fingerprint of orders whose delivery fields are flat', function () {
     $row = afinaOrderRow(['products' => json_encode([])]);
-    $fingerprint = static fn (array $delivery) => (new OrderMapper())->snapshot(['delivery_info' => json_encode($delivery)] + $row)->fingerprint();
+    $fingerprint = static fn (array $delivery) => (new OrderMapper())->snapshot(['delivery_info' => json_encode($delivery)] + $row)->priorFingerprints()[0];
 
-    // Pinned before nested addresses were lifted.
+    // Pinned before nested addresses were lifted; K40 fields are outside the fingerprint stored then.
     expect($fingerprint(['method' => 'courier', 'address' => 'Obchodna 12', 'city' => 'Bratislava', 'zip' => '81106', 'country' => 'SK', 'cost' => 3.9]))
         ->toBe('sha256:39973a9ff3df1e00da93bcd47538f4266cebf6b39495f36b21e1fa66417fc823')
         ->and($fingerprint(['method' => 'courier', 'street' => 'Obchodna', 'house' => '12', 'cost' => 3.9]))

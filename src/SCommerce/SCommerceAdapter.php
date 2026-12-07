@@ -2,15 +2,22 @@
 
 namespace Elcreator\aFina\SCommerce;
 
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\ChangePage;
+use Elcreator\aFina\Commerce\ChangeQuery;
 use Elcreator\aFina\Commerce\CustomerProviderInterface;
 use Elcreator\aFina\Commerce\CustomerSnapshot;
 use Elcreator\aFina\Commerce\IdentityConflictException;
 use Elcreator\aFina\Commerce\NotFoundException;
-use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderPage;
+use Elcreator\aFina\Commerce\OrderQuery;
+use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\ProductMatch;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
 use Elcreator\aFina\Commerce\SkuQuery;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -20,10 +27,21 @@ use Illuminate\Support\Facades\Schema;
  * site's connection apply); customers and products are read from their tables, which keeps the
  * adapter free of sCommerce and Evolution CMS user classes.
  */
-final class SCommerceAdapter implements OrderProviderInterface, CustomerProviderInterface, ProductProviderInterface
+final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerProviderInterface, ProductProviderInterface
 {
     /** Guests are found among this many newest guest orders. */
     private const GUEST_SCAN_LIMIT = 2000;
+
+    /**
+     * Payment statuses of an order not paid in full (sOrder::PAYMENT_STATUS_*): pending, awaiting confirmation,
+     * partially paid, failed, cancelled, rejected, authorized, pending verification, expired.
+     */
+    public const OPEN_PAYMENT_STATUSES = [0, 1, 2, 4, 9, 10, 11, 12, 13];
+
+    /** Order statuses that end an order (sOrder::ORDER_STATUS_*): deleted, cancelled, returned, failed. */
+    public const CLOSED_ORDER_STATUSES = [0, 9, 12, 13];
+
+    private ?bool $hasMeta = null;
 
     /** @param class-string<Model> $orderModel */
     public function __construct(
@@ -54,6 +72,164 @@ final class SCommerceAdapter implements OrderProviderInterface, CustomerProvider
         return $draft->withRevision($this->ingest->revision($draft->environment, $draft->localId));
     }
 
+    public function list(OrderQuery $query): OrderPage
+    {
+        return $this->page($this->filtered($query), $query);
+    }
+
+    public function openOrders(OrderQuery $query): OrderPage
+    {
+        $orders = $this->filtered($query)->whereIn('payment_status', self::OPEN_PAYMENT_STATUSES)->whereNotIn('status', self::CLOSED_ORDER_STATUSES);
+
+        if ($this->softDeletes()) {
+            $orders->whereNull((new $this->orderModel())->getDeletedAtColumn());
+        }
+
+        return $this->page($orders, $query);
+    }
+
+    /** The keyset of OrderScanner, with the position kept in the cursor instead of a checkpoint. */
+    public function changes(ChangeQuery $query): ChangePage
+    {
+        $at = $query->cursor === null ? ['u' => '1970-01-01 00:00:00', 'i' => 0] : self::decodeCursor($query->cursor, 'changes');
+        $orders = $this->changedAfter($at['u'], $at['i']);
+        $this->whereEnvironment($orders, $query->environment);
+        $rows = $orders->limit($query->limit + 1)->get();
+        $more = $rows->count() > $query->limit;
+        $rows = $rows->take($query->limit);
+        $last = $rows->last();
+
+        if ($last !== null) {
+            $at = ['u' => self::keysetTime($last->updated_at ?? $last->created_at), 'i' => (int) $last->getKey()];
+        }
+
+        return new ChangePage($this->snapshots($rows), self::encodeCursor(['k' => 'changes', 'u' => $at['u'], 'i' => $at['i']]), $more);
+    }
+
+    /** Orders after the position (updated_at, id), oldest change first; `updated_at` as the database stores it. */
+    public function changedAfter(string $updatedAt, int $id): Builder
+    {
+        return $this->orders()
+            ->where(static fn ($q) => $q->where('updated_at', '>', $updatedAt)->orWhere(static fn ($q) => $q->where('updated_at', $updatedAt)->where('id', '>', $id)))
+            ->orderBy('updated_at')->orderBy('id');
+    }
+
+    /** A row time as the keyset compares it. */
+    public static function keysetTime(mixed $time): string
+    {
+        return ($time instanceof \DateTimeInterface ? Carbon::instance(\DateTime::createFromInterface($time)) : Carbon::parse((string) $time))->format('Y-m-d H:i:s');
+    }
+
+    private function filtered(OrderQuery $query): Builder
+    {
+        $orders = $this->orders();
+        $this->whereEnvironment($orders, $query->environment);
+
+        foreach (['>=' => $query->createdFrom, '<' => $query->createdBefore] as $operator => $time) {
+            if ($time !== null) {
+                // Stored in the site's time zone, as the mapper reads it.
+                $orders->where('created_at', $operator, Carbon::instance($time)->setTimezone(date_default_timezone_get())->format('Y-m-d H:i:s'));
+            }
+        }
+
+        if ($query->statuses !== []) {
+            $orders->whereIn('status', $query->statuses);
+        }
+
+        if ($query->paymentStatuses !== []) {
+            $orders->whereIn('payment_status', $query->paymentStatuses);
+        }
+
+        if ($query->ids !== []) {
+            $orders->whereIn('id', array_map('intval', array_filter($query->ids, 'ctype_digit')) ?: [0]);
+        }
+
+        if ($query->cursor !== null) {
+            $orders->where('id', '>', self::decodeCursor($query->cursor, 'list')['i']);
+        }
+
+        return $orders;
+    }
+
+    private function page(Builder $orders, OrderQuery $query): OrderPage
+    {
+        $rows = $orders->orderBy('id')->limit($query->limit + 1)->get();
+        $more = $rows->count() > $query->limit;
+        $rows = $rows->take($query->limit);
+
+        return new OrderPage($this->snapshots($rows), $more ? self::encodeCursor(['k' => 'list', 'i' => (int) $rows->last()->getKey()]) : null);
+    }
+
+    /** As OrderMapper reads it: no `meta.integration.environment` or `live` is live, anything else is test. */
+    private function whereEnvironment(Builder $orders, ?string $environment): void
+    {
+        if ($environment === null) {
+            return;
+        }
+
+        if (!$this->hasMeta()) {
+            // sCommerce before 1.5 has no `meta`: every order is live.
+            if ($environment === 'test') {
+                $orders->whereRaw('1 = 0');
+            }
+
+            return;
+        }
+
+        $path = 'meta->integration->environment';
+
+        if ($environment === 'live') {
+            $orders->where(static fn ($q) => $q->whereNull('meta')->orWhereNull($path)->orWhere($path, 'live'));
+        } else {
+            $orders->whereNotNull($path)->where($path, '!=', 'live');
+        }
+    }
+
+    /** @return list<OrderSnapshot> with their stored revisions, read in one query */
+    private function snapshots(Collection $rows): array
+    {
+        $rows = array_values(array_map(static fn (Model $order) => $order->getAttributes(), $rows->all()));
+        $revisions = $this->ingest->revisions(array_map(static fn (array $row) => (string) $row['id'], $rows));
+
+        return array_map(function (array $row) use ($revisions): OrderSnapshot {
+            $draft = $this->mapper->snapshot($row);
+
+            return $draft->withRevision($revisions[$draft->environment . ':' . $draft->localId] ?? 0);
+        }, $rows);
+    }
+
+    private function hasMeta(): bool
+    {
+        $model = new $this->orderModel();
+
+        return $this->hasMeta ??= $model->getConnection()->getSchemaBuilder()->hasColumn($model->getTable(), 'meta');
+    }
+
+    private function softDeletes(): bool
+    {
+        return in_array(\Illuminate\Database\Eloquent\SoftDeletes::class, class_uses_recursive($this->orderModel), true);
+    }
+
+    /** @param array<string, string|int> $data */
+    private static function encodeCursor(array $data): string
+    {
+        return rtrim(strtr(base64_encode(json_encode($data, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    }
+
+    /** @return array{u: string, i: int} */
+    private static function decodeCursor(string $cursor, string $kind): array
+    {
+        $data = json_decode((string) base64_decode(strtr($cursor, '-_', '+/'), true), true);
+        $valid = is_array($data) && ($data['k'] ?? null) === $kind && is_int($data['i'] ?? null) && $data['i'] >= 0
+            && ($kind !== 'changes' || (is_string($data['u'] ?? null) && preg_match('/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\z/', $data['u']) === 1));
+
+        if (!$valid) {
+            throw new \InvalidArgumentException("Not a sCommerce {$kind} cursor.");
+        }
+
+        return ['u' => (string) ($data['u'] ?? ''), 'i' => $data['i']];
+    }
+
     /** @return array<string, mixed>|null raw attributes, soft-deleted included */
     public function row(string $localId): ?array
     {
@@ -70,9 +246,7 @@ final class SCommerceAdapter implements OrderProviderInterface, CustomerProvider
     {
         $query = (new $this->orderModel())->newQuery();
 
-        return in_array(\Illuminate\Database\Eloquent\SoftDeletes::class, class_uses_recursive($this->orderModel), true)
-            ? $query->withTrashed()
-            : $query;
+        return $this->softDeletes() ? $query->withTrashed() : $query;
     }
 
     /** EVO 3.x tables `users` / `user_attributes` (renamed from web_users); the query builder applies the prefix. */

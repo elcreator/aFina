@@ -3,9 +3,12 @@
 namespace Elcreator\aFina\SCommerce;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderCustomer;
 use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\OrderTotals;
+use Elcreator\aFina\Commerce\PaymentInstallment;
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 
@@ -15,6 +18,7 @@ use Elcreator\aFina\Events\Money;
  *
  * Tax data comes only from what sCommerce stored (`sCommerce.ResolveOrderTaxes` listeners:
  * line `tax_*` keys and `s_orders.totals`); a missing or malformed value stays null.
+ * The customer comes from `user_info`; `company` and `vat_validated` only when a site's checkout added them.
  */
 final class OrderMapper
 {
@@ -26,6 +30,12 @@ final class OrderMapper
      */
     public const ADDRESS_KEYS = ['address', 'street', 'house', 'build', 'flat', 'room', 'city', 'region', 'zip', 'postcode', 'country', 'warehouse'];
 
+    /**
+     * Dot paths of `s_orders.meta` a snapshot carries. Never `integration.testRecipients` (emails), `actorId`
+     * or `reference`, nor the keys sCommerce rewrites on its own (`inventory`, `actual_quantity_ops`).
+     */
+    public const META_KEYS = ['integration.source'];
+
     /** @param array<string, mixed> $row */
     public function snapshot(array $row, int $revision = 0): OrderSnapshot
     {
@@ -34,6 +44,9 @@ final class OrderMapper
         $user = self::json($row['user_info'] ?? null);
         $userId = (int) ($row['user_id'] ?? 0);
         $email = strtolower(trim((string) ($user['email'] ?? '')));
+        $delivery = self::json($row['delivery_info'] ?? null);
+        $lines = $this->lines(self::json($row['products'] ?? null), $currency);
+        $customer = self::customer($user);
 
         return new OrderSnapshot(
             self::SOURCE,
@@ -44,18 +57,25 @@ final class OrderMapper
             $userId > 0 ? (string) $userId : null,
             $userId === 0 && $email !== '' ? self::guestIdentity($email, $environment) : null,
             self::scalars($user),
-            self::shipping(self::json($row['delivery_info'] ?? null)),
+            self::shipping($delivery),
             (int) ($row['status'] ?? 0),
             (int) ($row['payment_status'] ?? 0),
             self::time($row['created_at'] ?? null),
             self::time($row['updated_at'] ?? $row['created_at'] ?? null),
             $currency,
             self::money($row['cost'] ?? 0, $currency),
-            $this->lines(self::json($row['products'] ?? null), $currency),
+            $lines,
             ($row['deleted_at'] ?? null) !== null || (int) ($row['status'] ?? 1) === 0,
             // The stored business number as is; never the `identifier`, which opens the pay link.
             is_scalar($row['reference'] ?? null) && trim((string) $row['reference']) !== '' ? trim((string) $row['reference']) : null,
             self::totals(self::json($row['totals'] ?? null), $currency),
+            $customer,
+            self::billingAddress($user, $customer),
+            self::deliveryRequired($delivery, $lines),
+            self::paymentSchedule(self::json($row['payment_info'] ?? null), $currency),
+            self::meta(self::json($row['meta'] ?? null)),
+            self::text($row['lang'] ?? null),
+            self::text($row['domain'] ?? null),
         );
     }
 
@@ -84,11 +104,12 @@ final class OrderMapper
             $key = $seen[$key] > 1 ? $key . '#' . $seen[$key] : $key;
 
             $productSku = (string) ($line['product_sku'] ?? $line['sku'] ?? '');
+            $sku = (string) (($line['sku'] ?? '') !== '' ? $line['sku'] : $productSku);
             $lines[] = new OrderLine(
                 $key,
                 $productId,
                 $optionId,
-                (string) (($line['sku'] ?? '') !== '' ? $line['sku'] : $productSku),
+                $sku,
                 $productSku,
                 (string) ($line['title'] ?? $line['name'] ?? ''),
                 (string) ($line['quantity'] ?? 1),
@@ -101,10 +122,141 @@ final class OrderMapper
                 self::optionalMoney($line['tax_amount'] ?? null, $currency),
                 self::flag($line['prices_include_tax'] ?? null),
                 null, // sCommerce keeps no per-line discount
+                $productSku !== '' && $sku !== $productSku ? $sku : null,
+                self::optionalMoney($line['unit_price_net'] ?? null, $currency),
+                self::optionalMoney($line['unit_price_gross'] ?? null, $currency),
+                null, // sCommerce stores unit prices net and gross, not line amounts
+                null,
             );
         }
 
         return $lines;
+    }
+
+    /** @param array<mixed> $user */
+    private static function customer(array $user): ?OrderCustomer
+    {
+        $parts = array_filter([self::text($user['first_name'] ?? null), self::text($user['middle_name'] ?? null), self::text($user['last_name'] ?? null)], static fn (?string $part) => $part !== null);
+        $name = $parts === [] ? self::text($user['name'] ?? null) : implode(' ', $parts);
+        $company = self::text($user['company'] ?? null);
+        $vatId = self::text($user['vat'] ?? null);
+        $email = self::text($user['email'] ?? null);
+        $phone = self::text($user['phone'] ?? null);
+
+        if ($name === null && $company === null && $vatId === null && $email === null && $phone === null) {
+            return null;
+        }
+
+        return new OrderCustomer(
+            $company !== null || $vatId !== null ? OrderCustomer::COMPANY : OrderCustomer::PERSON,
+            $name,
+            $company,
+            $vatId,
+            // Only a stored boolean: a string such as "yes" is no evidence.
+            is_bool($user['vat_validated'] ?? null) ? $user['vat_validated'] : null,
+            $email === null ? null : strtolower($email),
+            $phone,
+        );
+    }
+
+    /** `user_info.address` as sCommerce checkout stores it: country, state, city, street, zip. */
+    private static function billingAddress(array $user, ?OrderCustomer $customer): ?PostalAddress
+    {
+        $address = is_array($user['address'] ?? null) ? $user['address'] : [];
+        $line1 = self::text($address['street'] ?? null);
+        $city = self::text($address['city'] ?? null);
+        $postcode = self::text($address['zip'] ?? $address['postcode'] ?? null);
+        $region = self::text($address['state'] ?? $address['region'] ?? null);
+        $countryText = self::text($address['country'] ?? null);
+
+        if ($line1 === null && $city === null && $postcode === null && $region === null && $countryText === null) {
+            return null;
+        }
+
+        $country = $countryText !== null && preg_match('/\A[A-Za-z]{2}\z/', $countryText) === 1 ? strtoupper($countryText) : null;
+
+        return new PostalAddress($customer?->name, $customer?->company, $line1, null, $city, $postcode, $region, $country, $countryText);
+    }
+
+    /**
+     * sCommerce stores `delivery_info.required = false` for a cart without shipped lines; older orders tell
+     * by a chosen delivery method, then by their lines (a line without the flag is shipped).
+     *
+     * @param list<OrderLine> $lines
+     */
+    private static function deliveryRequired(array $delivery, array $lines): ?bool
+    {
+        $required = self::flag($delivery['required'] ?? null);
+
+        if ($required !== null) {
+            return $required;
+        }
+
+        if (self::text($delivery['method'] ?? null) !== null) {
+            return true;
+        }
+
+        return $lines === [] ? null : array_filter($lines, static fn (OrderLine $line) => $line->requiresShipping) !== [];
+    }
+
+    /**
+     * `payment_info.schedule` (sCommerce `payment-schedule`); other `payment_info` keys stay out.
+     *
+     * @return list<PaymentInstallment>|null
+     */
+    private static function paymentSchedule(array $payment, string $currency): ?array
+    {
+        $schedule = is_array($payment['schedule'] ?? null) && array_is_list($payment['schedule']) ? $payment['schedule'] : [];
+        $items = [];
+
+        foreach ($schedule as $index => $item) {
+            $kind = is_array($item) ? self::text($item['kind'] ?? null) : null;
+            $amount = is_array($item) ? self::optionalMoney($item['amount'] ?? null, $currency) : null;
+
+            if ($kind === null || $amount === null) {
+                continue;
+            }
+
+            $items[] = new PaymentInstallment(self::text($item['id'] ?? null) ?? (string) ($index + 1), $kind, $amount,
+                self::text($item['due'] ?? null) ?? 'checkout', self::text($item['label'] ?? null));
+        }
+
+        return $items === [] ? null : $items;
+    }
+
+    /** @return array<string, mixed>|null the META_KEYS paths that hold a scalar, nested as stored */
+    private static function meta(array $meta): ?array
+    {
+        $out = [];
+
+        foreach (self::META_KEYS as $path) {
+            $value = $meta;
+
+            foreach (explode('.', $path) as $segment) {
+                $value = is_array($value) ? ($value[$segment] ?? null) : null;
+            }
+
+            if (is_string($value) || is_int($value) || is_bool($value)) {
+                $node = &$out;
+
+                foreach (explode('.', $path) as $segment) {
+                    $node = &$node[$segment];
+                }
+
+                $node = $value;
+                unset($node);
+            }
+        }
+
+        return $out === [] ? null : $out;
+    }
+
+    /** A trimmed non-empty string or integer as a string; anything else is null. */
+    private static function text(mixed $value): ?string
+    {
+        $value = is_string($value) || is_int($value) ? trim((string) $value) : '';
+
+        return $value === '' ? null : $value;
     }
 
     private static function totals(array $totals, string $currency): ?OrderTotals

@@ -635,6 +635,27 @@ aFina has not seen yet, 200 a minute, to every subscribed consumer. Every path r
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
 state and the journal live in kernel tables.
 
+### Order queries
+
+For backfill and reconcile the adapter also implements `Commerce\OrderQueryProviderInterface`, which extends
+`OrderProviderInterface`. It is a separate interface so an order provider that implements only `get()` keeps
+working. Check `instanceof OrderQueryProviderInterface` before using it. All three methods return snapshots with
+their stored revisions. Pages hold at most 200 orders (`limit`, default 50). Cursors are opaque, and a cursor from
+one method is refused by another.
+
+- `list(OrderQuery)`: every order, deleted and cancelled ones included, by id. `OrderQuery` filters by `environment`
+  (`live`/`test`, as the snapshot tells them), a creation period `[createdFrom, createdBefore)`, order `statuses`,
+  `paymentStatuses` and `ids`. An empty list means no filter. `OrderPage::$nextCursor` is `null` on the last page.
+- `openOrders(OrderQuery)`: like `list`, without soft-deleted orders. It keeps payment statuses of an order not paid in
+  full (`SCommerceAdapter::OPEN_PAYMENT_STATUSES`: pending, awaiting confirmation, partially paid, failed, cancelled,
+  rejected, authorized, pending verification, expired) and leaves out the order statuses deleted, cancelled, returned
+  and failed (`CLOSED_ORDER_STATUSES`).
+- `changes(ChangeQuery)`: orders changed after the cursor, by `(updated_at, id)`, which is the scan's keyset. Orders
+  with equal `updated_at` are neither skipped nor repeated. `ChangePage::$nextCursor` always holds the position to
+  continue from, also when nothing changed, and `hasMore` tells that more changes are already waiting. Like the
+  scan, it sees only the current state. A write that does not move `updated_at` is not seen, and neither is a
+  transaction that commits after a later change was read. Reconcile such cases with `list` over a period.
+
 ### Order snapshot fields
 
 Besides identity, contact, shipping, statuses, `total` and `lines`, a snapshot carries what the shop stored about
@@ -661,6 +682,36 @@ or `"8.5"`.
 None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
 fingerprint on its next ingest without a revision or an event.
+
+These fields are read from what sCommerce stores. A key sCommerce core never writes is read only when a site's
+checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null` otherwise.
+
+| Field | sCommerce source |
+|---|---|
+| `customer.type` | `company` when `company` or `vat_id` is present, else `person` |
+| `customer.name` | `user_info.first_name`, `middle_name`, `last_name` (or a legacy `user_info.name`) |
+| `customer.company` | `user_info.company`. Core does not store it, so it is `null` unless the checkout adds it |
+| `customer.vat_id` | `user_info.vat` (checkout field `user.vat`), trimmed |
+| `customer.vat_validated` | `user_info.vat_validated`, only a stored boolean. Core never writes it, and aFina validates nothing. Trust it only if the site sets it on the server, not from customer input |
+| `customer.email`, `customer.phone` | `user_info.email` (lowercased), `user_info.phone` |
+| `billing_address.name`, `.company` | the customer's name and company |
+| `billing_address.line1`, `.city`, `.postcode`, `.region` | `user_info.address.street`, `city`, `zip`, `state` |
+| `billing_address.line2` | `null`: not stored |
+| `billing_address.country` | `user_info.address.country` when it is two letters (uppercased), else `null` |
+| `billing_address.country_text` | `user_info.address.country` as entered (free text), for consumers that map country names |
+| `delivery_required` | `delivery_info.required` when stored (`false` for a cart without shipped lines), else `true` with a delivery method, else whether a line requires shipping; `null` without lines |
+| `payment_schedule` | `payment_info.schedule` (`payment-schedule`): `{id, kind, amount, due, label}` per item. No other `payment_info` key is read |
+| `meta` | only `s_orders.meta.integration.source` (the checkout path, such as `storefront`). Test recipients, actor ids, resolver references and inventory state stay out |
+| `lang`, `domain` | `s_orders.lang` and `s_orders.domain` (the site key) as stored, `null` where the column is missing |
+| line `variant_sku` | the effective `sku` when it differs from `product_sku` |
+| line `unit_price_net`, `unit_price_gross` | the line's `unit_price_net` and `unit_price_gross` (`line-tax-data`) |
+| line `tax_net`, `tax_gross` | `null`: sCommerce stores unit prices, not line amounts, and aFina computes none |
+
+`customer` and `billing_address` are personal data, like `contact`. An observe-only consumer never gets them. An
+allowlist consumer gets only the JSON Pointers it lists, such as `/customer/vat_id`. Erasure and subject export
+cover them with the rest of the stored snapshot. The fingerprint covers the new fields, so a changed billing address
+is an `OrderUpdated`. An order stored before them (`OrderSnapshot::priorFingerprints()`) whose content is otherwise
+unchanged takes the new fingerprint on its next ingest without a revision or an event.
 
 ### Payment methods
 
