@@ -12,6 +12,8 @@ use Elcreator\aFina\Privacy\SubjectData;
  */
 class SubjectEraseCommand extends SubjectCommand
 {
+    protected const SHARED_ACTION = 'erase';
+
     protected $signature = 'afina:subject:erase' . self::SUBJECT_OPTIONS . '
         {--actor= : Who requested the erasure}
         {--reason= : Why (recorded in the audit)}

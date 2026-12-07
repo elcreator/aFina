@@ -11,6 +11,8 @@ use Elcreator\aFina\Privacy\SubjectData;
  */
 class SubjectExportCommand extends SubjectCommand
 {
+    protected const SHARED_ACTION = 'export';
+
     protected $signature = 'afina:subject:export' . self::SUBJECT_OPTIONS;
 
     protected $description = 'Export all data held about a data subject as JSON.';

@@ -281,7 +281,9 @@ external refs, webhook receipts, deliveries, facts, events and source copies. `e
 redelivery or re-import cannot restore it.
 
 `--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
-an external id and the user as the local identity `evo_user:42`. The commands also fire the string event
+an external id and the user as the local identity `evo_user:42`; `--local=evo_user:42` names the user to them too.
+The event carries one user: while other packages would be asked, two different users in one run are refused before
+anything changes. The commands also fire the string event
 `evo.SubjectData {action: find|export|erase, subject: {email, user_id, external_ids[]}, dry_run}`. Each listening
 package answers for its own data with `{package, locations[], found, exported?, erased?}`, or with null when it
 holds nothing:

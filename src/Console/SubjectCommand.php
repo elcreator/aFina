@@ -7,12 +7,15 @@ use Elcreator\aFina\Privacy\SubjectSelector;
 use Illuminate\Console\Command;
 
 /**
- * Shared subject options of afina:subject:find|export|erase. `--email` and `--user` also name the
- * subject to other packages (evo.SubjectData); here the email is matched like an external id and
- * the user as the local identity `evo_user:<id>`.
+ * Shared subject options of afina:subject:find|export|erase. `--email` and `--user` (or
+ * `--local=evo_user:<id>`) also name the subject to other packages (evo.SubjectData); here the email
+ * is matched like an external id and the user as the local identity `evo_user:<id>`.
  */
 abstract class SubjectCommand extends Command
 {
+    /** The evo.SubjectData action of this command. */
+    protected const SHARED_ACTION = 'find';
+
     public const SUBJECT_OPTIONS = '
         {--local=* : Local identity as type:id}
         {--external=* : External id}
@@ -27,6 +30,12 @@ abstract class SubjectCommand extends Command
 
         if ($email === false || $user === false) {
             $this->error('--email takes an email address and --user a positive user id.');
+
+            return null;
+        }
+
+        if (count($this->userIds()) > 1 && SharedSubject::hasListeners() && SharedSubject::shares(static::SHARED_ACTION)) {
+            $this->error('Other packages are asked about one Evolution CMS user at a time: name one user per run.');
 
             return null;
         }
@@ -47,7 +56,25 @@ abstract class SubjectCommand extends Command
     /** @return array{email: ?string, user_id: ?string, external_ids: list<string>} */
     protected function sharedSubject(): array
     {
-        return SharedSubject::subject($this->email() ?: null, $this->user() ?: null, array_values(array_map('strval', (array) $this->option('external'))));
+        return SharedSubject::subject($this->email() ?: null, $this->userIds()[0] ?? null, array_values(array_map('strval', (array) $this->option('external'))));
+    }
+
+    /**
+     * The Evolution CMS user ids the subject is named by: --user and any --local=evo_user:<id>.
+     *
+     * @return list<string>
+     */
+    private function userIds(): array
+    {
+        $ids = $this->user() ? [$this->user()] : [];
+
+        foreach ((array) $this->option('local') as $local) {
+            if (preg_match('/^evo_user:([1-9][0-9]{0,18})$/D', trim((string) $local), $m) === 1) {
+                $ids[] = $m[1];
+            }
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /** Package answers, one line each, after a heading; nothing when no package answered. */

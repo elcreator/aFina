@@ -189,6 +189,38 @@ it('runs a dry run of the shared erasure without --force, then erases everywhere
         ->and($out)->toContain(implode(PHP_EOL, ['Other packages:', 'listener #1       listener_failed (RuntimeException)', 'aVoucher          2 (avoucher_recipients)']));
 });
 
+it('names the user to other packages when it is given only as --local=evo_user:<id>', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [$findCode] = afinaK30Subject(new SubjectFindCommand(), ['--local' => ['evo_user:42']]);
+    [$eraseCode] = afinaK30Subject(new SubjectEraseCommand(), ['--local' => ['customer:7', 'evo_user:42', 'evo_user:x'], '--user' => '42']);
+
+    expect($findCode)->toBe(0)->and($eraseCode)->toBe(1)
+        ->and(array_column($this->package->asked, 'subject'))->toBe([
+            ['email' => null, 'user_id' => '42', 'external_ids' => []],
+            ['email' => null, 'user_id' => '42', 'external_ids' => []],
+        ]);
+});
+
+it('refuses two different users when other packages would be asked, before anything is erased', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $args = ['--local' => ['evo_user:42'], '--user' => '43', '--force' => true, '--actor' => 'dpo', '--reason' => 'request'];
+
+    [$code, $out] = afinaK30Subject(new SubjectEraseCommand(), $args);
+    [$findCode] = afinaK30Subject(new SubjectFindCommand(), ['--local' => ['evo_user:42', 'evo_user:43']]);
+
+    expect($code)->toBe(1)->and($findCode)->toBe(1)
+        ->and($out)->toContain('one Evolution CMS user at a time')
+        ->and($this->package->asked)->toBe([])
+        ->and(DB::table('afina_erasures')->count())->toBe(0);
+
+    // Not shared while sharing is off: aFina alone handles both users as before.
+    $this->app['config']->set(SharedSubject::SETTING, false);
+    [$offCode] = afinaK30Subject(new SubjectEraseCommand(), $args);
+
+    expect($offCode)->toBe(0)->and(DB::table('afina_erasures')->count())->toBe(1);
+});
+
 it('does not ask other packages when aFina refuses the erasure', function () {
     $this->app['config']->set(SharedSubject::SETTING, true);
 
