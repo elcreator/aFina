@@ -20,7 +20,7 @@
         <div class="af-card">
             <h3>{{ $ui->t('ui_queue') }}</h3>
             <dl>
-                @foreach(['queued', 'retry', 'running', 'dead', 'history_pending'] as $key)
+                @foreach(['queued', 'retry', 'parked', 'running', 'dead', 'history_pending'] as $key)
                     <dt>{{ $ui->t('ui_queue_' . $key) }}</dt><dd>{{ $h['queue'][$key] ?? 0 }}</dd>
                 @endforeach
                 <dt>{{ $ui->t('ui_lag') }}</dt><dd>{{ $h['lag_seconds'] > 0 ? $ui->age($h['lag_seconds']) : '—' }}</dd>

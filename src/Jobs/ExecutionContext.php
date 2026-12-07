@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Jobs;
 /**
  * Immutable scope a job runs in. Source, connection and environment are part of the
  * deduplication scope; '' means "none" / "default", as in the kernel tables.
+ * Not to be confused with Finance\Data\ExecutionContext, the context of a payment attempt.
  */
 final readonly class ExecutionContext
 {

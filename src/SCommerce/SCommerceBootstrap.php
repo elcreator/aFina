@@ -2,8 +2,15 @@
 
 namespace Elcreator\aFina\SCommerce;
 
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\DatabaseTaskQueue;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\TaskQueue;
+use Elcreator\aFina\SCommerce\Console\BackfillCommand;
 use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\Payments\PaymentBridge;
 use Illuminate\Console\Application as Artisan;
@@ -27,10 +34,12 @@ final class SCommerceBootstrap
     ];
 
     /**
-     * Idempotent per container: listeners, observers, the legacy hook, the adapter binding and the scan command
-     * (`afina:scommerce:scan`, every minute in the CMS scheduler) are added once. Domain events are the primary
-     * source (committed, coalesced per operation); the observers, the hook and the scan are fallbacks. All of them
+     * Idempotent per container: listeners, observers, the legacy hook, the adapter binding, the scan command
+     * (`afina:scommerce:scan`, every minute in the CMS scheduler) and the backfill (`afina:scommerce:backfill`
+     * and its job type) are added once. Domain events are the primary source (committed, coalesced per operation); the observers, the hook and the scan are fallbacks. All of them
      * go through OrderIngest, so one change gives one event.
+     *
+     * OrderProviderInterface resolves to the adapter unless another order source bound it first.
      */
     public static function register(Container $app, string $orderModel = self::ORDER_MODEL, string $paymentModel = self::PAYMENT_MODEL): void
     {
@@ -45,7 +54,24 @@ final class SCommerceBootstrap
             return new SCommerceAdapter($orderModel, new OrderMapper(), $app->make(OrderIngest::class),
                 static fn (string $key): bool => class_exists($facade) && method_exists($facade, 'supportsIntegration') && $facade::supportsIntegration($key));
         });
+        $app->bindIf(OrderProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));
         $app->singleton(OrderScanner::class, static fn ($app) => new OrderScanner($app->make(SCommerceAdapter::class), $app->make(OrderIngest::class)));
+        $app->singleton(OrderBackfill::class, static fn ($app) => new OrderBackfill(
+            $app->make(SCommerceAdapter::class),
+            $app->make(OrderIngest::class),
+            $app->make(OrderScanner::class),
+            $app->make(CheckpointRepository::class),
+            $app->bound(TaskQueue::class) ? $app->make(TaskQueue::class) : new DatabaseTaskQueue($app->make(JobHandlerRegistry::class)),
+            $app->make(SubscriptionRegistry::class),
+        ));
+
+        // As Schedules: also when the registry was resolved before this boot.
+        $jobs = static fn (JobHandlerRegistry $registry) => $registry->register(OrderBackfill::JOB_TYPE, OrderBackfillJob::class);
+        $app->afterResolving(JobHandlerRegistry::class, $jobs);
+
+        if ($app->resolved(JobHandlerRegistry::class)) {
+            $jobs($app->make(JobHandlerRegistry::class));
+        }
 
         $adapter = $app->make(SCommerceAdapter::class);
         $ingest = $app->make(OrderIngest::class);
@@ -91,7 +117,7 @@ final class SCommerceBootstrap
         });
 
         // The scan is the fallback of every path above, so it has to run on its own.
-        Artisan::starting(static fn ($artisan) => $artisan->resolveCommands([ScanCommand::class]));
+        Artisan::starting(static fn ($artisan) => $artisan->resolveCommands([ScanCommand::class, BackfillCommand::class]));
         Schedules::everyMinute($app, self::SCAN_COMMAND);
 
         PaymentBridge::register($app);

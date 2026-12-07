@@ -33,17 +33,23 @@ final class OrderIngest
 
     /**
      * @param array<string, mixed> $row raw `s_orders` attributes
+     * @param bool $backfill an order that existed before aFina: published only if aFina never saw it,
+     *        as `OrderCreated` with `backfill: true` in the payload (not in the stored snapshot)
      * @return PublishResult|null null when this change was already published
      */
-    public function ingest(array $row): ?PublishResult
+    public function ingest(array $row, bool $backfill = false): ?PublishResult
     {
         $db = $this->db();
 
-        return $db->transaction(function () use ($db, $row): ?PublishResult {
+        return $db->transaction(function () use ($db, $row, $backfill): ?PublishResult {
             $draft = $this->mapper->snapshot($row);
             $scope = ['source' => OrderMapper::SOURCE, 'environment' => $draft->environment, 'local_type' => self::TYPE, 'local_id' => $draft->localId];
             $state = $db->table('afina_source_state')->where($scope)->lockForUpdate()->first();
             $fingerprint = $draft->fingerprint();
+
+            if ($backfill && $state !== null) {
+                return null;
+            }
 
             if ($state !== null && $state->last_fingerprint === $fingerprint) {
                 return null;
@@ -80,7 +86,7 @@ final class OrderIngest
                 return null;
             }
 
-            $result = $this->publisher->publish($this->event($snapshot, $revision === 1));
+            $result = $this->publisher->publish($this->event($snapshot, $revision === 1, $backfill));
             $db->table('afina_source_journal')->where('mutation_key', $mutationKey)->update(['event_id' => $result->record->event->event_id]);
 
             $values = ['revision' => $revision, 'last_fingerprint' => $fingerprint,
@@ -122,7 +128,7 @@ final class OrderIngest
         ])->value('revision');
     }
 
-    private function event(OrderSnapshot $snapshot, bool $created): IntegrationEvent
+    private function event(OrderSnapshot $snapshot, bool $created, bool $backfill = false): IntegrationEvent
     {
         $now = Timestamp::now();
 
@@ -138,7 +144,7 @@ final class OrderIngest
             $now,
             IntegrationEvent::newId(),
             null,
-            $snapshot->toArray(),
+            $snapshot->toArray() + ($backfill ? ['backfill' => true] : []),
         );
     }
 

@@ -63,6 +63,7 @@ final class PaymentRefunder
     /**
      * @param (\Closure(string): bool)|null $permitted whether the current principal holds a permission; default: the signed-in manager
      * @param int $staleSeconds after how long recover() releases a reservation whose refund was never dispatched
+     * @param int $recoverMaxMinutes longest pause recover() makes between lookups of one refund that keep changing nothing
      */
     public function __construct(
         private ConnectionRepository $connections,
@@ -71,7 +72,9 @@ final class PaymentRefunder
         private PaymentJournal $journal,
         ?\Closure $permitted = null,
         private int $staleSeconds = 900,
+        private int $recoverMaxMinutes = 360,
     ) {
+        $this->recoverMaxMinutes = max(1, $recoverMaxMinutes);
         // The current manager session's own grant; refund is never implied by a role default.
         $this->permitted = $permitted ?? static fn (string $permission): bool => (int) evo()->getLoginUserID('mgr') > 0
             && (bool) evo()->hasPermission($permission, 'mgr');
@@ -120,15 +123,23 @@ final class PaymentRefunder
      * ones by findRefund() as well (until their fact arrives), and `requested` ones older than the stale
      * time by their operation: settled if it finished, released if it was never dispatched.
      *
+     * A refund whose lookup changed nothing waits before the next one: 1 minute, then twice as long each
+     * time up to $recoverMaxMinutes; a change of status starts over. Never-looked-at refunds come first,
+     * then the longest due, so refunds that stay unclear cannot crowd the others out of $limit.
+     *
      * @return int refunds that changed status
      */
     public function recover(int $limit = 50): int
     {
-        $stale = Carbon::now()->subSeconds($this->staleSeconds);
+        $now = Carbon::now();
+        $stale = $now->copy()->subSeconds($this->staleSeconds);
         $rows = DB::table('afina_refunds')
             ->whereNotNull('idempotency_key')
             ->where(static fn ($q) => $q->whereIn('status', [RefundStatus::UNKNOWN, RefundStatus::PENDING])
                 ->orWhere(static fn ($q) => $q->where('status', RefundStatus::REQUESTED)->where('updated_at', '<', $stale)))
+            ->where(static fn ($q) => $q->whereNull('recover_next_at')->orWhere('recover_next_at', '<=', $now))
+            ->orderByRaw('CASE WHEN recover_next_at IS NULL THEN 0 ELSE 1 END')
+            ->orderBy('recover_next_at')
             ->orderBy('id')
             ->limit($limit)
             ->get();
@@ -136,13 +147,29 @@ final class PaymentRefunder
 
         foreach ($rows as $row) {
             try {
-                $changed += $this->recoverRow($row) ? 1 : 0;
+                $moved = $this->recoverRow($row);
             } catch (\Throwable) {
-                // Stays reserved; the next run asks again.
+                $moved = false; // stays reserved; asked again after the pause
+            }
+
+            if ($moved) {
+                $changed++;
+            } else {
+                $this->postpone($row);
             }
         }
 
         return $changed;
+    }
+
+    /** The next lookup of a refund whose last one changed nothing; a row that moved meanwhile keeps its reset. */
+    private function postpone(object $row): void
+    {
+        $attempts = (int) $row->recover_attempts + 1;
+        $minutes = min($this->recoverMaxMinutes, 2 ** min($attempts - 1, 20));
+
+        DB::table('afina_refunds')->where('id', $row->id)->where('status', $row->status)
+            ->update(['recover_attempts' => $attempts, 'recover_next_at' => Carbon::now()->addMinutes($minutes)]);
     }
 
     private function recoverRow(object $row): bool
@@ -156,7 +183,9 @@ final class PaymentRefunder
         }
 
         if ($row->status === RefundStatus::PENDING) {
-            $found = $provider->findRefund($this->request($row, $payment, $connection, (string) $row->operation_id, (string) $row->idempotency_key));
+            $operation = DB::table('afina_operations')->where('id', (string) $row->operation_id)->first();
+            $found = $provider->findRefund($this->request($row, $payment, $connection, (string) $row->operation_id, (string) $row->idempotency_key,
+                self::time($operation?->created_at), self::time($operation?->last_dispatched_at)));
 
             return match ($found?->status) {
                 OutcomeStatus::CONFIRMED => $this->confirm($row, $payment, $connection, $found),
@@ -170,7 +199,8 @@ final class PaymentRefunder
         $operation = $this->runner->run(
             $this->operationRequest($row, $payment, $connection),
             static fn () => throw new OperationRejectedException(self::NOT_DISPATCHED),
-            fn (OperationContext $op) => self::recovered($provider->findRefund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey))),
+            fn (OperationContext $op) => self::recovered($provider->findRefund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey,
+                $op->createdAt, $op->lastDispatchedAt))),
         );
 
         $before = $row->status;
@@ -260,8 +290,10 @@ final class PaymentRefunder
     {
         $operation = $this->runner->run(
             $this->operationRequest($row, $payment, $connection),
-            fn (OperationContext $op) => self::answer($provider->refund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey))),
-            fn (OperationContext $op) => self::recovered($provider->findRefund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey))),
+            fn (OperationContext $op) => self::answer($provider->refund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey,
+                $op->createdAt, $op->lastDispatchedAt))),
+            fn (OperationContext $op) => self::recovered($provider->findRefund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey,
+                $op->createdAt, $op->lastDispatchedAt))),
         );
 
         return $this->settle($row, $payment, $connection, $operation);
@@ -295,8 +327,15 @@ final class PaymentRefunder
         );
     }
 
-    private function request(object $row, object $payment, Connection $connection, string $operationId, string $key): RefundRequest
-    {
+    private function request(
+        object $row,
+        object $payment,
+        Connection $connection,
+        string $operationId,
+        string $key,
+        ?\DateTimeImmutable $createdAt,
+        ?\DateTimeImmutable $lastDispatchedAt,
+    ): RefundRequest {
         $capture = DB::table('afina_transactions')->where('fact_id', $row->parent_fact_id)->first();
 
         return new RefundRequest(
@@ -311,6 +350,8 @@ final class PaymentRefunder
             new Money((int) $row->amount_minor, $row->currency),
             (string) $row->reason,
             new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
+            $createdAt,
+            $lastDispatchedAt,
         );
     }
 
@@ -403,10 +444,17 @@ final class PaymentRefunder
             }
 
             DB::table('afina_refunds')->where('id', $id)->update(['status' => $next, 'updated_at' => Carbon::now()]
-                + ($next === $row->status && RefundStatus::isFinal($next) ? [] : $extra));
+                + ($next === $row->status && RefundStatus::isFinal($next) ? [] : $extra)
+                + ($next === $row->status ? [] : RefundStatus::RECOVER_RESET));
 
             return $next !== $row->status;
         });
+    }
+
+    /** A stored operation time, read in the timezone it was written in (the application's), as the runner reads it. */
+    private static function time(mixed $value): ?\DateTimeImmutable
+    {
+        return $value === null || $value === '' ? null : Carbon::parse((string) $value)->toDateTimeImmutable();
     }
 
     private static function context(object $payment): ExecutionContext

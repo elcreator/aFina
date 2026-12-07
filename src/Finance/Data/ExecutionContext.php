@@ -7,6 +7,7 @@ use Elcreator\aFina\Finance\FinanceException;
 /**
  * Immutable attempt context, frozen on the payment when it is created. Callbacks
  * and jobs reuse the stored context; nothing later converts test to live.
+ * Not to be confused with Jobs\ExecutionContext, the scope of a background job.
  */
 final readonly class ExecutionContext
 {

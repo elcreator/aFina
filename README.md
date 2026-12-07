@@ -6,6 +6,8 @@ connections and recoverable operations between a site and external accounting, E
 > **Status: early development.** This is the package scaffold. The kernel services are added step by step and
 > nothing here is ready for production use yet.
 
+Integrating a package: [docs/integration.md](docs/integration.md).
+
 ## Requirements
 
 - PHP 8.3+ with `ext-json`, `ext-mbstring`, `ext-openssl` and `ext-pdo`
@@ -105,7 +107,7 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   `DeliveryOperations::pauseHistory($consumerId, $actorId, $reason)` stops only the history lane until
   `resumeHistory()`, and both actions are recorded in `afina_delivery_actions`.
 - **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
-  event id, with a fresh attempt budget and wait limit. `ignore()` settles a `queued`, `retry` or `dead` delivery
+  event id, with a fresh attempt budget and wait limit. `ignore()` settles a `queued`, `retry`, `parked` or `dead` delivery
   without running it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
 - **Sends and answers.** Each claim counts one send in `afina_deliveries.sends`; unlike `attempts`, a wait gives
   none back, so `sends > 0` means the event was handed out at least once. `answer` (`DeliveryAnswer`) says what the
@@ -113,7 +115,8 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   inactive) or `unknown` (being sent, a push that threw, no receipt, or a worker that died); null means never sent.
 - **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
   `waiting` (deliveries that waited for free in this run), `probes`, `history` (history deliveries claimed), `paused`
-  (paused consumers handled by the process) and `paused_pending` (their queued or retrying deliveries).
+  (paused consumers handled by the process) and `paused_pending` (their queued, retrying or parked deliveries), and
+  `parked` (deliveries parked or parked again in this run).
 - **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`) when
   its service is not taking events. Throwing `ServiceUnavailableException` (with an optional Retry-After) is the same
   as returning an `inactive` wait: connectors throw it for connection failures, timeouts and 503 answers of their
@@ -151,7 +154,8 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   - info `aFina delivery deferred by the service`: at most every `delivery.pause.log_minutes` per consumer, with
     `deferred` (the count since the last summary), `since_seconds` and `retry_after_seconds`;
   - warning `aFina delivery dead`: `consumer_id`, `delivery_id`, `event_id`, `code` (`rejected`, `permanent`,
-    `attempts_exhausted`, `waits_exhausted`, `lease_expired`, `event_missing`, `event_unreadable` or `card_data`) and
+    `attempts_exhausted`, `waits_exhausted`, `parked_expired`, `lease_expired`, `event_missing`, `event_unreadable` or
+    `card_data`) and
     `attempts`;
   - info `aFina delivery history lane paused`: `consumer_id`; info `aFina delivery history lane resumed`:
     `consumer_id`, `paused_seconds`;
@@ -175,6 +179,69 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   `CheckpointScope`. `advanceWatermark()` and `locked()` hold the scope's row lock, and a watermark never moves back.
 
 The defaults live in the `delivery` section of `config/aFina.php`.
+
+### Parked deliveries
+
+A subscriber that has to wait for a known business condition returns
+`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null)`:
+
+```php
+return DeliveryOutcome::park(
+    'AWAITING_PAYMENT_RECORD',
+    "The shop has not recorded payment {$paymentId} of order {$orderId} yet.",
+    ['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId], // or a list of subjects
+);
+```
+
+- **Costs nothing.** A park gives the attempt back, never counts for `delivery.wait_limit` and never pauses the
+  consumer. The delivery is `parked`, an unsettled status, so later events of the same aggregate still wait for this
+  consumer (**Order**). Other aggregates and other consumers carry on.
+- **Wakes on events.** `$wakeOn` names the subjects (event `source`, `entity_type`, `entity_id`) whose news may
+  change the answer. When any event of such a subject is published, from any source, the outbox makes the delivery
+  due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
+  the delivery is being handled makes the park due at once. A package whose condition is not an event, such as an
+  invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery
+  that is being handled at that moment, and the recheck then picks it up. An empty `$wakeOn` relies on the recheck
+  alone.
+- **Safety recheck.** A parked delivery is also tried again after 1 minute, then 2, 4 and so on, up to
+  `delivery.park.recheck_max_minutes` (360). A wake does not reset that interval.
+- **Deadline.** The deadline is `$until`, but never later than `delivery.park.max_days` (90) after the delivery was
+  first parked. `delivery.park.max_days_by_consumer` overrides this per consumer id, where a key ending in `*`
+  matches a prefix. A later park can bring the deadline forward, never push it back. The last check runs at the
+  deadline. If the subscriber parks again then, the delivery goes `dead` with the error code `PARKED_EXPIRED`
+  (logged as `parked_expired`) and a remedy. It keeps its park code, reason and subjects, so it does not disappear
+  quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
+- **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
+  `park_checks`, and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
+  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them.
+- **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones. Each
+  is recorded in `afina_delivery_actions` with the operator, the reason and the number changed (`affected`), and a
+  bulk action also records its filters (`scope`).
+  - `DeliveryOperations::retryNow($deliveryId, $actorId, $reason): bool` runs a `queued`, `retry` or `parked` delivery
+    now and queues a `dead` one again.
+  - `retryCode($code, $actorId, $reason, ?array $consumers = null, ?Subject $subject = null): int` retries every
+    delivery whose `error_code` or `park_code` is `$code`. Dead ones are queued again with a fresh budget, waiting
+    ones become due now, and ignored ones are left alone.
+  - `wake(Subject $subject, $actorId, $reason, ?string $consumerId = null): int` makes due the deliveries parked on
+    the subject and the waiting deliveries of its own events.
+  - The same actions are in the manager module, MCP (`afina.delivery.retry_now`, `afina.deliveries.retry`,
+    `afina.deliveries.wake`) and `php artisan afina:deliveries retry-now|retry|wake` (`--delivery`, `--code`,
+    `--subject=source:entity_type:entity_id`, `--consumer`, `--environment`, `--actor`, `--reason`).
+  - An environment filter is resolved to the consumers registered for it in that process.
+
+**Which outcome to return:**
+
+- `park`: you wait for a known event of a known record. For example, another consumer records the payment, the
+  invoice does not exist yet, or the order is not fully paid yet. It may take days, and nothing is wrong.
+- `wait(DEFERRED)`: the service holds this delivery back for a short while and you cannot say why, such as a rate
+  limit or a lock. This is capped by the wait limit, so a wait that never ends is caught.
+- `retry` (or a retryable exception): something failed. It costs an attempt and goes dead when the attempts run out.
+
+Consumers to move to `park` in their own repositories:
+
+- aDolibarr: `AWAITING_PAYMENT_RECORD`, which is now a retryable error that spends attempts, parked with a wake on
+  the order.
+- aZoho: the payment defer of up to 60 days while the invoice does not exist yet (§16).
 
 ## Operations
 
@@ -214,6 +281,14 @@ unknown.
   idempotency key, attempt number and `createdAt`, when the operation was first recorded (the same in every attempt;
   null only from a runner that does not know it). Pass the key on as the provider's idempotency key wherever the
   remote supports one, and let a recovery search the remote from `createdAt`, not from now.
+- **Last dispatch.** Each time the runner hands an operation to the effect, it first stores the time as
+  `afina_operations.last_dispatched_at`, in the same write that claims the row. `OperationContext::$lastDispatchedAt`
+  carries it: the current dispatch in the effect, the latest one in a recovery. A request sent then may still be in
+  flight for a while, so a provider that concludes "the remote never got it" from an empty search counts that window
+  from `lastDispatchedAt`, or from `createdAt` when it is null (never dispatched), never from now. The migration
+  that adds the column stamps every unfinished operation (`pending`, `running`, `unknown`) with the migration time:
+  such a row may have been sent shortly before the upgrade, long after it was recorded, so its window starts at the
+  upgrade, not at `createdAt`.
 
 The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
 slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
@@ -263,14 +338,50 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
   through `WebhookHandoff`: inline by default, or on the task queue with `webhooks.handoff = queued`, which needs
   `webhooks.store_body` and refuses to start without it. An authentic event that cannot be processed is answered 2xx
   and quarantined. If inline processing crashes, the receipt stays `failed` and the answer is 503, so the sender
-  delivers again; a redelivery processes a `received` or `failed` receipt and only acknowledges a settled one. The
-  queued handoff answers 2xx and leaves the retries to its job.
+  delivers again; a redelivery processes a `received` or `failed` receipt and only acknowledges a settled one. A
+  redelivery that keeps its original signed timestamp is accepted past the replay window only when its receipt already
+  exists; an unseen stale event is still refused. The queued handoff answers 2xx and leaves the retries to its job. A
+  custom handoff reports a crash by also implementing `ReportingWebhookHandoff`; a plain `WebhookHandoff` is answered 2xx.
+
+## Connection status and throttling
+
+For connectors that notice, while working, that their connection needs attention. Both calls take the connection
+row lock, leave config, credentials and `config_revision` as they are, and so never cause a revision conflict for an
+owner who saves the connection form at the same time.
+
+- **Status.** `ConnectionRepository::transitionStatus($id, $to, $reason = null, $expectFrom = null)` moves the
+  connection to one of `Connection::STATUSES`, for example to `needs_reauth` when the provider answers `invalid_grant`
+  or reports the token revoked, and back to `active` after a successful re-check. Pass `$expectFrom` with the statuses
+  you are allowed to move from (`['active', 'degraded']`): from any other status, such as `disabled` set by the owner,
+  it changes nothing and throws `StatusTransitionException` with `current`, `to` and `expected`. A connection already
+  in `$to` is returned unchanged, so several workers that hit the same failure change it once and keep the first
+  reason. An unknown status, also in `$expectFrom`, throws `InvalidArgumentException`.
+- **Reason.** Give a short code or a plain sentence (`invalid_grant`, `Token revoked in Zoho`), never a provider
+  response body. Every value stored in the connection's credentials is masked in it, however short, and other
+  secret-looking text is scrubbed; if the credentials cannot be decrypted, no reason is kept. It is cut to 255
+  bytes and shown to managers and AI agents as `status_reason` with `status_changed_at` (UTC). Keep codes under 32 characters: a longer run of letters, digits
+  and underscores looks like a token and is masked. An `upsert()` that changes the status clears the reason.
+- **Throttling.** `ConnectionRepository::throttle($id, $until)` records that the provider asked to wait until
+  `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier
+  `$until` than a stored one that has not passed yet changes nothing, so workers that got different Retry-After values
+  keep the longest. `throttle($id, null)` lifts it. It is stored in UTC with milliseconds and read back as
+  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time.
+- **What the kernel does with them.** Nothing on its own: it neither sets these values nor schedules a status change
+  back. The delivery worker does not look at the connection status or the throttle window; a subscriber that finds
+  its connection in `needs_reauth` or throttled answers `DeliveryOutcome::wait()` (`inactive`, or `deferred` with the
+  seconds left as Retry-After, capped by `delivery.backoff_max_seconds`; see **Service outages** and **Wait limit**)
+  or throws `ServiceUnavailableException`. Finance refuses new payments and refunds on a connection that is not
+  `active`, the sCommerce checkout hides its payment methods, and Finance provider webhooks to a `disabled`
+  connection are not processed. Connector webhooks (`afina/webhooks/...`) are answered 404 unless the connection is
+  `active` or `degraded`, so a connection in `needs_reauth` or `paused` takes none. The status, its reason and a
+  throttle window still in the future are shown on the Connections tab and in `afina.connections`.
 
 ## Data minimisation and data subjects
 
 Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
-observe-only: an opaque id, status, amount, currency and time. `allowlist` keeps listed JSON Pointers
-(optionally masked); `full` must be chosen per consumer. Removed paths are listed in the record's
+observe-only: an opaque id, status, amount, currency and time (plus the environment and a `backfill: true` marker). `allowlist` keeps listed JSON Pointers
+(optionally masked); `full` must be chosen per consumer. `analytics` is the observe view plus `method_code` and the
+order link of each allocation (see **Consuming payment facts for analytics**). Removed paths are listed in the record's
 `redactions`, and the view's `payload_hash` covers the filtered payload only. Payloads holding a card
 number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
 
@@ -279,8 +390,103 @@ external refs, webhook receipts, deliveries, facts, events and source copies. `e
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 
+`--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
+an external id and the user as the local identity `evo_user:42`; `--local=evo_user:42` names the user to them too.
+The event carries one user: while other packages would be asked, two different users in one run are refused before
+anything changes. The commands also fire the string event
+`evo.SubjectData {action: find|export|erase, subject: {email, user_id, external_ids[]}, dry_run}`. Each listening
+package answers for its own data with `{package, locations[], found, exported?, erased?}`, or with null when it
+holds nothing:
+
+- **find** asks them every time and prints one line per package.
+- **export** adds their answers to the archive under `packages`.
+- **erase** without `--force` is a dry run (`dry_run: true`) that reports what they would erase. With `--force`,
+  aFina erases first, then the packages get `dry_run: false` plus `actor`, `reason` and the aFina `erasure_id`.
+
+Export and erase are shared only when the owner sets `privacy.shared_subject` to `true` (off by default). While it
+is off, the commands say that other packages were not asked. A listener that throws is listed as `listener_failed`
+with its exception class, never its message, and the other listeners still run. The MCP subject tools
+(`afina.subject.*`) cover aFina's own data only and do not fire `evo.SubjectData`.
+
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
+
+## Consuming payment facts for analytics
+
+An analytics package (aAnalytics) counts conversions with their value as an ordinary outbox consumer, not by hooking
+sCommerce. Delivery is at least once, ordered per payment, and survives outages. The contract:
+
+- **Consumer** `aanalytics/conversions.v1`, subscribed to `PaymentCaptured`, `PaymentRefunded` (lowers the value of
+  the conversion) and `PaymentFailed` (input for card-testing detection).
+- **View.** The minimisation preset `analytics`, set for that consumer id in `minimisation.recipients`. The consumer
+  gets the observe view plus the order link, with no payer, provider account or execution context:
+
+  ```json
+  {"id": "<event id>", "status": "PaymentCaptured", "amount_minor": 4990, "currency": "EUR",
+   "occurred_at": "2026-12-07T10:00:00.000Z", "environment": "live", "method_code": "card",
+   "allocations": [{"commerce_source": "scommerce", "order_local_id": "813"}]}
+  ```
+
+  `status` is the event type for captures and refunds and `failed` for failures. Every dropped path is listed in the
+  record's `redactions`. The beacon session is joined to the order by `order_local_id`.
+- **Idempotency.** The same event can arrive more than once; deduplicate by its event id (`$record->event->event_id`,
+  equal to `id` in the view).
+- **Environments.** Registered without an environment, the consumer gets live events only, so test payments stay out
+  of the statistics. `register($subscriber, '', SubscriptionRegistry::ALL)` receives both; tell them apart by
+  `environment`.
+- **Soft dependency.** Declare the subscriber only when aFina is installed, register it in every process that
+  publishes, and install the policy before aFina builds its `Minimiser` (in `register()`, or early in `boot()`). The
+  recipients map is written whole, because consumer ids contain slashes:
+
+  ```php
+  if (interface_exists(\Elcreator\aFina\Delivery\RecordSubscriberInterface::class)) {
+      $recipients = (array) config('cms.settings.aFina.minimisation.recipients', []);
+      $recipients['aanalytics/conversions.v1'] ??= ['mode' => 'analytics'];
+      config(['cms.settings.aFina.minimisation.recipients' => $recipients]);
+
+      // ConversionsSubscriber implements RecordSubscriberInterface; its file is loaded only here.
+      $class = \Elcreator\aFina\Events\SubscriptionRegistry::class;
+      $subscribe = static fn ($registry) => $registry->register(new ConversionsSubscriber());
+
+      if ($this->app->resolved($class)) {
+          $subscribe($this->app->make($class));
+      }
+
+      $this->app->afterResolving($class, $subscribe);
+  }
+  ```
+
+## Events for external listeners
+
+aFina fires and answers a few string events with array payloads for packages it does not depend on, such as an edge
+cache (aCloudflare) or an analytics and security package (aAnalytics). They go through the site's event dispatcher
+(`app('events')->listen('afina.WebhookRejected', fn (array $payload) => ...)`). Without listeners they cost nothing.
+Each listener is called on its own: one that throws is skipped and changes neither the answer to the request nor the
+other listeners. Payloads never carry request bodies, headers, secrets, card data or customer names and emails.
+
+| Event | Direction | Payload or answer |
+|---|---|---|
+| `aCloudflare.CollectBypass` | aFina answers | `{paths: ["/afina/finance/webhooks/*", "/afina/webhooks/*"], cookies: [], query_params: [], waf_skip: true}`: the public webhook routes, under the site's base URL (`EVO_BASE_URL`), never cached, challenged or put behind the WAF |
+| `afina.WebhookRejected` | aFina fires | `{route, provider, connection_public_id, reason, ip, at}` |
+| `afina.PaymentAttemptRefused` | aFina fires | `{reason, order_local_id, method_code, ip, at}` |
+| `evo.SubjectData` | aFina fires, packages answer | see **Data minimisation and data subjects** |
+
+- **`afina.WebhookRejected`** comes from both webhook routes. `route` is the URI template
+  (`afina/finance/webhooks/{connection}` or `afina/webhooks/{publicId}`); `provider` is null when no connection was
+  found. Reasons: `too_large` (413, also for a declared length), `unknown_connection` (404: unknown, disabled or
+  unusable connection, or no provider for it), `signature` (401: bad signature or wrong environment) and `replay`
+  (connector webhooks whose signed time is outside `webhooks.replay_tolerance_seconds`). Finance providers report a
+  stale signature as a failed verification, so those count as `signature`. Requests answered 400 `bad_request`, 409
+  or 503 fire nothing.
+- **`afina.PaymentAttemptRefused`**: `too_many_attempts` when `PaymentInitiator` refuses an intent that failed too
+  often, whoever called it; from the sCommerce checkout, `method_unavailable` (method switched off or unusable,
+  currency not supported, no live connection) and `nothing_due`. `order_local_id` is null when the order was not read
+  yet, and listing or rendering payment methods never fires it.
+- **IP rule.** The IP comes from `request()->ip()` and nothing else: never from `ClientIp::fromServer()`, `REMOTE_ADDR`
+  or forwarded headers read directly. Behind a proxy or CDN, the trusted proxy setup (aCloudflare does it for
+  Cloudflare) makes `request()->ip()` correct. Outside a request, such as a console worker, `ip` is null. Code
+  contributed to aFina follows the same rule.
+- `at` is the UTC time of the refusal in the protocol format (`2026-12-07T10:00:00.000Z`).
 
 ## Finance
 
@@ -343,6 +549,8 @@ operations come later.
   No journal row is written, because no money moved.
 - **Refunds.** A provider that refunds declares the capability `refund` and implements
   `Finance\Contracts\Refundable`: `refund(RefundRequest): RefundResult` and `findRefund(RefundRequest): ?RefundResult`.
+  `findRefund()` takes the operation's times from the request (`operationCreatedAt`, `operationLastDispatchedAt`),
+  not from a second argument (see **Refund recovery** below).
   A provider that can return part of a capture also sets the manifest limit `partial_refund` to `true`; without it
   only the whole capture is refunded. `PaymentRefunder::refund(RefundInstruction)` refunds one capture of a payment
   (see **Refunds** below).
@@ -382,6 +590,31 @@ money went back: only a provider fact records a refund.
   `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
   `refunded_at`, `reason`, `ledger_kind`, `method_code`, `environment` and `allocations`; no customer data. An
   observer sees only id, status, amount, currency and time.
+
+### Refund recovery
+
+What happens to a refund whose outcome is `unknown` (or `pending`) until the provider settles it:
+
+- **What the provider sees.** `RefundRequest` carries `operationCreatedAt`, when the refund operation was first
+  recorded, and `operationLastDispatchedAt`, when `refund()` was last called for it (in `refund()` itself: now). Both
+  come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund). Read back from
+  the database they may be up to a second earlier than in `refund()`, so a provider keeps a clock margin. Both are
+  null for a request built by older code. A refund operation left unfinished by the upgrade that added
+  `last_dispatched_at` gets the upgrade time as its last dispatch, so its window is never counted from creation.
+- **When `unknown` becomes `not_received`.** Only when `findRefund()` returns null, which a provider does only once
+  it is certain the request never arrived: its search found nothing, and a request sent at `operationLastDispatchedAt`
+  (else `operationCreatedAt`) can no longer be in flight, that is the provider's own timeout and lease plus a clock
+  margin have passed. Before that, or with both times null, it answers `UNKNOWN`. Then the refund is `failed` with
+  `not_received`, its amount is released, and its key can never send again; a new request with a new key may refund.
+  `MockPaymentProvider` behaves this way with `$refundWindowSeconds` (360).
+- **How often.** `afina:finance:recover` runs every minute and looks at no more than `--limit` refunds (50). A refund
+  whose lookup changed nothing is looked at again after 1 minute, then 2, 4 and so on up to
+  `finance.recover_max_minutes` (360); any change of status starts over (`afina_refunds.recover_attempts` and
+  `recover_next_at`). Refunds never looked at come first, then those due longest, so refunds that stay unclear for
+  days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
+  whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
+- **Payments.** `afina:finance:recover` handles refunds only. An `unknown` payment create is looked up on the
+  checkout's next attempt with the same intent (see **Payments** above).
 
 ### Internal payment sources
 
@@ -499,12 +732,16 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
 - **Overview**: delivery and job workers (with the cron line to add while one is not running: `afina:deliver` needs
   its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
   24 hours by error code and consumer.
-- **Connections**: provider, environment, status, sync mode and whether credentials are present, never the
+- **Connections**: provider, environment, status (with the reason and time of its last change by the connector and
+  the end of a rate-limit window still in the future), sync mode and whether credentials are present, never the
   credentials or settings. With the sCommerce payment bridge active, the aFina payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.
 - **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
   the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
   irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.
+  Parked deliveries show as *Waiting for a condition* with their code, reason, what they wake on, since when and
+  when they give up. "Retry now" runs a waiting one at the next pass, "Retry all with code" (with an error code
+  filter) retries every failed or waiting delivery with that code, and "Wake by order or payment" wakes a subject.
 - **Mappings**: per connection, the keys failed deliveries wait for, the mappings with their revision; save (a
   replacement needs the revision shown) and delete (confirmed). A connector class implementing
   `Connectors\MappingValueValidator` checks a value before it is saved here or by `afina.mapping.save`: an invalid
@@ -516,6 +753,8 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
   customer data.
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
+- **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),
+  progress and cancel (see "Existing orders").
 
 `afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refunds are shown, not
 started: they start from the sCommerce order screen. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
@@ -551,11 +790,16 @@ and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_c
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |
 | `afina.consumer.resume` | write | `afina_manage` | |
 | `afina.delivery.redeliver` | write | `afina_manage` | |
+| `afina.delivery.retry_now` | write | `afina_manage` | idempotent |
+| `afina.deliveries.retry` | write | `afina_manage` | by error or park code; consumer, environment, subject |
+| `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
+| `afina.scommerce.backfill_status` | read | `afina_view` | sCommerce order adapter active |
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
+| `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
@@ -607,6 +851,11 @@ EVO_CORE_PATH_TEST=/path/to/evolution/core php8.4 $EVO_CORE_PATH_TEST/vendor/pes
 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 tests/smoke.php
 ```
 
+`EVO_CORE_PATH_TEST` points at the `core` directory of that checkout; without it the suite looks for a sibling
+`evolution/core`. Packages built on aFina (aDolibarr, aVoucher) use the same borrowed-core harness and also read
+`AFINA_PATH_TEST`, the aFina checkout whose source they load, else a sibling `aFina/`. aFina's own suite does not
+need it.
+
 Tests use an isolated in-memory SQLite database, whose schema comes from the package's migrations as they are added. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before you send a change, and [SECURITY.md](SECURITY.md) to report a
 vulnerability.
@@ -622,6 +871,11 @@ can switch it off); otherwise no class of it is touched and the kernel boots as 
 `OrderSnapshot` (stable `line_key`, effective and base SKU, `Money` in minor units), plus minimal customer, guest and
 SKU lookups for ERP connectors.
 
+Packages that read orders resolve `Elcreator\aFina\Commerce\OrderProviderInterface` from the container, not
+`SCommerceAdapter`. With sCommerce the kernel binds the interface to the adapter, unless another order source bound
+it first; the kernel does not replace that binding. Without an order source the interface is not bound, and a package
+reports its own "order source missing" error.
+
 Changes reach the outbox as `OrderCreated` and `OrderUpdated`. The main source is the sCommerce domain events
 (`order-events`: `sCommerce.OrderCreated`, `OrderUpdated`, `OrderStatusChanged`, `OrderPaymentStatusChanged`,
 `OrderCancelled`, `OrderDeleted`, `PaymentRecorded`, `PaymentStatusChanged`). They are dispatched after commit,
@@ -629,11 +883,43 @@ once per operation, with the committed order. Fallbacks are the model events of 
 legacy `sCommerceAfterOrderSave` hook, and `OrderScanner` (query-builder and bulk writes), which
 `php artisan afina:scommerce:scan` (`--limit`, default 200) runs every minute from the CMS scheduler. It finds a
 change by `updated_at`, so a write that does not move `updated_at` is seen only on the order's next change.
-Its first run starts from the oldest order, so on a shop with history it publishes `OrderCreated` for every order
-aFina has not seen yet, 200 a minute, to every subscribed consumer. Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
+Its first run publishes nothing: it starts at the orders that exist at that moment (see "Existing orders"). Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
 (`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
 state and the journal live in kernel tables.
+
+### Existing orders
+
+Orders that were in the shop before aFina are not sent by default. The first `afina:scommerce:scan` records a
+baseline in its cursor (`baseline_at`, the time, and `baseline_id`, the highest order id then) and moves the cursor
+to the newest order, publishing nothing; orders written in that same second are remembered by content, so a later
+write in the same second still counts as a change. Orders created or changed after that are sent as usual; an old order that
+changes later is sent then, as `OrderCreated` (aFina has not seen it before). A scan cursor saved before this version
+has no baseline and keeps working as before.
+
+To send the history, load it explicitly. `OrderBackfill` publishes `OrderCreated` for every order up to
+`baseline_id` that has no revision in aFina (without a baseline: up to the highest id when the run starts);
+soft-deleted orders are left out. Filters: creation period (`from`/`to`, whole days), status codes and order ids.
+A dry run only counts the orders and lists the consumers that would get them (by the environments of those orders). A run is one background job
+(`afina.scommerce.backfill`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
+continues in the next drain run after about 50 seconds. Only one run at a time: a second start is refused until
+the first ends or is cancelled. A cancel stops it between two batches. An order already sent has a revision and is
+skipped, so a repeated run sends nothing twice; an order that fails is counted as an error and left for the next run.
+
+- **Manager**: **Modules → aFina → sCommerce**, "Load existing orders…": period, status codes, "Count" (the number
+  and the consumers), then the reason and a confirmation; progress, the result and "Cancel backfill" are shown there.
+  `afina_manage` only, through the same `Admin\Operations` write path as the other actions.
+- **CLI**: `php artisan afina:scommerce:backfill --from=2025-01-01 --to=2025-12-31 --status=1 --status=2 --dry-run`;
+  without `--dry-run` it asks and starts (`--force` skips the question, `--reason` is kept with the run), `--show`
+  reports progress, `--cancel` stops it, `--id=` limits it to order ids.
+- **AI agents**: `afina.scommerce.backfill` (destructive: `dry_run=true` counts; a start needs `reason` and
+  `confirm=true`; `cancel=true` stops) and `afina.scommerce.backfill_status`.
+
+What a consumer gets: one `OrderCreated` per order, with the usual snapshot payload plus `"backfill": true` at the
+top level of the payload, so it can treat history apart (an ERP connector may skip customer emails or stock moves,
+for example). It reaches every consumer subscribed to `OrderCreated` in the order's environment, on the live lane.
+The observe-only view keeps `backfill`; a consumer with an `allowlist` policy needs `/backfill` in its list to see it.
+Later changes of such an order are ordinary `OrderUpdated` events without the marker.
 
 ### Order queries
 

@@ -107,17 +107,40 @@ it('writes the receipt before the handoff runs', function () {
         {
         }
 
-        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
         {
             $this->seen = DB::table('afina_webhook_receipts')->where('id', $receiptId)->value('state');
-
-            return 'received';
         }
     };
 
-    ($this->make)(262144, false, $handoff)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment']));
+    $response = ($this->make)(262144, false, $handoff)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment']));
 
-    expect($seen)->toBe('received');
+    expect($seen)->toBe('received')->and($response->status)->toBe(200);
+});
+
+it('keeps answering 2xx through a handoff that does not report its outcome', function () {
+    $handoff = new class ($this->receipts) implements WebhookHandoff {
+        public int $calls = 0;
+
+        public function __construct(private WebhookReceipts $receipts)
+        {
+        }
+
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->calls++;
+            $this->receipts->mark($receiptId, 'failed', 'legacy');
+        }
+    };
+    $intake = ($this->make)(262144, false, $handoff);
+    $body = ['id' => 'e1', 'type' => 'payment'];
+
+    $first = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect([$first->status, $again->status])->toBe([200, 200])
+        ->and($again->body)->toBe(['status' => 'duplicate'])
+        ->and($handoff->calls)->toBe(2);
 });
 
 it('stores the body only when enabled', function () {
@@ -222,6 +245,42 @@ it('answers 503 when synchronous processing crashes, and processes the redeliver
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
         ->and($this->processor->results)->toHaveCount(1)
         ->and(DB::table('afina_facts')->count())->toBe(1);
+});
+
+/** The same signed bytes, arriving $seconds later than now. */
+function afinaLater(WebhookRequest $request, int $seconds): WebhookRequest
+{
+    return new WebhookRequest($request->rawBody, $request->headers, new DateTimeImmutable('@' . (time() + $seconds)));
+}
+
+it('retries a failed receipt on a redelivery that arrives after the replay window', function () {
+    afinaFlakyProcessor($this, 1);
+    $request = afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'ts' => time()]);
+
+    $first = $this->intake->handle($this->connection->publicId(), $request);
+    $late = $this->intake->handle($this->connection->publicId(), afinaLater($request, 3600));
+    $settled = $this->intake->handle($this->connection->publicId(), afinaLater($request, 7200));
+
+    expect($first->status)->toBe(503)
+        ->and($late->status)->toBe(200)
+        ->and($late->body)->toBe(['status' => 'duplicate'])
+        ->and($settled->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('still refuses a stale event it has not seen, and stale changed bytes under a known id', function () {
+    afinaFlakyProcessor($this, 1);
+    $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'ts' => time()]));
+    $changed = afinaLater(afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 900, 'ts' => time()]), 3600);
+    $unseen = afinaLater(afinaSigned(['id' => 'e2', 'type' => 'payment', 'receipt' => 'r2', 'amount' => 500, 'ts' => time()]), 3600);
+
+    expect($this->intake->handle($this->connection->publicId(), $changed)->status)->toBe(409)
+        ->and($this->intake->handle($this->connection->publicId(), $unseen)->status)->toBe(400)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed')
+        ->and($this->processor->results)->toBe([]);
 });
 
 it('passes the 503 of a failed processing through the webhook route', function () {
@@ -375,6 +434,26 @@ it('answers 2xx to a redelivery of a failed queued webhook and keeps one job', f
         ->and($crashed->retried)->toBe(1)
         ->and($redelivery->status)->toBe(200)
         ->and($redelivery->body)->toBe(['status' => 'duplicate'])
+        ->and($jobs)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('folds a stale redelivery of a failed queued webhook into its job', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    afinaFlakyProcessor($this, 1);
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $request = afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'ts' => time()]);
+
+    $intake->handle($this->connection->publicId(), $request);
+    $worker->run();
+    $late = $intake->handle($this->connection->publicId(), afinaLater($request, 3600));
+    $jobs = DB::table('afina_jobs')->count();
+    afinaAdvance(30);
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($late->status)->toBe(200)
         ->and($jobs)->toBe(1)
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
         ->and($this->processor->results)->toHaveCount(1);

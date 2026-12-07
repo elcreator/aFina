@@ -160,6 +160,58 @@ it('hands a full-mode consumer the payload unchanged', function () {
         ->and(fn () => new Minimiser(['erp' => ['mode' => 'everything']]))->toThrow(InvalidArgumentException::class);
 });
 
+/** The analytics view of a real Finance event, its redactions and its payload hash. */
+function afinaK30Analytics(\Elcreator\aFina\Events\IntegrationEvent $event): EventRecord
+{
+    return (new Minimiser(['aanalytics/conversions.v1' => ['mode' => Minimiser::ANALYTICS]]))
+        ->project(EventRecord::forEvent($event, 1, 'eu', 1), 'aanalytics/conversions.v1');
+}
+
+it('passes exactly the observe view, method_code and the order link of each allocation to an analytics consumer', function () {
+    $context = new \Elcreator\aFina\Finance\Data\ExecutionContext('live', 'c0a8012e-0000-4000-8000-000000000001', 'acct_secret_k30',
+        '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'evo-web-user:42');
+    $payment = (object) ['uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e20', 'connection_id' => 'c0a8012e-0000-4000-8000-000000000001',
+        'provider' => 'stripe', 'account_key' => 'acct_secret_k30', 'commerce_source' => 'scommerce', 'order_local_id' => '813',
+        'ledger_kind' => 'final', 'method_code' => 'card', 'amount_minor' => 4990, 'currency' => 'EUR'];
+    $capture = (object) ['fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e21', 'uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e22',
+        'provider_fact_id' => 'ch_k30', 'amount_minor' => 4990, 'currency' => 'EUR', 'method_code' => 'card'];
+    $refund = (object) ['fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e23', 'parent_fact_id' => $capture->fact_id,
+        'uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e24', 'refund_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e25',
+        'provider_fact_id' => 're_k30', 'parent_provider_ref' => 'ch_k30', 'amount_minor' => 1000, 'currency' => 'EUR',
+        'reason' => 'customer asked', 'method_code' => 'card'];
+    $at = '2026-12-07T10:00:00.000Z';
+
+    $captured = afinaK30Analytics(\Elcreator\aFina\Finance\Events\PaymentCaptured::event($payment, $capture, $context, IntegrationEvent::newId(), $at, $at));
+    $refunded = afinaK30Analytics(\Elcreator\aFina\Finance\Events\PaymentRefunded::event($payment, $refund, $context, IntegrationEvent::newId(), $at, $at));
+    $failed = afinaK30Analytics(\Elcreator\aFina\Finance\Events\PaymentFailed::rejected($payment, 'declined', $context, IntegrationEvent::newId(), $at));
+    $link = [['commerce_source' => 'scommerce', 'order_local_id' => '813']];
+
+    expect($captured->event->payload)->toBe(['id' => $captured->event->event_id, 'status' => 'PaymentCaptured', 'amount_minor' => 4990,
+        'currency' => 'EUR', 'occurred_at' => $at, 'environment' => 'live', 'method_code' => 'card', 'allocations' => $link])
+        ->and($refunded->event->payload)->toBe(['id' => $refunded->event->event_id, 'status' => 'PaymentRefunded', 'amount_minor' => 1000,
+            'currency' => 'EUR', 'occurred_at' => $at, 'environment' => 'live', 'method_code' => 'card', 'allocations' => $link])
+        ->and($failed->event->payload)->toBe(['id' => $failed->event->event_id, 'status' => 'failed', 'amount_minor' => 4990,
+            'currency' => 'EUR', 'occurred_at' => $at, 'environment' => 'live', 'method_code' => 'card', 'allocations' => $link])
+        ->and($captured->payload_hash)->toBe(\Elcreator\aFina\Events\EventValidator::payloadHash($captured->event->payload))
+        ->and(array_column($captured->redactions, 'path'))->toBe(['/fact_id', '/parent_fact_id', '/payment_id', '/transaction_id', '/provider',
+            '/provider_ref', '/provider_account', '/captured_at', '/ledger_kind', '/context', '/fees', '/allocations/0/allocation_id',
+            '/allocations/0/amount_minor']);
+
+    foreach ([$captured, $refunded, $failed] as $view) {
+        expect(json_encode($view->event->payload))->not->toContain('acct_secret_k30')->not->toContain('evo-web-user')
+            ->not->toContain('customer asked')->not->toContain('ch_k30');
+    }
+});
+
+it('keeps an analytics view of an event without allocations or method to the observe fields', function () {
+    $record = afinaK10Record(afinaK10Event(AFINA_K10_PAYLOAD + ['allocations' => ['not-an-allocation']]));
+    $view = (new Minimiser(['a' => ['mode' => 'analytics']]))->project($record, 'a');
+
+    expect(array_keys($view->event->payload))->toBe(['id', 'status', 'amount_minor', 'currency', 'occurred_at', 'allocations'])
+        ->and($view->event->payload['allocations'])->toBe([])
+        ->and(array_column($view->redactions, 'path'))->toBe(['/customer', '/note', '/allocations/0']);
+});
+
 it('recognises card numbers by Luhn and card key names, not look-alikes', function () {
     expect(PanScanner::find(['a' => ['note' => 'card 4111 1111 1111 1111 ok']]))->toBe('/a/note')
         ->and(PanScanner::find(['x' => '5500-0000-0000-0004']))->toBe('/x')

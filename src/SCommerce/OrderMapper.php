@@ -40,7 +40,7 @@ final class OrderMapper
     public function snapshot(array $row, int $revision = 0): OrderSnapshot
     {
         $currency = strtoupper((string) ($row['currency'] ?? ''));
-        $environment = self::environment(self::json($row['meta'] ?? null));
+        $environment = self::environmentOf($row);
         $user = self::json($row['user_info'] ?? null);
         $userId = (int) ($row['user_id'] ?? 0);
         $email = strtolower(trim((string) ($user['email'] ?? '')));
@@ -303,6 +303,16 @@ final class OrderMapper
     private static function flag(mixed $value): ?bool
     {
         return is_bool($value) ? $value : (in_array($value, [0, 1, '0', '1'], true) ? (bool) $value : null);
+    }
+
+    /**
+     * The environment an order's events carry (`live` or `test`).
+     *
+     * @param array<string, mixed> $row raw `s_orders` attributes
+     */
+    public static function environmentOf(array $row): string
+    {
+        return self::environment(self::json($row['meta'] ?? null));
     }
 
     /** Decimal source amounts are rounded half up to the currency's minor unit. */

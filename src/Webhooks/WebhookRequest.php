@@ -2,7 +2,10 @@
 
 namespace Elcreator\aFina\Webhooks;
 
-/** The request as received: the exact raw body (signatures cover it) and lowercase header names. */
+/**
+ * The request as received: the exact raw body (signatures cover it) and lowercase header names.
+ * Not to be confused with Finance\Data\WebhookRequest, a payment provider notification with its connection.
+ */
 final readonly class WebhookRequest
 {
     /** @param array<string, string> $headers */
