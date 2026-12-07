@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Finance\Data;
 
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
 
 /**
  * What a provider gets to return captured money. Pass idempotencyKey on as the provider's
@@ -17,6 +18,10 @@ final readonly class RefundRequest
      * @param string $remotePaymentId the provider's payment id
      * @param string $captureRef providerFactId of the capture being returned (e.g. the charge id)
      * @param string $reason manager-entered, at most 255 characters; may be empty
+     * @param \DateTimeImmutable|null $operationCreatedAt when the refund operation was first recorded (OperationContext::$createdAt)
+     * @param \DateTimeImmutable|null $operationLastDispatchedAt when refund() was last called for it (OperationContext::$lastDispatchedAt;
+     *        in refund() itself, now). findRefund() counts the time a request may still be in flight from this one, or from
+     *        $operationCreatedAt when it is null; with both null it cannot conclude "never received".
      */
     public function __construct(
         public string $refundId,
@@ -30,6 +35,8 @@ final readonly class RefundRequest
         public Money $money,
         public string $reason,
         public ScopedCredentials $credentials,
+        public ?\DateTimeImmutable $operationCreatedAt = null,
+        public ?\DateTimeImmutable $operationLastDispatchedAt = null,
     ) {
     }
 
@@ -47,6 +54,8 @@ final readonly class RefundRequest
             'capture_ref' => $this->captureRef,
             'money' => $this->money->toArray(),
             'reason' => $this->reason,
+            'operation_created_at' => $this->operationCreatedAt === null ? null : Timestamp::format($this->operationCreatedAt),
+            'operation_last_dispatched_at' => $this->operationLastDispatchedAt === null ? null : Timestamp::format($this->operationLastDispatchedAt),
         ];
     }
 }

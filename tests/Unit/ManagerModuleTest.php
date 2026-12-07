@@ -361,6 +361,26 @@ it('shows where a pending payment stands to the agent tools and on the payments 
         ->and($html)->toContain('awaiting customer')->toContain('>processing<');
 });
 
+it('shows the agent tools and the payments tab when an unsettled refund is looked up again, never for a final one', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $payment = DB::table('afina_payments')->where('order_local_id', '813')->value('id');
+    $row = static fn (string $uuid, string $status, ?string $next) => ['uuid' => $uuid, 'payment_id' => $payment, 'parent_fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e90',
+        'amount_minor' => 100, 'currency' => 'EUR', 'status' => $status, 'reason' => '', 'idempotency_key' => 'afina.payment.refund:' . $uuid,
+        'recover_attempts' => $next === null ? 0 : 3, 'recover_next_at' => $next, 'created_at' => '2026-12-06 10:00:00.000', 'updated_at' => '2026-12-06 10:00:00.000'];
+    DB::table('afina_refunds')->insert([
+        $row('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e91', 'unknown', '2026-12-06 10:04:00.000'),
+        $row('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e92', 'failed', '2026-12-06 10:08:00.000'),
+        $row('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e93', 'requested', null),
+    ]);
+
+    $refunds = afinaMcpOps()->payments(['order' => '813'])['payments'][0]['refunds'];
+    $html = (string) afinaManagerGet(['tab' => 'payments', 'order' => '813'])->getContent();
+
+    expect(array_column($refunds, 'next_check_at'))->toBe(['2026-12-06T10:04:00.000Z', null, null])
+        ->and($html)->toContain('next check with the provider 2026-12-06 10:04:00 UTC')
+        ->and(substr_count($html, 'next check with the provider'))->toBe(1);
+});
+
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {
     $app = new class extends Illuminate\Container\Container {
         public array $modules = [];

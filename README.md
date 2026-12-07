@@ -348,6 +348,8 @@ operations come later.
   No journal row is written, because no money moved.
 - **Refunds.** A provider that refunds declares the capability `refund` and implements
   `Finance\Contracts\Refundable`: `refund(RefundRequest): RefundResult` and `findRefund(RefundRequest): ?RefundResult`.
+  `findRefund()` takes the operation's times from the request (`operationCreatedAt`, `operationLastDispatchedAt`),
+  not from a second argument (see **Refund recovery** below).
   A provider that can return part of a capture also sets the manifest limit `partial_refund` to `true`; without it
   only the whole capture is refunded. `PaymentRefunder::refund(RefundInstruction)` refunds one capture of a payment
   (see **Refunds** below).
@@ -387,6 +389,29 @@ money went back: only a provider fact records a refund.
   `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
   `refunded_at`, `reason`, `ledger_kind`, `method_code`, `environment` and `allocations`; no customer data. An
   observer sees only id, status, amount, currency and time.
+
+### Refund recovery
+
+What happens to a refund whose outcome is `unknown` (or `pending`) until the provider settles it:
+
+- **What the provider sees.** `RefundRequest` carries `operationCreatedAt`, when the refund operation was first
+  recorded, and `operationLastDispatchedAt`, when `refund()` was last called for it (in `refund()` itself: now). Both
+  come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund) and are the same
+  in `refund()` and every `findRefund()`. Both are null for a request built by older code.
+- **When `unknown` becomes `not_received`.** Only when `findRefund()` returns null, which a provider does only once
+  it is certain the request never arrived: its search found nothing, and a request sent at `operationLastDispatchedAt`
+  (else `operationCreatedAt`) can no longer be in flight, that is the provider's own timeout and lease plus a clock
+  margin have passed. Before that, or with both times null, it answers `UNKNOWN`. Then the refund is `failed` with
+  `not_received`, its amount is released, and its key can never send again; a new request with a new key may refund.
+  `MockPaymentProvider` behaves this way with `$refundWindowSeconds` (360).
+- **How often.** `afina:finance:recover` runs every minute and looks at no more than `--limit` refunds (50). A refund
+  whose lookup changed nothing is looked at again after 1 minute, then 2, 4 and so on up to
+  `finance.recover_max_minutes` (360); any change of status starts over (`afina_refunds.recover_attempts` and
+  `recover_next_at`). Refunds never looked at come first, then those due longest, so refunds that stay unclear for
+  days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
+  whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
+- **Payments.** `afina:finance:recover` handles refunds only. An `unknown` payment create is looked up on the
+  checkout's next attempt with the same intent (see **Payments** above).
 
 ### Internal payment sources
 

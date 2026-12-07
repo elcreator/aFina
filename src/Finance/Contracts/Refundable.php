@@ -24,7 +24,9 @@ interface Refundable
     /**
      * Read only: what became of a refund() whose outcome is unknown, looked up by the same
      * idempotency key or refund id. Null only when the provider certainly never received the
-     * request; throw (or answer UNKNOWN) when it cannot tell.
+     * request; throw (or answer UNKNOWN) when it cannot tell. A lookup that finds nothing proves that only
+     * once a request sent at $request->operationLastDispatchedAt (else $request->operationCreatedAt) can no
+     * longer be in flight; before that, or with both null, it is UNKNOWN.
      */
     public function findRefund(RefundRequest $request): ?RefundResult;
 }
