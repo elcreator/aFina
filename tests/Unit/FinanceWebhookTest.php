@@ -9,6 +9,7 @@ use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\FinanceException;
@@ -122,6 +123,35 @@ it('deduplicates facts independently of receipts when a receipt is replayed', fu
     DB::table('afina_finance_webhook_receipts')->where('id', $receipt->id)->update(['status' => 'retry', 'next_at' => Carbon::now()]);
 
     expect($processor->processDue())->toBe(1)
+        ->and(DB::table('afina_finance_webhook_receipts')->value('status'))->toBe('done')
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaFinanceCaptures())->toHaveCount(1);
+});
+
+it('schedules the receipt and refund recovery commands every minute, once', function () {
+    afinaSchedule($this->app);
+    afinaFinanceRouter($this->app);
+    (new FinanceServiceProvider($this->app))->boot();
+    Artisan::forgetBootstrappers();
+
+    foreach (['afina:finance-receipts', 'afina:finance:recover'] as $command) {
+        $events = afinaScheduled($this->app, $command);
+
+        expect($events)->toHaveCount(1)
+            ->and($events[0]->expression)->toBe('* * * * *')
+            ->and($events[0]->withoutOverlapping)->toBeTrue();
+    }
+});
+
+it('settles a receipt due for retry through afina:finance-receipts', function () {
+    $payment = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_2', 'payment.captured', $payment));
+    DB::table('afina_finance_webhook_receipts')->update(['status' => 'retry', 'next_at' => Carbon::now()->subMinute()]);
+
+    [$code, $output] = afinaRunCommand(new ProcessReceiptsCommand(), [], $this->app->make(ReceiptProcessor::class));
+
+    expect($code)->toBe(0)
+        ->and($output)->toBe('[afina:finance-receipts] processed 1.')
         ->and(DB::table('afina_finance_webhook_receipts')->value('status'))->toBe('done')
         ->and(DB::table('afina_transactions')->count())->toBe(1)
         ->and(afinaFinanceCaptures())->toHaveCount(1);

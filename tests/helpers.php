@@ -88,3 +88,62 @@ function afinaRemoveTree(string $path): void
 
     @rmdir($path);
 }
+
+/** Binds a real Schedule (with no-op mutexes) as the container's singleton, resolved before any provider boots. */
+function afinaSchedule(Container $app): Illuminate\Console\Scheduling\Schedule
+{
+    // The Schedule builds its mutexes from the global container.
+    $app->instance(Illuminate\Console\Scheduling\EventMutex::class, new class implements Illuminate\Console\Scheduling\EventMutex {
+        public function create(Illuminate\Console\Scheduling\Event $event): bool
+        {
+            return true;
+        }
+
+        public function exists(Illuminate\Console\Scheduling\Event $event): bool
+        {
+            return false;
+        }
+
+        public function forget(Illuminate\Console\Scheduling\Event $event): void
+        {
+        }
+    });
+    $app->instance(Illuminate\Console\Scheduling\SchedulingMutex::class, new class implements Illuminate\Console\Scheduling\SchedulingMutex {
+        public function create(Illuminate\Console\Scheduling\Event $event, DateTimeInterface $time): bool
+        {
+            return true;
+        }
+
+        public function exists(Illuminate\Console\Scheduling\Event $event, DateTimeInterface $time): bool
+        {
+            return false;
+        }
+    });
+    $app->singleton(Illuminate\Console\Scheduling\Schedule::class, static fn () => new Illuminate\Console\Scheduling\Schedule('UTC'));
+
+    return $app->make(Illuminate\Console\Scheduling\Schedule::class);
+}
+
+/** @return list<Illuminate\Console\Scheduling\Event> the scheduled events that run $command */
+function afinaScheduled(Container $app, string $command): array
+{
+    return array_values(array_filter(
+        $app->make(Illuminate\Console\Scheduling\Schedule::class)->events(),
+        static fn ($event) => str_contains((string) $event->command, $command),
+    ));
+}
+
+/**
+ * Calls a command's handle() with options and its dependencies, as artisan would.
+ *
+ * @return array{0: int, 1: string} exit code and trimmed output
+ */
+function afinaRunCommand(Illuminate\Console\Command $command, array $options, mixed ...$dependencies): array
+{
+    $output = new Symfony\Component\Console\Output\BufferedOutput();
+    $input = new Symfony\Component\Console\Input\ArrayInput($options, $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new Illuminate\Console\OutputStyle($input, $output));
+
+    return [$command->handle(...$dependencies), trim($output->fetch())];
+}

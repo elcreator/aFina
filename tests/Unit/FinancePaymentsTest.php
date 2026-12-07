@@ -496,6 +496,21 @@ it('sends create again under the same key when recovery proves the first never a
         ->and(DB::table('afina_operations')->value('attempts'))->toBe(2);
 });
 
+it('gives the provider recovery the time the create was first recorded', function () {
+    $mock = afinaFinanceMock();
+    $mock->nextOutcome = OutcomeStatus::UNKNOWN;
+    $recorded = Carbon::now()->getTimestamp();
+    afinaFinancePay();
+    $mock->remote = [];
+    afinaAdvance(2 * 86400);
+    $mock->nextOutcome = OutcomeStatus::PENDING;
+    afinaFinanceRetry();
+
+    expect($mock->recoveries)->toBe(1)
+        ->and($mock->recoveryCreatedAt[0])->toBeInstanceOf(DateTimeImmutable::class)
+        ->and($mock->recoveryCreatedAt[0]->getTimestamp())->toBe($recorded);
+});
+
 it('fails the payment when recovery finds the remote payment rejected', function () {
     $mock = afinaFinanceMock();
     $mock->nextOutcome = OutcomeStatus::UNKNOWN;

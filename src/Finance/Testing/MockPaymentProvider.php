@@ -62,6 +62,9 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
 
     public int $recoveries = 0;
 
+    /** @var list<?\DateTimeImmutable> OperationContext::$createdAt of each recovery */
+    public array $recoveryCreatedAt = [];
+
     /** Status the next refund() answers with. */
     public OutcomeStatus $nextRefund = OutcomeStatus::CONFIRMED;
 
@@ -128,6 +131,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     {
         return function (OperationContext $op): Recovery {
             $this->recoveries++;
+            $this->recoveryCreatedAt[] = $op->createdAt;
             $found = $this->remote[$op->idempotencyKey] ?? null;
 
             return $found === null ? Recovery::absent() : Recovery::found($found);

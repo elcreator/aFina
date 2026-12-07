@@ -7,6 +7,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Console\JobsDrainCommand;
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Console\SubjectEraseCommand;
 use Elcreator\aFina\Console\SubjectExportCommand;
 use Elcreator\aFina\Console\SubjectFindCommand;
@@ -51,7 +52,6 @@ use Elcreator\aFina\Webhooks\WebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
-use Illuminate\Console\Scheduling\Schedule;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -240,15 +240,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class]);
-        $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
-            foreach ($schedule->events() as $event) {
-                if ((string) ($event->description ?? '') === 'afina:jobs:drain') {
-                    return;
-                }
-            }
-
-            $schedule->command('afina:jobs:drain')->everyMinute()->withoutOverlapping()->name('afina:jobs:drain');
-        });
+        Schedules::everyMinute($this->app, 'afina:jobs:drain');
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
         if (

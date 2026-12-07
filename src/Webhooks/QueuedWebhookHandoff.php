@@ -12,9 +12,10 @@ use Elcreator\aFina\Jobs\TaskQueue;
  * Hands a verified webhook to the task queue; WebhookJobHandler processes it on `afina:jobs:drain`.
  * The job carries the receipt id and what the verifier vouched for, and reads the body from the
  * receipt, so it needs `webhooks.store_body`. Without it this refuses to be built (fail closed).
- * Redeliveries of a receipt still `received` fold into its one active job.
+ * Redeliveries of a receipt still `received` or `failed` fold into its one active job, or start a new
+ * one once that job is dead. The sender is answered 2xx: the queue owns the retries.
  */
-final class QueuedWebhookHandoff implements WebhookHandoff
+final class QueuedWebhookHandoff implements ReportingWebhookHandoff
 {
     public function __construct(private TaskQueue $queue, bool $storeBody)
     {
@@ -24,6 +25,11 @@ final class QueuedWebhookHandoff implements WebhookHandoff
     }
 
     public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+    {
+        $this->handoffReporting($receiptId, $connection, $webhook, $rawBody);
+    }
+
+    public function handoffReporting(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
     {
         $this->queue->enqueue(new JobRequest(
             WebhookJobHandler::TYPE,
@@ -38,5 +44,8 @@ final class QueuedWebhookHandoff implements WebhookHandoff
             'receipt:' . $receiptId,
             principal: PrincipalReference::system('webhook'),
         ));
+
+        // Queued, whatever the stored state: a `failed` receipt with a retry pending must not answer 503.
+        return 'received';
     }
 }
