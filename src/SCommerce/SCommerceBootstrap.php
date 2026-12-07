@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\SCommerce;
 
+use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\SCommerce\Console\ScanCommand;
@@ -31,6 +32,8 @@ final class SCommerceBootstrap
      * (`afina:scommerce:scan`, every minute in the CMS scheduler) are added once. Domain events are the primary
      * source (committed, coalesced per operation); the observers, the hook and the scan are fallbacks. All of them
      * go through OrderIngest, so one change gives one event.
+     *
+     * OrderProviderInterface resolves to the adapter unless another order source bound it first.
      */
     public static function register(Container $app, string $orderModel = self::ORDER_MODEL, string $paymentModel = self::PAYMENT_MODEL): void
     {
@@ -45,6 +48,7 @@ final class SCommerceBootstrap
             return new SCommerceAdapter($orderModel, new OrderMapper(), $app->make(OrderIngest::class),
                 static fn (string $key): bool => class_exists($facade) && method_exists($facade, 'supportsIntegration') && $facade::supportsIntegration($key));
         });
+        $app->bindIf(OrderProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));
         $app->singleton(OrderScanner::class, static fn ($app) => new OrderScanner($app->make(SCommerceAdapter::class), $app->make(OrderIngest::class)));
 
         $adapter = $app->make(SCommerceAdapter::class);
