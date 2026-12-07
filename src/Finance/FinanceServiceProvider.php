@@ -13,6 +13,7 @@ use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
@@ -32,6 +33,7 @@ class FinanceServiceProvider extends ServiceProvider
     {
         $this->app->singleton(ProviderRegistry::class);
         $this->app->singleton(PaymentJournal::class);
+        $this->app->singleton(PaymentQueries::class);
         $this->app->singleton(ReceiptProcessor::class);
         $this->app->singleton(WebhookReceiver::class);
         $this->app->singleton(PaymentInitiator::class, static fn ($app) => new PaymentInitiator(

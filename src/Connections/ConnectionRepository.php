@@ -24,6 +24,15 @@ final class ConnectionRepository
     {
     }
 
+    /**
+     * Whether the kernel tables exist: false on a fresh install before the migrations ran, for registration code that
+     * runs on every request.
+     */
+    public function installed(): bool
+    {
+        return $this->db()->getSchemaBuilder()->hasTable(self::TABLE);
+    }
+
     public function get(string $id): Connection
     {
         $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
