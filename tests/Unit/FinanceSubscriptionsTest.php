@@ -456,6 +456,41 @@ it('reports a refused change without effect, and cancels at once', function () {
         ->and(array_map(static fn ($e) => $e->payload['status'], afinaSubsEvents(SubscriptionContract::CHANGED)))->toBe(['canceled']);
 });
 
+it('never calls the provider twice for one key, after a refusal or an unknown outcome either', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m');
+    $recurring = afinaSubsRecurring();
+
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::REJECTED;
+    $refused = $recurring->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::UNKNOWN;
+    $unclear = $recurring->cancel(afinaSubsContext(), 'sub_1', true, 'cancel:1');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+    $refusedAgain = $recurring->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1');
+    $unclearAgain = $recurring->cancel(afinaSubsContext(), 'sub_1', true, 'cancel:1');
+
+    expect([$refused->status, $refusedAgain->status])->toBe([OutcomeStatus::REJECTED, OutcomeStatus::REJECTED])
+        ->and([$unclear->status, $unclearAgain->status])->toBe([OutcomeStatus::UNKNOWN, OutcomeStatus::UNKNOWN])
+        ->and(array_column($this->mock->subscriptionCalls, 'method'))->toBe(['changePriceNow', 'cancel'])
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toBe([]);
+});
+
+it('fans subscription events out by environment and gives a consumer with the policy every member', function () {
+    $registry = $this->app->make(\Elcreator\aFina\Events\SubscriptionRegistry::class);
+    $registry->subscribe('subs/live', [SubscriptionContract::CHANGED]);
+    $registry->subscribe('subs/test', [SubscriptionContract::CHANGED], '', 'test');
+
+    afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState(['pending_price' => 'price_silver_m', 'pending_at' => '2027-01-06T00:00:00.000Z']));
+
+    $event = afinaSubsEvents(SubscriptionContract::CHANGED)[0];
+    $view = (new Minimiser(['subs/test' => SubscriptionContract::MINIMISATION]))->project(EventRecord::forEvent($event, 1, 'local'), 'subs/test');
+    $members = array_values(array_unique(array_merge(...array_values(SubscriptionContract::MEMBERS))));
+
+    expect(DB::table('afina_deliveries')->where('event_id', $event->event_id)->pluck('consumer_id')->all())->toBe(['subs/test'])
+        ->and($view->event->payload)->toEqual($event->payload)
+        ->and($view->redactions)->toBe([])
+        ->and(SubscriptionContract::MINIMISATION['allow'])->toEqualCanonicalizing(array_map(static fn ($m) => '/' . $m, $members));
+});
+
 it('opens a hosted checkout and reads a subscription into the kept state', function () {
     $checkout = afinaSubsRecurring()->checkout(afinaSubsContext(), 'member-42', 'price_gold_m', 'https://shop.example/thanks', 'https://shop.example/plans', 'join:42');
     $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_gold', 'price_gold_m', localRef: 'member-42');
@@ -522,6 +557,14 @@ it('keeps the subscription JSON Schema and the PHP contract in step', function (
             ->and(array_keys($defs[$type]['properties']))->toBe(SubscriptionContract::MEMBERS[$type])
             ->and($defs[$type]['additionalProperties'])->toBeFalse();
     }
+});
+
+it('resolves the recurring services from the Finance service provider', function () {
+    (new \Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();
+
+    expect($this->app->make(RecurringPayments::class))->toBe($this->app->make(RecurringPayments::class))
+        ->and($this->app->make(SubscriptionInvoices::class))->toBeInstanceOf(SubscriptionInvoices::class)
+        ->and($this->app->make(\Elcreator\aFina\Finance\Webhooks\ReceiptProcessor::class))->toBeInstanceOf(\Elcreator\aFina\Finance\Webhooks\ReceiptProcessor::class);
 });
 
 it('creates the subscription tables idempotently next to the 0.1.7 Finance tables', function () {

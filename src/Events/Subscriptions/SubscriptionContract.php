@@ -8,6 +8,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\InvalidEventException;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Minimisation\Minimiser;
 
 /**
  * Subscription event contract v1: the payload of `SubscriptionChanged`, `SubscriptionInvoicePaid` and
@@ -67,6 +68,20 @@ final class SubscriptionContract
     ];
 
     public const PENDING_CHANGE_MEMBERS = ['price_ref', 'effective_at'];
+
+    /**
+     * Minimisation policy for a consumer of these events, e.g. a subscriptions package: every member of the three
+     * types, which carry no personal data. The default observe view keeps only id, status, time and environment.
+     * Install it for the consumer id unless the site owner configured one (docs/integration.md, Minimisation).
+     */
+    public const MINIMISATION = [
+        'mode' => Minimiser::ALLOWLIST,
+        'allow' => ['/subscription_id', '/invoice_id', '/provider', '/provider_account', '/environment', '/status', '/previous_status', '/plan_ref',
+            '/price_ref', '/current_period_start', '/current_period_end', '/cancel_at_period_end', '/canceled_at', '/pending_change', '/local_ref',
+            '/revision', '/observed_at', '/payment_id', '/fact_id', '/amount_minor', '/currency', '/paid_at', '/failed_at', '/attempt',
+            '/next_attempt_at', '/reason', '/billing_reason', '/period_start', '/period_end'],
+        'mask' => [],
+    ];
 
     public static function applies(string $eventType): bool
     {

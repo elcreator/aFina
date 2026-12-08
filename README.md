@@ -773,7 +773,10 @@ belong to a subscriptions package.
   (`resources/schemas/subscription-events.v1.json`), checked by the outbox. Their subject is the subscription
   (entity type `subscription`, id `<connection id>:<subscription_id>`). They carry provider references, `provider`,
   `provider_account` and `environment`, and the subscriber only as the opaque `local_ref` passed at checkout. An
-  observer sees id, status, time and environment.
+  observer sees id, status, time and environment; a subscriptions package installs `SubscriptionContract::MINIMISATION`
+  for its consumer id to see every member.
+- **Orders of a period.** For the shop ledger and the Refund button, the order carries the invoice currency, the
+  connection's environment in `meta.integration` and the connection's aFina payment method.
 
 ## Optional transport
 

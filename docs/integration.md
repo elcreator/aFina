@@ -1378,8 +1378,20 @@ public function handle(IntegrationEvent $event): DeliveryOutcome
 }
 ```
 
-Without sCommerce, call `allocateToSubscriptions($connectionId, $invoiceRef, $periodId)` instead. The shop ledger then
-records the payment on the order, and refunding the order refunds that period through `PaymentRefunder`. See
+The default observe view lacks `invoice_id`, `local_ref` and `revision`: install `SubscriptionContract::MINIMISATION`
+for your consumer id, as in [Minimisation](#5-minimisation-what-your-consumer-sees). Register the consumer for every
+environment you handle; a test connection's events reach only consumers that declared `test`.
+
+For the shop ledger to record the payment and for the order screen to refund it, the order of the period carries:
+
+- the invoice currency;
+- the checkout context `meta.integration.environment` of the connection (`test` for a test connection; an order
+  without it counts as live);
+- as its payment method the aFina method of that connection (`payment_info.method`), so the Refund button reaches
+  `PaymentRefunder`.
+
+Refunding that order then refunds that period only. Without sCommerce, call
+`allocateToSubscriptions($connectionId, $invoiceRef, $periodId)` instead. See
 [Recurring payments](../README.md#recurring-payments).
 
 ### Publishing payment events

@@ -381,7 +381,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             },
             (string) $data['payment_id'],
             isset($data['payment_ref']) ? (string) $data['payment_ref'] : null,
-            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) || isset($data['amount_minor'])
+            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) || ($invoice !== null && isset($data['amount_minor']))
                 ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
             (string) $data['occurred_at'],
             (string) ($data['method'] ?? ''),

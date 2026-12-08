@@ -38,6 +38,7 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
@@ -966,6 +967,35 @@ it('refunds part, then the rest, moving the order to partially refunded and then
 
     expect(afinaBridgeLedger($order->id))->toHaveCount(3)
         ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(2);
+});
+
+it('records a subscription period paid only by notification on the order created after it, and refunds that period alone', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    $card = afinaBridgeAdd('live', 'card');
+    $live = afinaFinanceConnectionFor('live');
+    $invoice = static fn (string $id, string $charge) => afinaFinanceDeliver(json_encode(['id' => 'evt_' . $id, 'type' => 'invoice.paid', 'livemode' => true,
+        'account' => 'acct_demo', 'data' => ['payment_id' => 'pi_' . $id, 'capture_id' => $charge, 'amount_minor' => 1490, 'currency' => 'EUR',
+            'method' => 'card', 'occurred_at' => '2026-12-06T09:59:00.000Z', 'invoice_id' => $id, 'subscription_id' => 'sub_1']]), 'live');
+
+    // Two renewals arrive by notification; the subscriptions package then creates one order per period.
+    $invoice('in_1', 'ch_1');
+    $invoice('in_2', 'ch_2');
+    $first = afinaBridgeOrder('live', 42, '14.90');
+    $second = afinaBridgeOrder('live', 42, '14.90');
+    $this->app->make(SubscriptionInvoices::class)->allocate($live->id(), 'in_1', 'scommerce', 'order', (string) $first->id);
+    $this->app->make(SubscriptionInvoices::class)->allocate($live->id(), 'in_2', 'scommerce', 'order', (string) $second->id);
+    afinaBridgeWorker()->run(100);
+
+    $refund = afinaBridgeRefund($card['key'], $second, 14.90);
+
+    expect(afinaBridgeLedger($first->id))->toBe([['final', 'captured', '14.90', 'mock-live', 'ch_1']])
+        ->and($refund->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
+        ->and(afinaBridgeLedger($second->id))->toBe([['final', 'captured', '14.90', 'mock-live', 'ch_2'], ['refund', 'refunded', '14.90', 'mock-live', $refund->providerRef]])
+        ->and((int) $first->fresh()->payment_status)->not->toBe(6)
+        ->and((int) $second->fresh()->payment_status)->toBe(6)
+        ->and(afinaFinanceMock()->refunds)->toHaveCount(1)
+        ->and(afinaFinanceMock()->refunds[0])->toMatchArray(['remote_payment_id' => 'pi_in_2', 'capture_ref' => 'ch_2']);
 });
 
 it('keeps one refund, one event and one ledger row when the webhook comes before the provider answer', function () {
