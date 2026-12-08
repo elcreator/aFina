@@ -132,7 +132,7 @@ function afinaOutageEvent(int $n, string $entityId): IntegrationEvent
 {
     return IntegrationEvent::fromArray([
         'event_id' => sprintf('0192a4f0-7c1e-7d3a-9b1e-%012x', $n),
-        'event_type' => 'PaymentCaptured',
+        'event_type' => 'OrderPaid',
         'schema_version' => 1,
         'source' => 'shop',
         'source_entity_type' => 'order',

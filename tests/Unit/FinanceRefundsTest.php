@@ -465,6 +465,32 @@ it('accepts a refund made in the provider dashboard as a fact without an operati
         ->and($this->mock->refunds)->toHaveCount(1);
 });
 
+it('names the capture in refund_of and carries the fees the provider reported for a refund', function () {
+    $payment = afinaRefundsCaptured();
+    $capture = DB::table('afina_transactions')->where('type', 'capture')->first();
+
+    afinaFinanceDeliver(afinaRefundBody('evt_dash_fee', 'refund.succeeded', $payment, ['refund_id' => 're_dash_fee', 'amount_minor' => 7000,
+        'fees' => [['amount_minor' => 25, 'currency' => 'EUR', 'kind' => 'processing']]]));
+    $event = afinaRefundEvents()[0];
+    $fact = \Elcreator\aFina\Events\Payments\PaymentFact::fromEvent($event);
+
+    expect($event->payload['refund_of'])->toBe(['fact_id' => $capture->fact_id, 'provider_ref' => 'cap_1'])
+        ->and($event->payload['fees'])->toBe([['amount_minor' => 25, 'currency' => 'EUR', 'kind' => 'processing']])
+        ->and($event->payload['lines'])->toBe([])
+        ->and($fact->refundOf->factId)->toBe($capture->fact_id)
+        ->and($fact->details['refund_id'])->toBe(DB::table('afina_refunds')->value('uuid'))
+        ->and(json_decode(DB::table('afina_transactions')->where('type', 'refund')->value('metadata'), true)['fees'])->toHaveCount(1);
+});
+
+it('carries the fees of the refund answer into the PaymentRefunded', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->refundFees = [new \Elcreator\aFina\Events\Payments\PaymentFee(new Money(30, 'EUR'))];
+
+    expect(afinaRefund($payment, 5000)->status)->toBe(RefundStatus::CONFIRMED)
+        ->and(afinaRefundEvents()[0]->payload['fees'])->toBe([['amount_minor' => 30, 'currency' => 'EUR', 'kind' => 'processing']])
+        ->and(\Elcreator\aFina\Finance\Data\RefundResult::fromArray(end($this->mock->remoteRefunds))->fees[0]->money->amount_minor)->toBe(30);
+});
+
 it('quarantines a refund fact that would return more than was captured', function () {
     $payment = afinaRefundsCaptured();
 

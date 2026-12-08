@@ -94,6 +94,11 @@ final class PaymentInitiator
             throw new FinanceException('A payment needs a positive amount and a ledger kind of deposit, final or manual.');
         }
 
+        // Its payment events name the order by both (payment event contract).
+        if ($in->orderLocalId !== '' && $in->commerceSource === '') {
+            throw new FinanceException('A payment for an order names its commerce source.');
+        }
+
         $provider = $this->providers->provider($connection->provider());
 
         if (!$provider->manifest()->supportsCurrency($in->methodCode, $in->money->currency)) {

@@ -16,6 +16,7 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
 use Elcreator\aFina\Facts\FactCandidate;
@@ -58,9 +59,18 @@ final class AfinaReadApiSubscriber implements EventSubscriberInterface
     }
 }
 
-/** Publishes an event and returns its id; every consumer subscribed to all types gets a queued delivery. */
+/**
+ * Publishes an event and returns its id; every consumer subscribed to all types gets a queued delivery.
+ * A payment event gets the members the payment event contract requires around the given ones.
+ */
 function afinaReadEvent(OutboxPublisher $publisher, string $type, string $entityType, string $entityId, string $source = 'shop', array $payload = []): string
 {
+    if (PaymentContract::applies($type)) {
+        $payload = array_replace(['amount_minor' => 1200, 'currency' => 'EUR', 'ledger_kind' => 'final', 'provider' => 'mock',
+            'provider_ref' => 'cap-' . $entityId, 'environment' => 'live', 'allocations' => [], 'fees' => []], $payload);
+        $payload['allocations'] = array_map(static fn (array $a) => $a + ['commerce_source' => 'scommerce'], $payload['allocations']);
+    }
+
     return $publisher->publish(IntegrationEvent::fromArray([
         'event_id' => IntegrationEvent::newId(),
         'event_type' => $type,

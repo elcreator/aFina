@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:afina:schema:payment-events:v1",
+  "title": "aFina payment event contract v1",
+  "description": "Envelope members that select the contract, and the payload of PaymentCaptured, PaymentRefunded and PaymentFailed from any source. Optional members are present with a value or omitted; null only where a member allows it. Source-specific data goes into extras.",
+  "type": "object",
+  "required": ["event_type", "schema_version", "payload"],
+  "properties": {
+    "event_type": {"enum": ["PaymentCaptured", "PaymentRefunded", "PaymentFailed"]},
+    "schema_version": {"const": 1},
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {"if": {"properties": {"event_type": {"const": "PaymentCaptured"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/PaymentCaptured"}}}},
+    {"if": {"properties": {"event_type": {"const": "PaymentRefunded"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/PaymentRefunded"}}}},
+    {"if": {"properties": {"event_type": {"const": "PaymentFailed"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/PaymentFailed"}}}}
+  ],
+  "$defs": {
+    "PaymentCaptured": {
+      "description": "Money arrived.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["amount_minor", "currency", "ledger_kind", "provider", "provider_ref", "environment", "allocations", "fees"],
+      "properties": {
+        "fact_id": {"$ref": "#/$defs/id"},
+        "parent_fact_id": {"type": "null", "description": "Always null on a capture; kept for older consumers."},
+        "payment_id": {"$ref": "#/$defs/id"},
+        "transaction_id": {"$ref": "#/$defs/id"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "provider_ref": {"$ref": "#/$defs/id"},
+        "provider_account": {"$ref": "#/$defs/account"},
+        "amount_minor": {"$ref": "#/$defs/positive_minor"},
+        "currency": {"$ref": "#/$defs/currency"},
+        "captured_at": {"$ref": "#/$defs/timestamp"},
+        "ledger_kind": {"$ref": "#/$defs/ledger_kind"},
+        "method_code": {"$ref": "#/$defs/method_code"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "context": {"type": "object", "description": "Finance execution context."},
+        "allocations": {"$ref": "#/$defs/allocations"},
+        "fees": {"$ref": "#/$defs/fees"},
+        "backfill": {"const": true},
+        "extras": {"$ref": "#/$defs/extras"}
+      }
+    },
+    "PaymentRefunded": {
+      "description": "Money of a capture went back to the payer. ledger_kind is the kind of that capture.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["amount_minor", "currency", "ledger_kind", "provider", "provider_ref", "environment", "allocations", "fees"],
+      "properties": {
+        "fact_id": {"$ref": "#/$defs/id"},
+        "parent_fact_id": {"$ref": "#/$defs/id"},
+        "payment_id": {"$ref": "#/$defs/id"},
+        "transaction_id": {"$ref": "#/$defs/id"},
+        "refund_id": {"$ref": "#/$defs/id"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "provider_ref": {"$ref": "#/$defs/id"},
+        "parent_provider_ref": {"$ref": "#/$defs/id"},
+        "refund_of": {"$ref": "#/$defs/reference"},
+        "provider_account": {"$ref": "#/$defs/account"},
+        "amount_minor": {"$ref": "#/$defs/positive_minor"},
+        "currency": {"$ref": "#/$defs/currency"},
+        "refunded_at": {"$ref": "#/$defs/timestamp"},
+        "reason": {"$ref": "#/$defs/reason"},
+        "ledger_kind": {"$ref": "#/$defs/ledger_kind"},
+        "method_code": {"$ref": "#/$defs/method_code"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "context": {"type": "object", "description": "Finance execution context."},
+        "allocations": {"$ref": "#/$defs/allocations"},
+        "lines": {"type": "array", "items": {"$ref": "#/$defs/line"}},
+        "fees": {"$ref": "#/$defs/fees"},
+        "backfill": {"const": true},
+        "extras": {"$ref": "#/$defs/extras"}
+      }
+    },
+    "PaymentFailed": {
+      "description": "An opened payment failed for good and no money moved. provider_ref is null when the provider refused the create itself.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["amount_minor", "currency", "ledger_kind", "provider", "provider_ref", "environment", "allocations", "fees"],
+      "properties": {
+        "fact_id": {"$ref": "#/$defs/id"},
+        "payment_id": {"$ref": "#/$defs/id"},
+        "status": {"const": "failed"},
+        "outcome": {"type": "string", "pattern": "^[a-z][a-z_]{0,31}$"},
+        "reason": {"$ref": "#/$defs/reason"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "provider_ref": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "amount_minor": {"$ref": "#/$defs/positive_minor"},
+        "currency": {"$ref": "#/$defs/currency"},
+        "failed_at": {"$ref": "#/$defs/timestamp"},
+        "ledger_kind": {"$ref": "#/$defs/ledger_kind"},
+        "method_code": {"$ref": "#/$defs/method_code"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "allocations": {"$ref": "#/$defs/allocations"},
+        "fees": {"$ref": "#/$defs/fees"},
+        "backfill": {"const": true},
+        "extras": {"$ref": "#/$defs/extras"}
+      }
+    },
+    "id": {"type": "string", "minLength": 1, "maxLength": 191},
+    "account": {"type": "string", "maxLength": 191},
+    "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+    "positive_minor": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "minor": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "currency": {"type": "string", "pattern": "^[A-Z]{3}$", "description": "ISO 4217 code known to aFina's currency table."},
+    "timestamp": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"},
+    "ledger_kind": {"enum": ["deposit", "final", "manual"]},
+    "environment": {"enum": ["live", "test"]},
+    "method_code": {"type": "string", "maxLength": 64},
+    "reason": {"type": "string", "maxLength": 255},
+    "extras": {"type": "object", "minProperties": 1, "description": "Source-specific data. Consumers rely on it only for a source they know; minimisation drops it unless a policy names /extras."},
+    "allocations": {
+      "type": "array",
+      "description": "The orders this money pays; empty for money that pays no order (a donation). Allocated amounts never exceed amount_minor.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commerce_source", "order_local_id"],
+        "properties": {
+          "allocation_id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "commerce_source": {"type": "string", "minLength": 1, "maxLength": 64},
+          "order_local_id": {"type": "string", "minLength": 1, "maxLength": 191},
+          "amount_minor": {"$ref": "#/$defs/minor"}
+        }
+      }
+    },
+    "fees": {
+      "type": "array",
+      "description": "Fees the provider reported; empty when it reported none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["amount_minor", "currency", "kind"],
+        "properties": {
+          "amount_minor": {"$ref": "#/$defs/minor"},
+          "currency": {"$ref": "#/$defs/currency"},
+          "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "processing, platform or another lowercase code."}
+        }
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line_key", "amount_minor"],
+      "properties": {
+        "line_key": {"type": "string", "minLength": 1, "maxLength": 191},
+        "quantity": {"type": "string", "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"},
+        "amount_minor": {"$ref": "#/$defs/minor"}
+      }
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "fact_id": {"$ref": "#/$defs/id"},
+        "provider_ref": {"$ref": "#/$defs/id"}
+      }
+    }
+  }
+}

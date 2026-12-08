@@ -67,7 +67,7 @@ function afinaTransportEvent(array $payload = [], string $eventId = '0192a4f0-7c
 {
     return IntegrationEvent::fromArray([
         'event_id' => $eventId,
-        'event_type' => 'PaymentCaptured',
+        'event_type' => 'OrderPaid',
         'schema_version' => 1,
         'source' => 'shop',
         'source_entity_type' => 'order',

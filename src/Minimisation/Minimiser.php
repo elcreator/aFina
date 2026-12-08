@@ -12,10 +12,12 @@ use Elcreator\aFina\Events\EventValidator;
  *
  * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency,
  * time, environment and a `backfill: true` marker; `allowlist` keeps the listed JSON
- * Pointers (`*` matches one segment) and may mask listed ones to their last 4
- * characters; `full` keeps the payload. `analytics` is the observe view plus `method_code`
- * and the order link of each allocation (`commerce_source`, `order_local_id`): conversions
- * with a value, nothing about the payer or the provider account.
+ * Pointers (`*` matches one segment, but never the top-level `extras`: source-specific data
+ * reaches a consumer only when its policy names `/extras`) and may mask listed ones to their last
+ * 4 characters; `full` keeps the payload. Observe and analytics drop `extras` and `fees`.
+ * `analytics` is the observe view plus `method_code` and the order link of each allocation
+ * (`commerce_source`, `order_local_id`): conversions with a value, nothing about the payer or
+ * the provider account.
  */
 final class Minimiser
 {
@@ -196,11 +198,14 @@ final class Minimiser
             $value = get_object_vars($value);
         }
 
-        if ($pointer !== '' && self::matches($pointer, $allow)) {
+        if ($pointer !== '' && self::matches($pointer, $allow, allowing: true)) {
             return $value;
         }
 
-        if (!is_array($value) || $value === []) {
+        // Unless the policy names it, extras goes whole, not as an empty object.
+        $unnamed = $pointer === '/extras' && array_filter($allow, static fn ($p) => (explode('/', (string) $p)[1] ?? '') === 'extras') === [];
+
+        if (!is_array($value) || $value === [] || $unnamed) {
             if ($pointer !== '') {
                 $redactions[] = ['path' => $pointer, 'method' => 'drop'];
             }
@@ -241,8 +246,11 @@ final class Minimiser
         }
     }
 
-    /** @param list<string> $patterns */
-    private static function matches(string $pointer, array $patterns, bool $exact = false): bool
+    /**
+     * @param list<string> $patterns
+     * @param bool $allowing allowlist matching, where a `*` never matches the top-level `extras`; masks match it
+     */
+    private static function matches(string $pointer, array $patterns, bool $exact = false, bool $allowing = false): bool
     {
         $segments = explode('/', $pointer);
 
@@ -254,6 +262,10 @@ final class Minimiser
             }
 
             foreach ($p as $i => $segment) {
+                if ($allowing && $segment === '*' && $i === 1 && $segments[1] === 'extras') {
+                    continue 2;
+                }
+
                 if ($segment !== '*' && $segment !== $segments[$i]) {
                     continue 2;
                 }
