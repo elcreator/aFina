@@ -238,7 +238,10 @@ credentials and `config_revision` alone, so a form the owner has open still save
 Owners see the status, its reason and time, and a throttle window that has not passed on the Connections tab of the
 manager module. AI agents see the same in `afina.connections` (`status_reason`, `status_changed_at`,
 `throttled_until`). The kernel never throttles a connection and never moves its status back on a schedule of its
-own, and the delivery worker looks at neither, so your subscriber checks them and answers a wait:
+own. The delivery worker runs a consumer's deliveries whatever the status and throttle window of its connection,
+even though `SubscriptionRegistry::register()` records the connection id. Registering only for `active`
+connections does not help either: the status can change while a worker runs. So your subscriber reads the
+connection first, before it calls the provider, and answers a wait:
 
 ```php
 <?php
@@ -249,6 +252,11 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 
 $connections = app(ConnectionRepository::class);
 $connection = $connections->get($this->connectionId);
+
+// needs_reauth, paused, disabled, error, pending_auth (Connection::STATUSES): no call until the owner acts.
+if (!in_array($connection->status(), ['active', 'degraded'], true)) {
+    return DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, "CONNECTION_NOT_ACTIVE: the connection is {$connection->status()}.");
+}
 
 if ($connection->isThrottled()) {
     $seconds = $connection->throttledUntil()->getTimestamp() - time();
@@ -708,8 +716,11 @@ $request = new OperationRequest(
     recovery: RecoveryStrategy::QUERY,
 );
 
-// How long a sent request may take to reach the service: the HTTP timeout (here 30 s), at least the lease, plus 60 s.
-$window = max(30, (int) config('cms.settings.aFina.operations.lease_seconds', 300)) + 60;
+// After the last dispatch, until when an empty search can still miss the invoice: the request may still arrive
+// (the HTTP timeout, here 30 s, at least the lease), the service may still be processing it, and a new invoice may
+// not be searchable yet. The last two are the provider's documented bounds; without them, never answer absent.
+$window = max(30, (int) config('cms.settings.aFina.operations.lease_seconds', 300))
+    + ExampleApi::MAX_PROCESSING_SECONDS + ExampleApi::SEARCH_DELAY_SECONDS + 60; // plus a clock margin
 
 $result = app(OperationRunner::class)->run(
     $request,
@@ -727,7 +738,7 @@ $result = app(OperationRunner::class)->run(
             return Recovery::found($found);
         }
 
-        // Nothing found proves absence only once the last request can no longer arrive.
+        // Nothing found proves absence only once the last request can no longer arrive, finish or stay hidden.
         $sentAt = $op->lastDispatchedAt ?? $op->createdAt;
 
         return $sentAt !== null && time() > $sentAt->getTimestamp() + $window
@@ -753,13 +764,25 @@ if ($result->succeeded()) {
   effect never happened, so it may run again; `failed` settles it as failed; `inconclusive` (or an exception) leaves
   it `unknown`, and the next `run()` with the same key asks your recovery again. Answer `absent` only when your
   search can really prove it, otherwise the effect runs twice.
-- **When an empty search proves absence.** A request may reach the service a while after it was sent. Count that
-  window from `lastDispatchedAt`, or from `createdAt` when it is null, never from now, and answer `absent` only once
-  it is over. Make `$window` the longest a request can take to arrive: your HTTP client's timeout, at least the
-  operation lease (`operations.lease_seconds`, 300), plus a clock margin. A null time means unknown: when both are
-  null, a miss stays `inconclusive`. aFinaStripe's `StripeProvider::recoverCreate()` follows this recipe, and Finance
-  passes the same two times to a refund lookup as `RefundRequest::$operationCreatedAt` and
-  `$operationLastDispatchedAt`.
+- **When an empty search proves absence.** Only when three bounds are known, counted from `lastDispatchedAt`, or
+  from `createdAt` when it is null, never from now:
+  - how long a request may take to reach the service: your HTTP client's timeout, at least the operation lease
+    (`operations.lease_seconds`, 300);
+  - how long the service may go on processing a request it got: some keep working after the client gave up;
+  - how long a new object may take to show up in the search: some searches are eventually consistent.
+
+  The last two are the provider's. Take them from its documentation, or from a guarantee such as "the object is
+  stamped when the request arrives and the list filters on that stamp, with consistent reads". Answer `absent` only
+  once their sum plus a clock margin has passed. When the provider gives no such bound, never answer `absent`: answer
+  `inconclusive`, and the operation stays `unknown` for the next run and for the operator. A null time means unknown
+  too: when both are null, a miss stays `inconclusive`. Passing the provider idempotency key on (see the effect
+  above) is the second safeguard: a re-sent create that the provider still remembers by its key returns the first
+  object instead of a second one.
+
+  aFinaStripe's `StripeProvider::recoverCreate()` lists Checkout Sessions by Stripe's `created` stamp, from the record
+  time less 60 s to the end of the last dispatch window (the lease or its 80 s HTTP timeout, whichever is longer, plus
+  60 s) and matches its metadata; its create always passes the operation's idempotency key on. Finance passes the same
+  two times to a refund lookup as `RefundRequest::$operationCreatedAt` and `$operationLastDispatchedAt`.
 - **What the effect throws.** `OperationRejectedException` for a definite refusal (`failed`), and
   `OperationNotSentException` when the request provably never left (back to `pending`). Anything else makes the
   outcome `unknown`.
