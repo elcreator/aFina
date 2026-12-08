@@ -32,7 +32,7 @@ use Illuminate\Support\Str;
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
  * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
- * (recipient, recipient checks, status reasons) and removes the bytes of visual renderings.
+ * (recipient, recipient checks, status reasons and actors) and removes the bytes of visual renderings.
  */
 final class SubjectData
 {
@@ -217,7 +217,7 @@ final class SubjectData
     {
         $db->table('afina_documents')->where('id', $document['id'])
             ->update(['recipient' => null, 'checks' => null, 'restricted_at' => $document['restricted_at'] ?? $now, 'updated_at' => $now]);
-        $db->table('afina_document_statuses')->where('document_id', $document['id'])->update(['reason' => null]);
+        $db->table('afina_document_statuses')->where('document_id', $document['id'])->update(['reason' => null, 'actor' => null]);
         $visuals = $db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at')->get();
         $removed = [];
 

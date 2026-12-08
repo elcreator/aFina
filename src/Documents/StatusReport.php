@@ -13,6 +13,9 @@ final readonly class StatusReport
 {
     public string $at;
 
+    /** Whether $at was left out and is the time of the report. */
+    public bool $defaultTime;
+
     /**
      * @param \DateTimeInterface|string|null $at when the reporting system says it happened (RFC 3339 UTC); now by default
      * @param string|null $reason a short reason, such as a rejection reason or `recipient_not_registered`; secrets are masked when stored
@@ -41,6 +44,7 @@ final readonly class StatusReport
             throw new \InvalidArgumentException("A {$dimension} status is one of " . implode(', ', DocumentStatus::VALUES[$dimension]) . '.');
         }
 
+        $this->defaultTime = $at === null;
         $at ??= Carbon::now();
         $this->at = $at instanceof \DateTimeInterface ? Timestamp::format($at) : $at;
 

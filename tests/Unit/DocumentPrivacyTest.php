@@ -18,7 +18,7 @@ beforeEach(function () {
     $this->pdf = $files->put(AFINA_DOC_PDF, DocumentFile::VISUAL, 'application/pdf');
     $this->id = afinaDocRegistry()->record(afinaDocInvoice(files: [$this->ubl, $this->pdf],
         checks: [RecipientCheck::vatValidation('valid', 'vies', '2027-01-15T09:00:00.000Z', 'SK2021234567', 'SK')]))->document->id;
-    afinaDocRegistry()->transition($this->id, new StatusReport(DocumentStatus::RESPONSE, DocumentStatus::REJECTED, reason: 'Odberateľ s.r.o. disagrees'));
+    afinaDocRegistry()->transition($this->id, new StatusReport(DocumentStatus::RESPONSE, DocumentStatus::REJECTED, reason: 'Odberateľ s.r.o. disagrees', actor: 'Jana Nováková'));
 });
 
 it('finds and exports the documents of an order and of a recipient', function () {
@@ -45,6 +45,7 @@ it('restricts a document on erasure, keeps the original and the hash, and remove
         ->and($document->number)->toBe('FA-2027-0001')
         ->and(DB::table('afina_documents')->value('content_hash'))->toBe($before->content_hash)
         ->and(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[0]->reason)->toBeNull()
+        ->and(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[0]->actor)->toBeNull()
         ->and($disk->exists($this->ubl->path))->toBeTrue()
         ->and(stream_get_contents(afinaDocFiles()->read($document->original())))->toBe(AFINA_DOC_UBL)
         ->and($disk->exists($this->pdf->path))->toBeFalse()

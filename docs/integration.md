@@ -1282,7 +1282,7 @@ $result = $registry->record(new DocumentChange(
     files: [$ubl, $pdf],
     checks: [RecipientCheck::discovery('found', 'efaktura', $lookedUpAt, '0245:2021234567')],
     deadlines: [new DocumentDeadline(DocumentDeadline::DELIVER_BY, '2027-01-29', 'Europe/Bratislava')],
-    statuses: [new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, source: 'efaktura')],
+    statuses: [new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, $submittedAt, source: 'efaktura')],
 ));
 $documentId = $result->document->id;
 
@@ -1313,8 +1313,10 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
 - **Statuses.** `StatusReport` names the dimension, the status, when it happened (UTC; now by default) and where it
   came from (`source`, `actor`, `evidence`, `reason`; reasons are masked for secrets). A report older than the
   current one of its dimension lands in the history with `applied` false and no event; the same report twice is
-  ignored. The lifecycle never goes back (`DocumentTransitionException`); every other dimension accepts any status
-  after any other, so retry a failed delivery by reporting `pending` or `sent` again.
+  ignored. Give the provider's time wherever you have it: in a repeated `record()` a status without a time that its
+  dimension already had is skipped, so a retried `record()` never moves a status back. The lifecycle never goes back
+  (`DocumentTransitionException`); every other dimension accepts any status after any other, so retry a failed
+  delivery by reporting `pending` or `sent` again with `transition()`.
 - **Not registered for Peppol** is `delivery: failed` with the reason and the discovery result, on the same
   document. Do not issue a second invoice or e-mail a PDF on your own: show the owner the state and let them choose.
 - **Files.** `DocumentFiles::put()` takes a string or a stream, refuses more than `documents.max_bytes` and stores

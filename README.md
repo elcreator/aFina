@@ -929,7 +929,7 @@ issuing package reports and refuses to let issued evidence change. See
   `documents.retention`: 10 years after the end of the year of the legal issue date for SK and CZ, an open end
   elsewhere until configured. aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
   later). A data subject erasure keeps the legal original, receipts and evidence (GDPR Art. 6(1)(c), 17(3)(b)),
-  restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status
+  restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status actors and
   reasons, and removes visual renderings.
 - **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
   and reasons on the manager pages and the downloads. Agents (`afina.documents`) never get recipient data or files.
@@ -989,8 +989,9 @@ secrets, connection settings, raw payloads, receipts, payment context or custome
 observe view of the minimisation policy only. Refusals are eMCP `ToolError` results (`forbidden`, `not_found`,
 `invalid`, `refused`, `ambiguous`, `afina.conflict`, `afina.operation_failed`, `afina.requeue_failed`, `afina.listener_failed`). Every change
 needs a `reason`, recorded with the manager (`mcp:<user id>`) in `afina_delivery_actions`, the mapping metadata or,
-for a deleted mapping, `afina_mapping_actions`. Like eMCP's gate, the Administrator role (1) passes the `afina_view`
-and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_capture` stay explicit even for it.
+for a deleted mapping, `afina_mapping_actions`. Like eMCP's gate, the Administrator role (1) passes the `afina_view`,
+`afina_manage` and `afina_documents_view` checks without an explicit grant; `afina_refund` and `afina_capture` stay
+explicit even for it.
 
 | Tool | Kind | Permission | Gate |
 |---|---|---|---|

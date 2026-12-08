@@ -24,7 +24,9 @@ use Illuminate\Support\Str;
  * correction or cancellation is a new document linked to the original (DocumentLink::document()).
  *
  * Idempotent: a report already recorded changes nothing; a status older than the current one of its
- * dimension is kept in the history only, without an event.
+ * dimension is kept in the history only, without an event. In record(), a status without its own time
+ * that its dimension already had is skipped, so retrying a record() never moves a status back; report
+ * a retry with transition() or with the provider's time.
  */
 final class DocumentRegistry
 {
@@ -79,11 +81,18 @@ final class DocumentRegistry
             $late = [];
             $reports = [];
 
-            if ($created || $change->lifecycle !== $row->lifecycle) {
+            // A lifecycle the document already had or has passed (draft after issue) is a replay of an older report.
+            $rank = array_flip(DocumentStatus::VALUES[DocumentStatus::LIFECYCLE]);
+            $replayed = $rank[$change->lifecycle] < $rank[$row->lifecycle] || $this->had($db, $row, DocumentStatus::LIFECYCLE, $change->lifecycle);
+
+            if ($created || ($change->lifecycle !== $row->lifecycle && !$replayed)) {
                 $reports[] = new StatusReport(DocumentStatus::LIFECYCLE, $change->lifecycle, $change->issuedAt ?? Carbon::now(), source: $change->provider);
             }
 
-            foreach ([...$reports, ...$change->statuses] as $report) {
+            // Without its own time a status in a replayed report cannot be ordered: one the dimension had is skipped.
+            $statuses = array_filter($change->statuses, fn (StatusReport $r) => !$r->defaultTime || !$this->had($db, $row, $r->dimension, $r->status));
+
+            foreach ([...$reports, ...$statuses] as $report) {
                 [$event, $isLate, $moved] = $this->report($db, $row, $report, $created && $report->dimension === DocumentStatus::LIFECYCLE);
                 $events = $event === null ? $events : [...$events, $event];
                 $late = $isLate ? [...$late, $report] : $late;
@@ -380,6 +389,11 @@ final class DocumentRegistry
         }
 
         return $update !== [] || $changed;
+    }
+
+    private function had(DbConnection $db, object $row, string $dimension, string $status): bool
+    {
+        return $db->table('afina_document_statuses')->where('document_id', $row->id)->where('dimension', $dimension)->where('status', $status)->exists();
     }
 
     /** @param list<DocumentLink> $links */

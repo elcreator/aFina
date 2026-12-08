@@ -342,3 +342,33 @@ it('keeps the document JSON Schema and the PHP contract in step', function () {
         expect(array_keys($defs[$list]['items']['properties']))->toBe($members);
     }
 });
+
+it('never moves a status back or grows the history when a record() is retried later', function () {
+    $change = afinaDocInvoice(statuses: [new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING)]);
+    $id = afinaDocRegistry()->record($change)->document->id;
+    afinaAdvance(60);
+    afinaDocRegistry()->transition($id, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED));
+    afinaDocRegistry()->transition($id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED));
+    $events = count(afinaDocEvents());
+    $rows = DB::table('afina_document_statuses')->count();
+
+    afinaAdvance(60);
+    $retry = afinaDocRegistry()->record(afinaDocInvoice(statuses: [new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING)]));
+    afinaAdvance(60);
+    $draft = afinaDocRegistry()->record(afinaDocInvoice(lifecycle: DocumentStatus::DRAFT));
+
+    expect($retry->changed)->toBeFalse()
+        ->and($retry->document->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::ACCEPTED)
+        ->and($draft->document->status())->toBe(DocumentStatus::CANCELLED)
+        ->and(count(afinaDocEvents()))->toBe($events)
+        ->and(DB::table('afina_document_statuses')->count())->toBe($rows);
+});
+
+it('publishes a file whose hash holds a card-like digit run between letters', function () {
+    $sha = 'a4111111111111111b' . str_repeat('c', 46);
+    $file = new DocumentFile(DocumentFile::ORIGINAL, 'application/xml', $sha, 10, 'storage', 'afina/documents/a4/' . $sha);
+    $result = afinaDocRegistry()->record(afinaDocInvoice(files: [$file]));
+
+    expect($result->eventIds)->toHaveCount(1)
+        ->and((new EventStore())->find($result->eventIds[0])->event->payload['files'][0]['sha256'])->toBe($sha);
+});

@@ -73,3 +73,12 @@ it('hands out a verified file only with the documents permission, and with manag
 it('gives the documents permission to administrators by default', function () {
     expect(($this->ops)([], Access::MANAGER, 1)->documents([])['can_download'])->toBeTrue();
 });
+
+it('lists the deliveries of a document event under the deliveries of its order', function () {
+    $event = Illuminate\Support\Facades\DB::table('afina_events')->where('event_type', 'DocumentIssued')->orderBy('stream_seq')->value('event_id');
+    Illuminate\Support\Facades\DB::table('afina_deliveries')->insert(['id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e10', 'event_id' => $event, 'consumer_id' => 'tests/invoices',
+        'status' => 'succeeded', 'created_at' => '2027-01-15 09:30:00.000', 'updated_at' => '2027-01-15 09:30:00.000']);
+
+    expect(array_map(static fn (array $d) => $d['event']['type'], ($this->ops)([Permissions::VIEW])->deliveries(['order' => '42'])['deliveries']))->toBe(['DocumentIssued'])
+        ->and(($this->ops)([Permissions::VIEW])->deliveries(['order' => '43'])['deliveries'])->toBe([]);
+});

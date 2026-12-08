@@ -239,8 +239,13 @@ final class Operations
         if (($order = $this->text($a, 'order', 64)) !== '') {
             $payments = Schema::hasTable('afina_payments')
                 ? $this->db()->table('afina_payments')->where('order_local_id', $order)->limit(100)->pluck('uuid')->all() : [];
+            // Document events have the document as their subject: found through the document's order links.
+            $documents = Schema::hasTable('afina_document_links') ? $this->db()->table('afina_documents')->whereIn('id', $this->db()->table('afina_document_links')
+                ->where('type', 'order')->where('target_id', $order)->select('document_id'))->limit(100)->pluck('uuid')->all() : [];
             $query->where(static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->where('e.source_entity_type', 'order')->where('e.source_entity_id', $order))
-                ->when($payments !== [], static fn (Builder $q) => $q->orWhereIn('e.source_entity_id', $payments)));
+                ->when($payments !== [], static fn (Builder $q) => $q->orWhereIn('e.source_entity_id', $payments))
+                ->when($documents !== [], static fn (Builder $q) => $q->orWhere(static fn (Builder $q) => $q->where('e.source_entity_type', LegalDocument::ENTITY)
+                    ->whereIn('e.source_entity_id', $documents))));
         }
 
         $total = (clone $query)->count();
