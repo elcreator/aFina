@@ -111,7 +111,7 @@ class aFinaServiceProvider extends ServiceProvider
         });
         // OAuth connect (OAuthConnectionSource): hybridauth is loaded only when a connection is actually connected or refreshed.
         $this->app->singleton(OAuthStates::class);
-        // Not a singleton: the HTTP factory is resolved per use, so a later Http::fake() reaches it.
+        // Not a singleton: the HTTP factory is resolved per use, so a test fake swapped in later reaches it.
         $this->app->bind(OAuthClient::class, static fn ($app) => new HybridOAuthClient(
             $app->make(HttpFactory::class),
             max(1, (int) $app['config']->get('cms.settings.' . self::NAME . '.oauth.timeout_seconds', 20)),
