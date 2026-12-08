@@ -190,3 +190,28 @@ it('keeps the company ids away from observe, analytics and narrow allowlist cons
 
     expect($record->event->payload['customer'])->toMatchArray(['company_id' => '36123456', 'tax_id' => '2020123456']);
 });
+
+it('publishes the company ids an order already held when K44 was deployed', function () {
+    $adapter = afinaK44Register();
+    DB::table('s_orders')->insert(afinaK44CompanyRow(['ico' => '36123456', 'dic' => '2020123456']));
+    $ingest = Container::getInstance()->make(OrderIngest::class);
+    $ingest->ingest($adapter->row('21'));
+    // What the version before K44 stored: the same content without the customer's K44 keys.
+    $before = (new OrderMapper())->snapshot(afinaK44CompanyRow(['ico' => '36123456', 'dic' => '2020123456']))->toArray();
+    unset($before['revision'], $before['updated_at'], $before['customer']['company_id'], $before['customer']['tax_id']);
+    DB::table('afina_source_state')->where('local_id', '21')->update(['last_fingerprint' => Elcreator\aFina\Events\Jcs::hash($before)]);
+
+    expect($ingest->ingest($adapter->row('21'))?->record->event->payload['customer'])
+        ->toMatchArray(['company_id' => '36123456', 'tax_id' => '2020123456']);
+});
+
+it('leaves the whole customer out of the fingerprints from before K40 and K22, company ids or not', function () {
+    // The raw user_info is in `contact` and was fingerprinted before; only the mapped customer gains the ids.
+    $row = afinaK44CompanyRow(['reg_no' => '36123456']);
+    $plain = (new OrderMapper())->snapshot($row);
+    $ids = (new OrderMapper(['company_id' => ['reg_no']]))->snapshot($row);
+
+    expect($ids->customer->companyId)->toBe('36123456')
+        ->and($ids->priorFingerprints()[0])->toBe($plain->priorFingerprints()[0])
+        ->and($ids->legacyFingerprint())->toBe($plain->legacyFingerprint());
+});
