@@ -367,6 +367,7 @@ it('never moves a status back or grows the history when a record() is retried la
 it('publishes a file whose hash holds a card-like digit run between letters', function () {
     $sha = 'a4111111111111111b' . str_repeat('c', 46);
     $file = new DocumentFile(DocumentFile::ORIGINAL, 'application/xml', $sha, 10, 'storage', 'afina/documents/a4/' . $sha);
+    Illuminate\Container\Container::getInstance()->make('filesystem')->disk('storage')->put($file->path, 'demo bytes');
     $result = afinaDocRegistry()->record(afinaDocInvoice(files: [$file]));
 
     expect($result->eventIds)->toHaveCount(1)

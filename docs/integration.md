@@ -1321,7 +1321,8 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   document. Do not issue a second invoice or e-mail a PDF on your own: show the owner the state and let them choose.
 - **Files.** `DocumentFiles::put()` takes a string or a stream, refuses more than `documents.max_bytes` and stores
   the bytes once under their SHA-256 on aFina's private disk; pass `sourceUrl` to record where your service keeps a
-  copy too. `DocumentFiles::read()` returns a stream after checking the hash and size. Never link to a file
+  copy too. `DocumentFiles::read()` returns a stream after checking the hash and size. A file whose bytes an
+  erasure removed meanwhile is refused by `record()` and `attach()`: `put()` it again. Never link to a file
   directly: the manager offers downloads to managers with `afina_documents_view`.
 - **Events.** `DocumentIssued` and `DocumentStatusChanged` (`DocumentContract::TYPES`) have the document as their
   subject (`LegalDocument::SOURCE`, `LegalDocument::ENTITY`, the document id) and list the linked orders, so

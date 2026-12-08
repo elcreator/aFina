@@ -8,6 +8,7 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\SecretMask;
+use Illuminate\Container\Container;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -34,7 +35,7 @@ final class DocumentRegistry
     private DocumentRetention $retention;
 
     public function __construct(private EventPublisher $publisher, ?DocumentRetention $retention = null, ?DocumentQueries $queries = null,
-        private ?string $connection = null)
+        private ?string $connection = null, private ?DocumentFiles $files = null)
     {
         $this->retention = $retention ?? new DocumentRetention();
         $this->queries = $queries ?? new DocumentQueries($connection);
@@ -332,10 +333,22 @@ final class DocumentRegistry
 
         $stored = $document->files;
 
+        $locked = false;
+
         foreach ($files as $file) {
             // After an erasure renderings stay removed.
             if (($restricted && $file->role === DocumentFile::VISUAL) || array_filter($stored, static fn (DocumentFile $f) => $f->sameAs($file)) !== []) {
                 continue;
+            }
+
+            // Under the files lock an erasure cannot delete these bytes between this check and the commit.
+            if (!$locked) {
+                DocumentFiles::lock($db);
+                $locked = true;
+            }
+
+            if (!($this->files ?? Container::getInstance()->make(DocumentFiles::class))->exists($file)) {
+                throw new DocumentFileException("The bytes of the {$file->role} file are missing on its disk; store it again with DocumentFiles::put().");
             }
 
             $db->table('afina_document_files')->insert([

@@ -101,3 +101,30 @@ it('leaves the documents of an order alone when an external id of the subject eq
         ->and(afinaDocQueries()->find($this->id)->restrictedAt)->toBeNull()
         ->and(Container::getInstance()->make('filesystem')->disk('storage')->exists($this->pdf->path))->toBeTrue();
 });
+
+it('keeps rendering bytes that another document attached before the erased ones were deleted', function () {
+    DB::connection()->setTransactionManager(new Illuminate\Database\DatabaseTransactionsManager());
+
+    DB::transaction(function () {
+        (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+        // Before the deferred delete runs: another document takes the same content-addressed bytes.
+        afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-late', number: 'FA-9', links: [], recipient: null, files: [$this->pdf]));
+    });
+
+    expect(Container::getInstance()->make('filesystem')->disk('storage')->exists($this->pdf->path))->toBeTrue();
+});
+
+it('refuses to attach a file whose bytes are gone from the disk until it is stored again', function () {
+    $disk = Container::getInstance()->make('filesystem')->disk('storage');
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-late', number: 'FA-9', links: [], recipient: null))->document->id;
+
+    expect($disk->exists($this->pdf->path))->toBeFalse()
+        ->and(fn () => afinaDocRegistry()->attach($other, $this->pdf))->toThrow(Elcreator\aFina\Documents\DocumentFileException::class, 'store it again')
+        ->and(afinaDocQueries()->find($other)->files)->toBe([]);
+
+    $again = afinaDocFiles()->put(AFINA_DOC_PDF, DocumentFile::VISUAL, 'application/pdf');
+
+    expect(afinaDocRegistry()->attach($other, $again)->files)->toHaveCount(1)
+        ->and($disk->exists($this->pdf->path))->toBeTrue();
+});

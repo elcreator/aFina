@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Documents;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Database\ConnectionInterface as DbConnection;
 
 /**
  * Files of legal documents on aFina's disk (`documents.disk`, never a public one). put() hashes and
@@ -120,6 +121,39 @@ final class DocumentFiles
         rewind($copy);
 
         return $copy;
+    }
+
+    /** Whether the bytes of a stored file are on its disk. */
+    public function exists(DocumentFile $file): bool
+    {
+        return $this->disk($file->disk)->exists($file->path);
+    }
+
+    /**
+     * Holds the documents file lock until the caller's transaction ends. Files are content-addressed and
+     * shared, so adding a file row and deleting unreferenced bytes take this one lock: the deleter rechecks
+     * the references and the adder checks the bytes are there, each under it. A row in afina_sequences
+     * serves as the lock because every supported database can lock a row.
+     */
+    public static function lock(DbConnection $db): void
+    {
+        $db->table('afina_sequences')->insertOrIgnore(['name' => 'document_files', 'value' => 0]);
+        $db->table('afina_sequences')->where('name', 'document_files')->lockForUpdate()->value('value');
+    }
+
+    /**
+     * Deletes the bytes of an erased rendering unless a file row that is not erased still references them,
+     * checked under lock().
+     */
+    public function deleteUnreferenced(DbConnection $db, DocumentFile $file): void
+    {
+        $db->transaction(function (DbConnection $db) use ($file) {
+            self::lock($db);
+
+            if (!$db->table('afina_document_files')->where('disk', $file->disk)->where('path', $file->path)->whereNull('erased_at')->exists()) {
+                $this->delete($file);
+            }
+        });
     }
 
     /** Removes the content of a rendering an erasure removed; a missing file is no error. */

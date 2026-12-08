@@ -179,7 +179,7 @@ final class SubjectData
         // After the outermost commit: a rollback must not leave rows pointing at removed bytes.
         $delete = function () use ($removed): void {
             foreach ($removed as $file) {
-                ($this->files ?? Container::getInstance()->make(DocumentFiles::class))->delete($file);
+                ($this->files ?? Container::getInstance()->make(DocumentFiles::class))->deleteUnreferenced($this->db(), $file);
             }
         };
         $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($delete) : $delete();
