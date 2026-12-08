@@ -19,6 +19,12 @@ use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentFileException;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Mappings\MappingChange;
@@ -233,8 +239,13 @@ final class Operations
         if (($order = $this->text($a, 'order', 64)) !== '') {
             $payments = Schema::hasTable('afina_payments')
                 ? $this->db()->table('afina_payments')->where('order_local_id', $order)->limit(100)->pluck('uuid')->all() : [];
+            // Document events have the document as their subject: found through the document's order links.
+            $documents = Schema::hasTable('afina_document_links') ? $this->db()->table('afina_documents')->whereIn('id', $this->db()->table('afina_document_links')
+                ->where('type', 'order')->where('target_id', $order)->select('document_id'))->limit(100)->pluck('uuid')->all() : [];
             $query->where(static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->where('e.source_entity_type', 'order')->where('e.source_entity_id', $order))
-                ->when($payments !== [], static fn (Builder $q) => $q->orWhereIn('e.source_entity_id', $payments)));
+                ->when($payments !== [], static fn (Builder $q) => $q->orWhereIn('e.source_entity_id', $payments))
+                ->when($documents !== [], static fn (Builder $q) => $q->orWhere(static fn (Builder $q) => $q->where('e.source_entity_type', LegalDocument::ENTITY)
+                    ->whereIn('e.source_entity_id', $documents))));
         }
 
         $total = (clone $query)->count();
@@ -526,6 +537,91 @@ final class Operations
                 'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),
             ])->all(),
         ];
+    }
+
+    /**
+     * Legal documents packages recorded, newest first: metadata, statuses with their history, links and
+     * file metadata. The recipient, the recipient checks and status reasons only on the manager pages and
+     * only with afina_documents_view; never to agents.
+     *
+     * @param array<string, mixed> $a order, number, provider, environment, kind, page, limit
+     */
+    public function documents(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        if (!Schema::hasTable('afina_documents')) {
+            throw AdminFailure::refused('aFina has no documents table on this site; run the migrations.');
+        }
+
+        [$page, $limit] = $this->paging($a);
+        $query = $this->db()->table('afina_documents');
+
+        foreach (['number' => 'number', 'provider' => 'provider', 'environment' => 'environment', 'kind' => 'kind'] as $arg => $column) {
+            if (($value = $this->text($a, $arg, 191)) !== '') {
+                $query->where($column, $value);
+            }
+        }
+
+        if (($order = $this->text($a, 'order', 191)) !== '') {
+            $query->whereIn('id', $this->db()->table('afina_document_links')->where('type', 'order')->where('target_id', $order)->select('document_id'));
+        }
+
+        $total = (clone $query)->count();
+        $documents = $this->app->make(DocumentQueries::class)->hydrateMany($query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get()->all());
+        $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
+        $queries = $this->app->make(DocumentQueries::class);
+
+        return [
+            'total' => $total,
+            'page' => $page,
+            'limit' => $limit,
+            'has_more' => $page * $limit < $total,
+            'can_download' => $this->access->can(Permissions::DOCUMENTS),
+            'documents' => array_map(static fn (LegalDocument $d) => $d->toArray($personal) + [
+                'history' => array_map(static fn (StatusReport $r) => [
+                    'dimension' => $r->dimension,
+                    'status' => $r->status,
+                    'previous_status' => $r->previousStatus,
+                    'at' => $r->at,
+                    'source' => $r->source,
+                    'evidence' => $r->evidence,
+                    'applied' => $r->applied,
+                ] + ($personal ? ['actor' => $r->actor, 'reason' => $r->reason] : []), $queries->history($d->id)),
+            ], $documents),
+        ];
+    }
+
+    /**
+     * A stored file of a document, checked against its hash, for the manager's download. Needs
+     * afina_documents_view, and afina_manage too once an erasure restricted the document.
+     *
+     * @param array<string, mixed> $a document, file (ids)
+     * @return array{file: DocumentFile, document: LegalDocument, stream: resource}
+     */
+    public function documentFile(array $a): array
+    {
+        $this->access->require(Permissions::DOCUMENTS);
+        $documentId = $this->required($a, 'document', 36);
+        $fileId = $this->required($a, 'file', 36);
+        $document = Schema::hasTable('afina_documents') ? $this->app->make(DocumentQueries::class)->find($documentId) : null;
+        $file = $document?->file($fileId);
+
+        if ($file === null) {
+            throw AdminFailure::notFound('No such document file.');
+        }
+
+        if ($document->restrictedAt !== null) {
+            $this->access->require(Permissions::MANAGE);
+        }
+
+        try {
+            $stream = $this->app->make(DocumentFiles::class)->read($file);
+        } catch (DocumentFileException $e) {
+            throw AdminFailure::refused($e->getMessage());
+        }
+
+        return ['file' => $file, 'document' => $document, 'stream' => $stream];
     }
 
     /**

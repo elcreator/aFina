@@ -18,7 +18,8 @@ use Elcreator\aFina\Events\Money;
  *
  * Tax data comes only from what sCommerce stored (`sCommerce.ResolveOrderTaxes` listeners:
  * line `tax_*` keys and `s_orders.totals`); a missing or malformed value stays null.
- * The customer comes from `user_info`; `company` and `vat_validated` only when a site's checkout added them.
+ * The customer comes from `user_info`; `company`, `vat_validated` and the company ids only when a site's checkout
+ * added them, under the names of `commerce.customer_fields` (the first non-empty one wins).
  */
 final class OrderMapper
 {
@@ -36,6 +37,43 @@ final class OrderMapper
      */
     public const META_KEYS = ['integration.source'];
 
+    /**
+     * `user_info` keys of the customer's ids, tried in order; `vat` is the core checkout field. A site's
+     * `commerce.customer_fields` replaces the list of each id it names.
+     */
+    public const CUSTOMER_FIELDS = [
+        'company_id' => ['company_id', 'ico', 'company_code', 'registration_number'],
+        'tax_id' => ['tax_id', 'dic'],
+        'vat_id' => ['vat', 'vat_id', 'ic_dph', 'vat_number'],
+    ];
+
+    /** @var array<string, list<string>> */
+    private array $customerFields;
+
+    /** @param array<string, mixed> $customerFields id => `user_info` keys, as `commerce.customer_fields` holds them */
+    public function __construct(array $customerFields = [])
+    {
+        $fields = self::CUSTOMER_FIELDS;
+
+        foreach ($customerFields as $id => $keys) {
+            $keys = array_values(array_filter(is_array($keys) ? $keys : [$keys], static fn ($key) => is_string($key) && $key !== ''));
+
+            if (isset($fields[$id]) && $keys !== []) {
+                $fields[$id] = $keys;
+            }
+        }
+
+        $this->customerFields = $fields;
+    }
+
+    /** @param array<string, mixed> $settings the aFina settings (`cms.settings.aFina`) */
+    public static function fromSettings(array $settings): self
+    {
+        $commerce = $settings['commerce'] ?? null;
+
+        return new self(is_array($commerce) && is_array($commerce['customer_fields'] ?? null) ? $commerce['customer_fields'] : []);
+    }
+
     /** @param array<string, mixed> $row */
     public function snapshot(array $row, int $revision = 0): OrderSnapshot
     {
@@ -46,7 +84,7 @@ final class OrderMapper
         $email = strtolower(trim((string) ($user['email'] ?? '')));
         $delivery = self::json($row['delivery_info'] ?? null);
         $lines = $this->lines(self::json($row['products'] ?? null), $currency);
-        $customer = self::customer($user);
+        $customer = $this->customer($user);
 
         return new OrderSnapshot(
             self::SOURCE,
@@ -134,21 +172,23 @@ final class OrderMapper
     }
 
     /** @param array<mixed> $user */
-    private static function customer(array $user): ?OrderCustomer
+    private function customer(array $user): ?OrderCustomer
     {
         $parts = array_filter([self::text($user['first_name'] ?? null), self::text($user['middle_name'] ?? null), self::text($user['last_name'] ?? null)], static fn (?string $part) => $part !== null);
         $name = $parts === [] ? self::text($user['name'] ?? null) : implode(' ', $parts);
         $company = self::text($user['company'] ?? null);
-        $vatId = self::text($user['vat'] ?? null);
+        $companyId = OrderCustomer::identifier($this->field($user, 'company_id'));
+        $taxId = OrderCustomer::identifier($this->field($user, 'tax_id'));
+        $vatId = OrderCustomer::vatIdentifier($this->field($user, 'vat_id'));
         $email = self::text($user['email'] ?? null);
         $phone = self::text($user['phone'] ?? null);
 
-        if ($name === null && $company === null && $vatId === null && $email === null && $phone === null) {
+        if ($name === null && $company === null && $companyId === null && $taxId === null && $vatId === null && $email === null && $phone === null) {
             return null;
         }
 
         return new OrderCustomer(
-            $company !== null || $vatId !== null ? OrderCustomer::COMPANY : OrderCustomer::PERSON,
+            $company !== null || $companyId !== null || $vatId !== null ? OrderCustomer::COMPANY : OrderCustomer::PERSON,
             $name,
             $company,
             $vatId,
@@ -156,7 +196,21 @@ final class OrderMapper
             is_bool($user['vat_validated'] ?? null) ? $user['vat_validated'] : null,
             $email === null ? null : strtolower($email),
             $phone,
+            $companyId,
+            $taxId,
         );
+    }
+
+    /** The first non-empty `user_info` value among the keys configured for this id. */
+    private function field(array $user, string $id): ?string
+    {
+        foreach ($this->customerFields[$id] as $key) {
+            if (($value = self::text($user[$key] ?? null)) !== null) {
+                return $value;
+            }
+        }
+
+        return null;
     }
 
     /** `user_info.address` as sCommerce checkout stores it: country, state, city, street, zip. */

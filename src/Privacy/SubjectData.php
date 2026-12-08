@@ -3,9 +3,12 @@
 namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
+use Illuminate\Container\Container;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -25,16 +28,22 @@ use Illuminate\Support\Str;
  * different-content conflict. Crypto-shredding was not chosen: payloads are stored in clear
  * (nothing encrypts per subject yet), and it would leave undecryptable rows that still hash
  * personal data. Erased identifiers are remembered as hashes; ExternalReferenceRepository refuses them.
+ *
+ * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
+ * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
+ * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
+ * (recipient, recipient checks, status reasons and actors) and removes the bytes of visual renderings.
  */
 final class SubjectData
 {
-    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal'];
+    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
     public function __construct(
         private array $keep = ['amount_minor', 'currency', 'status'],
         private ?Erasures $erasures = null,
         private ?string $connection = null,
+        private ?DocumentFiles $files = null,
     ) {
         $this->erasures ??= new Erasures();
     }
@@ -45,7 +54,7 @@ final class SubjectData
     public function find(SubjectSelector $subject): array
     {
         $db = $this->db();
-        [$identifiers, $typed] = $this->expand($db, $subject);
+        [$identifiers, $typed, $locals] = $this->expand($db, $subject);
         $needles = $this->needles($identifiers);
 
         $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
@@ -72,6 +81,7 @@ final class SubjectData
                 $this->orLike($q, 'after', $needles);
                 $q->orWhereIn('event_id', $eventIds);
             })->get(),
+            'documents' => $this->documents($db, $locals, $needles),
         ];
 
         return [
@@ -109,7 +119,8 @@ final class SubjectData
             throw new \InvalidArgumentException('Erasure needs an actor and a reason.');
         }
 
-        return $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason) {
+        $removed = [];
+        $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed) {
             $found = $this->find($subject);
             $rows = $found['rows'];
             $now = Carbon::now();
@@ -151,6 +162,11 @@ final class SubjectData
                 $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
             }
 
+            foreach ($rows['documents'] as $document) {
+                $removed = [...$removed, ...$this->restrict($db, $document, $now)];
+                $summary['documents']++;
+            }
+
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
                 'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'created_at' => $now,
@@ -159,6 +175,66 @@ final class SubjectData
 
             return ['erasure_id' => $erasureId, 'summary' => $summary];
         });
+
+        // After the outermost commit: a rollback must not leave rows pointing at removed bytes.
+        $delete = function () use ($removed): void {
+            foreach ($removed as $file) {
+                ($this->files ?? Container::getInstance()->make(DocumentFiles::class))->deleteUnreferenced($this->db(), $file);
+            }
+        };
+        $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($delete) : $delete();
+
+        return $result;
+    }
+
+    /**
+     * Legal documents of the subject: linked to an order that is one of its local identities (type, id and,
+     * when known, the shop; an external id equal to an order id is not that order), or naming it as the recipient.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param list<string> $needles
+     */
+    private function documents(DbConnection $db, array $locals, array $needles): \Illuminate\Support\Collection
+    {
+        if (!$db->getSchemaBuilder()->hasTable('afina_documents')) {
+            return collect();
+        }
+
+        $linked = $db->table('afina_document_links')->where('type', 'order')->where(function (Builder $q) use ($locals) {
+            foreach ($locals as [$type, $id, $source]) {
+                $q->orWhere(fn (Builder $q) => $q->where('target_id', $id)->where('local_type', $type)->when($source !== '', fn (Builder $q) => $q->where('source', $source)));
+            }
+        })->select('document_id');
+
+        return $db->table('afina_documents')->where(fn (Builder $q) => $this->orLike($q, 'recipient', $needles)
+            ->when($locals !== [], fn (Builder $q) => $q->orWhereIn('id', $linked)))->orderBy('id')->get();
+    }
+
+    /**
+     * Restricts one document and blanks aFina's copies of personal data; the files are evidence and stay,
+     * except visual renderings.
+     *
+     * @param array<string, mixed> $document
+     * @return list<DocumentFile> renderings whose bytes no other file row still needs
+     */
+    private function restrict(DbConnection $db, array $document, Carbon $now): array
+    {
+        $db->table('afina_documents')->where('id', $document['id'])
+            ->update(['recipient' => null, 'checks' => null, 'restricted_at' => $document['restricted_at'] ?? $now, 'updated_at' => $now]);
+        $db->table('afina_document_statuses')->where('document_id', $document['id'])->update(['reason' => null, 'actor' => null]);
+        $visuals = $db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at')->get();
+        $removed = [];
+
+        foreach ($visuals as $file) {
+            $db->table('afina_document_files')->where('id', $file->id)->update(['erased_at' => $now]);
+
+            // Content-addressed: the same bytes may be another document's file.
+            if (!$db->table('afina_document_files')->where('path', $file->path)->where('disk', $file->disk)->whereNull('erased_at')->exists()) {
+                $removed[] = new DocumentFile($file->role, $file->mime, $file->sha256, (int) $file->size, $file->disk, $file->path);
+            }
+        }
+
+        return $removed;
     }
 
     /** @param array<string, mixed> $row */
@@ -182,21 +258,24 @@ final class SubjectData
     }
 
     /**
-     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>} identifiers, and those with an entity type
+     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>, 2: list<array{0: string, 1: string, 2: string}>} identifiers,
+     *         those with an entity type, and the local identities (named by the subject or bound to it by a reference) with
+     *         their source, '' when unknown
      */
     private function expand(DbConnection $db, SubjectSelector $subject): array
     {
-        $typed = array_map(static fn (array $l) => [$l['type'], $l['id']], $subject->locals);
-        $typed = [...$typed, ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
+        $locals = array_map(static fn (array $l) => [(string) $l['type'], (string) $l['id'], (string) ($l['source'] ?? '')], $subject->locals);
+        $typed = [...array_map(static fn (array $l) => [$l[0], $l[1]], $locals), ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
 
         foreach ($this->refs($db, $subject) as $ref) {
+            $locals[] = [(string) $ref['local_type'], (string) $ref['local_id'], (string) $ref['source']];
             $typed[] = [$ref['local_type'], (string) $ref['local_id']];
             $typed[] = [$ref['entity_type'], (string) $ref['external_id']];
         }
 
         $identifiers = array_values(array_unique(array_map(static fn (array $t) => $t[1], $typed)));
 
-        return [$identifiers, $typed];
+        return [$identifiers, $typed, $locals];
     }
 
     /**

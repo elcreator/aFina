@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Route;
  */
 
 Route::get('/', [ModuleController::class, 'index'])->name('afina.manager.index');
+Route::get('/documents/file', [ModuleController::class, 'documentFile'])->name('afina.manager.document_file');
 
 Route::post('/deliveries/redeliver', [ModuleController::class, 'redeliver'])->name('afina.manager.redeliver');
 Route::post('/deliveries/ignore', [ModuleController::class, 'ignore'])->name('afina.manager.ignore');

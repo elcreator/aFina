@@ -13,6 +13,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * The aFina module in the manager: server-rendered pages over {@see Operations}, the same calls
@@ -26,7 +27,7 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
@@ -35,6 +36,7 @@ final class ModuleController
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page'],
+        'documents' => ['order', 'number', 'page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
@@ -178,6 +180,38 @@ final class ModuleController
 
             return [$tested, 'connection_test', null, ['edit' => $tested['connection']['id']]];
         });
+    }
+
+    /**
+     * Downloads a file of a legal document, checked against its hash, as an attachment; never inline, so
+     * a stored XML or HTML file cannot run in the manager's origin.
+     */
+    public function documentFile(Request $request): HttpResponse
+    {
+        $query = $request->query->all();
+
+        try {
+            $download = $this->operations()->documentFile(self::pick($query, ['document', 'file']));
+        } catch (AdminFailure $e) {
+            return $this->page($request, ['tab' => 'documents'], $e);
+        }
+
+        $file = $download['file'];
+        $stream = $download['stream'];
+        $name = $file->name ?? ($download['document']->number ?? $download['document']->id) . '-' . $file->role;
+        $fallback = preg_replace('/[^A-Za-z0-9._-]+/', '_', $name);
+
+        return new StreamedResponse(static function () use ($stream) {
+            fpassthru($stream);
+            fclose($stream);
+        }, 200, [
+            'Content-Type' => $file->mime,
+            'Content-Length' => (string) $file->size,
+            'Content-Disposition' => "attachment; filename=\"{$fallback}\"; filename*=UTF-8''" . rawurlencode($name),
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => "default-src 'none'; sandbox",
+            'Cache-Control' => 'no-store',
+        ]);
     }
 
     // ---------------------------------------------------------------- rendering

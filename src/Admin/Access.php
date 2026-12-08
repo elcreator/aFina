@@ -9,7 +9,7 @@ use Elcreator\aFina\Security\Permissions;
  * (`evo()->getLoginUserID('mgr')`) and nothing else; no call takes a user from its arguments.
  * The AI agent tools run as the token owner the agent server signed in, the module pages as the
  * manager of the browser session. Permissions are the manager's own (`evo()->hasPermission()`).
- * The Administrator role (1) passes for afina_view and afina_manage without an explicit grant;
+ * The Administrator role (1) passes for afina_view, afina_manage and afina_documents_view without an explicit grant;
  * refund and capture stay an explicit grant even for role 1.
  *
  * The channel names where a change came from in the audit trail: `mcp:<id>` or `manager:<id>`.

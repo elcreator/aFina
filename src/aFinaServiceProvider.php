@@ -24,13 +24,17 @@ use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\HistoryLane;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentRetention;
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
 use Elcreator\aFina\Facts\DatabaseFactRegistry;
 use Elcreator\aFina\Facts\FactQueries;
 use Elcreator\aFina\Hooks\EdgeBypass;
 use Elcreator\aFina\Hooks\SoftEvents;
-use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\DatabaseTaskQueue;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\JobWorker;
@@ -38,17 +42,17 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Minimisation\Minimiser;
-use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationHandlers;
+use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Operations\OperationRunner;
-use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Operations\OperationSourceInterface;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Elcreator\aFina\Security\Crypt;
-use Elcreator\aFina\Operations\OperationRegistry;
-use Elcreator\aFina\Operations\OperationSourceInterface;
 use Elcreator\aFina\Transport\EventBatch;
 use Elcreator\aFina\Transport\NullRemoteTransport;
 use Elcreator\aFina\Transport\RemoteBackfill;
@@ -58,8 +62,8 @@ use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
 use Elcreator\aFina\Webhooks\QueuedWebhookHandoff;
 use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookController;
-use Elcreator\aFina\Webhooks\WebhookJobHandler;
 use Elcreator\aFina\Webhooks\WebhookHandoff;
+use Elcreator\aFina\Webhooks\WebhookJobHandler;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
@@ -226,6 +230,15 @@ class aFinaServiceProvider extends ServiceProvider
 
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
         $this->app->singleton(FactQueries::class);
+        $this->app->singleton(DocumentFiles::class, static fn ($app) => DocumentFiles::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
+        ));
+        $this->app->singleton(DocumentQueries::class);
+        $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
+            $app->make(EventPublisher::class),
+            DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
+            $app->make(DocumentQueries::class),
+        ));
         $this->app->singleton(WebhookRegistry::class);
         $this->app->singleton(WebhookReceipts::class);
         // Inline by default; `queued` fails closed without store_body.

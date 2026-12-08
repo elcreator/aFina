@@ -1,0 +1,90 @@
+@php
+    $list = $data['list'] ?? null;
+    $tone = ['issued' => 'is-ok', 'accepted' => 'is-ok', 'delivered' => 'is-ok', 'reported' => 'is-ok', 'rejected' => 'is-bad', 'failed' => 'is-bad', 'cancelled' => 'is-bad', 'unknown' => 'is-warn', 'pending' => 'is-warn'];
+@endphp
+@if(!($data['installed'] ?? false))
+    <p class="af-muted">{{ $ui->t('ui_documents_none') }}</p>
+@else
+    <form class="af-filters" method="get" action="{{ $ui->moduleUrl }}">
+        <input type="hidden" name="tab" value="documents">
+        <label>{{ $ui->t('ui_order') }}<input type="text" name="order" value="{{ $filters['order'] ?? '' }}"></label>
+        <label>{{ $ui->t('ui_document_number') }}<input type="text" name="number" value="{{ $filters['number'] ?? '' }}"></label>
+        <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_filter') }}</button>
+        <a href="{{ $ui->url(['tab' => 'documents']) }}">{{ $ui->t('ui_reset') }}</a>
+    </form>
+    <p class="af-note">{{ $ui->t('ui_documents_intro') }}@if(!$list['can_download']) {{ $ui->t('ui_documents_personal') }}@endif</p>
+
+    <p class="af-muted">{{ $ui->t('ui_found', ['n' => $list['total']]) }}</p>
+    @foreach($list['documents'] as $d)
+        <section class="af-card" style="margin-bottom:.75rem">
+            <h3>
+                {{ $d['kind'] }} @if($d['number'] !== null)<code>{{ $d['number'] }}</code>@endif
+                @if($d['totals']) · {{ $ui->money($d['totals']['total']['amount_minor'], $d['totals']['total']['currency']) }}@endif
+                @foreach($d['statuses'] as $dimension => $status)
+                    @if($status !== null)<span class="af-badge {{ $tone[$status] ?? '' }}" title="{{ $ui->t('ui_document_dimension_' . $dimension) }}">{{ $ui->t('ui_document_dimension_' . $dimension) }}: {{ $status }}</span>@endif
+                @endforeach
+            </h3>
+            <p class="af-small af-muted">
+                {{ $d['provider'] }} · <span class="af-badge {{ $d['environment'] === 'live' ? 'is-ok' : '' }}">{{ $d['environment'] }}</span> · {{ $d['format'] }}
+                @if($d['jurisdiction']) · {{ $d['jurisdiction'] }}@endif
+                @if($d['issuer_id']) · {{ $ui->t('ui_document_issuer') }} <code>{{ $d['issuer_id'] }}</code>@endif
+                @if($d['dates'] && $d['dates']['issue']) · {{ $ui->t('ui_document_issued') }} {{ $d['dates']['issue'] }} ({{ $d['dates']['time_zone'] }})@endif
+                · {{ $ui->t('ui_document_retain_until') }} {{ $d['retain_until'] ?? $ui->t('ui_document_retain_open') }}
+            </p>
+            @if($d['restricted'])<p class="af-small af-muted">{{ $ui->t('ui_document_restricted') }}</p>@endif
+            @if(($d['recipient'] ?? null) !== null)
+                <p class="af-small">{{ $ui->t('ui_document_recipient') }}: {{ $d['recipient']['name'] }}
+                    @foreach(['company_id', 'tax_id', 'vat_id'] as $key)@if($d['recipient'][$key]) · {{ $key }} <code>{{ $d['recipient'][$key] }}</code>@endif @endforeach
+                    @if($d['recipient']['peppol_id']) · Peppol <code>{{ $d['recipient']['peppol_scheme'] }}:{{ $d['recipient']['peppol_id'] }}</code>@endif
+                    @foreach($d['checks'] ?? [] as $kind => $check) · {{ $kind }}: <span class="af-badge {{ in_array($check['outcome'], ['found', 'valid'], true) ? 'is-ok' : 'is-warn' }}">{{ $check['outcome'] }}</span> ({{ $check['source'] }}, {{ $ui->time($check['at']) }})@endforeach
+                </p>
+            @endif
+            @if($d['totals'] && ($d['totals']['vat'] ?? null))
+                <p class="af-small">{{ $ui->t('ui_document_vat') }} {{ $ui->money($d['totals']['vat']['amount_minor'], $d['totals']['vat']['currency']) }}
+                    @foreach($d['totals']['vat_breakdown'] as $line) · {{ $line['rate'] }} %: {{ $ui->money($line['vat_minor'], $d['totals']['total']['currency']) }}@endforeach
+                </p>
+            @endif
+            <p class="af-small">{{ $ui->t('ui_document_links') }}:
+                @foreach($d['orders'] as $o) {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $o['id']]) }}">{{ $o['id'] }}</a>@endforeach
+                @foreach($d['payments'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
+                @foreach($d['documents'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
+                @if($d['identifiers'] !== []) · {{ $ui->t('ui_document_identifiers') }}: @foreach($d['identifiers'] as $key => $value){{ $key }} <code>{{ $value }}</code> @endforeach @endif
+                @if($d['deadlines'] !== []) · {{ $ui->t('ui_document_deadlines') }}: @foreach($d['deadlines'] as $due){{ $due['kind'] }} {{ $due['due'] }} @endforeach @endif
+            </p>
+            @if($d['files'] !== [])
+                <table class="af-table">
+                    <thead><tr><th>{{ $ui->t('ui_document_files') }}</th><th>{{ $ui->t('ui_type') }}</th><th>SHA-256</th><th class="num">{{ $ui->t('ui_size') }}</th><th></th></tr></thead>
+                    <tbody>
+                    @foreach($d['files'] as $f)
+                        <tr>
+                            <td>{{ $f['role'] }}@if($f['profile']) <span class="af-small af-muted">{{ $f['profile'] }}</span>@endif</td>
+                            <td><code class="af-small">{{ $f['mime'] }}</code></td>
+                            <td><code class="af-small">{{ substr($f['sha256'], 0, 16) }}…</code></td>
+                            <td class="num">{{ $f['size'] }}</td>
+                            <td>@if(!$f['available'])<span class="af-muted">{{ $ui->t('ui_document_erased') }}</span>@elseif($list['can_download'])<a href="{{ $ui->action('documents/file') }}?{{ http_build_query(['document' => $d['id'], 'file' => $f['id']]) }}">{{ $ui->t('ui_document_download') }}</a>@endif</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            @endif
+            @if($d['history'] !== [])
+                <details><summary class="af-small">{{ $ui->t('ui_document_history') }}</summary>
+                    <table class="af-table">
+                        <thead><tr><th>{{ $ui->t('ui_time') }}</th><th>{{ $ui->t('ui_status') }}</th><th>{{ $ui->t('ui_source') }}</th><th></th></tr></thead>
+                        <tbody>
+                        @foreach($d['history'] as $h)
+                            <tr>
+                                <td class="af-small">{{ $ui->time($h['at']) }}</td>
+                                <td>{{ $ui->t('ui_document_dimension_' . $h['dimension']) }}: <span class="af-badge {{ $tone[$h['status']] ?? '' }}">{{ $h['status'] }}</span>@if(!$h['applied']) <span class="af-small af-muted">{{ $ui->t('ui_document_late') }}</span>@endif</td>
+                                <td class="af-small">{{ $h['source'] }}@if($h['actor'] ?? null) · {{ $h['actor'] }}@endif</td>
+                                <td class="af-small">@if($h['reason'] ?? null){{ $h['reason'] }}@endif @if($h['evidence'])<code>{{ $h['evidence'] }}</code>@endif</td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </details>
+            @endif
+        </section>
+    @endforeach
+    @include('aFina::manager.partials.pager', ['page' => $list['page'], 'more' => $list['has_more']])
+@endif

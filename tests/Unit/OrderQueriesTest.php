@@ -192,8 +192,8 @@ it('maps a registered person with a billing address, language, domain and allowl
         ->not->toContain('actorId')
         ->not->toContain('"due"')
         ->and($snapshot->toArray())->toMatchArray([
-            'customer' => ['type' => 'person', 'name' => 'Jana Novakova', 'company' => null, 'vat_id' => null, 'vat_validated' => null,
-                'email' => 'jana@example.com', 'phone' => '+421900111222'],
+            'customer' => ['type' => 'person', 'name' => 'Jana Novakova', 'company' => null, 'company_id' => null, 'tax_id' => null, 'vat_id' => null,
+                'vat_validated' => null, 'email' => 'jana@example.com', 'phone' => '+421900111222'],
             'billing_address' => ['name' => 'Jana Novakova', 'company' => null, 'line1' => 'Obchodna 12', 'line2' => null, 'city' => 'Bratislava',
                 'postcode' => '81106', 'region' => 'Bratislavsky kraj', 'country' => 'SK', 'country_text' => 'sk'],
             'delivery_required' => true,

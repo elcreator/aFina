@@ -48,7 +48,7 @@ afterEach(function () {
 function afinaManagerTabs(): array
 {
     return [
-        ['tab' => 'overview'], ['tab' => 'connections'], ['tab' => 'deliveries'], ['tab' => 'mappings'], ['tab' => 'payments'], ['tab' => 'consumers'],
+        ['tab' => 'overview'], ['tab' => 'connections'], ['tab' => 'deliveries'], ['tab' => 'mappings'], ['tab' => 'payments'], ['tab' => 'documents'], ['tab' => 'consumers'],
         ['tab' => 'deliveries', 'status' => 'dead', 'order' => '813'],
     ];
 }
@@ -305,7 +305,7 @@ it('declares reads as GET and every change as POST, all inside the module group'
     }
 
     expect($declared)->toBe([
-        'index' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
+        'index' => 'get', 'documentFile' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
         'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
@@ -336,6 +336,7 @@ it('has an English string for every key the module uses', function () {
         ...array_map(static fn ($s) => 'ui_worker_' . $s, ['running', 'stale', 'never']),
         ...array_map(static fn ($s) => 'ui_queue_' . $s, ['queued', 'retry', 'running', 'dead', 'history_pending']),
         ...array_map(static fn ($s) => 'ui_stage_' . $s, ['awaiting_customer', 'processing']),
+        ...array_map(static fn ($d) => 'ui_document_dimension_' . $d, \Elcreator\aFina\Documents\DocumentStatus::DIMENSIONS),
     ];
     $missing = array_values(array_diff(array_unique([...$m[1], ...$dynamic]), array_keys($lang)));
 

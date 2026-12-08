@@ -82,6 +82,19 @@ final class Tabs
     }
 
     /** @param array<string, string> $filters */
+    public function documents(array $filters): array
+    {
+        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'page'])) + ['limit' => self::PAGE_SIZE]));
+
+        // The only refusal of documents(): no documents table yet.
+        if ($failure !== null && $failure->error !== 'refused') {
+            throw $failure;
+        }
+
+        return ['installed' => $failure === null, 'list' => $list];
+    }
+
+    /** @param array<string, string> $filters */
     public function consumers(array $filters): array
     {
         return $this->operations->consumers([]);

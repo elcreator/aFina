@@ -10,7 +10,7 @@ namespace Elcreator\aFina\Retention;
 final class RetentionPolicy
 {
     public const CATEGORIES = [
-        'financial_evidence', 'replay_safety', 'raw_receipts', 'diagnostic_payloads',
+        'financial_evidence', 'legal_documents', 'replay_safety', 'raw_receipts', 'diagnostic_payloads',
         'personal_copies', 'operational_logs', 'security_state',
     ];
 
