@@ -336,3 +336,54 @@ it('connects and refreshes through the service provider\'s own wiring, whose HTT
         ->and($token)->toBe(afinaOAuthStored($connection)[OAuthCredentials::ACCESS_TOKEN])
         ->and(($this->grants)())->toBe(1);
 });
+
+it('reads the connection again on every call: a pause, a disconnect or a refused grant elsewhere stops a cached token', function (string $change, string $reason) {
+    $tokens = OAuthTokens::for($this->books);
+    $tokens->accessToken();
+
+    match ($change) {
+        'paused' => afinaOAuthRepo()->transitionStatus($this->books->id(), 'paused', 'owner'),
+        'disabled' => afinaConnections()->disable($this->books->id()),
+        'needs_reauth' => OAuthTokens::for($this->books)->reportRevoked(),
+        'disconnected' => OAuthTokens::for($this->books)->disconnect(),
+    };
+
+    expect(afinaOAuthCatch(fn () => $tokens->accessToken())?->reason)->toBe($reason);
+})->with([
+    'paused' => ['paused', OAuthException::INACTIVE],
+    'disabled' => ['disabled', OAuthException::INACTIVE],
+    'needs_reauth' => ['needs_reauth', OAuthException::INACTIVE],
+    'disconnected' => ['disconnected', OAuthException::INACTIVE],
+]);
+
+it('ignores a revocation reported for a token of an older grant', function () {
+    $old = OAuthTokens::for($this->books);
+    $old->accessToken();
+    afinaOAuthConnected($this->books);
+    $current = afinaOAuthStored($this->books)[OAuthCredentials::ACCESS_TOKEN];
+
+    $old->reportRevoked();
+    $connection = afinaOAuthRepo()->get($this->books->id());
+
+    expect($connection->status())->toBe('active')
+        ->and(afinaOAuthStored($this->books)[OAuthCredentials::ACCESS_TOKEN])->toBe($current)
+        ->and(OAuthTokens::for($this->books)->accessToken())->toBe($current);
+});
+
+it('uses a token without a refresh token until it really expires, not up to the refresh margin', function () {
+    $this->server->issueRefresh = false;
+    $this->server->ttl = 600;
+    $short = afinaBooksConnection('short');
+    afinaOAuthConnected($short);
+    $token = afinaOAuthStored($short)[OAuthCredentials::ACCESS_TOKEN];
+
+    afinaAdvance(500);
+    $within = OAuthTokens::for($short)->accessToken();
+    $status = afinaOAuthRepo()->get($short->id())->status();
+    afinaAdvance(100);
+    $expired = afinaOAuthCatch(fn () => OAuthTokens::for($short)->accessToken());
+
+    expect($within)->toBe($token)
+        ->and($status)->toBe('active')
+        ->and([$expired->reason, $expired->oauthError])->toBe([OAuthException::REFUSED, 'token_expired']);
+});

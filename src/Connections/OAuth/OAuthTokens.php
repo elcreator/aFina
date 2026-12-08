@@ -38,6 +38,9 @@ final class OAuthTokens
     /** A refused grant moves these to needs_reauth; pending ones stay pending. */
     private const REAUTH_FROM = ['active', 'degraded', 'error'];
 
+    /** Seconds of clock skew allowed for a token that cannot be refreshed. */
+    private const CLOCK_SKEW = 5;
+
     private ?string $token = null;
 
     private ?int $expiresAt = null;
@@ -64,14 +67,13 @@ final class OAuthTokens
         return self::make($connection, true);
     }
 
-    /** A valid access token, refreshed first when it expires within the margin. */
+    /**
+     * A valid access token, refreshed first when it expires within the margin. The connection is read on every call,
+     * so a pause, a disconnect or a refused grant in another process stops it at once.
+     */
     public function accessToken(): string
     {
-        if ($this->token !== null && $this->fresh($this->expiresAt)) {
-            return $this->token;
-        }
-
-        return $this->obtain(false);
+        return $this->stored() ?? $this->obtain(false);
     }
 
     /** An access token refreshed now, whatever is cached: proof that the stored authorization still works. */
@@ -102,14 +104,23 @@ final class OAuthTokens
 
     /**
      * The provider said on an API call that the authorization is gone (`connection_revoked`, an `invalid_token` after
-     * a refresh): the access token is cleared and the connection moved to needs_reauth.
+     * a refresh): the access token is cleared and the connection moved to needs_reauth. A report for a token other
+     * than the stored one (`$token`, by default the one handed out last) is late, from before a reconnect or a
+     * refresh, and is ignored: the next call tries the stored token.
      */
-    public function reportRevoked(string $reason = 'connection_revoked'): void
+    public function reportRevoked(string $reason = 'connection_revoked', ?string $token = null): void
     {
+        $held = $token ?? $this->token;
         $this->token = null;
         $this->expiresAt = null;
 
-        $this->connections->withLock($this->connectionId, function (Connection $connection) use ($reason): void {
+        $this->connections->withLock($this->connectionId, function (Connection $connection) use ($reason, $held): void {
+            $stored = (string) ($this->connections->credentials($connection->id())[OAuthCredentials::ACCESS_TOKEN] ?? '');
+
+            if ($held !== null && $held !== '' && $stored !== '' && !hash_equals($stored, $held)) {
+                return;
+            }
+
             $this->refused($connection, OAuthException::code($reason) ?? 'connection_revoked');
         });
     }
@@ -207,7 +218,7 @@ final class OAuthTokens
             $expires = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
             $refresh = (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '');
 
-            if ($stored !== '' && $this->fresh($expires) && (!$force || $refresh === '')) {
+            if ($stored !== '' && $this->fresh($expires, $refresh !== '') && (!$force || $refresh === '')) {
                 return [$stored, $expires, null];
             }
 
@@ -269,10 +280,44 @@ final class OAuthTokens
         return $error ?? new OAuthException(OAuthException::REFUSED, $reason);
     }
 
-    private function fresh(?int $expiresAt): bool
+    /**
+     * The stored token when it can be handed out as it is, read without the lock; null sends the caller to the
+     * locked path, which also says why not.
+     */
+    private function stored(): ?string
+    {
+        $connection = $this->connections->get($this->connectionId);
+
+        if (in_array($connection->status(), self::SILENT, true) || (!$this->forCheck && !in_array($connection->status(), self::USABLE, true))
+            || !$connection->hasCredentials()) {
+            return null;
+        }
+
+        $profile = $this->sources->oauthProfile($connection);
+        $credentials = $this->connections->credentials($connection->id());
+
+        if ($profile === null || !OAuthCredentials::connected($profile, $credentials)) {
+            return null;
+        }
+
+        $stored = (string) ($credentials[OAuthCredentials::ACCESS_TOKEN] ?? '');
+        $expires = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
+
+        if ($stored === '' || !$this->fresh($expires, (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '') !== '')) {
+            return null;
+        }
+
+        $this->token = $stored;
+        $this->expiresAt = $expires;
+
+        return $stored;
+    }
+
+    /** The refresh margin applies only when the token can be refreshed; otherwise it serves until it expires. */
+    private function fresh(?int $expiresAt, bool $refreshable): bool
     {
         // No lifetime said: valid until the provider refuses it.
-        return $expiresAt === null || $expiresAt - $this->refreshBefore > Carbon::now()->getTimestamp();
+        return $expiresAt === null || $expiresAt - ($refreshable ? $this->refreshBefore : self::CLOCK_SKEW) > Carbon::now()->getTimestamp();
     }
 
     private static function make(Connection|string $connection, bool $forCheck): self
