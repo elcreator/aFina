@@ -400,3 +400,28 @@ it('refuses two different originals in one attach or amend call', function () {
         ->and(afinaDocQueries()->find($id)->files)->toBe([])
         ->and(afinaDocRegistry()->attach($id, $a, $a)->files)->toHaveCount(1);
 });
+
+it('refuses an issued report for a draft that was cancelled without being issued', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(lifecycle: DocumentStatus::DRAFT))->document->id;
+    afinaDocRegistry()->transition($id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED));
+
+    expect(fn () => afinaDocRegistry()->record(afinaDocInvoice()))->toThrow(DocumentTransitionException::class, 'from cancelled to issued');
+});
+
+it('wakes the deliveries parked on an order linked later', function () {
+    $park = function (string $id, string $order): void {
+        DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => IntegrationEvent::newId(), 'consumer_id' => 'tests/invoices', 'status' => 'parked',
+            'next_at' => '2027-01-16 00:00:00.000', 'created_at' => '2027-01-15 09:00:00.000', 'updated_at' => '2027-01-15 09:00:00.000']);
+        DB::table('afina_delivery_wakes')->insert(['subject_key' => "scommerce/order/{$order}", 'delivery_id' => $id]);
+    };
+    $next = static fn (string $id) => substr((string) DB::table('afina_deliveries')->where('id', $id)->value('next_at'), 0, 19);
+    $park('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e21', '77');
+    $park('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e22', '78');
+    $id = afinaDocRegistry()->record(afinaDocInvoice())->document->id;
+
+    afinaDocRegistry()->amend($id, links: [DocumentLink::order('scommerce', '77')]);
+    afinaDocRegistry()->record(afinaDocInvoice(links: [DocumentLink::order('scommerce', '42'), DocumentLink::order('scommerce', '78')]));
+
+    expect($next('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e21'))->toBe('2027-01-15 09:30:00')
+        ->and($next('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e22'))->toBe('2027-01-15 09:30:00');
+});

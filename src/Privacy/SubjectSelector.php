@@ -6,7 +6,8 @@ namespace Elcreator\aFina\Privacy;
 final readonly class SubjectSelector
 {
     /**
-     * @param list<array{type: string, id: string}> $locals e.g. customer 42
+     * @param list<array{type: string, id: string, source?: string}> $locals e.g. customer 42; `source`, such as scommerce,
+     *        narrows an order to that shop (without it an order of that type and id in any shop matches)
      * @param list<string> $externals provider ids, guest identities
      */
     public function __construct(public array $locals = [], public array $externals = [], public string $provider = '')
@@ -15,7 +16,7 @@ final readonly class SubjectSelector
             throw new \InvalidArgumentException('Name the subject by at least one local identity or external id.');
         }
 
-        foreach ([...array_column($locals, 'type'), ...array_column($locals, 'id'), ...$externals] as $value) {
+        foreach ([...array_column($locals, 'type'), ...array_column($locals, 'id'), ...array_column($locals, 'source'), ...$externals] as $value) {
             if (!is_string($value) || $value === '') {
                 throw new \InvalidArgumentException('Subject identifiers are non-empty strings.');
             }

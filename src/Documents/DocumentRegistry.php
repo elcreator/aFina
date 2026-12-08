@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Documents;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
@@ -82,9 +83,9 @@ final class DocumentRegistry
             $late = [];
             $reports = [];
 
-            // A lifecycle the document already had or has passed (draft after issue) is a replay of an older report.
-            $rank = array_flip(DocumentStatus::VALUES[DocumentStatus::LIFECYCLE]);
-            $replayed = $rank[$change->lifecycle] < $rank[$row->lifecycle] || $this->had($db, $row, DocumentStatus::LIFECYCLE, $change->lifecycle);
+            // A lifecycle the document already had, or a draft once it is past draft, is a replay of an older report.
+            $replayed = $this->had($db, $row, DocumentStatus::LIFECYCLE, $change->lifecycle)
+                || ($change->lifecycle === DocumentStatus::DRAFT && $row->lifecycle !== DocumentStatus::DRAFT);
 
             if ($created || ($change->lifecycle !== $row->lifecycle && !$replayed)) {
                 $reports[] = new StatusReport(DocumentStatus::LIFECYCLE, $change->lifecycle, $change->issuedAt ?? Carbon::now(), source: $change->provider);
@@ -328,6 +329,11 @@ final class DocumentRegistry
                     'source' => $link->source, 'local_type' => $link->localType, 'target_id' => $link->id, 'created_at' => $now]);
                 $held[] = $link->key();
                 $changed = true;
+
+                // A delivery parked on the newly linked order may have waited for this document.
+                if ($link->type === DocumentLink::ORDER) {
+                    Parking::wakeKey($db, Subject::of(['source' => $link->source, 'entity_type' => $link->localType, 'entity_id' => $link->id])->key(), $now);
+                }
             }
         }
 

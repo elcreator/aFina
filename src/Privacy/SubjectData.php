@@ -188,10 +188,10 @@ final class SubjectData
     }
 
     /**
-     * Legal documents of the subject: linked to an order that is one of its local identities (type and id
-     * both match; an external id equal to an order id is not that order), or naming it as the recipient.
+     * Legal documents of the subject: linked to an order that is one of its local identities (type, id and,
+     * when known, the shop; an external id equal to an order id is not that order), or naming it as the recipient.
      *
-     * @param list<array{0: string, 1: string}> $locals
+     * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<string> $needles
      */
     private function documents(DbConnection $db, array $locals, array $needles): \Illuminate\Support\Collection
@@ -201,8 +201,8 @@ final class SubjectData
         }
 
         $linked = $db->table('afina_document_links')->where('type', 'order')->where(function (Builder $q) use ($locals) {
-            foreach ($locals as [$type, $id]) {
-                $q->orWhere(fn (Builder $q) => $q->where('target_id', $id)->where('local_type', $type));
+            foreach ($locals as [$type, $id, $source]) {
+                $q->orWhere(fn (Builder $q) => $q->where('target_id', $id)->where('local_type', $type)->when($source !== '', fn (Builder $q) => $q->where('source', $source)));
             }
         })->select('document_id');
 
@@ -258,16 +258,17 @@ final class SubjectData
     }
 
     /**
-     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>, 2: list<array{0: string, 1: string}>} identifiers,
-     *         those with an entity type, and the local identities (named by the subject or bound to it by a reference)
+     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>, 2: list<array{0: string, 1: string, 2: string}>} identifiers,
+     *         those with an entity type, and the local identities (named by the subject or bound to it by a reference) with
+     *         their source, '' when unknown
      */
     private function expand(DbConnection $db, SubjectSelector $subject): array
     {
-        $locals = array_map(static fn (array $l) => [(string) $l['type'], (string) $l['id']], $subject->locals);
-        $typed = [...$locals, ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
+        $locals = array_map(static fn (array $l) => [(string) $l['type'], (string) $l['id'], (string) ($l['source'] ?? '')], $subject->locals);
+        $typed = [...array_map(static fn (array $l) => [$l[0], $l[1]], $locals), ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
 
         foreach ($this->refs($db, $subject) as $ref) {
-            $locals[] = [(string) $ref['local_type'], (string) $ref['local_id']];
+            $locals[] = [(string) $ref['local_type'], (string) $ref['local_id'], (string) $ref['source']];
             $typed[] = [$ref['local_type'], (string) $ref['local_id']];
             $typed[] = [$ref['entity_type'], (string) $ref['external_id']];
         }

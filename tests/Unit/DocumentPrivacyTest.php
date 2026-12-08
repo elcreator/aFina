@@ -128,3 +128,24 @@ it('refuses to attach a file whose bytes are gone from the disk until it is stor
     expect(afinaDocRegistry()->attach($other, $again)->files)->toHaveCount(1)
         ->and($disk->exists($this->pdf->path))->toBeTrue();
 });
+
+it('erases only the documents of the order in the subject source when two shops share an order id', function () {
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-shop2', number: 'FA-2', links: [Elcreator\aFina\Documents\DocumentLink::order('othershop', '42')]))->document->id;
+
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42', 'source' => 'scommerce']]), 'admin', 'GDPR request');
+
+    expect(afinaDocQueries()->find($this->id)->restrictedAt)->not->toBeNull()
+        ->and(afinaDocQueries()->find($other)->restrictedAt)->toBeNull();
+});
+
+it('takes the order source from the external reference that binds the subject', function () {
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-shop2', number: 'FA-2', links: [Elcreator\aFina\Documents\DocumentLink::order('othershop', '42')]))->document->id;
+    DB::table('afina_external_refs')->insert(['id' => (string) Illuminate\Support\Str::uuid(), 'provider' => 'dolibarr', 'connection_id' => 'c1', 'environment' => 'live',
+        'source' => 'scommerce', 'entity_type' => 'order', 'local_type' => 'order', 'local_id' => '42', 'external_id' => 'SO-4711', 'role' => '',
+        'created_at' => '2027-01-15 09:00:00', 'updated_at' => '2027-01-15 09:00:00']);
+
+    (new SubjectData())->erase(new SubjectSelector([], ['SO-4711']), 'admin', 'GDPR request');
+
+    expect(afinaDocQueries()->find($this->id)->restrictedAt)->not->toBeNull()
+        ->and(afinaDocQueries()->find($other)->restrictedAt)->toBeNull();
+});
