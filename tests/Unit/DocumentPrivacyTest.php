@@ -93,3 +93,11 @@ it('records no actor for a status reported after the erasure', function () {
     expect(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[1]->actor)->toBeNull()
         ->and(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[1]->reason)->toBeNull();
 });
+
+it('leaves the documents of an order alone when an external id of the subject equals the order id', function () {
+    $result = (new SubjectData())->erase(new SubjectSelector([], ['42']), 'admin', 'GDPR request');
+
+    expect($result['summary']['documents'])->toBe(0)
+        ->and(afinaDocQueries()->find($this->id)->restrictedAt)->toBeNull()
+        ->and(Container::getInstance()->make('filesystem')->disk('storage')->exists($this->pdf->path))->toBeTrue();
+});

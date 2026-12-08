@@ -54,7 +54,7 @@ final class SubjectData
     public function find(SubjectSelector $subject): array
     {
         $db = $this->db();
-        [$identifiers, $typed] = $this->expand($db, $subject);
+        [$identifiers, $typed, $locals] = $this->expand($db, $subject);
         $needles = $this->needles($identifiers);
 
         $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
@@ -81,7 +81,7 @@ final class SubjectData
                 $this->orLike($q, 'after', $needles);
                 $q->orWhereIn('event_id', $eventIds);
             })->get(),
-            'documents' => $this->documents($db, $typed, $needles),
+            'documents' => $this->documents($db, $locals, $needles),
         ];
 
         return [
@@ -188,25 +188,26 @@ final class SubjectData
     }
 
     /**
-     * Legal documents of the subject: linked to its orders, or naming it as the recipient.
+     * Legal documents of the subject: linked to an order that is one of its local identities (type and id
+     * both match; an external id equal to an order id is not that order), or naming it as the recipient.
      *
-     * @param list<array{0: ?string, 1: string}> $typed
+     * @param list<array{0: string, 1: string}> $locals
      * @param list<string> $needles
      */
-    private function documents(DbConnection $db, array $typed, array $needles): \Illuminate\Support\Collection
+    private function documents(DbConnection $db, array $locals, array $needles): \Illuminate\Support\Collection
     {
         if (!$db->getSchemaBuilder()->hasTable('afina_documents')) {
             return collect();
         }
 
-        $linked = $db->table('afina_document_links')->where('type', 'order')->where(function (Builder $q) use ($typed) {
-            foreach ($typed as [$type, $id]) {
-                $q->orWhere(fn (Builder $q) => $q->where('target_id', $id)->when($type !== null, fn (Builder $q) => $q->where('local_type', $type)));
+        $linked = $db->table('afina_document_links')->where('type', 'order')->where(function (Builder $q) use ($locals) {
+            foreach ($locals as [$type, $id]) {
+                $q->orWhere(fn (Builder $q) => $q->where('target_id', $id)->where('local_type', $type));
             }
         })->select('document_id');
 
         return $db->table('afina_documents')->where(fn (Builder $q) => $this->orLike($q, 'recipient', $needles)
-            ->when($typed !== [], fn (Builder $q) => $q->orWhereIn('id', $linked)))->orderBy('id')->get();
+            ->when($locals !== [], fn (Builder $q) => $q->orWhereIn('id', $linked)))->orderBy('id')->get();
     }
 
     /**
@@ -257,21 +258,23 @@ final class SubjectData
     }
 
     /**
-     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>} identifiers, and those with an entity type
+     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>, 2: list<array{0: string, 1: string}>} identifiers,
+     *         those with an entity type, and the local identities (named by the subject or bound to it by a reference)
      */
     private function expand(DbConnection $db, SubjectSelector $subject): array
     {
-        $typed = array_map(static fn (array $l) => [$l['type'], $l['id']], $subject->locals);
-        $typed = [...$typed, ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
+        $locals = array_map(static fn (array $l) => [(string) $l['type'], (string) $l['id']], $subject->locals);
+        $typed = [...$locals, ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
 
         foreach ($this->refs($db, $subject) as $ref) {
+            $locals[] = [(string) $ref['local_type'], (string) $ref['local_id']];
             $typed[] = [$ref['local_type'], (string) $ref['local_id']];
             $typed[] = [$ref['entity_type'], (string) $ref['external_id']];
         }
 
         $identifiers = array_values(array_unique(array_map(static fn (array $t) => $t[1], $typed)));
 
-        return [$identifiers, $typed];
+        return [$identifiers, $typed, $locals];
     }
 
     /**
