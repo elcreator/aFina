@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Subscriptions;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\InvalidEventException;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
@@ -28,7 +29,9 @@ use Illuminate\Support\Str;
  * - a newer observation with the same content moves the observation time only, without an event.
  *
  * Each change raises `revision` by one, so a consumer applies events by revision and ignores late ones.
- * A reference the newer state lacks (customer, local) keeps its stored value.
+ * A reference the newer state lacks (customer, local) keeps its stored value. A state observed more than the
+ * event clock skew ahead of now is rejected before anything is written, changed or not, so it never outranks
+ * later reports.
  */
 final class SubscriptionStates
 {
@@ -50,6 +53,12 @@ final class SubscriptionStates
      */
     public function apply(ConnectionInterface $connection, SubscriptionState $state, string $causationId): string
     {
+        $observed = Timestamp::parse($state->observedAt);
+
+        if ($observed === null || (int) $observed->format('Uv') > (int) Carbon::now()->format('Uv') + EventValidator::MAX_SKEW_SECONDS * 1000) {
+            throw new QuarantineException('invalid_event');
+        }
+
         try {
             return DB::transaction(fn () => $this->write($connection, $state, $causationId));
         } catch (UniqueConstraintViolationException) {

@@ -92,12 +92,17 @@ final class PaymentJournal
      * reference when it has one. When no payment of this connection has that remote
      * id, the reference alone links it, so another remote object of the same payment
      * (e.g. a PaymentIntent of a Checkout Session) still reaches it. Never by amount
-     * or customer data. A fact of a subscription invoice without a payment reference links by the invoice,
-     * and a capture of one opens the invoice's payment.
+     * or customer data. A fact of a subscription invoice links by the invoice, and a capture of one opens the
+     * invoice's payment; a payment reference it echoes must not name another payment.
      */
     private function lockPayment(ConnectionInterface $connection, ProviderFact $fact): object
     {
-        $payment = $fact->invoice !== null && $fact->paymentRef === null ? $this->invoices->payment($connection, $fact) : null;
+        $payment = $fact->invoice !== null ? $this->invoices->payment($connection, $fact) : null;
+
+        if ($payment !== null && $fact->paymentRef !== null && $fact->paymentRef !== $payment->uuid
+            && DB::table('afina_payments')->where('connection_id', $connection->id())->where('uuid', $fact->paymentRef)->exists()) {
+            throw new QuarantineException('invoice_payment_mismatch');
+        }
 
         if ($payment === null) {
             $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());

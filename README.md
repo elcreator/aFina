@@ -754,10 +754,12 @@ belong to a subscriptions package.
 - **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
   (`afina_subscriptions`) and ordered by its provider time. At the same instant the status further in the lifecycle
   wins (`incomplete`, `active`, `past_due`, `canceled`). Each change publishes `SubscriptionChanged` with a `revision`
-  one higher; a late notification changes nothing.
+  one higher; a late notification changes nothing. A state observed more than the five-minute event clock skew ahead
+  of now is rejected (`invalid_event`), so it never outranks later reports.
 - **Invoices.** A paid invoice arrives as a `FactKind::CAPTURE` fact carrying `ProviderFact::$invoice`. It needs no
   payment opened at checkout: the journal opens one payment per invoice, records the capture and publishes
-  `SubscriptionInvoicePaid`. A failed attempt (`FactKind::FAILURE` with the invoice) publishes
+  `SubscriptionInvoicePaid`. The invoice decides the payment; a payment reference the fact echoes that names another
+  payment quarantines it (`invoice_payment_mismatch`). A failed attempt (`FactKind::FAILURE` with the invoice) publishes
   `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
 - **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of
   its period: `SubscriptionInvoices::allocate($connectionId, $invoiceRef, 'scommerce', 'order', $orderId)` writes the
