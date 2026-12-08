@@ -166,6 +166,19 @@ it('never replays a notification for another environment or account, and refuses
         ->and(DB::table('afina_transactions')->count())->toBe(0);
 });
 
+it('keeps a notification for another binding unreplayable when the provider resends it with another body', function () {
+    $payment = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_live', 'payment.captured', $payment, livemode: true));
+    $outcome = afinaFinanceDeliver(afinaFinanceBody('evt_live', 'payment.captured', $payment, ['amount_minor' => 1], livemode: true))->outcome;
+    $id = (int) DB::table('afina_finance_webhook_receipts')->value('id');
+
+    expect($outcome)->toBe('quarantined')
+        ->and(afinaReceipt($id))->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'binding_mismatch'])
+        ->and(fn () => afinaQuarantine()->replay($id, 'manager:7'))->toThrow(FinanceException::class, 'binding_mismatch')
+        ->and(DB::table('afina_transactions')->count())->toBe(0)
+        ->and(count($this->seen))->toBe(1);
+});
+
 it('dismisses a receipt with who, when and why, keeps its payload and never processes it', function () {
     $orphan = afinaQuarantineOrphan();
     $payload = afinaReceipt($orphan)->payload;

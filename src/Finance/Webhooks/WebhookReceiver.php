@@ -184,7 +184,10 @@ final class WebhookReceiver
         if ($moved === 1) {
             ReceiptProcessor::quarantined($existing, 'body_hash_mismatch');
         } else {
-            $table()->where('id', $existing->id)->whereIn('status', [ReceiptProcessor::DONE, ReceiptProcessor::QUARANTINED])->update($flag);
+            // A code that forbids a replay (ReceiptQuarantine::NOT_REPLAYABLE) is never overwritten.
+            $table()->where('id', $existing->id)->whereIn('status', [ReceiptProcessor::DONE, ReceiptProcessor::QUARANTINED])
+                ->where(static fn ($q) => $q->whereNull('last_error_code')->orWhereNotIn('last_error_code', ReceiptQuarantine::NOT_REPLAYABLE))
+                ->update($flag);
         }
 
         return [(int) $existing->id, ReceiptProcessor::QUARANTINED];
