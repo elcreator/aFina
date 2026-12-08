@@ -235,8 +235,8 @@ credentials and `config_revision` alone, so a form the owner has open still save
 
 Owners see the status, its reason and time, and a throttle window that has not passed on the Connections tab of the
 manager module. AI agents see the same in `afina.connections` (`status_reason`, `status_changed_at`,
-`throttled_until`). Nothing in the kernel throttles a connection or moves its status back later, and the delivery
-worker looks at neither, so your subscriber checks them and answers a wait:
+`throttled_until`). The kernel never throttles a connection and never moves its status back on a schedule of its
+own, and the delivery worker looks at neither, so your subscriber checks them and answers a wait:
 
 ```php
 <?php
@@ -490,7 +490,7 @@ if ($ledger !== null && !in_array($ledger, DeliveryStatus::SETTLED, true)) {
   `$wakeOn` subject, whoever publishes it, makes the parked delivery due in the transaction that stores the event,
   without polling. Pass one subject or a list; an empty list relies on the recheck alone. When the condition is not
   an event, for example an invoice your package created itself, wake the deliveries yourself with
-  `app(Parking::class)->wake($subject, $consumerId)` (`Delivery\Parking`); a subject no event carries, such as
+  `Delivery\Parking::wake($subject, $consumerId)` on the container's `Parking`; a subject no event carries, such as
   aDolibarr's `order_export`, works for that too.
 - **Recheck and deadline.** A parked delivery also runs again after 1 minute, then 2, 4 and so on, up to
   `delivery.park.recheck_max_minutes` (360). The deadline is `$until`, but no later than `delivery.park.max_days` (90)
@@ -569,8 +569,9 @@ guessing. See [Data minimisation and data subjects](../README.md#data-minimisati
 
 A statistics consumer needs no list of paths: the preset `Minimiser::ANALYTICS` (`'mode' => 'analytics'`) is the
 observe view plus `method_code` and the order link of each allocation (`commerce_source`, `order_local_id`). That is
-enough to count conversions with their value, and says nothing about the payer or the provider account. aAnalytics
-uses it; see [Consuming payment facts for analytics](../README.md#consuming-payment-facts-for-analytics).
+enough to count conversions with their value, and says nothing about the payer or the provider account. It is meant
+for a statistics consumer such as aAnalytics; see
+[Consuming payment facts for analytics](../README.md#consuming-payment-facts-for-analytics).
 
 The observe and analytics views keep the `backfill: true` marker of orders loaded from the shop's history (see
 [Orders from before aFina](#orders-from-before-afina)). An allowlist policy needs `/backfill` in its list to see it.
@@ -697,10 +698,10 @@ if ($result->succeeded()) {
   a time or a random value, so a retry from another worker or a redelivery reaches the same operation. The same key
   with a different request throws `OperationConflictException`.
 - **`OperationContext`** carries the operation id, the idempotency key, the attempt number and two times.
-  `createdAt` is when the operation was first recorded, the same in every attempt: search the service from then on,
-  not from now. `lastDispatchedAt` is when the runner last handed the operation to the effect: now in the effect,
-  the latest attempt in a recovery. Both have second precision and may read back up to a second early, so keep a
-  margin.
+  `OperationContext::$createdAt` is when the operation was first recorded, the same in every attempt: search the
+  service from then on, not from now. `OperationContext::$lastDispatchedAt` is when the runner last handed the
+  operation to the effect: now in the effect, the latest attempt in a recovery. Both have second precision and may
+  read back up to a second early, so keep a margin.
 - **Recovery answers.** `found` settles the operation as succeeded with the result you found; `absent` proves the
   effect never happened, so it may run again; `failed` settles it as failed; `inconclusive` (or an exception) leaves
   it `unknown`, and the next `run()` with the same key asks your recovery again. Answer `absent` only when your
@@ -926,14 +927,15 @@ $this->whenResolved(WebhookRegistry::class, fn (WebhookRegistry $registry) => $r
 - **A crash is answered 503.** Any other exception from the processor leaves the receipt `failed`, and the service
   gets 503, so it delivers again. A redelivery of a `received` or `failed` receipt is processed again; one of a
   settled receipt is only acknowledged. This holds for the default inline handoff because it implements
-  `ReportingWebhookHandoff`: `handoffReporting()` returns the receipt state it left, and only `failed` turns into 503.
+  `ReportingWebhookHandoff::handoffReporting()`, which returns the receipt state it left; only `failed` turns into
+  503.
   The queued handoff (`webhooks.handoff = queued`) answers 2xx and retries in its job. When a handoff that
   implements only `WebhookHandoff` returns, the answer is 2xx whatever it left.
-- **Redeliveries after the replay window.** When your verifier sets `signedAt` from the signed timestamp, aFina
-  refuses an event signed more than `webhooks.replay_tolerance_seconds` (300) away from now, unless a receipt of the
-  same event already exists. So a redelivery that keeps its original signature still completes a failed receipt
-  later. Receipts are matched by `eventId`, or by the body hash without one: set `eventId`, and `naturalKey: true`
-  when the service re-signs a changed envelope under the same id.
+- **Redeliveries after the replay window.** When your verifier sets `VerifiedWebhook::$signedAt` from the signed
+  timestamp, aFina refuses an event signed more than `webhooks.replay_tolerance_seconds` (300) away from now, unless
+  a receipt of the same event already exists. So a redelivery that keeps its original signature still completes a
+  failed receipt later. Receipts are matched by `VerifiedWebhook::$eventId`, or by the body hash without one: set
+  it, and set `VerifiedWebhook::$naturalKey` when the service re-signs a changed envelope under the same id.
 - **Refusals are announced.** A refused request (`too_large`, `unknown_connection`, `signature`, `replay`) fires the
   string event `afina.WebhookRejected` with `{route, provider, connection_public_id, reason, ip, at}` and no body or
   headers, for a security or analytics package to count. aFina answers aCloudflare's `aCloudflare.CollectBypass` with

@@ -2,7 +2,7 @@
 
 /**
  * The README and the integration guide must not drift from the code: their relative links
- * resolve, and every aFina class, static member, named constructor argument, interface method
+ * resolve, and every aFina class, static member, named argument, interface method
  * and method called on an aFina service a code block names exists on this branch. In the prose,
  * `Class::member()` spans, string events, MCP tool names and artisan commands exist too.
  */
@@ -64,10 +64,10 @@ function afinaDocsLoadable(string $class): bool
     return true;
 }
 
-/** @return array<string, string> short name => aFina class, from the block's `use` lines */
+/** @return array<string, string> short name => aFina class, from the block's `use` lines (indented in a list item too) */
 function afinaDocsImports(string $code): array
 {
-    preg_match_all('/^use\s+(Elcreator\\\\aFina\\\\[A-Za-z0-9_\\\\]+)(?:\s+as\s+(\w+))?;/m', $code, $m, PREG_SET_ORDER);
+    preg_match_all('/^[ \t]*use\s+(Elcreator\\\\aFina\\\\[A-Za-z0-9_\\\\]+)(?:\s+as\s+(\w+))?;/m', $code, $m, PREG_SET_ORDER);
     $imports = [];
 
     foreach ($m as $use) {
@@ -224,18 +224,27 @@ it('uses only static members, constructor arguments and interface methods that e
 
             foreach ($imports as $short => $class) {
                 // Static calls and constants: Short::method( and Short::CONSTANT.
-                preg_match_all('/(?<![\w\\\\])' . $short . '::(\w+)(\s*\()?/', $code, $members, PREG_SET_ORDER);
+                preg_match_all('/(?<![\w\\\\])' . $short . '::(\w+)(\s*\()?/', $code, $members, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
 
                 foreach ($members as $member) {
-                    if ($member[1] === 'class') {
+                    if ($member[1][0] === 'class') {
                         continue;
                     }
 
-                    $exists = ($member[2] ?? '') !== ''
-                        ? method_exists($class, $member[1])
-                        : defined($class . '::' . $member[1]);
-                    expect($exists)->toBeTrue("{$doc}: {$short}::{$member[1]} does not exist");
+                    $call = isset($member[2]) && $member[2][0] !== '';
+                    $exists = $call ? method_exists($class, $member[1][0]) : defined($class . '::' . $member[1][0]);
+                    expect($exists)->toBeTrue("{$doc}: {$short}::{$member[1][0]} does not exist");
                     $checked++;
+
+                    // Named arguments of a static call: Short::method(name: ...).
+                    if ($call) {
+                        $parameters = array_map(static fn (ReflectionParameter $p) => $p->getName(), (new ReflectionMethod($class, $member[1][0]))->getParameters());
+
+                        foreach (afinaDocsNamedArguments($code, $member[2][1] + strlen($member[2][0]) - 1) as $name) {
+                            expect($parameters)->toContain($name);
+                            $checked++;
+                        }
+                    }
                 }
 
                 // Named constructor arguments: new Short(name: ...).
