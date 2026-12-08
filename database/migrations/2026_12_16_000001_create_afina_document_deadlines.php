@@ -36,6 +36,7 @@ return new class extends Migration {
                 $table->string('waived_by', 64)->nullable();
                 $table->char('approaching_event_id', 36)->nullable();
                 $table->char('missed_event_id', 36)->nullable();
+                $table->text('announced')->nullable(); // JSON: end => events published for it, so an end comes back announced
                 $table->dateTime('created_at', 3)->nullable();
                 $table->dateTime('updated_at', 3)->nullable();
 

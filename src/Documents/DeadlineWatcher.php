@@ -134,21 +134,19 @@ final class DeadlineWatcher
     private function advance(DbConnection $db, object $row, string $to, Carbon $now): bool
     {
         return $db->transaction(function (DbConnection $db) use ($row, $to, $now) {
+            // The document first, as the registry locks it, so both take their locks in the same order.
+            $document = $db->table('afina_documents')->where('id', $row->document_id)->lockForUpdate()->first();
             $eventId = IntegrationEvent::newId();
             $missed = $to === WatchedDeadline::OVERDUE;
-            $moved = $db->table(DeadlineStore::TABLE)->where('id', $row->id)->where('state', $row->state)->where('due_at', $row->due_at)->update([
-                'state' => $to,
-                $missed ? 'overdue_at' : 'warned_at' => DeadlineStore::column($now),
-                $missed ? 'missed_event_id' : 'approaching_event_id' => $eventId,
-                'updated_at' => $now,
-            ]);
+            $announced = $missed ? ['overdue_at' => DeadlineStore::column($now), 'missed_event_id' => $eventId]
+                : ['warned_at' => DeadlineStore::column($now), 'approaching_event_id' => $eventId];
+            $moved = $db->table(DeadlineStore::TABLE)->where('id', $row->id)->where('state', $row->state)->where('due_at', $row->due_at)
+                ->update($announced + ['state' => $to, 'announced' => DeadlineStore::announce($row, $announced), 'updated_at' => $now]);
 
             // Another run moved it, the package fulfilled it or replaced its end since this run read it.
             if ($moved !== 1) {
                 return false;
             }
-
-            $document = $db->table('afina_documents')->where('id', $row->document_id)->first();
 
             if ($document !== null) {
                 $document = ($this->queries ?? new DocumentQueries($this->connection))->hydrateMany([$document])[0];

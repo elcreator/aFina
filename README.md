@@ -955,7 +955,8 @@ that knows them, and so does the responsibility for the date. aFina keeps it, wa
   that becomes current fulfils it, as of the status time, also when the status came first. A report older than the
   current status of its dimension fulfils nothing. A manager with `afina_manage` can **waive** a deadline on the
   Documents tab, with a reason. `fulfilled` and `waived` are final: neither the watcher nor a late report moves
-  them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched.
+  them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
+  and an end it had before comes back with what was announced for it, so no end is announced twice.
 - **Events.** `DocumentDeadlineApproaching` and `DocumentDeadlineMissed` are contract v1 document events
   (`DocumentContract::DEADLINE_TYPES`, kept apart from `DocumentContract::TYPES`), with the document as their subject.
   The payload is the document's id, provider, kind, orders and statuses and the deadline (kind, last day, zone, end in
@@ -964,8 +965,9 @@ that knows them, and so does the responsibility for the date. aFina keeps it, wa
 - **Where to look.** The Documents tab filters by approaching or overdue deadlines and shows each document's
   deadlines with their state; its tab carries the number of documents with an overdue one. `afina.documents` takes
   `deadline=approaching|overdue`. Both lists go by the clock, so they are right even before the watcher ran.
-- **Privacy.** An erasure removes the reason and the manager of a waiver; a waiver of a restricted document records
-  neither.
+- **Privacy.** An erasure removes the reason of a waiver, and a waiver of a restricted document keeps none; the
+  manager who waived (`manager:<id>`) stays. The reason and the manager show on the manager pages only, never to
+  agents.
 
 ## Manager module
 

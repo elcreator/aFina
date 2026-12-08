@@ -1387,7 +1387,8 @@ foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
 
 - **Recording.** One deadline per kind and document; a later one of the same kind replaces it. The same deadline
   again changes nothing. A new last day reopens a deadline that is still watched (open, warned or overdue), so it
-  warns and can be missed again; a fulfilled or waived deadline stays so. `$due` is the last day in `$timeZone`: the
+  warns and can be missed again for that day; a fulfilled or waived deadline stays so. An end the deadline had
+  before (a stale replay of your first report, say) comes back with its state and events: no end is announced twice. `$due` is the last day in `$timeZone`: the
   deadline is missed at the following midnight there.
 - **Fulfilling.** `fulfilledBy` maps dimensions to statuses: the first of them that becomes current on the document
   fulfils the deadline as of the status time, with the status evidence, also when the document had reached it before

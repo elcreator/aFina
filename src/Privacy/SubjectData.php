@@ -33,7 +33,7 @@ use Illuminate\Support\Str;
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
  * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
- * (recipient, recipient checks, status reasons and actors, deadline waiver reasons and actors) and removes
+ * (recipient, recipient checks, status reasons and actors, deadline waiver reasons) and removes
  * the bytes of visual renderings.
  */
 final class SubjectData

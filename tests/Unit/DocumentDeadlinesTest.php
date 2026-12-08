@@ -191,6 +191,46 @@ it('keeps the watch state on a replayed deadline, reopens a moved one and never 
             ]);
 });
 
+it('announces an end once when a stale replay brings it back after the package moved it', function () {
+    $first = afinaDocInvoice(deadlines: [afinaDeadline('2027-01-15')]);
+    $id = afinaDocRegistry()->record($first)->document->id;
+    afinaWatcher()->run(); // warned for 2027-01-15
+    $warnedAt = afinaWatched($id)->warnedAt;
+
+    afinaDocRegistry()->amend($id, deadlines: [afinaDeadline('2027-01-25')]);
+    $moved = afinaWatched($id)->state;
+    afinaDocRegistry()->record($first); // a redelivery of the first report
+    $back = afinaWatched($id);
+    afinaWatcher()->run();
+    Carbon::setTestNow('2027-01-16 00:00:00');
+    afinaWatcher()->run();
+
+    expect($moved)->toBe('open')
+        ->and([$back->state, $back->warnedAt, $back->deadline->due])->toBe(['warned', $warnedAt, '2027-01-15'])
+        ->and(array_map(static fn (array $e) => [$e['type'], $e['payload']['due']], afinaDeadlineEvents()))->toBe([
+            [DocumentContract::DEADLINE_APPROACHING, '2027-01-15'], [DocumentContract::DEADLINE_MISSED, '2027-01-15'],
+        ]);
+});
+
+it('delivers deadline events only to their subscribers, and an erasure treats them as the status events of the document', function () {
+    $registry = Container::getInstance()->make(Elcreator\aFina\Events\SubscriptionRegistry::class);
+    $registry->subscribe('tests/alerts', DocumentContract::DEADLINE_TYPES, '', Elcreator\aFina\Events\SubscriptionRegistry::ALL);
+    $registry->subscribe('tests/status', DocumentContract::TYPES, '', Elcreator\aFina\Events\SubscriptionRegistry::ALL);
+    afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-14'), afinaDeadline('2027-01-15', DocumentDeadline::ISSUE_BY)]));
+    afinaWatcher()->run();
+
+    $delivered = DB::table('afina_deliveries')->join('afina_events', 'afina_events.event_id', '=', 'afina_deliveries.event_id')->orderBy('stream_seq')
+        ->get(['consumer_id', 'event_type'])->map(static fn (object $r) => "{$r->consumer_id} {$r->event_type}")->all();
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $after = DB::table('afina_events')->where('source_entity_type', 'legal_document')->orderBy('stream_seq')->get()
+        ->map(static fn (object $r) => [$r->event_type, json_decode($r->payload, true)])->all();
+    $kept = static fn (string $type) => array_map(static fn (array $e) => array_key_exists('redactions', $e[1]), array_values(array_filter($after, static fn ($e) => $e[0] === $type)));
+
+    expect($delivered)->toBe(['tests/status DocumentIssued', 'tests/alerts DocumentDeadlineMissed', 'tests/alerts DocumentDeadlineApproaching'])
+        ->and(array_unique([...$kept(DocumentContract::DEADLINE_MISSED), ...$kept(DocumentContract::DEADLINE_APPROACHING)]))->toBe($kept(DocumentContract::ISSUED))
+        ->and(json_encode($after, JSON_UNESCAPED_UNICODE))->not->toContain('Odberateľ');
+});
+
 it('publishes each event once when two workers race over the same deadlines', function () {
     afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-14'), afinaDeadline('2027-01-15', DocumentDeadline::ISSUE_BY)]));
     $first = afinaWatcher();
@@ -231,7 +271,7 @@ it('publishes no miss for a deadline the package fulfilled after the watcher rea
         ->and(afinaDeadlineEvents())->toBe([]);
 });
 
-it('waives only a watched deadline, and keeps no reason or actor after an erasure', function () {
+it('waives only a watched deadline, and keeps no reason after an erasure', function () {
     $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-14'), afinaDeadline('2027-01-30', DocumentDeadline::ISSUE_BY),
         afinaDeadline('2027-01-30', DocumentDeadline::DELIVER_BY)]))->document->id;
     afinaDocRegistry()->fulfil($id, 'deliver_by');
@@ -249,9 +289,9 @@ it('waives only a watched deadline, and keeps no reason or actor after an erasur
     (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
     $after = afinaDocRegistry()->waive($id, 'issue_by', 'Asked by Jana Nováková', 'manager:7');
 
-    expect([afinaWatched($id)->waiveReason, afinaWatched($id)->waivedBy])->toBe([null, null])
+    expect([afinaWatched($id)->waiveReason, afinaWatched($id)->waivedBy])->toBe([null, 'manager:7'])
         ->and(afinaWatched($id)->state)->toBe('waived')
-        ->and([$after->state, $after->waiveReason, $after->waivedBy])->toBe(['waived', null, null])
+        ->and([$after->state, $after->waiveReason, $after->waivedBy])->toBe(['waived', null, 'manager:7'])
         ->and(json_encode(DB::table('afina_document_deadlines')->get()->all(), JSON_UNESCAPED_UNICODE))->not->toContain('Nováková');
 });
 

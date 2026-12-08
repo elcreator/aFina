@@ -25,7 +25,9 @@ final class DeadlineStore
 
     /**
      * Records a deadline or its replacement. A replacement with another end reopens a deadline still watched,
-     * so it can warn and be missed again; a fulfilled or waived one stays so.
+     * so it can warn and be missed again for that end; a fulfilled or waived one stays so. An end already
+     * announced (a replay that brings an earlier end back) gets its state and events back instead, so each end
+     * is announced once.
      */
     public static function put(DbConnection $db, int $documentId, DocumentDeadline $deadline, Carbon $now): void
     {
@@ -47,9 +49,36 @@ final class DeadlineStore
         }
 
         $moved = in_array($row->state, WatchedDeadline::WATCHED, true) && self::column($row->due_at) !== $dueAt;
-        $reset = ['state' => WatchedDeadline::OPEN, 'warned_at' => null, 'overdue_at' => null, 'approaching_event_id' => null, 'missed_event_id' => null];
+        $seen = self::announced($row)[$dueAt] ?? [];
+        $reset = [
+            'state' => isset($seen['missed_event_id']) ? WatchedDeadline::OVERDUE : (isset($seen['approaching_event_id']) ? WatchedDeadline::WARNED : WatchedDeadline::OPEN),
+            'warned_at' => $seen['warned_at'] ?? null,
+            'approaching_event_id' => $seen['approaching_event_id'] ?? null,
+            'overdue_at' => $seen['overdue_at'] ?? null,
+            'missed_event_id' => $seen['missed_event_id'] ?? null,
+        ];
 
         $db->table(self::TABLE)->where('id', $row->id)->update($data + ($moved ? $reset : []));
+    }
+
+    /**
+     * The announcements of a row with one more for its current end, as the `announced` column stores them.
+     *
+     * @param array<string, string> $values warned_at and approaching_event_id, or overdue_at and missed_event_id
+     */
+    public static function announce(object $row, array $values): string
+    {
+        $announced = self::announced($row);
+        $end = self::column($row->due_at);
+        $announced[$end] = $values + ($announced[$end] ?? []);
+
+        return json_encode($announced, JSON_THROW_ON_ERROR);
+    }
+
+    /** @return array<string, array<string, string>> end of the last day => what was announced for it */
+    private static function announced(object $row): array
+    {
+        return $row->announced === null ? [] : (array) json_decode((string) $row->announced, true, 4, JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -111,7 +140,8 @@ final class DeadlineStore
     }
 
     /**
-     * Sets a watched deadline aside. After an erasure the reason and the actor, which may name a person, are not kept.
+     * Sets a watched deadline aside. After an erasure the reason, which may name a person, is not kept; the actor
+     * is the manager's id (`manager:<id>`), staff rather than the data subject, and stays.
      *
      * @return bool whether it moved: false when waived already
      * @throws DocumentException a fulfilled deadline
@@ -128,7 +158,7 @@ final class DeadlineStore
             'state' => WatchedDeadline::WAIVED,
             'waived_at' => $now,
             'waive_reason' => $reason === '' ? null : $reason,
-            'waived_by' => $restricted ? null : mb_substr($actor, 0, 64),
+            'waived_by' => mb_substr($actor, 0, 64),
             'updated_at' => $now,
         ]) === 1;
     }
@@ -168,11 +198,11 @@ final class DeadlineStore
         });
     }
 
-    /** Blanks the waiver reasons and actors of a document (an erasure). */
+    /** Blanks the waiver reasons of a document (an erasure). */
     public static function forget(DbConnection $db, int $documentId): void
     {
         if (self::installed($db)) {
-            $db->table(self::TABLE)->where('document_id', $documentId)->update(['waive_reason' => null, 'waived_by' => null]);
+            $db->table(self::TABLE)->where('document_id', $documentId)->update(['waive_reason' => null]);
         }
     }
 

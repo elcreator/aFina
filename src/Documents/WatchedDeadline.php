@@ -29,7 +29,7 @@ final readonly class WatchedDeadline
      * @param string $dueAt the end of the last day in its time zone, UTC
      * @param string|null $fulfilledStatus `dimension:status` when a status fulfilled it
      * @param string|null $waiveReason personal data: only on the manager pages, removed by an erasure
-     * @param string|null $waivedBy the manager who waived it (`manager:<id>`), removed by an erasure
+     * @param string|null $waivedBy the manager who waived it (`manager:<id>`); only on the manager pages
      */
     public function __construct(
         public string $documentId,
