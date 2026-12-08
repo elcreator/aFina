@@ -40,6 +40,7 @@ use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationHandlers;
@@ -102,6 +103,17 @@ class aFinaServiceProvider extends ServiceProvider
         });
         $this->app->singleton(ExternalReferenceRepository::class);
         $this->app->singleton(MappingRepository::class);
+        // A saved mapping may be what a parked delivery waits for: wake the consumers it may concern.
+        $this->app->afterResolving(MappingRepository::class, static function (MappingRepository $mappings, $app) {
+            $mappings->onSaved(static function (MappingSaved $saved) use ($app) {
+                try {
+                    $app->make(DeliveryOperations::class)->wakeParkedFor($app->make(SubscriptionRegistry::class), $saved->connectionId, $saved->environment, 'mapping_saved');
+                } catch (\Throwable $e) {
+                    // The save is durable and the park's recheck covers a missed wake.
+                    self::logger($app)->warning('aFina could not wake parked deliveries after a mapping save', ['error' => (new \ReflectionClass($e))->getShortName()]);
+                }
+            });
+        });
         $this->app->singleton(SubscriptionRegistry::class);
         $this->app->singleton(EventStore::class);
         $this->app->singleton(CheckpointRepository::class);

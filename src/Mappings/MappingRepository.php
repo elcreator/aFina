@@ -81,20 +81,81 @@ final class MappingRepository
         return $row ? $this->hydrate($row) : null;
     }
 
+    /** The largest page of page(). */
+    public const MAX_PAGE = 1000;
+
     /**
-     * Live mappings of one connection and environment (tombstones left out), by domain and key.
+     * Live mappings of one connection and environment (tombstones left out), by domain and key:
+     * the first $limit only. For all of them, use page().
      *
+     * @param ?list<string> $domains only these domains; null takes every domain, an empty list none
      * @return list<MappingValue>
      */
-    public function list(string $connectionId, string $environment, int $limit = 200): array
+    public function list(string $connectionId, string $environment, int $limit = 200, ?array $domains = null): array
+    {
+        if ($domains === []) {
+            return [];
+        }
+
+        return $this->live($connectionId, $environment, $domains)
+            ->limit(max(1, $limit))
+            ->get()->map(fn (object $row) => $this->hydrate($row))->all();
+    }
+
+    /**
+     * One page of the live mappings of a connection and environment, in the order of list().
+     * Start without a cursor and pass each page's nextCursor until it is null: every mapping that
+     * stays comes once, and one saved meanwhile comes if it sorts after the cursor.
+     *
+     * @param ?list<string> $domains only these domains; null takes every domain, an empty list none
+     * @param ?string $cursor the nextCursor of the page before; null for the first page
+     * @throws MappingException for a cursor this method did not give out
+     */
+    public function page(string $connectionId, string $environment, int $limit = 200, ?array $domains = null, ?string $cursor = null): MappingPage
+    {
+        if ($domains === []) {
+            return new MappingPage([], null);
+        }
+
+        $limit = max(1, min(self::MAX_PAGE, $limit));
+        $query = $this->live($connectionId, $environment, $domains);
+
+        if ($cursor !== null && $cursor !== '') {
+            $after = json_decode((string) base64_decode(strtr($cursor, '-_', '+/'), true), true);
+
+            if (!is_array($after) || count($after) !== 4 || array_filter($after, 'is_string') !== $after) {
+                throw new MappingException('The mapping cursor is not valid; start again without one.');
+            }
+
+            [$domain, $key, $source, $id] = array_values($after);
+            // Keyset on the full sort order, id last: no row twice, none skipped, whatever the collation ties.
+            $query->where(static fn ($q) => $q->where('domain', '>', $domain)
+                ->orWhere(static fn ($q) => $q->where('domain', $domain)->where('source_key', '>', $key))
+                ->orWhere(static fn ($q) => $q->where('domain', $domain)->where('source_key', $key)->where('source', '>', $source))
+                ->orWhere(static fn ($q) => $q->where('domain', $domain)->where('source_key', $key)->where('source', $source)->where('id', '>', $id)));
+        }
+
+        $rows = $query->limit($limit + 1)->get()->all();
+        $next = null;
+
+        if (count($rows) > $limit) {
+            $rows = array_slice($rows, 0, $limit);
+            $last = end($rows);
+            $next = rtrim(strtr(base64_encode(json_encode([(string) $last->domain, (string) $last->source_key, (string) $last->source, (string) $last->id], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        }
+
+        return new MappingPage(array_map(fn (object $row) => $this->hydrate($row), $rows), $next);
+    }
+
+    /** @param ?list<string> $domains */
+    private function live(string $connectionId, string $environment, ?array $domains): \Illuminate\Database\Query\Builder
     {
         return $this->db()->table(self::TABLE)
             ->where('connection_id', $connectionId)
             ->where('environment', $environment)
             ->where('tombstone', false)
-            ->orderBy('domain')->orderBy('source_key')->orderBy('source')
-            ->limit(max(1, $limit))
-            ->get()->map(fn (object $row) => $this->hydrate($row))->all();
+            ->when($domains !== null, static fn ($q) => $q->whereIn('domain', array_values(array_map('strval', $domains ?? []))))
+            ->orderBy('domain')->orderBy('source_key')->orderBy('source')->orderBy('id');
     }
 
     public function put(MappingChange $change): MappingValue

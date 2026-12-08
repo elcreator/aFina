@@ -5,10 +5,18 @@ namespace Elcreator\aFina\Connections;
 /**
  * One setting of a connection, as a provider or connector manifest declares it. A secret field
  * is write-only: its value goes to the encrypted credentials, never to `config`.
+ *
+ * A `list` or `object` field holds a structured value: a list whose items follow $items (scalars
+ * when null), or an object whose keys follow $fields (any keys when empty). Neither may be secret,
+ * nor may anything inside them. A field bound after connect is one the provider's package fills
+ * in after the connection is made (an organization chosen after OAuth): config sync leaves a
+ * stored value alone, and it is never required up front.
  */
 final readonly class ConnectionField
 {
-    public const TYPES = ['string', 'text', 'bool', 'int', 'enum'];
+    public const TYPES = ['string', 'text', 'bool', 'int', 'enum', 'list', 'object'];
+
+    public const STRUCTURED = ['list', 'object'];
 
     /** Longest accepted string value of a public field. */
     public const MAX_LENGTH = 2000;
@@ -16,10 +24,19 @@ final readonly class ConnectionField
     /** Longest accepted secret value. */
     public const MAX_SECRET_LENGTH = 8192;
 
+    /** Largest accepted structured value, as JSON. */
+    public const MAX_STRUCTURED_BYTES = 16384;
+
+    /** Deepest accepted nesting of a structured value. */
+    public const MAX_DEPTH = 8;
+
     /**
-     * @param string $type string|text|bool|int|enum; a secret is a string or text with $secret set
+     * @param string $type string|text|bool|int|enum|list|object; a secret is a string or text with $secret set
      * @param list<string> $options the values of an enum
      * @param string $label translation key (any namespace) or plain text
+     * @param bool $boundAfterConnect filled in by the package after connecting; config sync keeps a stored value
+     * @param ?ConnectionField $items the items of a list; null takes any scalar
+     * @param list<ConnectionField> $fields the keys of an object; empty takes any key
      */
     public function __construct(
         public string $key,
@@ -29,6 +46,9 @@ final readonly class ConnectionField
         public array $options = [],
         public string $label = '',
         public string $help = '',
+        public bool $boundAfterConnect = false,
+        public ?ConnectionField $items = null,
+        public array $fields = [],
     ) {
         if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $key)) {
             throw new ConnectionException('A connection field key is lowercase letters, digits and underscores.');
@@ -41,11 +61,34 @@ final readonly class ConnectionField
         if (($type === 'enum') !== ($options !== [])) {
             throw new ConnectionException("Options belong to enum fields only ({$key}).");
         }
+
+        if ($secret && $boundAfterConnect) {
+            throw new ConnectionException("A secret is never bound after connect ({$key}).");
+        }
+
+        if ($items !== null && ($type !== 'list' || $items->secret)) {
+            throw new ConnectionException("Items belong to list fields only and are never secret ({$key}).");
+        }
+
+        if ($fields !== [] && $type !== 'object') {
+            throw new ConnectionException("Fields belong to object fields only ({$key}).");
+        }
+
+        $keys = [];
+
+        foreach ($fields as $field) {
+            if (!$field instanceof self || $field->secret || isset($keys[$field->key])) {
+                throw new ConnectionException("Object field {$key}: invalid, secret or duplicate field.");
+            }
+
+            $keys[$field->key] = true;
+        }
     }
 
     /** @return array<string, mixed> */
     public function toArray(): array
     {
+        // The K43 keys only when set, so the shape of a plain field stays as it was.
         return [
             'key' => $this->key,
             'type' => $this->type,
@@ -54,6 +97,8 @@ final readonly class ConnectionField
             'options' => $this->options,
             'label' => $this->label,
             'help' => $this->help,
-        ];
+        ] + ($this->boundAfterConnect ? ['bound_after_connect' => true] : [])
+            + ($this->items === null ? [] : ['items' => $this->items->toArray()])
+            + ($this->fields === [] ? [] : ['fields' => array_map(static fn (self $f) => $f->toArray(), $this->fields)]);
     }
 }
