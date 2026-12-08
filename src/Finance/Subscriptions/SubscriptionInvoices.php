@@ -40,9 +40,12 @@ use Illuminate\Support\Str;
  * - A refund fact for a held payment (e.g. a refund made in the provider's dashboard) first allocates it to
  *   `subscriptions` / `subscription_invoice` / the invoice id, so PaymentCaptured always precedes PaymentRefunded.
  * - held() lists paid invoices that wait for an allocation; nothing allocates them by a timer.
- * - A capture journaled earlier without the invoice (against a payment without an order) is linked to the invoice
- *   when it comes again with it: SubscriptionInvoicePaid is published once, and as its PaymentCaptured is out
- *   already without an allocation, the invoice counts as announced without an order and allocate() conflicts.
+ * - An invoice capture whose fact id is journaled already, or whose remote payment id names a payment already,
+ *   uses that payment instead of opening one, when it carries no order and pays no other invoice; otherwise it is
+ *   quarantined (invoice_payment_mismatch). A payment with captures announced already, without an allocation,
+ *   leaves the invoice announced without an order: allocate() conflicts. A payment found by the invoice whose
+ *   remote id differs from the fact's is quarantined (remote_payment_mismatch), so every key names one payment.
+ * - SubscriptionInvoicePaid is published once per invoice, for the first capture linked to it.
  *
  * Every path locks the invoice row before its payment, so an allocation and the first paid notification serialize
  * on that row: either the capture sees the reserved order or the allocation sees the payment.
@@ -133,7 +136,7 @@ final class SubscriptionInvoices
     {
         return DB::table(self::TABLE . ' as i')
             ->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
-            ->where('p.commerce_source', '')
+            ->where('p.order_local_id', '')
             ->where(static fn ($q) => $q->whereNull('i.allocated_at')->orWhere('i.order_local_id', '<>', ''))
             ->orderBy('i.id')
             ->limit(max(1, min(500, $limit)))
@@ -154,7 +157,7 @@ final class SubscriptionInvoices
     public static function isHeld(int $paymentId): bool
     {
         return DB::table(self::TABLE . ' as i')->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
-            ->where('i.payment_id', $paymentId)->where('p.commerce_source', '')
+            ->where('i.payment_id', $paymentId)->where('p.order_local_id', '')
             ->where(static fn ($q) => $q->whereNull('i.allocated_at')->orWhere('i.order_local_id', '<>', ''))->exists();
     }
 
@@ -167,8 +170,10 @@ final class SubscriptionInvoices
     /**
      * @internal For PaymentJournal, inside its transaction. The payment of the fact's invoice, locked; for a
      * capture it is opened when there is none yet, carrying the order reserved for the invoice, if any, unless
-     * the capture is journaled already: then its payment is linked to the invoice (see adopt()).
-     * @throws QuarantineException when the journaled capture belongs to another invoice or to an order
+     * the capture is journaled already or its remote payment id names a payment: then that payment is linked to
+     * the invoice (see adopt()).
+     * @throws QuarantineException when that payment belongs to another invoice or to an order, or the invoice's
+     *         payment has another remote id
      */
     public function payment(ConnectionInterface $connection, ProviderFact $fact): ?object
     {
@@ -178,6 +183,10 @@ final class SubscriptionInvoices
         $row = $capture ? $this->row($connection->id(), $invoice->invoiceRef, $invoice->subscriptionRef)
             : $this->lockedRow($connection->id(), $invoice->invoiceRef);
         $payment = $this->lockedPayment($row, $connection->id(), $invoice->invoiceRef);
+
+        if ($payment !== null && $payment->remote_payment_id !== null && $payment->remote_payment_id !== $fact->remotePaymentId) {
+            throw new QuarantineException('remote_payment_mismatch');
+        }
 
         if ($payment !== null || !$capture) {
             return $payment;
@@ -192,8 +201,12 @@ final class SubscriptionInvoices
             ->where('type', FactKind::CAPTURE->value)
             ->first();
 
-        if ($journaled !== null) {
-            return $this->adopt($connection, $row, $journaled, $fact);
+        $existing = $journaled !== null
+            ? DB::table('afina_payments')->where('id', $journaled->payment_id)->lockForUpdate()->first()
+            : DB::table('afina_payments')->where('connection_id', $connection->id())->where('remote_payment_id', $fact->remotePaymentId)->lockForUpdate()->first();
+
+        if ($existing !== null || $journaled !== null) {
+            return $this->adopt($connection, $row, $existing, $fact, $journaled);
         }
 
         $allocated = $row->allocated_at !== null;
@@ -246,12 +259,19 @@ final class SubscriptionInvoices
     }
 
     /**
-     * @internal For PaymentJournal: the first capture of an invoice payment was journaled; publishes SubscriptionInvoicePaid.
+     * @internal For PaymentJournal: a capture of an invoice was journaled; publishes SubscriptionInvoicePaid for
+     * the first one linked to the invoice.
      * @throws QuarantineException when the fact does not make a valid event
      */
     public function paid(ConnectionInterface $connection, object $payment, ProviderFact $fact, string $factId, ExecutionContext $context): void
     {
         $invoice = $fact->invoice;
+        $row = $this->lockedRow($connection->id(), $invoice->invoiceRef);
+
+        if ($row === null || $row->paid_fact_id !== null) {
+            return;
+        }
+
         $empty = static fn (string $v): ?string => $v === '' ? null : $v;
 
         try {
@@ -277,6 +297,7 @@ final class SubscriptionInvoices
             throw new QuarantineException('invalid_event');
         }
 
+        DB::table(self::TABLE)->where('id', $row->id)->update(['paid_fact_id' => $factId, 'updated_at' => Carbon::now()]);
         $this->publisher->publish($event);
     }
 
@@ -374,33 +395,47 @@ final class SubscriptionInvoices
      */
     private static function heldBy(object $row, object $payment): bool
     {
-        return (string) $payment->commerce_source === '' && ($row->allocated_at === null || (string) $row->order_local_id !== '');
+        return (string) $payment->order_local_id === '' && ($row->allocated_at === null || (string) $row->order_local_id !== '');
     }
 
     /**
-     * Links the invoice to the payment a capture was journaled against before it came with the invoice, and
-     * publishes SubscriptionInvoicePaid. That payment must carry no order and pay no other invoice, and no order
-     * may be reserved for the invoice.
+     * Links the invoice to a payment the capture already names: the one it was journaled against, or the one
+     * with its remote payment id. That payment must carry no order and pay no other invoice. When it has
+     * captures announced already, without an allocation, the invoice is announced without an order, so no
+     * order may be reserved for it; otherwise a reserved order is written onto the payment.
      * @throws QuarantineException otherwise
      */
-    private function adopt(ConnectionInterface $connection, object $row, object $journaled, ProviderFact $fact): object
+    private function adopt(ConnectionInterface $connection, object $row, ?object $payment, ProviderFact $fact, ?object $journaled): object
     {
-        $payment = DB::table('afina_payments')->where('id', $journaled->payment_id)->lockForUpdate()->first();
+        $announced = $payment !== null && DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', FactKind::CAPTURE->value)->exists();
 
-        // A reserved order cannot be applied: the capture was announced without it.
-        if ($payment === null || $row->allocated_at !== null || $payment->connection_id !== $connection->id() || (string) $payment->order_local_id !== ''
-            || (int) $journaled->amount_minor !== $fact->money->amount_minor || $journaled->currency !== $fact->money->currency
+        if ($payment === null || $payment->connection_id !== $connection->id() || (string) $payment->order_local_id !== ''
+            || ($announced && $row->allocated_at !== null)
+            || ($payment->remote_payment_id !== null && $payment->remote_payment_id !== $fact->remotePaymentId)
+            || ($journaled !== null && ((int) $journaled->amount_minor !== $fact->money->amount_minor || $journaled->currency !== $fact->money->currency))
             || DB::table(self::TABLE)->where('payment_id', $payment->id)->where('id', '<>', $row->id)->exists()) {
             throw new QuarantineException('invoice_payment_mismatch');
         }
 
         $now = Carbon::now();
-        // Its PaymentCaptured is out already, without an allocation: the invoice is announced without an order.
-        DB::table(self::TABLE)->where('id', $row->id)->update(['payment_id' => $payment->id, 'subscription_ref' => $fact->invoice->subscriptionRef,
-            'commerce_source' => '', 'order_local_type' => '', 'order_local_id' => '', 'allocated_at' => $now, 'updated_at' => $now]);
-        $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))
-            ->withCausation((string) ($journaled->causation_id ?? 'invoice'));
-        $this->paid($connection, $payment, $fact, (string) $journaled->fact_id, $context);
+        $link = ['payment_id' => $payment->id, 'subscription_ref' => $fact->invoice->subscriptionRef, 'updated_at' => $now];
+
+        if ($announced) {
+            $link += ['commerce_source' => '', 'order_local_type' => '', 'order_local_id' => '', 'allocated_at' => $now];
+        } elseif ($row->allocated_at !== null) {
+            DB::table('afina_payments')->where('id', $payment->id)->update(['commerce_source' => $row->commerce_source,
+                'order_local_type' => $row->order_local_type, 'order_local_id' => $row->order_local_id, 'version' => (int) $payment->version + 1, 'updated_at' => $now]);
+        }
+
+        DB::table(self::TABLE)->where('id', $row->id)->update($link);
+        $payment = DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
+
+        // The journal skips a capture it has, so its SubscriptionInvoicePaid is published here.
+        if ($journaled !== null) {
+            $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))
+                ->withCausation((string) ($journaled->causation_id ?? 'invoice'));
+            $this->paid($connection, $payment, $fact, (string) $journaled->fact_id, $context);
+        }
 
         return $payment;
     }

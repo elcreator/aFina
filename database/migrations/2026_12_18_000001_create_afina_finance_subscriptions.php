@@ -63,6 +63,7 @@ return new class extends Migration {
                 $table->string('order_local_type', 64)->default('');
                 $table->string('order_local_id', 64)->default('');
                 $table->dateTime('allocated_at', 3)->nullable();
+                $table->char('paid_fact_id', 36)->nullable(); // afina_transactions.fact_id SubscriptionInvoicePaid was published for
                 $table->timestamps(3);
 
                 $table->unique(['connection_id', 'invoice_ref'], 'afina_subscription_invoices_ref');

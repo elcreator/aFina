@@ -276,7 +276,7 @@ final class PaymentJournal
             ['captured_minor' => $captured],
         );
 
-        if ($fact->invoice !== null && (int) $payment->captured_minor === 0) {
+        if ($fact->invoice !== null) {
             $this->invoices->paid($connection, $payment, $fact, $transaction->fact_id, $context);
         }
 

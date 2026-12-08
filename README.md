@@ -759,9 +759,11 @@ belong to a subscriptions package.
 - **Invoices.** A paid invoice arrives as a `FactKind::CAPTURE` fact carrying `ProviderFact::$invoice`. It needs no
   payment opened at checkout: the journal opens one payment per invoice, records the capture and publishes
   `SubscriptionInvoicePaid`. The invoice decides the payment; a payment reference the fact echoes that names another
-  payment quarantines it (`invoice_payment_mismatch`). A capture journaled earlier without the invoice, against a
-  payment without an order, is linked to the invoice when it comes with it and announced once; its `PaymentCaptured`
-  is out already, so that invoice takes no order. Against an order or another invoice it is quarantined the same way.
+  payment quarantines it (`invoice_payment_mismatch`). A capture already journaled, or whose remote payment id an
+  existing payment has, uses that payment when it carries no order and pays no other invoice, and is quarantined the
+  same way otherwise; when that payment's captures are announced already, the invoice takes no order. An invoice
+  payment reported under another remote id is quarantined (`remote_payment_mismatch`). `SubscriptionInvoicePaid`
+  is published once per invoice.
   A failed attempt (`FactKind::FAILURE` with the invoice) publishes
   `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
 - **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of
