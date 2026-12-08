@@ -137,28 +137,23 @@ final class SCommerceBootstrap
 
     /**
      * The provider of an aFina connection by public id, for the payment method of a snapshot; null for a
-     * connection that does not exist. A connection never changes its provider, so it is kept per process.
+     * connection that does not exist. Read each time (one unique-key lookup): a cached value would outlive a
+     * deleted connection in a long-running worker and make its snapshots differ from other processes'.
      *
      * @return \Closure(string): ?string
      */
     private static function providerOf(Container $app): \Closure
     {
-        $known = [];
-
-        return static function (string $publicId) use ($app, &$known): ?string {
-            if (!array_key_exists($publicId, $known)) {
-                if (!$app->bound(ConnectionRepository::class)) {
-                    return null;
-                }
-
-                try {
-                    $known[$publicId] = $app->make(ConnectionRepository::class)->getByPublicId($publicId)->provider();
-                } catch (ConnectionException) {
-                    $known[$publicId] = null;
-                }
+        return static function (string $publicId) use ($app): ?string {
+            if (!$app->bound(ConnectionRepository::class)) {
+                return null;
             }
 
-            return $known[$publicId];
+            try {
+                return $app->make(ConnectionRepository::class)->getByPublicId($publicId)->provider();
+            } catch (ConnectionException) {
+                return null;
+            }
         };
     }
 }

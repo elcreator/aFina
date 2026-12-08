@@ -306,3 +306,36 @@ it('keeps only the four known strings of a payment method in the observe view', 
         ->and($badKind->event->payload['payment_method'])->toBe(['code' => 'x'])
         ->and(array_column($badKind->redactions, 'path'))->toContain('/payment_method/kind', '/payment_method/label');
 });
+
+it('keeps payment_method only in the views of order events', function () {
+    $method = ['code' => 'transfer', 'kind' => 'bank_transfer', 'provider' => 'acme_pay', 'label' => 'Bank transfer'];
+    $view = static function (string $type, string $entity) use ($method): EventRecord {
+        $event = new IntegrationEvent(IntegrationEvent::newId(), $type, 1, 'erp', $entity, '7', null, '2026-12-01T10:00:00.000Z',
+            '2026-12-01T10:00:00.000Z', IntegrationEvent::newId(), null, ['environment' => 'live', 'payment_method' => $method]);
+
+        return (new Minimiser(['stats' => ['mode' => Minimiser::ANALYTICS]]))->project(EventRecord::forEvent($event, 1, 'eu', 1), 'stats');
+    };
+
+    expect($view('OrderUpdated', 'order')->event->payload['payment_method'])->toBe($method);
+
+    foreach ([['PaymentCaptured', 'payment'], ['InvoiceIssued', 'invoice'], ['OrderCreated', 'invoice']] as [$type, $entity]) {
+        $other = $view($type, $entity);
+
+        expect($other->event->payload)->not->toHaveKey('payment_method')
+            ->and(array_column($other->redactions, 'path'))->toContain('/payment_method');
+    }
+});
+
+it('reads the provider of an aFina method from the connection as it is now, also in a long-running process', function () {
+    $adapter = afinaK45Register();
+    $live = afinaFinanceConnectionFor('live');
+    DB::table('s_orders')->insert(afinaK45Row(['method' => afinaK45AfinaCode($live->publicId(), 'card')]));
+    $mapper = Container::getInstance()->make(OrderMapper::class);
+
+    expect($mapper->snapshot($adapter->row('31'))->paymentMethod->provider)->toBe('mock');
+
+    Container::getInstance()->make(Elcreator\aFina\Connections\ConnectionRepository::class)->delete($live->id(), $live->configRevision());
+
+    // The same mapper instance a worker keeps: a fresh process would see no provider, so this one must not either.
+    expect($mapper->snapshot($adapter->row('31'))->paymentMethod->provider)->toBeNull();
+});

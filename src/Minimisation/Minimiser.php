@@ -27,6 +27,9 @@ final class Minimiser
     public const FULL = 'full';
     public const ANALYTICS = 'analytics';
 
+    /** Event types whose payload is an order snapshot, the only ones whose `payment_method` observe keeps. */
+    public const ORDER_EVENTS = ['OrderCreated', 'OrderUpdated'];
+
     /**
      * @param array<string, array{mode?: string, allow?: list<string>, mask?: list<string>}> $recipients
      * @param array{mode?: string, allow?: list<string>, mask?: list<string>} $default
@@ -127,7 +130,9 @@ final class Minimiser
         }
 
         // An order's payment method is not personal data: any consumer may tell a bank transfer from a card.
-        $method = self::paymentMethod($payload['payment_method'] ?? null, $redactions);
+        // Only of order events: another event's schema may give the same key other content.
+        $order = $record->event->source_entity_type === 'order' && in_array($record->event->event_type, self::ORDER_EVENTS, true);
+        $method = $order ? self::paymentMethod($payload['payment_method'] ?? null, $redactions) : null;
 
         if ($method !== null) {
             $view['payment_method'] = $method;
