@@ -365,6 +365,7 @@ return [
     'ui_refund_failed' => 'failed',
     'ui_refund_from_provider' => 'made at the provider',
     'ui_refund_recorded_elsewhere' => 'the provider named a refund recorded as another refund of this payment',
+    'ui_refund_provider_pending_expired' => 'pending at the provider for too long; check it there, the amount stays reserved',
     'ui_refund_next_check' => 'next check with the provider :time',
     'ui_references' => 'In connected services',
     'ui_entity' => 'Record',

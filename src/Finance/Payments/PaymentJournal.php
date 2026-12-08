@@ -432,13 +432,31 @@ final class PaymentJournal
         return self::APPLIED;
     }
 
+    /**
+     * Fails the refund row the fact names, after checking that it names the same provider refund: a mismatch changes
+     * nothing. Without a row the failure is kept as a tombstone on the claim, so a pending notice arriving after it
+     * reserves nothing.
+     */
     private function refundFailed(object $payment, ConnectionInterface $connection, ProviderFact $fact): string
     {
         $row = $this->refundRow($payment, $connection, $fact);
+        $code = $fact->reason !== '' ? $fact->reason : $fact->kind->defaultReason();
 
         if ($row === null) {
-            return self::UNCHANGED; // nothing was reserved for it here
+            if (RefundClaims::holder($connection->id(), $fact->providerFactId) !== null) {
+                return self::DUPLICATE; // its tombstone is there already
+            }
+
+            RefundClaims::fail($connection->id(), (int) $payment->id, $fact->providerFactId, '', $code);
+
+            return self::APPLIED;
         }
+
+        if ($row->provider_refund_id !== null && $row->provider_refund_id !== $fact->providerFactId) {
+            throw new QuarantineException('refund_mismatch');
+        }
+
+        $this->claim($connection, $payment, $fact, $row->uuid);
 
         if ($row->status === RefundStatus::FAILED) {
             return self::DUPLICATE;
@@ -449,14 +467,11 @@ final class PaymentJournal
             throw new QuarantineException('refund_reversed');
         }
 
-        if ($row->provider_refund_id === null) {
-            $this->claim($connection, $payment, $fact, $row->uuid);
-        }
-
+        RefundClaims::fail($connection->id(), (int) $payment->id, $fact->providerFactId, $row->uuid, $code);
         DB::table('afina_refunds')->where('id', $row->id)->update([
             'status' => RefundStatus::FAILED,
-            'provider_refund_id' => $row->provider_refund_id ?? $fact->providerFactId,
-            'error_code' => $fact->reason !== '' ? $fact->reason : $fact->kind->defaultReason(),
+            'provider_refund_id' => $fact->providerFactId,
+            'error_code' => $code,
             'updated_at' => Carbon::now(),
         ] + RefundStatus::RECOVER_RESET);
 
@@ -466,6 +481,7 @@ final class PaymentJournal
     /**
      * A refund the provider holds as pending: the row the fact names moves to `pending` with the provider refund id,
      * and one the dashboard started gets a `pending` row of its own that reserves its amount. No money is journaled.
+     * A refund already reported failed (a tombstone) reserves nothing: the row the fact names fails with that code.
      */
     private function refundPending(object $payment, ConnectionInterface $connection, ProviderFact $fact): string
     {
@@ -478,13 +494,24 @@ final class PaymentJournal
         $row = $this->refundRow($payment, $connection, $fact);
         $this->matches($row, $fact);
         $now = Carbon::now();
+        $tombstone = RefundClaims::holder($connection->id(), $fact->providerFactId);
+        $tombstone = RefundClaims::isTombstone($tombstone) ? $tombstone : null;
 
         if ($row !== null) {
-            if (RefundStatus::isFinal($row->status)) {
-                return self::UNCHANGED; // its outcome is known already
+            // Final, or a provider refund past its pending life that waits for an operator or its outcome.
+            if (RefundStatus::isFinal($row->status) || ($row->idempotency_key === null && $row->status === RefundStatus::UNKNOWN)) {
+                return self::UNCHANGED;
             }
 
             $this->claim($connection, $payment, $fact, $row->uuid);
+
+            if ($tombstone !== null) {
+                DB::table('afina_refunds')->where('id', $row->id)->update(['status' => RefundStatus::FAILED,
+                    'provider_refund_id' => $fact->providerFactId, 'error_code' => $tombstone->error_code ?? FactKind::REFUND_FAILED->defaultReason(),
+                    'updated_at' => $now] + RefundStatus::RECOVER_RESET);
+
+                return self::APPLIED;
+            }
 
             if ($row->status === RefundStatus::PENDING && $row->provider_refund_id === $fact->providerFactId) {
                 return self::DUPLICATE;
@@ -497,10 +524,19 @@ final class PaymentJournal
         }
 
         $journaled = DB::table('afina_transactions')->where('provider', $payment->provider)->where('account_key', $payment->account_key)
-            ->where('environment', $payment->environment)->where('provider_fact_id', $fact->providerFactId)->where('type', FactKind::REFUND->value);
+            ->where('environment', $payment->environment)->where('provider_fact_id', $fact->providerFactId)->where('type', FactKind::REFUND->value)
+            ->first();
 
-        if ($journaled->exists()) {
+        if ($journaled !== null) {
+            if ((int) $journaled->payment_id !== (int) $payment->id) {
+                throw new QuarantineException('refund_mismatch'); // the money was journaled for another payment
+            }
+
             return self::DUPLICATE; // a late pending notice of a refund recorded already
+        }
+
+        if ($tombstone !== null) {
+            return self::DUPLICATE; // a late pending notice of a refund that failed already
         }
 
         $capture = $this->parentCapture($payment, null, $fact);
@@ -554,7 +590,7 @@ final class PaymentJournal
                 throw new QuarantineException('refund_mismatch', (string) $claim->refund_uuid);
             }
 
-            $row = DB::table('afina_refunds')->where('uuid', $claim->refund_uuid)->lockForUpdate()->first();
+            $row = RefundClaims::isTombstone($claim) ? null : DB::table('afina_refunds')->where('uuid', $claim->refund_uuid)->lockForUpdate()->first();
 
             if ($row !== null) {
                 return $row;

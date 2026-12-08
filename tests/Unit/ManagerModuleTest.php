@@ -423,6 +423,11 @@ it('explains on the payments tab a refund whose provider answer was recorded as 
     expect(afinaMcpOps()->payments(['order' => '813'])['payments'][0]['refunds'][0]['error'])->toBe('refund_recorded_elsewhere')
         ->and($html)->toContain('refund_recorded_elsewhere')
         ->toContain('the provider named a refund recorded as another refund of this payment');
+
+    DB::table('afina_refunds')->update(['idempotency_key' => null, 'error_code' => 'provider_pending_expired']);
+
+    expect((string) afinaManagerGet(['tab' => 'payments', 'order' => '813'])->getContent())
+        ->toContain('pending at the provider for too long; check it there, the amount stays reserved');
 });
 
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {

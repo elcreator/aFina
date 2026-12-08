@@ -690,7 +690,16 @@ money went back: only a provider fact records a refund.
   refund started in its dashboard: it reserves the amount on a `pending` refund (origin `provider`) without a journal
   row, `refunded_minor` or an event. Its later `REFUND` fact confirms that refund and publishes the one
   `PaymentRefunded`; `REFUND_FAILED` releases it. A pending refund that would hold back more than is left is
-  quarantined (`over_refund`). `afina:finance:recover` never looks such a refund up, since aFina did not send it.
+  quarantined (`over_refund`). `afina:finance:recover` never looks such a refund up, since aFina did not send it;
+  one still pending after `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired`
+  for the operator, keeps its amount, and its later `REFUND` or `REFUND_FAILED` fact still settles it. A replayed
+  pending notice does not revive it.
+- **Failure before pending.** A `REFUND_FAILED` fact for a provider refund aFina has no refund for yet is kept as a
+  tombstone on its claim (`afina_refund_claims.failed_at` and `error_code`). A later `REFUND_PENDING` of that id
+  reserves nothing, and one echoing a site refund fails that refund with the stored code. A later `REFUND` of that id
+  is still recorded, since money the provider reports returned wins; the claim keeps when it failed. A failure that
+  echoes a refund but names another provider refund id than that refund's, or one another refund holds, changes
+  nothing and is quarantined (`refund_mismatch`).
 - **One provider refund, one refund.** A provider refund id belongs to one refund of the payment
   (`afina_refund_claims`, claimed under the payment lock before an id is stored or money is journaled). A
   notification that names one refund for a provider refund another refund holds is quarantined (`refund_mismatch`)

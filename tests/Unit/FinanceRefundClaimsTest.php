@@ -406,6 +406,140 @@ it('moves a site refund to pending on a pending notification that echoes it, and
         ->and(afinaClaimsMoney($payment))->toBe(['journal' => 0, 'refunded' => 0, 'events' => 0]);
 });
 
+it('keeps a failure reported before any pending notice: the pending notice reserves nothing, a later success is recorded', function () {
+    $payment = afinaClaimsCaptured();
+    $connection = afinaFinanceConnectionFor('test')->id();
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_failed', 'refund.failed', $payment, ['refund_id' => 're_sepa', 'failure_code' => 'expired_card']));
+    afinaFinanceDeliver(afinaFinanceBody('evt_failed_again', 'refund.failed', $payment, ['refund_id' => 're_sepa', 'failure_code' => 'expired_card']));
+    afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_sepa', 12500);
+
+    expect(RefundClaims::holder($connection, 're_sepa'))->toMatchObject(['error_code' => 'expired_card'])
+        ->and(RefundClaims::isTombstone(RefundClaims::holder($connection, 're_sepa')))->toBeTrue()
+        ->and(afinaClaimsReceipt('evt_pending')->status)->toBe('done')
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and(afinaClaimsMoney($payment))->toBe(['journal' => 0, 'refunded' => 0, 'events' => 0]);
+
+    // Money the provider reports returned after all is recorded; the claim keeps when it failed.
+    afinaClaimsNotify('evt_done', 'refund.succeeded', $payment, 're_sepa', 12500);
+    $row = DB::table('afina_refunds')->first();
+
+    expect($row)->toMatchObject(['status' => 'confirmed', 'provider_refund_id' => 're_sepa'])
+        ->and(RefundClaims::holder($connection, 're_sepa'))->toMatchObject(['refund_uuid' => $row->uuid, 'error_code' => 'expired_card'])
+        ->and(RefundClaims::holder($connection, 're_sepa')->failed_at)->not->toBeNull()
+        ->and(afinaClaimsMoney($payment))->toBe(['journal' => 1, 'refunded' => 12500, 'events' => 1]);
+});
+
+it('releases a pending provider refund whichever of its pending and failed notices comes first', function (array $order) {
+    $payment = afinaClaimsCaptured();
+    $notices = [
+        'pending' => fn () => afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_sepa', 12500),
+        'failed' => fn () => afinaFinanceDeliver(afinaFinanceBody('evt_failed', 'refund.failed', $payment, ['refund_id' => 're_sepa', 'failure_code' => 'expired_card'])),
+    ];
+
+    foreach ($order as $notice) {
+        $notices[$notice]();
+    }
+
+    expect(DB::table('afina_refunds')->whereIn('status', RefundStatus::RESERVING)->count())->toBe(0)
+        ->and(afinaClaimsRefund($payment, 12500)->status)->toBe(RefundStatus::CONFIRMED)
+        ->and(afinaClaimsMoney($payment))->toBe(['journal' => 1, 'refunded' => 12500, 'events' => 1]);
+})->with([
+    'pending, then failed' => [['pending', 'failed']],
+    'failed, then pending' => [['failed', 'pending']],
+]);
+
+it('fails a site refund on a pending notice of a refund the provider reported failed before', function () {
+    $payment = afinaClaimsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $site = afinaClaimsRefund($payment, 4000);
+    afinaFinanceDeliver(afinaFinanceBody('evt_failed', 'refund.failed', $payment, ['refund_id' => 're_site', 'failure_code' => 'expired_card']));
+
+    afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_site', 4000, $site->refundId);
+
+    expect(afinaClaimsRow($site->refundId))->toMatchObject(['status' => 'failed', 'provider_refund_id' => 're_site', 'error_code' => 'expired_card'])
+        ->and(RefundClaims::holder(afinaFinanceConnectionFor('test')->id(), 're_site')->refund_uuid)->toBe($site->refundId);
+});
+
+it('never fails a site refund on a failure that names it with another provider refund id', function (bool $known) {
+    $payment = afinaClaimsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $site = afinaClaimsRefund($payment, 4000);
+
+    if ($known) {
+        afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_site', 4000, $site->refundId);
+    } else {
+        afinaClaimsNotify('evt_other', 'refund.pending', $payment, 're_other', 1000);
+    }
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_failed', 'refund.failed', $payment,
+        ['refund_id' => 're_other', 'refund_ref' => $site->refundId, 'failure_code' => 'expired_card']));
+
+    expect(afinaClaimsReceipt('evt_failed'))->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'refund_mismatch'])
+        ->and(afinaClaimsRow($site->refundId))->toMatchObject(['status' => $known ? 'pending' : 'unknown', 'provider_refund_id' => $known ? 're_site' : null]);
+})->with([
+    'the refund has its own provider id' => [true],
+    'the provider id is held by another refund' => [false],
+]);
+
+it('quarantines a pending notice of a refund journaled for a payment of another connection on the same account', function () {
+    $first = afinaClaimsCaptured();
+    afinaClaimsNotify('evt_dash', 'refund.succeeded', $first, 're_shared', 4000);
+    // As if the first payment's connection were another binding of the same provider account: its claim is not ours.
+    DB::table('afina_refund_claims')->update(['connection_id' => 'another-connection']);
+    $second = afinaFinancePay('test', 12500, '814');
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_814', 'payment.captured', $second, ['capture_id' => 'cap_2']));
+
+    afinaClaimsNotify('evt_other_pending', 'refund.pending', $second, 're_shared', 4000);
+    afinaClaimsNotify('evt_other', 'refund.succeeded', $second, 're_shared', 4000);
+
+    expect(afinaClaimsReceipt('evt_other_pending'))->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'refund_mismatch'])
+        ->and(afinaClaimsReceipt('evt_other'))->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'refund_mismatch'])
+        ->and(DB::table('afina_refunds')->where('payment_id', afinaFinancePayment($second)->id)->count())->toBe(0);
+});
+
+it('hands a provider refund pending past finance.provider_pending_max_days to the operator, reserved, until its outcome arrives', function () {
+    $payment = afinaClaimsCaptured();
+    afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_sepa', 10000);
+    $refunder = $this->app->make(PaymentRefunder::class);
+
+    afinaAdvance(30 * 86400);
+
+    expect($refunder->recover())->toBe(0)
+        ->and(DB::table('afina_refunds')->value('status'))->toBe('pending');
+
+    afinaAdvance(1);
+
+    expect($refunder->recover())->toBe(1)
+        ->and(DB::table('afina_refunds')->first())->toMatchObject(['status' => 'unknown', 'error_code' => PaymentRefunder::PROVIDER_PENDING_EXPIRED])
+        ->and($this->mock->refundLookups)->toBe(0)
+        ->and(afinaRefundClaimsRefusal(fn () => afinaClaimsRefund($payment, 2501)))->toBe(RefundRefusedException::EXCEEDS_REFUNDABLE)
+        ->and($refunder->recover())->toBe(0);
+
+    // A replayed pending notice does not revive it; its success settles it.
+    afinaClaimsNotify('evt_pending_replayed', 'refund.pending', $payment, 're_sepa', 10000);
+    $still = DB::table('afina_refunds')->value('status');
+    afinaClaimsNotify('evt_done', 'refund.succeeded', $payment, 're_sepa', 10000);
+
+    expect($still)->toBe('unknown')
+        ->and(DB::table('afina_refunds')->first())->toMatchObject(['status' => 'confirmed', 'error_code' => null])
+        ->and(afinaClaimsMoney($payment))->toBe(['journal' => 1, 'refunded' => 10000, 'events' => 1]);
+});
+
+it('reads the provider pending life from the configuration', function () {
+    $this->app['config']->set('cms.settings.aFina.finance.provider_pending_max_days', 2);
+    (new Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();
+    $this->app->make(Elcreator\aFina\Finance\ProviderRegistry::class)
+        ->registerProvider(Elcreator\aFina\Finance\Testing\MockPaymentProvider::manifestDefinition(), Elcreator\aFina\Finance\Testing\MockPaymentProvider::class);
+    $payment = afinaClaimsCaptured();
+    afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_sepa', 10000);
+
+    afinaAdvance(2 * 86400 + 1);
+
+    expect($this->app->make(PaymentRefunder::class)->recover())->toBe(1)
+        ->and(DB::table('afina_refunds')->value('error_code'))->toBe(PaymentRefunder::PROVIDER_PENDING_EXPIRED);
+});
+
 it('requires a positive amount on a pending refund fact', function () {
     expect(fn () => new ProviderFact(FactKind::REFUND_PENDING, 're_1', 'pi_1', null, null, '2026-12-06T10:00:00.000Z'))
         ->toThrow(Elcreator\aFina\Finance\FinanceException::class);
@@ -424,19 +558,34 @@ it('adds the refund claims to a 0.1.9 install, idempotently, the journal naming 
         'parent_fact_id' => DB::table('afina_transactions')->where('type', 'capture')->value('fact_id'), 'amount_minor' => 4000, 'currency' => 'EUR',
         'status' => 'confirmed', 'provider_refund_id' => 're_dash_1', 'reason' => '', 'idempotency_key' => 'afina.payment.refund:legacy',
         'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+    $failed = (string) Illuminate\Support\Str::uuid();
+    DB::table('afina_refunds')->insert(['uuid' => $failed, 'payment_id' => afinaFinancePayment($payment)->id,
+        'parent_fact_id' => DB::table('afina_transactions')->where('type', 'capture')->value('fact_id'), 'amount_minor' => 500, 'currency' => 'EUR',
+        'status' => 'failed', 'provider_refund_id' => 're_failed', 'error_code' => 'expired_card', 'reason' => '',
+        'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
     $migration = afinaPath('database/migrations/2026_12_20_000001_create_afina_finance_refund_claims.php');
 
     (require $migration)->up();
     (require $migration)->up();
 
     expect(DB::table('afina_refund_claims')->orderBy('provider_refund_id')->pluck('refund_uuid', 'provider_refund_id')->all())
-        ->toBe(['re_dash_1' => $dashboard, $pending->providerRefundId => $pending->refundId])
+        ->toBe(['re_dash_1' => $dashboard, 're_failed' => $failed, $pending->providerRefundId => $pending->refundId])
+        ->and(RefundClaims::holder(afinaFinanceConnectionFor('test')->id(), 're_failed'))->toMatchObject(['error_code' => 'expired_card'])
+        ->and(RefundClaims::holder(afinaFinanceConnectionFor('test')->id(), 're_dash_1')->failed_at)->toBeNull()
         ->and(DB::table('afina_refunds')->where('uuid', $twice)->value('status'))->toBe('confirmed');
 
     // From now on the journal links nothing more to the second row.
     afinaClaimsNotify('evt_twice', 'refund.succeeded', $payment, 're_dash_1', 4000, $twice);
 
     expect(afinaClaimsReceipt('evt_twice')->last_error_code)->toBe('refund_mismatch');
+});
+
+it('adds the failure columns to a claims table created before them', function () {
+    DB::getSchemaBuilder()->table('afina_refund_claims', static fn (Illuminate\Database\Schema\Blueprint $table) => $table->dropColumn(['failed_at', 'error_code']));
+
+    (require afinaPath('database/migrations/2026_12_20_000001_create_afina_finance_refund_claims.php'))->up();
+
+    expect(DB::getSchemaBuilder()->hasColumns('afina_refund_claims', ['failed_at', 'error_code']))->toBeTrue();
 });
 
 it('creates no refund claims where Finance has no refunds table', function () {

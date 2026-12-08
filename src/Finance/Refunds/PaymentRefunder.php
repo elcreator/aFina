@@ -65,6 +65,8 @@ final class PaymentRefunder
     public const NOT_RECEIVED = 'not_received';
     /** Error code of a refund whose provider answer names a provider refund recorded under another refund. */
     public const RECORDED_ELSEWHERE = RefundResult::RECORDED_ELSEWHERE;
+    /** Error code of a refund the provider reported pending (not sent by aFina) that stayed pending past its life. */
+    public const PROVIDER_PENDING_EXPIRED = 'provider_pending_expired';
 
     /** @var \Closure(string): bool */
     private \Closure $permitted;
@@ -73,6 +75,8 @@ final class PaymentRefunder
      * @param (\Closure(string): bool)|null $permitted whether the current principal holds a permission; default: the signed-in manager
      * @param int $staleSeconds after how long recover() releases a reservation whose refund was never dispatched
      * @param int $recoverMaxMinutes longest pause recover() makes between lookups of one refund that keep changing nothing
+     * @param int $providerPendingMaxDays after how many days recover() hands a refund the provider reported pending, and that
+     *        aFina did not send, to the operator as `unknown` (PROVIDER_PENDING_EXPIRED); it keeps its amount
      */
     public function __construct(
         private ConnectionRepository $connections,
@@ -82,8 +86,10 @@ final class PaymentRefunder
         ?\Closure $permitted = null,
         private int $staleSeconds = 900,
         private int $recoverMaxMinutes = 360,
+        private int $providerPendingMaxDays = 30,
     ) {
         $this->recoverMaxMinutes = max(1, $recoverMaxMinutes);
+        $this->providerPendingMaxDays = max(1, $providerPendingMaxDays);
         // The current manager session's own grant; refund is never implied by a role default.
         $this->permitted = $permitted ?? static fn (string $permission): bool => (int) evo()->getLoginUserID('mgr') > 0
             && (bool) evo()->hasPermission($permission, 'mgr');
@@ -142,11 +148,16 @@ final class PaymentRefunder
      * time up to $recoverMaxMinutes; a change of status starts over. Never-looked-at refunds come first,
      * then the longest due, so refunds that stay unclear cannot crowd the others out of $limit.
      *
+     * A refund the provider reported pending that aFina did not send is never looked up (the provider holds no
+     * request of aFina for it); once it is older than $providerPendingMaxDays it becomes `unknown` with
+     * PROVIDER_PENDING_EXPIRED for the operator, still reserved, and its outcome fact still settles it.
+     *
      * @return int refunds that changed status
      */
     public function recover(int $limit = 50): int
     {
         $now = Carbon::now();
+        $expired = $this->expireProviderPending($now, $limit);
         $stale = $now->copy()->subSeconds($this->staleSeconds);
         $rows = DB::table('afina_refunds')
             ->whereNotNull('idempotency_key')
@@ -172,6 +183,22 @@ final class PaymentRefunder
             } else {
                 $this->postpone($row);
             }
+        }
+
+        return $changed + $expired;
+    }
+
+    /** Provider-origin pending refunds past their life become `unknown` for the operator; their amount stays reserved. */
+    private function expireProviderPending(Carbon $now, int $limit): int
+    {
+        $before = $now->copy()->subDays($this->providerPendingMaxDays);
+        $ids = DB::table('afina_refunds')->whereNull('idempotency_key')->where('status', RefundStatus::PENDING)
+            ->where('created_at', '<', $before)->orderBy('id')->limit($limit)->pluck('id');
+        $changed = 0;
+
+        foreach ($ids as $id) {
+            $changed += DB::table('afina_refunds')->where('id', $id)->whereNull('idempotency_key')->where('status', RefundStatus::PENDING)
+                ->update(['status' => RefundStatus::UNKNOWN, 'error_code' => self::PROVIDER_PENDING_EXPIRED, 'updated_at' => $now] + RefundStatus::RECOVER_RESET);
         }
 
         return $changed;

@@ -1366,8 +1366,17 @@ counts in the refundable remainder, in `RefundQueries` and in `recordedRefundRef
 `REFUND` fact of the same id confirms it with the one `PaymentRefunded`; `REFUND_FAILED` releases it. A repeat changes
 nothing, a pending fact after the refund was recorded is a duplicate, and one that would hold back more than is left
 is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` never
-looks up a refund aFina did not send, so keep sending its outcome. Older providers that never send this kind work as
-before, and the payment event contract does not change.
+looks up a refund aFina did not send, so keep sending its outcome; one still pending after
+`finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired` for the operator, keeps its
+amount, and its outcome fact still settles it. Older providers that never send this kind work as before, and the
+payment event contract does not change.
+
+Notifications may arrive in any order. A `REFUND_FAILED` for a refund id aFina holds no refund for yet is kept (a
+tombstone on the claim), so a `REFUND_PENDING` arriving after it reserves nothing, and one echoing a site refund fails
+that refund with the stored code. A `REFUND` after a failure is still recorded: money you report returned wins. A
+`REFUND_FAILED` that echoes a refund (`refundRef`) must name that refund's provider id; another id, or one another
+refund holds, is quarantined as `refund_mismatch` and fails nothing. A pending or confirmed refund id journaled for
+another payment, also through another connection of the same provider account, is quarantined as `refund_mismatch`.
 
 **Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
 an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
