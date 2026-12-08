@@ -754,7 +754,8 @@ belong to a subscriptions package.
 - **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
   (`afina_subscriptions`) and ordered by its provider time. At the same instant the status further in the lifecycle
   wins (`incomplete`, `active`, `past_due`, `canceled`). Each change publishes `SubscriptionChanged` with a `revision`
-  one higher; a late notification changes nothing. A state observed more than the five-minute event clock skew ahead
+  one higher; a late notification changes nothing, except that it fills a `local_ref` or customer the stored state
+  lacks (a `local_ref` is published as a new revision). A state observed more than the five-minute event clock skew ahead
   of now is rejected (`invalid_event`), so it never outranks later reports.
 - **Invoices.** A paid invoice arrives as a `FactKind::CAPTURE` fact carrying `ProviderFact::$invoice`. It needs no
   payment opened at checkout: the journal opens one payment per invoice, records the capture and publishes

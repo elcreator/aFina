@@ -105,7 +105,7 @@ final class ReceiptProcessor
                 }
 
                 return self::DONE;
-            });
+            }, 3); // retried on a deadlock, e.g. two captures of one invoice or remote payment id
         } catch (QuarantineException $e) {
             return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::QUARANTINED : null;
         } catch (LeaseLostException) {

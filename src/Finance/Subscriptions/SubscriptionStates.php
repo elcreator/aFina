@@ -29,7 +29,8 @@ use Illuminate\Support\Str;
  * - a newer observation with the same content moves the observation time only, without an event.
  *
  * Each change raises `revision` by one, so a consumer applies events by revision and ignores late ones.
- * A reference the newer state lacks (customer, local) keeps its stored value. A state observed more than the
+ * A reference the newer state lacks (customer, local) keeps its stored value, and an older state still fills a
+ * reference the stored one lacks, leaving its lifecycle fields as they are; a filled `local_ref` is published. A state observed more than the
  * event clock skew ahead of now is rejected before anything is written, changed or not, so it never outranks
  * later reports.
  */
@@ -104,6 +105,7 @@ final class SubscriptionStates
         }
 
         $stored = self::state($row);
+        $incoming = $state;
         $state = new SubscriptionState($state->subscriptionRef, $state->status, $state->observedAt, $state->planRef, $state->priceRef,
             $state->currentPeriodStart, $state->currentPeriodEnd, $state->cancelAtPeriodEnd, $state->canceledAt, $state->pendingChange,
             $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef);
@@ -112,7 +114,7 @@ final class SubscriptionStates
         $rank = SubscriptionContract::rank($state->status) <=> SubscriptionContract::rank($stored->status);
 
         if ($order < 0 || ($order === 0 && ($rank < 0 || ($rank === 0 && !$changed)))) {
-            return self::STALE;
+            return $this->fillRefs($connection, $row, $stored, $incoming, $causationId);
         }
 
         if (!$changed) {
@@ -124,6 +126,35 @@ final class SubscriptionStates
         $revision = (int) $row->revision + 1;
         $event = $this->event($connection, $state, $stored->status, $revision, $causationId);
         DB::table(self::TABLE)->where('id', $row->id)->update(self::columns($state) + ['revision' => $revision, 'updated_at' => $now]);
+        $this->publisher->publish($event);
+
+        return self::APPLIED;
+    }
+
+    /** A stale state still fills the references the stored one lacks; only `local_ref` is in SubscriptionChanged. */
+    private function fillRefs(ConnectionInterface $connection, object $row, SubscriptionState $stored, SubscriptionState $incoming, string $causationId): string
+    {
+        $local = $stored->localRef ?? $incoming->localRef;
+        $customer = $stored->customerRef ?? $incoming->customerRef;
+
+        if ($local === $stored->localRef && $customer === $stored->customerRef) {
+            return self::STALE;
+        }
+
+        $now = Carbon::now();
+        $refs = ['local_ref' => $local, 'customer_ref' => $customer, 'updated_at' => $now];
+
+        if ($local === $stored->localRef) {
+            DB::table(self::TABLE)->where('id', $row->id)->update($refs);
+
+            return self::UNCHANGED;
+        }
+
+        $merged = new SubscriptionState($stored->subscriptionRef, $stored->status, $stored->observedAt, $stored->planRef, $stored->priceRef,
+            $stored->currentPeriodStart, $stored->currentPeriodEnd, $stored->cancelAtPeriodEnd, $stored->canceledAt, $stored->pendingChange, $customer, $local);
+        $revision = (int) $row->revision + 1;
+        $event = $this->event($connection, $merged, $stored->status, $revision, $causationId);
+        DB::table(self::TABLE)->where('id', $row->id)->update($refs + ['revision' => $revision]);
         $this->publisher->publish($event);
 
         return self::APPLIED;

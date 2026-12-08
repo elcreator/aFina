@@ -115,7 +115,7 @@ final class SubscriptionInvoices
             $events = $this->link($row, $payment, $commerceSource, $orderLocalType, $orderLocalId);
 
             return new InvoiceAllocation($payment === null ? InvoiceAllocation::RESERVED : InvoiceAllocation::APPLIED, $invoiceRef, $payment?->uuid, $events);
-        });
+        }, 3); // retried on a deadlock when it is the outermost transaction
     }
 
     /**
@@ -452,23 +452,16 @@ final class SubscriptionInvoices
             return;
         }
 
-        $lock = static fn () => DB::table(self::REMOTE_LOCKS)->where('connection_id', $connectionId)->where('remote_payment_id', $remotePaymentId)
-            ->lockForUpdate()->first();
-
-        if ($lock() === null) {
-            DB::table(self::REMOTE_LOCKS)->insertOrIgnore(['connection_id' => $connectionId, 'remote_payment_id' => $remotePaymentId, 'created_at' => Carbon::now()]);
-            $lock();
-        }
+        // Insert first, as row() does: a locking read of a missing key would take a gap lock.
+        DB::table(self::REMOTE_LOCKS)->insertOrIgnore(['connection_id' => $connectionId, 'remote_payment_id' => $remotePaymentId, 'created_at' => Carbon::now()]);
+        DB::table(self::REMOTE_LOCKS)->where('connection_id', $connectionId)->where('remote_payment_id', $remotePaymentId)->lockForUpdate()->first();
     }
 
     /** The invoice row, created when missing, locked. */
     private function row(string $connectionId, string $invoiceRef, string $subscriptionRef = ''): object
     {
-        // Insert only when missing: an ignored duplicate insert may leave a shared lock (InnoDB) that deadlocks two lockers.
-        if (($row = $this->lockedRow($connectionId, $invoiceRef)) !== null) {
-            return $row;
-        }
-
+        // Insert first, then lock the row by its unique key: a locking read of a missing key would take an InnoDB gap
+        // lock. An ignored duplicate insert takes a shared lock on the existing row, which FOR UPDATE then upgrades.
         $now = Carbon::now();
         DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connectionId, 'invoice_ref' => $invoiceRef, 'subscription_ref' => $subscriptionRef,
             'created_at' => $now, 'updated_at' => $now]);

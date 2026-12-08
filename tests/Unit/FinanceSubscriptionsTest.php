@@ -632,6 +632,22 @@ it('serializes captures of two new invoices with one remote id on a lock row, op
         ->and(DB::table('afina_payment_remote_locks')->count())->toBe(1);
 });
 
+it('fills the references an older state brings without touching the newer lifecycle, publishing local_ref once', function () {
+    afinaSubsDeliver('evt_s_new', 'subscription.updated', afinaSubsState(['status' => 'past_due', 'occurred_at' => '2026-12-06T10:00:00.000Z',
+        'local_ref' => null, 'customer' => null]));
+    afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:59:00.000Z']));
+    afinaSubsDeliver('evt_s_old_again', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:58:00.000Z', 'local_ref' => 'member-43']));
+
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+    $state = afinaSubsStates()->find($this->connection->id(), 'sub_1');
+
+    expect($changed)->toHaveCount(2)
+        ->and($changed[0]->payload)->not->toHaveKey('local_ref')
+        ->and($changed[1]->payload)->toMatchArray(['status' => 'past_due', 'revision' => 2, 'local_ref' => 'member-42',
+            'observed_at' => '2026-12-06T10:00:00.000Z'])
+        ->and([$state->status, $state->observedAt, $state->localRef, $state->customerRef])->toBe(['past_due', '2026-12-06T10:00:00.000Z', 'member-42', 'cus_1']);
+});
+
 it('orders subscription states by provider time and numbers each change', function () {
     afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState());
     afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['status' => 'incomplete', 'occurred_at' => '2026-12-06T09:58:00.000Z']));
