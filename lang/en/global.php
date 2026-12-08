@@ -12,6 +12,7 @@ return [
     'permission_manage' => 'Manage aFina (connections, mappings, deliveries, hosted transport)',
     'permission_refund' => 'Refund payments through aFina (not included in Manage aFina)',
     'permission_capture' => 'Capture payments through aFina (not included in Manage aFina)',
+    'permission_documents' => 'Download legal documents in aFina and see their recipients (not included in View aFina)',
 
     // sCommerce payment methods backed by an aFina payment connection.
     'scommerce_method_type' => 'aFina payment',

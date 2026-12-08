@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Outbox;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\DocumentContract;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
@@ -36,7 +37,8 @@ use Illuminate\Support\Str;
  * transaction: a rollback wakes nobody.
  *
  * A PaymentCaptured, PaymentRefunded or PaymentFailed that breaks the payment event contract is
- * refused before anything is written (PaymentContract), whoever publishes it.
+ * refused before anything is written (PaymentContract), whoever publishes it; so is a DocumentIssued or
+ * DocumentStatusChanged that breaks the document event contract (DocumentContract).
  */
 final class OutboxPublisher implements EventPublisher
 {
@@ -55,6 +57,7 @@ final class OutboxPublisher implements EventPublisher
     public function publish(IntegrationEvent $event): PublishResult
     {
         PaymentContract::assertValid($event);
+        DocumentContract::assertValid($event);
 
         // Before the counter, the serialization and the hash: card data is never stored or hashed.
         $hit = PanScanner::find($event->payload);

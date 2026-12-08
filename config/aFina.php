@@ -136,6 +136,25 @@ return [
         ],
     ],
 
+    // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
+    'documents' => [
+        // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
+        // permission-checked download. `storage` is the core's disk under core/storage.
+        'disk' => 'storage',
+        // Folder on that disk.
+        'path' => 'afina/documents',
+        // Largest file accepted, in bytes.
+        'max_bytes' => 10485760,
+        // How long a document is kept: `years` after the end of the calendar year of its legal issue date,
+        // per jurisdiction (ISO country) or per jurisdiction and kind (`SK.fiscal_receipt`), else `default`.
+        // `years` null keeps it with no end date. The basis is recorded on each document.
+        'retention' => [
+            'default' => ['years' => null, 'basis' => 'legal_obligation'],
+            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],
+            'CZ' => ['years' => 10, 'basis' => 'CZ 235/2004 Sb. § 35'],
+        ],
+    ],
+
     // The aFina module under Modules in the manager (afina_view to read, afina_manage to act).
     'manager' => [
         'enabled' => true,
@@ -205,6 +224,9 @@ return [
         'categories' => [
             // Event records, canonical facts: set by your jurisdiction and accountant.
             'financial_evidence' => ['days' => null],
+            // Legal documents and their files, kept for the period the tax law sets (10 years in Slovakia, for
+            // example). An erasure never deletes them.
+            'legal_documents' => ['days' => null],
             // Aliases, idempotency keys, operation records.
             'replay_safety' => ['days' => null],
             // Webhook receipt bodies, when stored.

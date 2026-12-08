@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:afina:schema:document-events:v1",
+  "title": "aFina legal document event contract v1",
+  "description": "Envelope members that select the contract, and the payload of DocumentIssued and DocumentStatusChanged. The subject is the document (source afina, entity type legal_document, entity id = document_id). Thin by design: no recipient, legal number, reason text or file location; read them with DocumentQueries. Optional members are present with a value or omitted.",
+  "type": "object",
+  "required": ["event_type", "schema_version", "payload"],
+  "properties": {
+    "event_type": {"enum": ["DocumentIssued", "DocumentStatusChanged"]},
+    "schema_version": {"const": 1},
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {"if": {"properties": {"event_type": {"const": "DocumentIssued"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentIssued"}}}},
+    {"if": {"properties": {"event_type": {"const": "DocumentStatusChanged"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentStatusChanged"}}}}
+  ],
+  "$defs": {
+    "DocumentIssued": {
+      "description": "The document's lifecycle reached issued; published once per document.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_id", "provider", "environment", "kind", "direction", "format", "dimension", "status", "status_at", "statuses", "orders", "payments", "documents", "files"],
+      "properties": {
+        "document_id": {"$ref": "#/$defs/uuid"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "direction": {"$ref": "#/$defs/direction"},
+        "format": {"$ref": "#/$defs/format"},
+        "jurisdiction": {"$ref": "#/$defs/country"},
+        "issue_date": {"$ref": "#/$defs/date"},
+        "time_zone": {"type": "string", "minLength": 1, "maxLength": 64, "description": "IANA zone of the legal dates"},
+        "amount_minor": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+        "orders": {"$ref": "#/$defs/orders"},
+        "payments": {"$ref": "#/$defs/payments"},
+        "documents": {"$ref": "#/$defs/documents"},
+        "dimension": {"const": "lifecycle"},
+        "status": {"const": "issued"},
+        "status_at": {"$ref": "#/$defs/time"},
+        "statuses": {"$ref": "#/$defs/statuses"},
+        "files": {"$ref": "#/$defs/files"}
+      }
+    },
+    "DocumentStatusChanged": {
+      "description": "One dimension of the document has a new current status. Outside the lifecycle any status may follow any other.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_id", "provider", "environment", "kind", "direction", "format", "dimension", "status", "status_at", "statuses", "orders", "payments", "documents", "files"],
+      "properties": {
+        "document_id": {"$ref": "#/$defs/uuid"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "direction": {"$ref": "#/$defs/direction"},
+        "format": {"$ref": "#/$defs/format"},
+        "jurisdiction": {"$ref": "#/$defs/country"},
+        "issue_date": {"$ref": "#/$defs/date"},
+        "time_zone": {"type": "string", "minLength": 1, "maxLength": 64, "description": "IANA zone of the legal dates"},
+        "amount_minor": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+        "orders": {"$ref": "#/$defs/orders"},
+        "payments": {"$ref": "#/$defs/payments"},
+        "documents": {"$ref": "#/$defs/documents"},
+        "dimension": {"$ref": "#/$defs/dimension"},
+        "status": {"$ref": "#/$defs/status"},
+        "status_at": {"$ref": "#/$defs/time"},
+        "statuses": {"$ref": "#/$defs/statuses"},
+        "files": {"$ref": "#/$defs/files"},
+        "previous_status": {"$ref": "#/$defs/status"}
+      }
+    },
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+    "environment": {"enum": ["live", "test"]},
+    "kind": {"enum": ["invoice", "credit_note", "advance_invoice", "tax_invoice", "fiscal_receipt", "other"]},
+    "direction": {"enum": ["outbound", "inbound"]},
+    "format": {"enum": ["peppol_bis3", "ksef_fa", "isdoc", "factur_x", "ubl", "pdf", "other"]},
+    "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+    "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "A calendar date in time_zone"},
+    "time": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"},
+    "dimension": {"enum": ["lifecycle", "submission", "delivery", "response", "reporting"]},
+    "status": {"enum": ["draft", "issued", "cancelled", "pending", "accepted", "rejected", "failed", "unknown", "sent", "delivered", "reported"]},
+    "statuses": {
+      "description": "Current status per dimension; dimensions without one are left out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lifecycle"],
+      "properties": {
+        "lifecycle": {"enum": ["draft", "issued", "cancelled"]},
+        "submission": {"enum": ["pending", "accepted", "rejected", "failed", "unknown"]},
+        "delivery": {"enum": ["pending", "sent", "delivered", "failed", "unknown"]},
+        "response": {"enum": ["pending", "accepted", "rejected", "unknown"]},
+        "reporting": {"enum": ["pending", "reported", "rejected", "failed", "unknown"]}
+      }
+    },
+    "orders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commerce_source", "order_local_type", "order_local_id"],
+        "properties": {
+          "commerce_source": {"$ref": "#/$defs/provider"},
+          "order_local_type": {"type": "string", "pattern": "^(x_)?[a-z][a-z0-9_]{1,63}$"},
+          "order_local_id": {"type": "string", "minLength": 1, "maxLength": 191}
+        }
+      }
+    },
+    "payments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["payment_id", "relation"],
+        "properties": {
+          "payment_id": {"type": "string", "minLength": 1, "maxLength": 191},
+          "relation": {"enum": ["payment", "advance", "refund"]}
+        }
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document_id", "relation"],
+        "properties": {
+          "document_id": {"$ref": "#/$defs/uuid"},
+          "relation": {"enum": ["corrects", "cancels", "replaces", "advance"]}
+        }
+      }
+    },
+    "files": {
+      "description": "Metadata of the files aFina holds; download through the manager.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "mime", "sha256", "size"],
+        "properties": {
+          "role": {"enum": ["original", "visual", "receipt", "acknowledgement", "delivery_evidence", "other"]},
+          "mime": {"type": "string", "pattern": "^[a-z]+/[a-z0-9][a-z0-9.+_-]{0,99}$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "size": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        }
+      }
+    }
+  }
+}

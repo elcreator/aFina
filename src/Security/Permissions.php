@@ -6,6 +6,8 @@ namespace Elcreator\aFina\Security;
  * EVO manager permissions of the kernel. Managing aFina does not include refund or
  * capture: those are separate keys, granted explicitly. Workers and commands check
  * them against the stored role, never a browser session or caller-supplied flags.
+ * Viewing aFina shows legal documents without their files; downloading a file, which
+ * holds the buyer's data, needs the documents key as well.
  */
 final class Permissions
 {
@@ -15,6 +17,7 @@ final class Permissions
     public const MANAGE = 'afina_manage';
     public const REFUND = 'afina_refund';
     public const CAPTURE = 'afina_capture';
+    public const DOCUMENTS = 'afina_documents_view';
 
     /** @var array<string, array{name: string, lang_key: string}> */
     public const ALL = [
@@ -22,8 +25,9 @@ final class Permissions
         self::MANAGE => ['name' => 'Manage aFina', 'lang_key' => 'aFina::global.permission_manage'],
         self::REFUND => ['name' => 'Refund payments through aFina', 'lang_key' => 'aFina::global.permission_refund'],
         self::CAPTURE => ['name' => 'Capture payments through aFina', 'lang_key' => 'aFina::global.permission_capture'],
+        self::DOCUMENTS => ['name' => 'Download legal documents in aFina', 'lang_key' => 'aFina::global.permission_documents'],
     ];
 
     /** What the Administrator role gets on install; financial keys stay an explicit grant. */
-    public const ADMINISTRATOR_DEFAULTS = [self::VIEW, self::MANAGE];
+    public const ADMINISTRATOR_DEFAULTS = [self::VIEW, self::MANAGE, self::DOCUMENTS];
 }

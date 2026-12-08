@@ -42,7 +42,7 @@ it('does nothing without the core permission tables', function () {
     expect(Schema::hasTable('permissions'))->toBeFalse();
 });
 
-it('registers the aFina permissions once and gives administrators view and manage only', function () {
+it('registers the aFina permissions once and gives administrators view, manage and documents only', function () {
     afinaCorePermissionTables();
 
     ($this->migration)()->up();
@@ -53,9 +53,30 @@ it('registers the aFina permissions once and gives administrators view and manag
     expect(DB::table('permissions_groups')->count())->toBe(1)
         ->and($group->lang_key)->toBe('aFina::global.permissions_group')
         ->and(DB::table('permissions')->where('group_id', $group->id)->orderBy('key')->pluck('key')->all())
-        ->toBe(['afina_capture', 'afina_manage', 'afina_refund', 'afina_view'])
+        ->toBe(['afina_capture', 'afina_documents_view', 'afina_manage', 'afina_refund', 'afina_view'])
         ->and(DB::table('role_permissions')->where('role_id', 1)->orderBy('permission')->pluck('permission')->all())
-        ->toBe([Permissions::MANAGE, Permissions::VIEW]);
+        ->toBe([Permissions::DOCUMENTS, Permissions::MANAGE, Permissions::VIEW]);
+});
+
+it('adds the documents permission to a site that has the others, leaving a disabled permission disabled', function () {
+    afinaCorePermissionTables();
+    ($this->migration)()->up();
+    DB::table('permissions')->where('key', Permissions::DOCUMENTS)->delete();
+    DB::table('role_permissions')->where('permission', Permissions::DOCUMENTS)->delete();
+    DB::table('permissions')->where('key', Permissions::REFUND)->update(['disabled' => 1]);
+    $documents = require afinaPath('database/migrations/2026_12_15_000002_add_afina_documents_permission.php');
+
+    $documents->up();
+    $documents->up();
+
+    expect(DB::table('permissions')->where('key', Permissions::DOCUMENTS)->count())->toBe(1)
+        ->and(DB::table('permissions')->where('key', Permissions::REFUND)->value('disabled'))->toBe(1)
+        ->and(DB::table('role_permissions')->where('permission', Permissions::DOCUMENTS)->pluck('role_id')->all())->toBe([1]);
+
+    $documents->down();
+
+    expect(DB::table('permissions')->where('key', Permissions::DOCUMENTS)->exists())->toBeFalse()
+        ->and(DB::table('permissions')->count())->toBe(4);
 });
 
 it('removes its permissions and group on down', function () {
