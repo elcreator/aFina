@@ -5,7 +5,8 @@
 @php
     $name = ($field['secret'] ? 'credentials' : 'config') . '[' . $field['key'] . ']';
     $value = $field['value'] ?? null;
-    $required = $field['required'] && !$field['secret'];
+    // A field bound after connect is filled in by its package later, so the form never insists on it.
+    $required = $field['required'] && !$field['secret'] && !($field['bound_after_connect'] ?? false);
 @endphp
 <label>
     <span>{{ $field['label'] }}@if($field['required']) <span class="af-small">({{ $ui->t('ui_required') }})</span>@endif</span>

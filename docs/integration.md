@@ -460,6 +460,8 @@ bound to the connection and those bound to none in its environment. For anything
 `wakeParked($consumerId, $connectionId, $reason)` yourself: it makes up to `WAKE_PARKED_BATCH` (500) parked
 deliveries due per call, only parked ones, and is safe to repeat. With `$connectionId` it skips deliveries of events
 of other connections. Pass `$actorId` only for an operator's request; then it needs a reason and is always recorded.
+Every written mapping save wakes, so a handler that saves a mapping and then parks would wake the parked deliveries
+of its connection on every pass: save mappings from imports and operator actions, not from `handle()`.
 
 ## 5. Minimisation: what your consumer sees
 

@@ -325,7 +325,9 @@ final class ConnectionAdmin
             'required' => $f->required,
             'secret' => $f->secret,
             'options' => $f->options,
-        ];
+        ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
+            + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
+            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */

@@ -275,3 +275,44 @@ it('finds a connection by its binding and by its config key', function () {
         ->and($this->repo->findByConfigKey('crm-main')?->provider())->toBe('k43crm')
         ->and($this->repo->findByConfigKey('nope'))->toBeNull();
 });
+
+it('keeps what the package writes between the sync read and its row lock', function () {
+    ($this->sync)([$this->entry]);
+    $c = $this->repo->findByConfigKey('crm-main');
+    $wrote = false;
+    // The package records its OAuth outcome after the sync read the connection and before it locks the row.
+    DB::listen(function ($query) use (&$wrote, $c) {
+        if (!$wrote && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"config_key" = ?')) {
+            $wrote = true;
+            afinaK43PackageWrites($this->repo, $c->id(), ['api_domain' => 'https://www.zohoapis.eu', 'organization_id' => '20000000001']);
+        }
+    });
+
+    $report = ($this->sync)([['config' => ['label' => 'Renamed', 'data_centre' => 'eu', 'organization_id' => '999']] + $this->entry]);
+
+    expect($wrote)->toBeTrue()
+        ->and($report['updated'])->toBe(['crm-main'])
+        ->and($this->repo->get($c->id())->config())->toBe(['label' => 'Renamed', 'data_centre' => 'eu', 'organization_id' => '20000000001', 'api_domain' => 'https://www.zohoapis.eu']);
+});
+
+it('renders structured settings as JSON in the manager form, never insists on a bound field, and saves the form back unchanged', function () {
+    $c = afinaConnections()->create('k43crm', '', 'live', 'acme', ['label' => 'Main', 'data_centre' => 'eu', 'services' => ['books'],
+        'overrides' => ['tax_code' => 'VAT20', 'rounding' => 2]])->connection;
+    $add = (string) afinaManagerGet(['tab' => 'connections', 'add' => 'k43crm'])->getContent();
+    $edit = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $c->id()])->getContent();
+    preg_match_all('/<textarea name="config\[(\w+)\]"[^>]*>(.*?)<\/textarea>/s', $edit, $m);
+    $posted = array_combine($m[1], array_map(static fn (string $v) => html_entity_decode($v, ENT_QUOTES), $m[2]));
+
+    $saved = afinaManagerPost('connectionSave', ['action' => 'update', 'connection' => $c->id(), 'expected_revision' => (string) $c->configRevision(),
+        'config' => ['label' => 'Main', 'data_centre' => 'eu', 'organization_id' => ''] + $posted, 'return' => 'edit=' . $c->id()]);
+    $stored = $this->repo->get($c->id());
+
+    expect(array_keys($posted))->toBe(['services', 'overrides', 'extra'])
+        ->and(json_decode($posted['services'], true))->toBe(['books'])
+        ->and(json_decode($posted['overrides'], true))->toBe(['tax_code' => 'VAT20', 'rounding' => 2])
+        ->and($add)->toMatch('/name="config\[organization_id\]"(?![^>]*required)[^>]*>/')
+        ->and($add)->toMatch('/name="config\[data_centre\]"[^>]*required/')
+        ->and($saved->getStatusCode())->toBe(303)
+        ->and($stored->config())->toBe($c->config())
+        ->and($stored->configRevision())->toBe($c->configRevision());
+});
