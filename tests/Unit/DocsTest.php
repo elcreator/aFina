@@ -3,7 +3,8 @@
 /**
  * The README and the integration guide must not drift from the code: their relative links
  * resolve, and every aFina class, static member, named constructor argument, interface method
- * and method called on an aFina service a code block names exists on this branch.
+ * and method called on an aFina service a code block names exists on this branch. In the prose,
+ * `Class::member()` spans, string events, MCP tool names and artisan commands exist too.
  */
 
 /** Markdown files whose links and code blocks are checked. */
@@ -74,6 +75,47 @@ function afinaDocsImports(string $code): array
     }
 
     return $imports;
+}
+
+/** Inline code spans of the prose. @return list<string> */
+function afinaDocsSpans(string $file): array
+{
+    preg_match_all('/`([^`\n]+)`/', afinaDocsParse($file)['text'], $m);
+
+    return $m[1];
+}
+
+/** Every aFina class by its PSR-4 name, from the files under src. @return list<string> */
+function afinaDocsClasses(): array
+{
+    static $classes = null;
+
+    if ($classes === null) {
+        $classes = [];
+        $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS));
+
+        foreach ($files as $file) {
+            if ($file->getExtension() === 'php') {
+                $relative = substr(str_replace('\\', '/', $file->getPathname()), strlen(str_replace('\\', '/', afinaPath('src'))) + 1, -4);
+                $classes[] = 'Elcreator\\aFina\\' . str_replace('/', '\\', $relative);
+            }
+        }
+    }
+
+    return $classes;
+}
+
+/** First captures of $pattern in every file under src, such as `#[Name('...')]` values. @return list<string> */
+function afinaDocsDeclared(string $pattern): array
+{
+    $names = [];
+
+    foreach (afinaDocsClasses() as $class) {
+        preg_match_all($pattern, (string) file_get_contents(afinaDocsFile($class)), $m);
+        $names = [...$names, ...$m[1]];
+    }
+
+    return $names;
 }
 
 /** Top-level named arguments of the call whose opening parenthesis is at $open. @return list<string> */
@@ -267,4 +309,89 @@ it('uses only static members, constructor arguments and interface methods that e
     }
 
     expect($checked)->toBeGreaterThan(40);
+});
+
+it('names only aFina static members, properties and method arguments that exist in the prose', function () {
+    $checked = 0;
+
+    foreach (AFINA_DOCS as $doc) {
+        foreach (afinaDocsSpans($doc) as $span) {
+            preg_match_all('/(?<![\w\\\\])((?:[A-Z]\w*\\\\)*[A-Z]\w*)::(\$?[A-Za-z_]\w*)(\()?/', $span, $refs, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+
+            foreach ($refs as $ref) {
+                [$name, $member] = [$ref[1][0], $ref[2][0]];
+                $candidates = array_values(array_filter(afinaDocsClasses(), static fn (string $c) => $c === $name || str_ends_with($c, '\\' . $name)));
+
+                // Classes of other libraries (Schema, Access) and short names that two aFina classes share are left out.
+                if (count($candidates) !== 1 || $member === 'class') {
+                    continue;
+                }
+
+                $class = $candidates[0];
+                $call = isset($ref[3]) && $ref[3][0] !== '';
+
+                if (!afinaDocsLoadable($class)) {
+                    $pattern = match (true) {
+                        $call => '/function\s+' . $member . '\s*\(/',
+                        $member[0] === '$' => '/\\' . $member . '\b/',
+                        default => '/(?:const\s+(?:\w+\s+)?|case\s+)' . $member . '\b/',
+                    };
+                    expect((string) file_get_contents(afinaDocsFile($class)))->toMatch($pattern, "{$doc}: {$name}::{$member} does not exist");
+                    $checked++;
+
+                    continue;
+                }
+
+                $exists = match (true) {
+                    $call => method_exists($class, $member),
+                    $member[0] === '$' => property_exists($class, substr($member, 1)),
+                    default => defined($class . '::' . $member),
+                };
+                expect($exists)->toBeTrue("{$doc}: {$name}::{$member} does not exist");
+                $checked++;
+
+                if ($call) {
+                    $parameters = array_map(static fn (ReflectionParameter $p) => $p->getName(), (new ReflectionMethod($class, $member))->getParameters());
+
+                    foreach (afinaDocsNamedArguments($span, $ref[3][1]) as $argument) {
+                        expect($parameters)->toContain($argument);
+                        $checked++;
+                    }
+                }
+            }
+        }
+    }
+
+    expect($checked)->toBeGreaterThan(80);
+});
+
+it('names only string events, MCP tools and artisan commands that exist in the prose', function () {
+    $events = array_values(array_filter((new ReflectionClass(\Elcreator\aFina\Hooks\SoftEvents::class))->getConstants(), 'is_string'));
+    $tools = afinaDocsDeclared('/#\[Name\(\'([^\']+)\'\)\]/');
+    // Error codes of the manager and MCP answers share the prefix, such as `afina.conflict`.
+    $codes = afinaDocsDeclared('/(?:AdminFailure|new self)\(\'(afina\.[a-z_]+)\'/');
+    $commands = afinaDocsDeclared('/\$signature\s*=\s*\'([a-z][a-z0-9:-]*)/');
+    $checked = 0;
+
+    foreach (AFINA_DOCS as $doc) {
+        foreach (afinaDocsSpans($doc) as $span) {
+            if (preg_match('/^(?:afina|evo|aCloudflare)\.[A-Z]\w*$/', $span)) {
+                expect($events)->toContain($span);
+                $checked++;
+            } elseif (preg_match('/^afina(?:\.[a-z_]+)+$/', $span)) {
+                expect([...$tools, ...$codes])->toContain($span);
+                $checked++;
+            }
+
+            // `afina:connection:*` stands for a family and is left out.
+            preg_match_all('/(?<![\w.-])(afina:[a-z][a-z0-9:-]*[a-z0-9])(?![\w:*-])/', $span, $m);
+
+            foreach ($m[1] as $command) {
+                expect($commands)->toContain($command);
+                $checked++;
+            }
+        }
+    }
+
+    expect($checked)->toBeGreaterThan(30);
 });
