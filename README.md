@@ -883,6 +883,57 @@ reads an environment variable (`printf 'api_key=%s' "$KEY" | php artisan afina:c
 **AI agents.** `afina.connections` lists the providers with their fields; `afina.connection.save` creates, updates,
 disables, enables or deletes, `afina.connection.test` checks (see **AI agents (MCP)**).
 
+## Legal documents
+
+Packages that issue legal documents (an efaktura.sk invoice sent through Peppol, a KSeF invoice, a fiscal receipt,
+an ERP invoice) record them in aFina with `Documents\DocumentRegistry`, so the shop, the manager and other
+packages see one history per document. aFina builds, numbers and validates nothing itself: it keeps what the
+issuing package reports and refuses to let issued evidence change. See
+[Recording legal documents](docs/integration.md#recording-legal-documents) for the calls.
+
+- **Issued evidence is frozen.** A document is found again by provider, connection, environment and the issuing
+  system's id, so recording the same report twice changes nothing. Once issued, its content (issuer, jurisdiction,
+  series and number, kind, format, legal dates, totals, recipient) is hashed and a report with other content is
+  refused with `DocumentConflictException`; so is a second original file or another value of a provider identifier.
+  A correction or cancellation is a new document linked to the original (`corrects`, `cancels`); only a draft may
+  change.
+- **Numbering belongs to the issuer.** The legal number is stored with the issuer id, jurisdiction and series, unique
+  per environment, issuer and series, apart from the order number, the issuing system's id and the ids other systems
+  give it (`ksef_number`, `peppol_message_id`, `payment_reference`), which are set once per key.
+- **Status has dimensions.** `lifecycle` (draft, issued, cancelled; never back to draft), `submission` to the
+  provider, `delivery` to the recipient, `response` of the buyer and `reporting` to the tax authority, each with its
+  own history (time, source, actor, reason, evidence). Outside the lifecycle any status may follow any other, so a
+  failed delivery can be retried; delivered is not accepted. A report older than the current one of its dimension
+  is kept in the history only.
+- **Files** are stored on aFina's own private disk (`documents.disk`, `storage` by default; a disk with a URL or
+  public visibility is refused), named by SHA-256, at most `documents.max_bytes`, and checked against the hash on
+  every read. Roles: `original` (with its schema or profile), `visual`, `receipt`, `acknowledgement`,
+  `delivery_evidence`, `other`. A URL at the package's service may be recorded beside a stored copy, without
+  credentials or secret parameters.
+- **Links, dates, money, recipient.** A document links any number of orders, payments (`payment`, `advance`,
+  `refund`) and documents. Legal dates (issue, supply, tax point, payment) are calendar dates in the issuer's time
+  zone, never cut from a UTC time. Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
+  and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
+  method). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
+  (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
+  falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,
+  `report_by`, `advance_document_by`) as data.
+- **Events.** `DocumentIssued` (once, when the lifecycle reaches issued) and `DocumentStatusChanged` (one dimension
+  changed), contract v1 in [resources/schemas/document-events.v1.json](resources/schemas/document-events.v1.json),
+  checked by the outbox like payment events. Their subject is the document (`afina/legal_document/<id>`), so a
+  document never holds back the events of its orders; each one wakes the deliveries parked on the linked orders.
+  The payload is thin: ids, links, statuses, the total, legal issue date and file metadata, never the recipient,
+  the legal number or reasons.
+- **Retention and privacy.** On issue a document gets its retention basis and last day from
+  `documents.retention`: 10 years after the end of the year of the legal issue date for SK and CZ, an open end
+  elsewhere until configured. aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
+  later). A data subject erasure keeps the legal original, receipts and evidence (GDPR Art. 6(1)(c), 17(3)(b)),
+  restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status
+  reasons, and removes visual renderings.
+- **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
+  and reasons on the manager pages and the downloads. Agents (`afina.documents`) never get recipient data or files.
+
 ## Manager module
 
 **Modules → aFina** in the EVO manager lets the shop owner see and fix the integrations without a console. It is a
@@ -913,6 +964,9 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
 - **Payments**: by order and status, with amounts, the pending stage, provider facts, refunds with their status
   (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
   customer data.
+- **Documents**: legal documents by order and number, with the status of each dimension and its history, links,
+  identifiers, deadlines, the retention end and the files. With `afina_documents_view`, the recipient, the reasons
+  and the download of each file (an attachment, checked against its hash).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
 - **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),
@@ -947,6 +1001,7 @@ and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_c
 | `afina.consumers` | read | `afina_view` | |
 | `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
 | `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
+| `afina.documents` | read | `afina_view` | no recipient data, reasons or files; 50 per page |
 | `afina.operations` | read | `afina_view` | |
 | `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |
@@ -997,9 +1052,10 @@ tools refuse.
 
 ## Permissions
 
-The migrations register the manager permissions `afina_view`, `afina_manage`, `afina_refund` and `afina_capture`
-in an `aFina` group. The Administrator role gets view and manage. Refund and capture are not part of manage and
-are not assigned to any role by default. A refund from the sCommerce order screen needs both sCommerce's
+The migrations register the manager permissions `afina_view`, `afina_manage`, `afina_documents_view`,
+`afina_refund` and `afina_capture` in an `aFina` group. The Administrator role gets view, manage and documents.
+`afina_documents_view` downloads the files of legal documents and shows their recipients; viewing alone lists
+documents without them. Refund and capture are not part of manage and are not assigned to any role by default. A refund from the sCommerce order screen needs both sCommerce's
 `scommerce_payment_refund` and `afina_refund`.
 
 ## No guarantees

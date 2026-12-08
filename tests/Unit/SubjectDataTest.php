@@ -116,7 +116,7 @@ it('replaces personal data with a tombstone and audits the erasure', function ()
     $row = DB::table('afina_events')->where('source_entity_id', '42')->first();
     $stored = (new EventStore())->find($row->event_id);
 
-    expect($result['summary'])->toEqual(['external_refs' => 1, 'webhook_receipts' => 1, 'deliveries' => 1, 'facts' => 1, 'events' => 1, 'source_state' => 0, 'source_journal' => 0])
+    expect($result['summary'])->toEqual(['external_refs' => 1, 'webhook_receipts' => 1, 'deliveries' => 1, 'facts' => 1, 'events' => 1, 'source_state' => 0, 'source_journal' => 0, 'documents' => 0])
         ->and($stored->event->payload)->toEqual(['status' => 'active', 'amount_minor' => 100, 'currency' => 'EUR'])
         ->and(array_column($stored->redactions, 'path'))->toContain('/email', '/customer_id')
         ->and($row->erased_at)->not->toBeNull()

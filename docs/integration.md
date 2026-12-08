@@ -120,10 +120,11 @@ ask `ConnectionRepository::installed()` first: on a fresh install the migrations
   Guard each one with `Schema::hasTable()` so a re-run is harmless. The `afina_` prefix is reserved for the kernel:
   never create, alter, read or write `afina_*` tables; use the repositories and services described below, and the
   [read APIs](#reading-kernel-state) for what you show or decide on.
-- **Permissions.** aFina registers `afina_view`, `afina_manage`, `afina_refund` and `afina_capture`
-  (`Elcreator\aFina\Security\Permissions`). The example packages add no permissions of their own: their manager and
-  MCP features check `Permissions::VIEW` for reading and `Permissions::MANAGE` for changes. Money moves need the
-  explicit `afina_refund` or `afina_capture`. See [Permissions](../README.md#permissions).
+- **Permissions.** aFina registers `afina_view`, `afina_manage`, `afina_documents_view`, `afina_refund` and
+  `afina_capture` (`Elcreator\aFina\Security\Permissions`). The example packages add no permissions of their own:
+  their manager and MCP features check `Permissions::VIEW` for reading and `Permissions::MANAGE` for changes. Money
+  moves need the explicit `afina_refund` or `afina_capture`; document files and recipients need
+  `Permissions::DOCUMENTS`. See [Permissions](../README.md#permissions).
 - **Translations.** Ship `lang/en/global.php` and load it under your package name. Messages the operator sees, such
   as remedies and mapping errors, are passed to aFina as full keys like `aExample::global.error_unmapped_product` and
   translated only when shown.
@@ -901,6 +902,8 @@ constructor; they return read-only objects and change nothing.
 | The connection of a binding, or of a config key | `ConnectionRepository::find($provider, $accountKey, $environment)`, `findByConfigKey($configKey)`: a `Connection` or null |
 | All live mappings of a connection, by domain | `Mappings\MappingRepository::page($connectionId, $environment, $limit, $domains, $cursor)`: a `MappingPage` (`items`, `nextCursor`) |
 | The first mappings of a connection, by domain | `MappingRepository::list($connectionId, $environment, $limit, $domains)`: a list, as before |
+| The legal documents of an order | `Documents\DocumentQueries::forOrder($orderLocalId, $environment)`, optionally with `commerceSource`, `orderLocalType`, `limit` and `offset`: a list of `LegalDocument`, empty before the documents migration |
+| One legal document and its status history | `DocumentQueries::find($id)`, `findByExternal(...)`, `findByNumber(...)`; `history($id, $dimension)`: `StatusReport` objects |
 
 ```php
 <?php
@@ -1225,6 +1228,125 @@ Subscribe to them like any event. Their payloads carry `provider`, `ledger_kind`
 order; the README lists every member. Read the common members only, and `extras` only for a source you know. Your
 consumer gets a minimised view, so read it with `PaymentFact::fromEvent($event, lenient: true)`, which never throws
 on a missing member. Test payments reach only consumers that declared the test environment.
+
+### Recording legal documents
+
+A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the
+shop and other packages see one history per document (see [Legal documents](../README.md#legal-documents)). aFina
+builds, numbers and validates nothing: your package does, and reports what happened. An efaktura.sk package
+sending a Peppol BIS 3 invoice does this:
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentChange;
+use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentRecipient;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\RecipientCheck;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Events\Money;
+
+$files = app(DocumentFiles::class);
+$registry = app(DocumentRegistry::class);
+
+// 1. Issued: store the UBL original and the PDF, then record the document with both.
+$ubl = $files->put($ublXml, DocumentFile::ORIGINAL, 'application/xml', name: 'FA-2027-0001.xml',
+    profile: 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0');
+$pdf = $files->put($pdfBytes, DocumentFile::VISUAL, 'application/pdf', name: 'FA-2027-0001.pdf');
+
+$result = $registry->record(new DocumentChange(
+    provider: 'efaktura',
+    environment: 'live',
+    kind: LegalDocument::INVOICE,
+    externalId: $efakturaId,                 // the issuing system's own id: recording it again changes nothing
+    connectionId: $connection->id(),
+    issuerId: '2020123456',                  // the seller's DIČ: the number is unique per issuer and series
+    jurisdiction: 'SK',
+    series: 'FA',
+    number: 'FA-2027-0001',
+    format: LegalDocument::PEPPOL_BIS3,
+    dates: new DocumentDates('Europe/Bratislava', issue: '2027-01-15', supply: '2027-01-14'),
+    totals: new DocumentTotals(new Money(12300, 'EUR'), taxBase: new Money(10000, 'EUR'), vat: new Money(2300, 'EUR'),
+        vatBreakdown: [['rate' => '23', 'base_minor' => 10000, 'vat_minor' => 2300, 'category' => 'S']]),
+    recipient: new DocumentRecipient('Odberateľ s.r.o.', 'SK', companyId: '12345678', taxId: '2021234567',
+        vatId: 'SK2021234567', peppolScheme: '0245', peppolId: '2021234567'),
+    links: [DocumentLink::order('scommerce', $orderId), DocumentLink::payment($paymentId)],
+    files: [$ubl, $pdf],
+    checks: [RecipientCheck::discovery('found', 'efaktura', $lookedUpAt, '0245:2021234567')],
+    deadlines: [new DocumentDeadline(DocumentDeadline::DELIVER_BY, '2027-01-29', 'Europe/Bratislava')],
+    statuses: [new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, source: 'efaktura')],
+));
+$documentId = $result->document->id;
+
+// 2. The access point accepted it: its receipt, the Peppol message id, the status.
+$registry->attach($documentId, $files->put($receiptXml, DocumentFile::RECEIPT, 'application/xml'));
+$registry->amend($documentId, identifiers: ['peppol_message_id' => $messageId]);
+$registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED, $acceptedAt,
+    source: 'peppol', evidence: $messageId));
+
+// 3. Delivered, or the recipient turned out not to be registered for Peppol.
+$registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, $deliveredAt, source: 'peppol'));
+$registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', 'efaktura', $failedAt, '0245:2021234567')]);
+$registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $failedAt,
+    reason: 'recipient_not_registered', source: 'peppol'));
+
+// 4. The buyer's answer is a dimension of its own: delivered never means accepted.
+$registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, DocumentStatus::REJECTED, $answeredAt,
+    reason: $buyerReason, source: 'peppol', actor: 'buyer'));
+```
+
+- **One document, many reports.** `record()` finds the document by provider, connection, environment and
+  `externalId`, adds what is new (links, files, identifiers, deadlines, checks, statuses) and publishes events only
+  for statuses that became current. Report a draft with `lifecycle: DocumentStatus::DRAFT`; its content may change
+  until it is issued (the default). Once issued, other content, another original or another value of an identifier
+  throws `DocumentConflictException` (with the differing `fields`) and changes nothing. A correction is a new
+  document: `kind: LegalDocument::CREDIT_NOTE` with `DocumentLink::document($documentId, 'corrects')`; move the
+  original to `cancelled` with `transition()` only when the law says the original is cancelled.
+- **Statuses.** `StatusReport` names the dimension, the status, when it happened (UTC; now by default) and where it
+  came from (`source`, `actor`, `evidence`, `reason`; reasons are masked for secrets). A report older than the
+  current one of its dimension lands in the history with `applied` false and no event; the same report twice is
+  ignored. The lifecycle never goes back (`DocumentTransitionException`); every other dimension accepts any status
+  after any other, so retry a failed delivery by reporting `pending` or `sent` again.
+- **Not registered for Peppol** is `delivery: failed` with the reason and the discovery result, on the same
+  document. Do not issue a second invoice or e-mail a PDF on your own: show the owner the state and let them choose.
+- **Files.** `DocumentFiles::put()` takes a string or a stream, refuses more than `documents.max_bytes` and stores
+  the bytes once under their SHA-256 on aFina's private disk; pass `sourceUrl` to record where your service keeps a
+  copy too. `DocumentFiles::read()` returns a stream after checking the hash and size. Never link to a file
+  directly: the manager offers downloads to managers with `afina_documents_view`.
+- **Events.** `DocumentIssued` and `DocumentStatusChanged` (`DocumentContract::TYPES`) have the document as their
+  subject (`LegalDocument::SOURCE`, `LegalDocument::ENTITY`, the document id) and list the linked orders, so
+  subscribe to them like any event; read the recipient, number and history with `DocumentQueries`. A delivery parked
+  on an order (`Subject::of()` with the shop's source, `order` and the order id) wakes when a document of that order
+  changes.
+- **Legal dates and money.** Give dates as the document prints them, in the issuer's zone, never cut from a UTC
+  time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
+  the issue date. Totals are not negative: a credit note says what it is by its kind.
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentStatus;
+
+$documents = app(DocumentQueries::class);
+
+foreach ($documents->forOrder($orderId, 'live', commerceSource: 'scommerce', orderLocalType: 'order') as $document) {
+    $delivery = $document->status(DocumentStatus::DELIVERY);  // null until reported
+    $history = $documents->history($document->id, DocumentStatus::DELIVERY);
+    $xml = stream_get_contents(app(DocumentFiles::class)->read($document->original()));
+}
+
+$same = $documents->findByNumber('live', 'SK', '2020123456', 'FA-2027-0001', series: 'FA');
+```
 
 ## 10. sCommerce orders
 

@@ -29,6 +29,7 @@
                     @if($p['order'])
                         · {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $p['order']['id']]) }}">{{ $p['order']['id'] }}</a>
                         <a class="af-small" href="{{ $ui->url(['tab' => 'deliveries', 'order' => $p['order']['id']]) }}">{{ $ui->t('ui_order_deliveries') }}</a>
+                        <a class="af-small" href="{{ $ui->url(['tab' => 'documents', 'order' => $p['order']['id']]) }}">{{ $ui->t('ui_order_documents') }}</a>
                     @endif
                 </h3>
                 <p class="af-small af-muted">

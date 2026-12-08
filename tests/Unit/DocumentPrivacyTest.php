@@ -1,0 +1,67 @@
+<?php
+
+require_once __DIR__ . '/../documents.php';
+
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\RecipientCheck;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\Privacy\SubjectSelector;
+use Illuminate\Container\Container;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    afinaDocumentsBoot();
+    $files = afinaDocFiles();
+    $this->ubl = $files->put(AFINA_DOC_UBL, DocumentFile::ORIGINAL, 'application/xml');
+    $this->pdf = $files->put(AFINA_DOC_PDF, DocumentFile::VISUAL, 'application/pdf');
+    $this->id = afinaDocRegistry()->record(afinaDocInvoice(files: [$this->ubl, $this->pdf],
+        checks: [RecipientCheck::vatValidation('valid', 'vies', '2027-01-15T09:00:00.000Z', 'SK2021234567', 'SK')]))->document->id;
+    afinaDocRegistry()->transition($this->id, new StatusReport(DocumentStatus::RESPONSE, DocumentStatus::REJECTED, reason: 'Odberateľ s.r.o. disagrees'));
+});
+
+it('finds and exports the documents of an order and of a recipient', function () {
+    $data = new SubjectData();
+    $byOrder = $data->find(new SubjectSelector([['type' => 'order', 'id' => '42']]));
+    $byTaxId = $data->export(new SubjectSelector([], ['SK2021234567']));
+
+    expect(array_column($byOrder['rows']['documents'], 'uuid'))->toBe([$this->id])
+        ->and($byTaxId['locations']['documents'][0]['recipient'])->toContain('Odberateľ')
+        ->and($data->find(new SubjectSelector([['type' => 'customer', 'id' => '42']]))['rows']['documents'])->toBe([]);
+});
+
+it('restricts a document on erasure, keeps the original and the hash, and removes the rendering', function () {
+    $disk = Container::getInstance()->make('filesystem')->disk('storage');
+    $before = DB::table('afina_documents')->first();
+
+    $result = (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $document = afinaDocQueries()->find($this->id);
+
+    expect($result['summary']['documents'])->toBe(1)
+        ->and($document->restrictedAt)->not->toBeNull()
+        ->and($document->recipient)->toBeNull()
+        ->and($document->checks)->toBe([])
+        ->and($document->number)->toBe('FA-2027-0001')
+        ->and(DB::table('afina_documents')->value('content_hash'))->toBe($before->content_hash)
+        ->and(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[0]->reason)->toBeNull()
+        ->and($disk->exists($this->ubl->path))->toBeTrue()
+        ->and(stream_get_contents(afinaDocFiles()->read($document->original())))->toBe(AFINA_DOC_UBL)
+        ->and($disk->exists($this->pdf->path))->toBeFalse()
+        ->and($document->filesOf(DocumentFile::VISUAL)[0]->available())->toBeFalse();
+
+    // A replay of the issued report neither conflicts nor brings the recipient or the rendering back.
+    $replay = afinaDocRegistry()->record(afinaDocInvoice(files: [$this->ubl, $this->pdf]));
+
+    expect($replay->changed)->toBeFalse()
+        ->and($replay->document->recipient)->toBeNull()
+        ->and($replay->document->filesOf(DocumentFile::VISUAL))->toHaveCount(1);
+});
+
+it('keeps rendering bytes another document still uses', function () {
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-2', number: 'FA-2', links: [], recipient: null, files: [$this->pdf]))->document;
+
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+
+    expect(stream_get_contents(afinaDocFiles()->read(afinaDocQueries()->find($other->id)->filesOf(DocumentFile::VISUAL)[0])))->toBe(AFINA_DOC_PDF);
+});

@@ -31,7 +31,12 @@ const AFINA_DOC_BIS3 = 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017
 
 function afinaDocumentsBoot(): Container
 {
-    $app = afinaBoot();
+    return afinaDocumentsWire(afinaBoot());
+}
+
+/** The disks, the outbox and the document services in a booted container. */
+function afinaDocumentsWire(Container $app): Container
+{
     Carbon::setTestNow('2027-01-15 09:30:00');
 
     $root = AFINA_TEST_ROOT . '/disks-' . bin2hex(random_bytes(4));
