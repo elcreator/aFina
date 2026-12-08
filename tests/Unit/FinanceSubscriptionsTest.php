@@ -498,6 +498,47 @@ it('opens an invoice capture under its invoice whatever payment reference it ech
         ->and(afinaFinancePayment($shop)->captured_minor)->toBe(0);
 });
 
+it('links a capture journaled without the invoice to it when it comes again with it, announcing the invoice once', function () {
+    $plain = afinaFinancePay(order: '');
+    $remote = afinaFinancePayment($plain)->remote_payment_id;
+    afinaFinanceDeliver(afinaFinanceBody('evt_c_9', 'payment.captured', $plain, ['capture_id' => 'ch_9', 'payment_ref' => null]));
+    $invoice = afinaSubsInvoice('in_9', 'ch_9', 12500, ['payment_id' => $remote]);
+
+    afinaSubsDeliver('evt_inv_9', 'invoice.paid', $invoice);
+    afinaSubsDeliver('evt_inv_9_again', 'invoice.paid', $invoice);
+
+    $paid = afinaSubsEvents(SubscriptionContract::INVOICE_PAID);
+    $payment = afinaFinancePayment($plain);
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and($paid)->toHaveCount(1)
+        ->and($paid[0]->payload)->toMatchArray(['invoice_id' => 'in_9', 'payment_id' => $plain, 'amount_minor' => 12500,
+            'fact_id' => DB::table('afina_transactions')->value('fact_id')])
+        ->and(afinaSubsEvents('PaymentCaptured'))->toHaveCount(1)
+        ->and(DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_9')->value('payment_id'))->toBe($payment->id)
+        ->and(SubscriptionInvoices::isHeld((int) $payment->id))->toBeFalse()
+        ->and(afinaSubsInvoices()->held())->toBe([])
+        ->and(fn () => afinaSubsInvoices()->allocate($this->connection->id(), 'in_9', 'scommerce', 'order', '900'))->toThrow(AllocationConflictException::class);
+});
+
+it('quarantines an invoice capture journaled already against an order or another invoice, opening no payment', function () {
+    $shop = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_c_shop', 'payment.captured', $shop, ['capture_id' => 'ch_shop', 'payment_ref' => null]));
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2'));
+
+    afinaSubsDeliver('evt_inv_shop', 'invoice.paid', afinaSubsInvoice('in_1', 'ch_shop', 12500, ['payment_id' => afinaFinancePayment($shop)->remote_payment_id]));
+    afinaSubsDeliver('evt_inv_other', 'invoice.paid', afinaSubsInvoice('in_3', 'ch_2', extra: ['payment_id' => 'pi_in_2']));
+
+    $receipt = static fn (string $id) => (array) DB::table('afina_finance_webhook_receipts')->where('provider_event_id', $id)->first(['status', 'last_error_code']);
+
+    expect($receipt('evt_inv_shop'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and($receipt('evt_inv_other'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and(DB::table('afina_payments')->count())->toBe(2)
+        ->and(DB::table('afina_subscription_invoices')->whereIn('invoice_ref', ['in_1', 'in_3'])->count())->toBe(0)
+        ->and(afinaSubsEvents(SubscriptionContract::INVOICE_PAID))->toHaveCount(1);
+});
+
 it('orders subscription states by provider time and numbers each change', function () {
     afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState());
     afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['status' => 'incomplete', 'occurred_at' => '2026-12-06T09:58:00.000Z']));

@@ -40,6 +40,9 @@ use Illuminate\Support\Str;
  * - A refund fact for a held payment (e.g. a refund made in the provider's dashboard) first allocates it to
  *   `subscriptions` / `subscription_invoice` / the invoice id, so PaymentCaptured always precedes PaymentRefunded.
  * - held() lists paid invoices that wait for an allocation; nothing allocates them by a timer.
+ * - A capture journaled earlier without the invoice (against a payment without an order) is linked to the invoice
+ *   when it comes again with it: SubscriptionInvoicePaid is published once, and as its PaymentCaptured is out
+ *   already without an allocation, the invoice counts as announced without an order and allocate() conflicts.
  *
  * Every path locks the invoice row before its payment, so an allocation and the first paid notification serialize
  * on that row: either the capture sees the reserved order or the allocation sees the payment.
@@ -90,7 +93,7 @@ final class SubscriptionInvoices
 
         return DB::transaction(function () use ($connectionId, $invoiceRef, $commerceSource, $orderLocalType, $orderLocalId) {
             $row = $this->row($connectionId, $invoiceRef);
-            $payment = $this->lockedPayment($connectionId, $invoiceRef);
+            $payment = $this->lockedPayment($row, $connectionId, $invoiceRef);
 
             if ($row->allocated_at !== null) {
                 if ([$row->commerce_source, $row->order_local_type, $row->order_local_id] !== [$commerceSource, $orderLocalType, $orderLocalId]) {
@@ -98,7 +101,7 @@ final class SubscriptionInvoices
                 }
 
                 // A paid invoice whose payment never got the reserved order still holds PaymentCaptured: applied now.
-                if ($payment === null || !self::waits($payment)) {
+                if ($payment === null || !self::heldBy($row, $payment)) {
                     return new InvoiceAllocation(InvoiceAllocation::DUPLICATE, $invoiceRef, $payment?->uuid);
                 }
             }
@@ -131,6 +134,7 @@ final class SubscriptionInvoices
         return DB::table(self::TABLE . ' as i')
             ->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
             ->where('p.commerce_source', '')
+            ->where(static fn ($q) => $q->whereNull('i.allocated_at')->orWhere('i.order_local_id', '<>', ''))
             ->orderBy('i.id')
             ->limit(max(1, min(500, $limit)))
             ->get(['i.connection_id', 'i.invoice_ref', 'i.subscription_ref', 'p.uuid', 'p.environment', 'p.captured_minor', 'p.currency', 'p.created_at'])
@@ -150,7 +154,8 @@ final class SubscriptionInvoices
     public static function isHeld(int $paymentId): bool
     {
         return DB::table(self::TABLE . ' as i')->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
-            ->where('i.payment_id', $paymentId)->where('p.commerce_source', '')->exists();
+            ->where('i.payment_id', $paymentId)->where('p.commerce_source', '')
+            ->where(static fn ($q) => $q->whereNull('i.allocated_at')->orWhere('i.order_local_id', '<>', ''))->exists();
     }
 
     /** afina_payments.create_operation_key of the payment of an invoice. */
@@ -161,7 +166,9 @@ final class SubscriptionInvoices
 
     /**
      * @internal For PaymentJournal, inside its transaction. The payment of the fact's invoice, locked; for a
-     * capture it is opened when there is none yet, carrying the order reserved for the invoice, if any.
+     * capture it is opened when there is none yet, carrying the order reserved for the invoice, if any, unless
+     * the capture is journaled already: then its payment is linked to the invoice (see adopt()).
+     * @throws QuarantineException when the journaled capture belongs to another invoice or to an order
      */
     public function payment(ConnectionInterface $connection, ProviderFact $fact): ?object
     {
@@ -170,10 +177,23 @@ final class SubscriptionInvoices
         $capture = $fact->kind === FactKind::CAPTURE;
         $row = $capture ? $this->row($connection->id(), $invoice->invoiceRef, $invoice->subscriptionRef)
             : $this->lockedRow($connection->id(), $invoice->invoiceRef);
-        $payment = $this->lockedPayment($connection->id(), $invoice->invoiceRef);
+        $payment = $this->lockedPayment($row, $connection->id(), $invoice->invoiceRef);
 
         if ($payment !== null || !$capture) {
             return $payment;
+        }
+
+        // Same query as the journal's duplicate check, so no payment is opened for a capture it would skip.
+        $journaled = DB::table('afina_transactions')
+            ->where('provider', $connection->provider())
+            ->where('account_key', $connection->accountKey())
+            ->where('environment', $connection->environment())
+            ->where('provider_fact_id', $fact->providerFactId)
+            ->where('type', FactKind::CAPTURE->value)
+            ->first();
+
+        if ($journaled !== null) {
+            return $this->adopt($connection, $row, $journaled, $fact);
         }
 
         $allocated = $row->allocated_at !== null;
@@ -211,18 +231,18 @@ final class SubscriptionInvoices
     /** @internal Whether PaymentJournal holds the payment's PaymentCaptured: it pays an invoice and has no order yet. */
     public function holds(object $payment): bool
     {
-        return self::waits($payment) && DB::table(self::TABLE)->where('payment_id', $payment->id)->exists();
+        $row = DB::table(self::TABLE)->where('payment_id', $payment->id)->first();
+
+        return $row !== null && self::heldBy($row, $payment);
     }
 
     /**
      * @internal For PaymentJournal, before it locks a payment it found by a provider reference: locks the
-     * invoice row of an invoice payment first, in the order allocate() locks them.
+     * invoice row of the payment, if it pays one, first, in the order allocate() locks them.
      */
     public function lockFor(object $payment): void
     {
-        if (str_starts_with((string) $payment->create_operation_key, self::KEY)) {
-            DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
-        }
+        DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
     }
 
     /**
@@ -322,7 +342,7 @@ final class SubscriptionInvoices
     {
         $row = DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
 
-        if ($row === null || !self::waits($payment)) {
+        if ($row === null || !self::heldBy($row, $payment)) {
             return $payment;
         }
 
@@ -340,15 +360,49 @@ final class SubscriptionInvoices
     }
 
     /** The invoice's payment, locked, or null; lock its invoice row first. */
-    private function lockedPayment(string $connectionId, string $invoiceRef): ?object
+    private function lockedPayment(?object $row, string $connectionId, string $invoiceRef): ?object
     {
-        return DB::table('afina_payments')->where('create_operation_key', self::key($connectionId, $invoiceRef))->lockForUpdate()->first();
+        $payments = DB::table('afina_payments');
+
+        return ($row?->payment_id !== null ? $payments->where('id', $row->payment_id) : $payments->where('create_operation_key', self::key($connectionId, $invoiceRef)))
+            ->lockForUpdate()->first();
     }
 
-    /** Whether an invoice payment has no order yet. */
-    private static function waits(object $payment): bool
+    /**
+     * Whether the PaymentCaptured of an invoice payment waits for an order: the payment has none, and the invoice
+     * was not linked to a capture already announced without one (adopt()).
+     */
+    private static function heldBy(object $row, object $payment): bool
     {
-        return (string) $payment->commerce_source === '';
+        return (string) $payment->commerce_source === '' && ($row->allocated_at === null || (string) $row->order_local_id !== '');
+    }
+
+    /**
+     * Links the invoice to the payment a capture was journaled against before it came with the invoice, and
+     * publishes SubscriptionInvoicePaid. That payment must carry no order and pay no other invoice, and no order
+     * may be reserved for the invoice.
+     * @throws QuarantineException otherwise
+     */
+    private function adopt(ConnectionInterface $connection, object $row, object $journaled, ProviderFact $fact): object
+    {
+        $payment = DB::table('afina_payments')->where('id', $journaled->payment_id)->lockForUpdate()->first();
+
+        // A reserved order cannot be applied: the capture was announced without it.
+        if ($payment === null || $row->allocated_at !== null || $payment->connection_id !== $connection->id() || (string) $payment->order_local_id !== ''
+            || (int) $journaled->amount_minor !== $fact->money->amount_minor || $journaled->currency !== $fact->money->currency
+            || DB::table(self::TABLE)->where('payment_id', $payment->id)->where('id', '<>', $row->id)->exists()) {
+            throw new QuarantineException('invoice_payment_mismatch');
+        }
+
+        $now = Carbon::now();
+        // Its PaymentCaptured is out already, without an allocation: the invoice is announced without an order.
+        DB::table(self::TABLE)->where('id', $row->id)->update(['payment_id' => $payment->id, 'subscription_ref' => $fact->invoice->subscriptionRef,
+            'commerce_source' => '', 'order_local_type' => '', 'order_local_id' => '', 'allocated_at' => $now, 'updated_at' => $now]);
+        $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))
+            ->withCausation((string) ($journaled->causation_id ?? 'invoice'));
+        $this->paid($connection, $payment, $fact, (string) $journaled->fact_id, $context);
+
+        return $payment;
     }
 
     /** The invoice row, created when missing, locked. */
