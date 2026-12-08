@@ -1,10 +1,11 @@
 # aFina
 
-An integration kernel for [Evolution CMS](https://github.com/evolution-cms/evolution) 3.5.9+: durable events,
-connections and recoverable operations between a site and external accounting, ERP and payment services.
+The finance integration kernel for [Evolution CMS](https://github.com/evolution-cms/evolution) 3.5.9+. It moves a
+shop's money and its records (payments, refunds, invoices and other legal documents, accounting entries) reliably
+between the site and payment, invoicing and accounting services, through durable events, connections and
+recoverable operations. It is not a general-purpose integration bus: everything it carries relates to finances.
 
-> **Status: early development.** This is the package scaffold. The kernel services are added step by step and
-> nothing here is ready for production use yet.
+> **Status: early releases (0.1.x).** APIs can still change between minor versions; pin a version.
 
 Integrating a package: [docs/integration.md](docs/integration.md). The `afina_` table prefix belongs to the kernel:
 packages name their tables with their own prefix (`bmc_`, `avoucher_`, `adolibarr_`) and never read or write
