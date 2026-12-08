@@ -28,6 +28,9 @@ final class DeadlineWatcher
     /** Most deadlines one run moves. */
     public const BATCH = 500;
 
+    /** Most failures one run reports in detail. */
+    public const ERRORS = 20;
+
     public const APPROACHING = 'approaching';
     public const OVERDUE = 'overdue';
     public const FILTERS = [self::APPROACHING, self::OVERDUE];
@@ -77,21 +80,43 @@ final class DeadlineWatcher
         }
 
         $now = Carbon::instance($now ?? Carbon::now());
-        $limit = max(1, $limit);
-        $missed = $this->scope($db->table(DeadlineStore::TABLE), self::OVERDUE, $now)->whereIn('state', [WatchedDeadline::OPEN, WatchedDeadline::WARNED])
-            ->orderBy('due_at')->orderBy('id')->limit($limit)->get()->all();
-        $warn = count($missed) >= $limit ? [] : $this->scope($db->table(DeadlineStore::TABLE), self::APPROACHING, $now)->where('state', WatchedDeadline::OPEN)
-            ->orderBy('due_at')->orderBy('id')->limit($limit - count($missed))->get()->all();
+        $budget = max(1, $limit);
+        $phases = [
+            [WatchedDeadline::OVERDUE, self::OVERDUE, [WatchedDeadline::OPEN, WatchedDeadline::WARNED]],
+            [WatchedDeadline::WARNED, self::APPROACHING, [WatchedDeadline::OPEN]],
+        ];
 
-        foreach ([[WatchedDeadline::OVERDUE, $missed], [WatchedDeadline::WARNED, $warn]] as [$to, $rows]) {
-            foreach ($rows as $row) {
-                try {
-                    if ($this->advance($db, $row, $to, $now)) {
-                        $report[$to === WatchedDeadline::OVERDUE ? 'overdue' : 'warned']++;
+        foreach ($phases as [$to, $filter, $from]) {
+            $after = null;
+
+            // Pages after the last row seen, so deadlines whose events keep failing never hold back the later ones;
+            // only moves count against the limit.
+            while ($budget > 0) {
+                $page = $budget;
+                $rows = $this->scope($db->table(DeadlineStore::TABLE), $filter, $now)->whereIn('state', $from)
+                    ->when($after !== null, static fn (Builder $q) => $q->where(static fn (Builder $q) => $q->where('due_at', '>', $after[0])
+                        ->orWhere(static fn (Builder $q) => $q->where('due_at', $after[0])->where('id', '>', $after[1]))))
+                    ->orderBy('due_at')->orderBy('id')->limit($page)->get()->all();
+
+                foreach ($rows as $row) {
+                    $after = [$row->due_at, $row->id];
+
+                    try {
+                        if ($this->advance($db, $row, $to, $now)) {
+                            $report[$to === WatchedDeadline::OVERDUE ? 'overdue' : 'warned']++;
+                            $budget--;
+                        }
+                    } catch (\Throwable $e) {
+                        $report['failed']++;
+
+                        if (count($report['errors']) < self::ERRORS) {
+                            $report['errors'][] = "{$row->kind} of document row {$row->document_id}: {$e->getMessage()}";
+                        }
                     }
-                } catch (\Throwable $e) {
-                    $report['failed']++;
-                    $report['errors'][] = "{$row->kind} of document row {$row->document_id}: {$e->getMessage()}";
+                }
+
+                if (count($rows) < $page) {
+                    break;
                 }
             }
         }
@@ -136,21 +161,28 @@ final class DeadlineWatcher
         return $db->transaction(function (DbConnection $db) use ($row, $to, $now) {
             // The document first, as the registry locks it, so both take their locks in the same order.
             $document = $db->table('afina_documents')->where('id', $row->document_id)->lockForUpdate()->first();
+            // Read again under the lock: the declaration, the announcements and the state may have changed since the select.
+            $current = $db->table(DeadlineStore::TABLE)->where('id', $row->id)->lockForUpdate()->first();
+
+            // Another run moved it, the package fulfilled it or replaced its end since this run read it.
+            if ($current === null || $current->state !== $row->state || DeadlineStore::column($current->due_at) !== DeadlineStore::column($row->due_at)) {
+                return false;
+            }
+
             $eventId = IntegrationEvent::newId();
             $missed = $to === WatchedDeadline::OVERDUE;
             $announced = $missed ? ['overdue_at' => DeadlineStore::column($now), 'missed_event_id' => $eventId]
                 : ['warned_at' => DeadlineStore::column($now), 'approaching_event_id' => $eventId];
-            $moved = $db->table(DeadlineStore::TABLE)->where('id', $row->id)->where('state', $row->state)->where('due_at', $row->due_at)
-                ->update($announced + ['state' => $to, 'announced' => DeadlineStore::announce($row, $announced), 'updated_at' => $now]);
+            $moved = $db->table(DeadlineStore::TABLE)->where('id', $current->id)->where('state', $current->state)->where('due_at', $current->due_at)
+                ->update($announced + ['state' => $to, 'announced' => DeadlineStore::announce($current, $announced), 'updated_at' => $now]);
 
-            // Another run moved it, the package fulfilled it or replaced its end since this run read it.
             if ($moved !== 1) {
                 return false;
             }
 
             if ($document !== null) {
                 $document = ($this->queries ?? new DocumentQueries($this->connection))->hydrateMany([$document])[0];
-                $deadline = DeadlineStore::hydrateDeadline($row);
+                $deadline = DeadlineStore::hydrateDeadline($current);
                 $this->publisher()->publish($missed
                     ? DocumentEvents::deadlineMissed($document, $deadline, $eventId)
                     : DocumentEvents::deadlineApproaching($document, $deadline, $eventId, Timestamp::format($now)));

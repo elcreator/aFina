@@ -253,6 +253,79 @@ it('publishes each event once when two workers race over the same deadlines', fu
         ->and(array_column(afinaDeadlineEvents(), 'type'))->toBe([DocumentContract::DEADLINE_MISSED, DocumentContract::DEADLINE_APPROACHING]);
 });
 
+/**
+ * Runs $then once, when the watcher has read its due deadlines and reads the document of the first one to move:
+ * on SQLite, without row locks, as a change committed just before the watcher's lock.
+ */
+function afinaAfterWatcherRead(Closure $then): void
+{
+    $done = false;
+
+    DB::listen(function ($query) use (&$done, $then) {
+        if (!$done && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'from "afina_documents" where "id"')) {
+            $done = true;
+            $then();
+        }
+    });
+}
+
+it('publishes the declaration the package amended after the watcher read the deadline', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-14')]))->document->id;
+    afinaAfterWatcherRead(static fn () => afinaDocRegistry()->amend($id,
+        deadlines: [new DocumentDeadline(DocumentDeadline::REPORT_BY, '2027-01-14', 'Europe/Bratislava', 'SK 222/2004 § 85o(9)')]));
+
+    afinaWatcher()->run();
+
+    expect(array_map(static fn (array $e) => $e['payload']['basis'], afinaDeadlineEvents()))->toBe(['SK 222/2004 § 85o(9)']);
+});
+
+it('keeps what another run announced while the package moved the end away and back', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-15')]))->document->id;
+    // Between this run's read and its update: moved to 2027-01-16, warned there by another run, moved back.
+    afinaAfterWatcherRead(static function () use ($id) {
+        afinaDocRegistry()->amend($id, deadlines: [afinaDeadline('2027-01-16')]);
+        afinaWatcher(['default' => 72])->run();
+        afinaDocRegistry()->amend($id, deadlines: [afinaDeadline('2027-01-15')]);
+    });
+    afinaWatcher(['default' => 72])->run();
+
+    afinaDocRegistry()->amend($id, deadlines: [afinaDeadline('2027-01-16')]);
+    afinaWatcher(['default' => 72])->run();
+
+    expect(afinaWatched($id)->state)->toBe('warned')
+        ->and(array_map(static fn (array $e) => [$e['type'], $e['payload']['due']], afinaDeadlineEvents()))->toBe([
+            [DocumentContract::DEADLINE_APPROACHING, '2027-01-16'], [DocumentContract::DEADLINE_APPROACHING, '2027-01-15'],
+        ]);
+});
+
+it('moves later deadlines past ones whose events keep failing', function () {
+    afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-12'), afinaDeadline('2027-01-13', DocumentDeadline::ISSUE_BY),
+        afinaDeadline('2027-01-15', DocumentDeadline::DELIVER_BY)]));
+    $real = Container::getInstance()->make(EventPublisher::class);
+    $failing = new class ($real) implements EventPublisher {
+        public function __construct(private EventPublisher $real)
+        {
+        }
+
+        public function publish(Elcreator\aFina\Events\IntegrationEvent $event): Elcreator\aFina\Events\PublishResult
+        {
+            if (($event->payload['deadline_kind'] ?? null) === 'report_by') {
+                throw new RuntimeException('subscriber store unavailable');
+            }
+
+            return $this->real->publish($event);
+        }
+    };
+    $watcher = new DeadlineWatcher($failing);
+
+    $first = $watcher->run(1);
+    $second = $watcher->run(1);
+
+    expect([$first['failed'], $first['overdue'], $first['warned']])->toBe([1, 1, 0])
+        ->and([$second['failed'], $second['overdue'], $second['warned']])->toBe([1, 0, 1])
+        ->and(array_map(static fn (array $e) => $e['payload']['deadline_kind'], afinaDeadlineEvents()))->toBe(['issue_by', 'deliver_by']);
+});
+
 it('publishes no miss for a deadline the package fulfilled after the watcher read it', function () {
     $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-14')]))->document->id;
     $fulfilled = false;
