@@ -28,6 +28,9 @@ final readonly class ProviderFact
      * @param string|null $captureRef for a refund kind: providerFactId of the capture it returns, when the provider names it
      * @param list<PaymentFee> $fees fees the provider reported for this money movement; empty when it reported none.
      *        They reach the event's `fees` and the journal row's metadata.
+     * @param SubscriptionInvoice|null $invoice the subscription invoice a CAPTURE pays or a FAILURE failed to pay. Such a
+     *        capture needs no payment opened through PaymentInitiator: it opens one payment per invoice itself
+     *        (Subscriptions\SubscriptionInvoices). Such a failure touches no payment.
      */
     public function __construct(
         public FactKind $kind,
@@ -42,6 +45,7 @@ final readonly class ProviderFact
         public ?string $refundRef = null,
         public ?string $captureRef = null,
         public array $fees = [],
+        public ?SubscriptionInvoice $invoice = null,
     ) {
         if ($providerFactId === '' || strlen($providerFactId) > 191 || $remotePaymentId === '' || strlen($remotePaymentId) > 191) {
             throw new FinanceException('Provider fact and payment ids are 1 to 191 bytes.');
@@ -65,6 +69,10 @@ final readonly class ProviderFact
 
         if (strlen($methodCode) > 64) {
             throw new FinanceException('A method code is at most 64 bytes.');
+        }
+
+        if ($invoice !== null && !in_array($kind, [FactKind::CAPTURE, FactKind::FAILURE], true)) {
+            throw new FinanceException('Only a capture or a failure settles a subscription invoice.');
         }
 
         if (!array_is_list($fees) || array_filter($fees, static fn ($fee) => !$fee instanceof PaymentFee) !== []) {

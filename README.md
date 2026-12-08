@@ -737,6 +737,57 @@ DB::transaction(function () use ($redemption, $order) {
 - Refunds back to a source are not recorded through Finance: `PaymentRefunder` refuses internal payments, and the
   source refunds through its own package.
 
+### Recurring payments
+
+A provider that bills subscriptions itself declares the capability `recurring` (it needs `webhooks`) and implements
+`Finance\Contracts\RecurringProvider`. aFina adds the mechanics only: plans, grace periods, access levels and e-mails
+belong to a subscriptions package.
+
+- **Calls.** `Finance\Subscriptions\RecurringPayments` opens a hosted checkout (`checkout()`), changes the price now
+  with a prorated invoice (`changePriceNow()`), schedules a price change at the period end (`schedulePriceChange()`),
+  cancels at the period end or now (`cancel()`), takes a cancel back (`resume()`) and reads the subscription
+  (`subscription()`). Each call checks that the connection is active and that the caller's `ExecutionContext` names
+  its environment and account. Mutations run through the `OperationRunner` as financial writes, once per caller key.
+- **Downgrades.** A price change at the period end is applied by the provider (e.g. a Stripe Subscription Schedule),
+  never by a timer of the site, so the renewal is always billed at the right price. Until then the state carries it
+  as `pending_change` (`price_ref`, `effective_at`).
+- **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
+  (`afina_subscriptions`) and ordered by its provider time. At the same instant the status further in the lifecycle
+  wins (`incomplete`, `active`, `past_due`, `canceled`). Each change publishes `SubscriptionChanged` with a `revision`
+  one higher; a late notification changes nothing, except that it fills a `local_ref` or customer the stored state
+  lacks (a `local_ref` is published as a new revision). A state observed more than the five-minute event clock skew ahead
+  of now is rejected (`invalid_event`), so it never outranks later reports.
+- **Invoices.** A paid invoice arrives as a `FactKind::CAPTURE` fact carrying `ProviderFact::$invoice`. It needs no
+  payment opened at checkout: the journal opens one payment per invoice, records the capture and publishes
+  `SubscriptionInvoicePaid`. The invoice decides the payment; a payment reference the fact echoes that names another
+  payment quarantines it (`invoice_payment_mismatch`). A capture already journaled, or whose remote payment id an
+  existing payment has, uses that payment when it carries no order and pays no other invoice, and is quarantined the
+  same way otherwise; when that payment's captures are announced already, the invoice takes no order. An invoice
+  payment reported under another remote id is quarantined (`remote_payment_mismatch`). `SubscriptionInvoicePaid`
+  is published once per invoice.
+  A failed attempt (`FactKind::FAILURE` with the invoice) publishes
+  `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
+- **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of
+  its period: `SubscriptionInvoices::allocate($connectionId, $invoiceRef, 'scommerce', 'order', $orderId)` writes the
+  order onto the payment and publishes it. The call is idempotent by the provider invoice id: the same order again is
+  a duplicate, another order throws `AllocationConflictException`. An allocation made before the invoice is paid is
+  reserved, and the capture then publishes at once. The allocation and the paid notification lock the invoice row
+  before the payment, so neither misses the other; a retried `allocate()` applies a reserved order its payment lacks.
+  Without a shop, `allocateToSubscriptions()` allocates to
+  `commerce_source = subscriptions`. `SubscriptionInvoices::held()` lists paid invoices still waiting.
+- **Refunds.** A period is refunded as its order through `PaymentRefunder`, like any payment; the other periods stay
+  untouched. Before the allocation it refuses with `allocation_pending`. A refund made in the provider's dashboard
+  for a held payment first allocates it to `subscriptions` / `subscription_invoice` / the invoice id, so
+  `PaymentCaptured` always comes before `PaymentRefunded`.
+- **Events.** `SubscriptionChanged`, `SubscriptionInvoicePaid` and `SubscriptionInvoiceFailed` follow contract v1
+  (`resources/schemas/subscription-events.v1.json`), checked by the outbox. Their subject is the subscription
+  (entity type `subscription`, id `<connection id>:<subscription_id>`). They carry provider references, `provider`,
+  `provider_account` and `environment`, and the subscriber only as the opaque `local_ref` passed at checkout. An
+  observer sees id, status, time and environment; a subscriptions package installs `SubscriptionContract::MINIMISATION`
+  for its consumer id to see every member.
+- **Orders of a period.** For the shop ledger and the Refund button, the order carries the invoice currency, the
+  connection's environment in `meta.integration` and the connection's aFina payment method.
+
 ## Optional transport
 
 aFina works fully offline. The kernel defines the contracts an optional hosted transport implements, and nothing

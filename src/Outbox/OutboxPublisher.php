@@ -12,6 +12,7 @@ use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\PublishResult;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Minimisation\ForbiddenDataException;
 use Elcreator\aFina\Minimisation\PanScanner;
@@ -38,7 +39,8 @@ use Illuminate\Support\Str;
  *
  * A PaymentCaptured, PaymentRefunded or PaymentFailed that breaks the payment event contract is
  * refused before anything is written (PaymentContract), whoever publishes it; so is a DocumentIssued or
- * DocumentStatusChanged that breaks the document event contract (DocumentContract).
+ * DocumentStatusChanged that breaks the document event contract (DocumentContract), and a subscription event
+ * that breaks the subscription event contract (SubscriptionContract).
  */
 final class OutboxPublisher implements EventPublisher
 {
@@ -58,6 +60,7 @@ final class OutboxPublisher implements EventPublisher
     {
         PaymentContract::assertValid($event);
         DocumentContract::assertValid($event);
+        SubscriptionContract::assertValid($event);
 
         // Before the counter, the serialization and the hash: card data is never stored or hashed.
         $hit = PanScanner::find($event->payload);

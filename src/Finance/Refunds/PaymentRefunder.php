@@ -19,6 +19,7 @@ use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationRejectedException;
@@ -93,6 +94,11 @@ final class PaymentRefunder
         // Internal sources (gift cards) have no connection and refund through their own package.
         if ($payment->connection_id === '' || $payment->collection_owner !== 'afina') {
             throw new RefundRefusedException(RefundRefusedException::NOT_REFUNDABLE);
+        }
+
+        // A renewal paid by notification is refunded as the order of its period, so that order must be known first.
+        if (SubscriptionInvoices::isHeld((int) $payment->id)) {
+            throw new RefundRefusedException(RefundRefusedException::ALLOCATION_PENDING);
         }
 
         $connection = $this->connection($payment);

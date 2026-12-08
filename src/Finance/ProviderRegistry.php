@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance;
 
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Contracts\RecurringProvider;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
@@ -23,6 +24,7 @@ final class ProviderRegistry
     private const CAPABILITY_CONTRACTS = [
         ProviderManifest::CAPABILITY_WEBHOOKS => WebhookPaymentProvider::class,
         ProviderManifest::CAPABILITY_REFUND => Refundable::class,
+        ProviderManifest::CAPABILITY_RECURRING => RecurringProvider::class,
     ];
 
     /** @var array<string, array{manifest: ProviderManifest, class: class-string<PaymentProviderInterface>}> */
@@ -118,6 +120,18 @@ final class ProviderRegistry
         $provider = $this->provider($id);
 
         return $provider instanceof Refundable ? $provider : null;
+    }
+
+    /** The provider, if it is registered and bills subscriptions. */
+    public function recurringProvider(string $id): ?RecurringProvider
+    {
+        if (!$this->has($id) || !$this->manifest($id)->supportsRecurring()) {
+            return null;
+        }
+
+        $provider = $this->provider($id);
+
+        return $provider instanceof RecurringProvider ? $provider : null;
     }
 
     /** @return list<ProviderManifest> */

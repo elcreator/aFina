@@ -8,7 +8,9 @@ use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
 use Elcreator\aFina\Security\Crypt;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -18,6 +20,7 @@ use Illuminate\Support\Str;
  * that lost its lease rolls back instead of applying facts twice. Receipt
  * deduplication (provider event id) and fact deduplication (provider fact id)
  * are independent, so provider retries and worker retries never double a fact.
+ * Subscription states the notification reports are applied in the same transaction (SubscriptionStates).
  */
 final class ReceiptProcessor
 {
@@ -36,6 +39,7 @@ final class ReceiptProcessor
         private PaymentJournal $journal,
         private Crypt $crypt,
         private int $leaseSeconds = 120,
+        private ?SubscriptionStates $subscriptions = null,
     ) {
     }
 
@@ -85,11 +89,15 @@ final class ReceiptProcessor
                 512,
                 JSON_THROW_ON_ERROR,
             ));
-            $facts = $provider->normalize($notification)->facts;
+            $normalized = $provider->normalize($notification);
 
-            return DB::transaction(function () use ($id, $token, $connection, $facts) {
-                foreach ($facts as $fact) {
+            return DB::transaction(function () use ($id, $token, $connection, $normalized) {
+                foreach ($normalized->facts as $fact) {
                     $this->journal->apply($connection, $fact, 'finance-receipt:' . $id);
+                }
+
+                foreach ($normalized->subscriptions as $state) {
+                    $this->subscriptions()->apply($connection, $state, 'finance-receipt:' . $id);
                 }
 
                 if (!$this->settle($id, $token, self::DONE)) {
@@ -97,7 +105,7 @@ final class ReceiptProcessor
                 }
 
                 return self::DONE;
-            });
+            }, 3); // retried on a deadlock, e.g. two captures of one invoice or remote payment id
         } catch (QuarantineException $e) {
             return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::QUARANTINED : null;
         } catch (LeaseLostException) {
@@ -105,6 +113,11 @@ final class ReceiptProcessor
         } catch (\Throwable) {
             return $this->retry($id, $token, (int) $receipt->attempts, 'processing_failed');
         }
+    }
+
+    private function subscriptions(): SubscriptionStates
+    {
+        return $this->subscriptions ??= Container::getInstance()->make(SubscriptionStates::class);
     }
 
     private function retry(int $id, string $token, int $attempts, string $code): ?string

@@ -51,6 +51,7 @@ return [
     'refund_refused_currency_mismatch' => 'The refund currency differs from the payment currency.',
     'refund_refused_capture_required' => 'aFina cannot tell which capture of this payment to refund.',
     'refund_refused_exceeds_refundable' => 'The amount is more than is left to refund, counting refunds that are still in progress.',
+    'refund_refused_allocation_pending' => 'This subscription payment is not linked to the order of its period yet. Try again in a minute.',
     'refund_refused_idempotency_conflict' => 'This form was already sent with other values. Reload the page and try again.',
     'refund_refused_invalid_amount' => 'The refund amount is not valid.',
 

@@ -17,6 +17,7 @@ use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\Events\PaymentRefunded;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -40,6 +41,11 @@ use Illuminate\Support\Str;
  * the dashboard, the provider refund id deduplicates it. It never takes a capture or the
  * payment below zero: such a fact is quarantined. A refund failure fact fails its row and so
  * releases the reservation; it writes no journal row.
+ *
+ * A fact that carries a subscription invoice (ProviderFact::$invoice) needs no payment opened before: a capture
+ * opens one payment per invoice and publishes SubscriptionInvoicePaid, and its PaymentCaptured waits until the
+ * invoice is allocated to an order (see SubscriptionInvoices); a failure publishes SubscriptionInvoiceFailed and
+ * touches no payment.
  */
 final class PaymentJournal
 {
@@ -47,8 +53,11 @@ final class PaymentJournal
     public const DUPLICATE = 'duplicate';
     public const UNCHANGED = 'unchanged';
 
-    public function __construct(private EventPublisher $publisher)
+    private SubscriptionInvoices $invoices;
+
+    public function __construct(private EventPublisher $publisher, ?SubscriptionInvoices $invoices = null)
     {
+        $this->invoices = $invoices ?? new SubscriptionInvoices($publisher);
     }
 
     /**
@@ -59,6 +68,10 @@ final class PaymentJournal
     {
         if (DB::transactionLevel() === 0) {
             throw new FinanceException('Facts are applied inside the transaction that settles their receipt.');
+        }
+
+        if ($fact->invoice !== null && $fact->kind === FactKind::FAILURE) {
+            return $this->invoices->failed($connection, $fact, $causationId);
         }
 
         $payment = $this->lockPayment($connection, $fact);
@@ -79,25 +92,42 @@ final class PaymentJournal
      * reference when it has one. When no payment of this connection has that remote
      * id, the reference alone links it, so another remote object of the same payment
      * (e.g. a PaymentIntent of a Checkout Session) still reaches it. Never by amount
-     * or customer data.
+     * or customer data. A fact of a subscription invoice links by the invoice, and a capture of one opens the
+     * invoice's payment; a payment reference it echoes must not name another payment.
      */
     private function lockPayment(ConnectionInterface $connection, ProviderFact $fact): object
     {
-        $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());
-        $byRef = $fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->lockForUpdate()->first();
+        $payment = $fact->invoice !== null ? $this->invoices->payment($connection, $fact) : null;
 
-        if ($fact->paymentRef !== null && $byRef === null) {
-            throw new QuarantineException('unknown_payment');
+        if ($payment !== null && $fact->paymentRef !== null && $fact->paymentRef !== $payment->uuid
+            && DB::table('afina_payments')->where('connection_id', $connection->id())->where('uuid', $fact->paymentRef)->exists()) {
+            throw new QuarantineException('invoice_payment_mismatch');
         }
-
-        $payment = $query()->where('remote_payment_id', $fact->remotePaymentId)->lockForUpdate()->first() ?? $byRef;
 
         if ($payment === null) {
-            throw new QuarantineException('unknown_payment');
-        }
+            $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());
+            $peek = $query()->where('remote_payment_id', $fact->remotePaymentId)->first()
+                ?? ($fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->first());
 
-        if ($byRef !== null && (int) $byRef->id !== (int) $payment->id) {
-            throw new QuarantineException('remote_payment_mismatch');
+            if ($peek !== null) {
+                $this->invoices->lockFor($peek);
+            }
+
+            $byRef = $fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->lockForUpdate()->first();
+
+            if ($fact->paymentRef !== null && $byRef === null) {
+                throw new QuarantineException('unknown_payment');
+            }
+
+            $payment = $query()->where('remote_payment_id', $fact->remotePaymentId)->lockForUpdate()->first() ?? $byRef;
+
+            if ($payment === null) {
+                throw new QuarantineException('unknown_payment');
+            }
+
+            if ($byRef !== null && (int) $byRef->id !== (int) $payment->id) {
+                throw new QuarantineException('remote_payment_mismatch');
+            }
         }
 
         if ($payment->environment !== $connection->environment() || $payment->account_key !== $connection->accountKey()) {
@@ -192,6 +222,7 @@ final class PaymentJournal
         }
 
         $captured = (int) $payment->captured_minor + $money->amount_minor;
+        $held = $this->invoices->holds($payment);
 
         if ($captured > (int) $payment->amount_minor) {
             throw new QuarantineException('over_capture');
@@ -245,7 +276,14 @@ final class PaymentJournal
             ['captured_minor' => $captured],
         );
 
-        $this->publisher->publish($event);
+        if ($fact->invoice !== null) {
+            $this->invoices->paid($connection, $payment, $fact, $transaction->fact_id, $context);
+        }
+
+        // An invoice not allocated yet: the journal row names the event, SubscriptionInvoices publishes it on allocation.
+        if (!$held) {
+            $this->publisher->publish($event);
+        }
 
         return self::APPLIED;
     }
@@ -282,6 +320,11 @@ final class PaymentJournal
             }
 
             return self::DUPLICATE;
+        }
+
+        // Its capture is announced first, allocated to the invoice, so PaymentRefunded never precedes PaymentCaptured.
+        if ($this->invoices->holds($payment)) {
+            $payment = $this->invoices->releaseHeld($payment);
         }
 
         $capture = $this->parentCapture($payment, $row, $fact);

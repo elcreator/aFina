@@ -1318,6 +1318,7 @@ The registry checks that the class implements the contract of every declared cap
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. |
+| `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. See [Recurring payments and one order per period](#recurring-payments-and-one-order-per-period). |
 
 Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
 `PaymentFee`, which reach the event's `fees`.
@@ -1328,7 +1329,7 @@ your recovery callback or `findRefund()` instead of opening a second payment or 
 from verified provider facts, never from the answer to `create()` alone.
 
 aFinaStripe is the reference for `create()`, webhooks and `RecoversCreate`. `Finance\Testing\MockPaymentProvider`
-implements all four contracts, including refunds, and is the shortest complete example. See
+implements all five contracts, including refunds and subscriptions, and is the shortest complete example. See
 [Finance](../README.md#finance) and [Refunds](../README.md#refunds).
 
 ### An internal payment source
@@ -1338,6 +1339,60 @@ A gift card or store credit needs no manifest, connection or webhook. Register t
 capture with `InternalPayments::capture(new InternalCapture(...))` **inside** the database transaction that takes the
 money; without an open transaction the call is refused. One capture per source and reference, so a repeat returns the
 first one. The full example is in [Internal payment sources](../README.md#internal-payment-sources).
+
+### Recurring payments and one order per period
+
+A provider that bills subscriptions declares `ProviderManifest::CAPABILITY_RECURRING` (with `webhooks`) and implements
+`RecurringProvider`: `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()` and
+`subscription()`. Its `normalize()` returns `SubscriptionState`s next to money facts in `ProviderFacts`, and marks
+invoice facts with `ProviderFact::$invoice` (a `SubscriptionInvoice`): a paid invoice is a `FactKind::CAPTURE`, a
+failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `active`, `past_due` and `canceled`, and
+let the provider apply a price change at the period end itself, never a timer of the site.
+
+A subscriptions package calls the provider through `RecurringPayments` and never directly. It consumes
+`SubscriptionChanged` by `revision`, and turns each `SubscriptionInvoicePaid` into an order of its own, so a refund
+covers one period only:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+
+public function eventTypes(): array
+{
+    return [SubscriptionContract::INVOICE_PAID];
+}
+
+public function handle(IntegrationEvent $event): DeliveryOutcome
+{
+    $invoice = $event->payload;
+    $orderId = $this->periods->orderFor($invoice['invoice_id'], $invoice['local_ref'] ?? null);   // your package: idempotent
+
+    // Publishes the held PaymentCaptured of this invoice with an allocation to the order; a repeat is a duplicate.
+    app(SubscriptionInvoices::class)->allocate($event->connection_id, $invoice['invoice_id'], 'scommerce', 'order', $orderId);
+
+    return DeliveryOutcome::succeeded();
+}
+```
+
+The default observe view lacks `invoice_id`, `local_ref` and `revision`: install `SubscriptionContract::MINIMISATION`
+for your consumer id, as in [Minimisation](#5-minimisation-what-your-consumer-sees). Register the consumer for every
+environment you handle; a test connection's events reach only consumers that declared `test`.
+
+For the shop ledger to record the payment and for the order screen to refund it, the order of the period carries:
+
+- the invoice currency;
+- the checkout context `meta.integration.environment` of the connection (`test` for a test connection; an order
+  without it counts as live);
+- as its payment method the aFina method of that connection (`payment_info.method`), so the Refund button reaches
+  `PaymentRefunder`.
+
+Refunding that order then refunds that period only. Without sCommerce, call
+`allocateToSubscriptions($connectionId, $invoiceRef, $periodId)` instead. See
+[Recurring payments](../README.md#recurring-payments).
 
 ### Publishing payment events
 

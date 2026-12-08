@@ -22,9 +22,11 @@ final readonly class ProviderManifest
     public const CAPABILITY_WEBHOOKS = 'webhooks';
     /** The provider implements Contracts\Refundable. */
     public const CAPABILITY_REFUND = 'refund';
+    /** The provider implements Contracts\RecurringProvider: it bills subscriptions itself. Needs webhooks. */
+    public const CAPABILITY_RECURRING = 'recurring';
 
     /** Capabilities of this SDK version; the other Gate B ones (capture, cancel, ...) are not offered yet. */
-    public const CAPABILITIES = [self::CAPABILITY_CREATE, self::CAPABILITY_WEBHOOKS, self::CAPABILITY_REFUND];
+    public const CAPABILITIES = [self::CAPABILITY_CREATE, self::CAPABILITY_WEBHOOKS, self::CAPABILITY_REFUND, self::CAPABILITY_RECURRING];
 
     /** Limit flag: a refund may return less than the capture, and several refunds may follow one capture. */
     public const LIMIT_PARTIAL_REFUND = 'partial_refund';
@@ -78,6 +80,11 @@ final readonly class ProviderManifest
     public function supportsRefund(): bool
     {
         return $this->has(self::CAPABILITY_REFUND);
+    }
+
+    public function supportsRecurring(): bool
+    {
+        return $this->has(self::CAPABILITY_RECURRING);
     }
 
     public function supportsPartialRefund(): bool
@@ -154,6 +161,11 @@ final readonly class ProviderManifest
 
         if (($this->limits[self::LIMIT_PARTIAL_REFUND] ?? false) !== false && !$this->has(self::CAPABILITY_REFUND)) {
             $fail('partial_refund needs the refund capability.');
+        }
+
+        // Renewals, failed attempts and state changes reach Finance only by notification.
+        if ($this->has(self::CAPABILITY_RECURRING) && !$this->has(self::CAPABILITY_WEBHOOKS)) {
+            $fail('recurring needs the webhooks capability.');
         }
 
         if (!in_array($this->webhookAuth, self::WEBHOOK_AUTH, true)) {

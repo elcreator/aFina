@@ -1,0 +1,850 @@
+<?php
+
+require_once __DIR__ . '/../finance.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionInterface;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\EventRecord;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\InvalidEventException;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionEvents;
+use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
+use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\FactKind;
+use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Data\PaymentRequest;
+use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\PendingChange;
+use Elcreator\aFina\Finance\Data\ProviderFact;
+use Elcreator\aFina\Finance\Data\ProviderFacts;
+use Elcreator\aFina\Finance\Data\ProviderHealth;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Data\SubscriptionInvoice;
+use Elcreator\aFina\Finance\Data\SubscriptionState;
+use Elcreator\aFina\Finance\Data\VerifiedNotification;
+use Elcreator\aFina\Finance\Data\WebhookRequest;
+use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Payments\PaymentStatus;
+use Elcreator\aFina\Finance\ProviderException;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundInstruction;
+use Elcreator\aFina\Finance\Refunds\RefundRefusedException;
+use Elcreator\aFina\Finance\Refunds\RefundStatus;
+use Elcreator\aFina\Finance\Subscriptions\AllocationConflictException;
+use Elcreator\aFina\Finance\Subscriptions\InvoiceAllocation;
+use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
+use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
+use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Outbox\EventStore;
+use Illuminate\Container\Container;
+use Illuminate\Support\Facades\DB;
+
+/** A provider that takes payments but bills no subscriptions. */
+final class AfinaSubsPlainProvider implements PaymentProviderInterface
+{
+    public function manifest(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'plain', name: 'Plain', sdkVersion: '1.0', package: 'tests', version: '0.0.0');
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'plain_1');
+    }
+}
+
+/** Declares recurring and webhooks but implements no RecurringProvider. */
+final class AfinaSubsFakeRecurringProvider implements PaymentProviderInterface, WebhookPaymentProvider
+{
+    public function manifest(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'fakerec', name: 'Fake', sdkVersion: '1.0', package: 'tests', version: '0.0.0', webhookAuth: 'signature',
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS, ProviderManifest::CAPABILITY_RECURRING]);
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true);
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'fake_1');
+    }
+
+    public function verify(WebhookRequest $request): VerifiedNotification
+    {
+        throw new RuntimeException('not used');
+    }
+
+    public function normalize(VerifiedNotification $notification): ProviderFacts
+    {
+        return ProviderFacts::none();
+    }
+}
+
+/** Posts a mock notification of the given type and data to the test (or live) connection. */
+function afinaSubsDeliver(string $eventId, string $type, array $data, string $environment = 'test'): void
+{
+    $body = json_encode(['id' => $eventId, 'type' => $type, 'livemode' => $environment === 'live', 'account' => 'acct_demo', 'data' => $data],
+        JSON_UNESCAPED_SLASHES);
+    afinaFinanceDeliver($body, $environment);
+}
+
+/** Data of a paid renewal invoice of the gold plan. */
+function afinaSubsInvoice(string $invoice = 'in_1', string $charge = 'ch_1', int $amount = 1490, array $extra = []): array
+{
+    return $extra + [
+        'payment_id' => 'pi_' . $invoice,
+        'capture_id' => $charge,
+        'amount_minor' => $amount,
+        'currency' => 'EUR',
+        'method' => 'card',
+        'occurred_at' => '2026-12-06T09:59:00.000Z',
+        'invoice_id' => $invoice,
+        'subscription_id' => 'sub_1',
+        'billing_reason' => 'cycle',
+        'period_start' => '2026-12-06T00:00:00.000Z',
+        'period_end' => '2027-01-06T00:00:00.000Z',
+        'plan' => 'prod_gold',
+        'price' => 'price_gold_m',
+        'local_ref' => 'member-42',
+    ];
+}
+
+/** Data of a subscription state notification. */
+function afinaSubsState(array $extra = []): array
+{
+    return $extra + [
+        'subscription_id' => 'sub_1',
+        'status' => 'active',
+        'plan' => 'prod_gold',
+        'price' => 'price_gold_m',
+        'period_start' => '2026-12-06T00:00:00.000Z',
+        'period_end' => '2027-01-06T00:00:00.000Z',
+        'customer' => 'cus_1',
+        'local_ref' => 'member-42',
+        'occurred_at' => '2026-12-06T09:59:00.000Z',
+    ];
+}
+
+/** @return list<IntegrationEvent> events of the type (all when null), in stream order */
+function afinaSubsEvents(?string $type = null): array
+{
+    return DB::table('afina_events')->when($type !== null, static fn ($q) => $q->where('event_type', $type))->orderBy('stream_seq')
+        ->pluck('event_id')->map(static fn ($id) => (new EventStore())->find($id)->event)->all();
+}
+
+function afinaSubsTypes(): array
+{
+    return array_map(static fn (IntegrationEvent $e) => $e->event_type, afinaSubsEvents());
+}
+
+function afinaSubsPayment(string $invoice = 'in_1'): ?object
+{
+    return DB::table('afina_payments')->where('create_operation_key', SubscriptionInvoices::key(afinaFinanceConnectionFor('test')->id(), $invoice))->first();
+}
+
+function afinaSubsInvoices(): SubscriptionInvoices
+{
+    return Container::getInstance()->make(SubscriptionInvoices::class);
+}
+
+function afinaSubsContext(string $environment = 'test'): ExecutionContext
+{
+    $connection = afinaFinanceConnectionFor($environment);
+
+    return new ExecutionContext($environment, $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION, 'evo-web-user:42');
+}
+
+function afinaSubsStates(): SubscriptionStates
+{
+    return Container::getInstance()->make(SubscriptionStates::class);
+}
+
+function afinaSubsRecurring(): RecurringPayments
+{
+    return Container::getInstance()->make(RecurringPayments::class);
+}
+
+function afinaSubsRefund(string $payment, int $amount, string $key = 'refund/period/1'): \Elcreator\aFina\Finance\Refunds\RefundOutcome
+{
+    return Container::getInstance()->make(PaymentRefunder::class)->refund(new RefundInstruction($payment, new Money($amount, 'EUR'), $key, 'manager:7', 'withdrawal'));
+}
+
+beforeEach(function () {
+    $this->app = afinaFinanceBoot();
+    $this->app->singleton(PaymentRefunder::class);
+    $this->app->singleton(SubscriptionInvoices::class);
+    $this->app->singleton(SubscriptionStates::class);
+    $this->app->singleton(RecurringPayments::class);
+    AfinaTestCore::$loginUserId = 7;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    $this->mock = afinaFinanceMock();
+    $this->connection = afinaFinanceConnectionFor('test');
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('declares recurring only with webhooks and the RecurringProvider contract', function () {
+    $registry = $this->app->make(ProviderRegistry::class);
+
+    expect(fn () => new ProviderManifest(id: 'norec', name: 'N', sdkVersion: '1.0', package: 't', version: '0',
+        capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_RECURRING]))->toThrow(ProviderException::class, 'recurring needs the webhooks')
+        ->and(fn () => $registry->registerProvider((new AfinaSubsFakeRecurringProvider())->manifest(), AfinaSubsFakeRecurringProvider::class))
+        ->toThrow(ProviderException::class, 'RecurringProvider')
+        ->and($registry->recurringProvider(MockPaymentProvider::ID))->toBe($this->mock)
+        ->and($registry->manifest(MockPaymentProvider::ID)->supportsRecurring())->toBeTrue();
+
+    $registry->registerProvider((new AfinaSubsPlainProvider())->manifest(), AfinaSubsPlainProvider::class);
+
+    expect($registry->recurringProvider('plain'))->toBeNull();
+});
+
+it('keeps ProviderFacts compatible and binds an invoice to captures and failures only', function () {
+    $fact = new ProviderFact(FactKind::CAPTURE, 'ch_1', 'pi_1', null, new Money(100, 'EUR'), '2026-12-06T09:59:00.000Z');
+    $state = new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:00.000Z');
+    $facts = new ProviderFacts($fact, $state);
+
+    expect((new ProviderFacts($fact))->subscriptions)->toBe([])
+        ->and($facts->facts)->toBe([$fact])
+        ->and($facts->subscriptions)->toBe([$state])
+        ->and((new ProviderFacts($state))->isEmpty())->toBeFalse()
+        ->and(fn () => new ProviderFact(FactKind::REFUND, 're_1', 'pi_1', null, new Money(100, 'EUR'), '2026-12-06T09:59:00.000Z',
+            invoice: new SubscriptionInvoice('in_1', 'sub_1')))->toThrow(FinanceException::class, 'Only a capture or a failure')
+        ->and(fn () => new SubscriptionState('sub_1', 'paused', '2026-12-06T09:59:00.000Z'))->toThrow(FinanceException::class);
+});
+
+it('opens one payment per paid invoice, publishes SubscriptionInvoicePaid and holds PaymentCaptured until allocated', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    afinaSubsDeliver('evt_inv_1_again', 'invoice.paid', afinaSubsInvoice());
+
+    $payment = afinaSubsPayment();
+    $capture = DB::table('afina_transactions')->where('payment_id', $payment->id)->get();
+    $paid = afinaSubsEvents(SubscriptionContract::INVOICE_PAID);
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and($payment->status)->toBe(PaymentStatus::CAPTURED)
+        ->and((int) $payment->captured_minor)->toBe(1490)
+        ->and($payment->commerce_source)->toBe('')
+        ->and($payment->collection_owner)->toBe('afina')
+        ->and($payment->remote_payment_id)->toBe('pi_in_1')
+        ->and($capture)->toHaveCount(1)
+        ->and($capture[0]->event_id)->not->toBeNull()
+        ->and(afinaSubsEvents('PaymentCaptured'))->toBe([])
+        ->and($paid)->toHaveCount(1)
+        ->and($paid[0]->source_entity_type)->toBe('subscription')
+        ->and($paid[0]->source_entity_id)->toBe($this->connection->id() . ':sub_1')
+        ->and($paid[0]->payload)->toMatchArray([
+            'invoice_id' => 'in_1', 'subscription_id' => 'sub_1', 'provider' => 'mock', 'provider_account' => 'acct_demo', 'environment' => 'test',
+            'payment_id' => $payment->uuid, 'fact_id' => $capture[0]->fact_id, 'amount_minor' => 1490, 'currency' => 'EUR',
+            'paid_at' => '2026-12-06T09:59:00.000Z', 'billing_reason' => 'cycle', 'period_end' => '2027-01-06T00:00:00.000Z',
+            'plan_ref' => 'prod_gold', 'price_ref' => 'price_gold_m', 'local_ref' => 'member-42'])
+        ->and(afinaSubsInvoices()->held())->toHaveCount(1)
+        ->and(afinaSubsInvoices()->held()[0])->toMatchArray(['invoice_ref' => 'in_1', 'payment_id' => $payment->uuid, 'amount_minor' => 1490]);
+});
+
+it('allocates a paid invoice to an order created after the charge, idempotent by the invoice id', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    $id = $this->connection->id();
+
+    $first = afinaSubsInvoices()->allocate($id, 'in_1', 'scommerce', 'order', '501');
+    $again = afinaSubsInvoices()->allocate($id, 'in_1', 'scommerce', 'order', '501');
+    $captured = afinaSubsEvents('PaymentCaptured');
+    $payment = afinaSubsPayment();
+    $capture = DB::table('afina_transactions')->where('payment_id', $payment->id)->first();
+
+    expect($first->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and($first->paymentId)->toBe($payment->uuid)
+        ->and($first->eventIds)->toBe([$capture->event_id])
+        ->and($again->status)->toBe(InvoiceAllocation::DUPLICATE)
+        ->and($again->eventIds)->toBe([])
+        ->and($captured)->toHaveCount(1)
+        ->and($captured[0]->event_id)->toBe($capture->event_id)
+        ->and($captured[0]->payload['allocations'][0])->toMatchArray(['commerce_source' => 'scommerce', 'order_local_id' => '501', 'amount_minor' => 1490])
+        ->and($captured[0]->payload)->toMatchArray(['payment_id' => $payment->uuid, 'provider_ref' => 'ch_1', 'captured_at' => '2026-12-06T09:59:00.000Z',
+            'ledger_kind' => 'final', 'method_code' => 'card', 'fact_id' => $capture->fact_id])
+        ->and([$payment->commerce_source, $payment->order_local_type, $payment->order_local_id])->toBe(['scommerce', 'order', '501'])
+        ->and(afinaSubsInvoices()->held())->toBe([])
+        ->and(fn () => afinaSubsInvoices()->allocate($id, 'in_1', 'scommerce', 'order', '502'))->toThrow(AllocationConflictException::class)
+        ->and(fn () => afinaSubsInvoices()->allocate($id, 'in_1', 'Bad Source', 'order', '502'))->toThrow(FinanceException::class);
+});
+
+it('reserves an allocation made before the charge and publishes PaymentCaptured with the capture', function () {
+    $reserved = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+
+    $captured = afinaSubsEvents('PaymentCaptured');
+
+    expect($reserved->status)->toBe(InvoiceAllocation::RESERVED)
+        ->and($reserved->paymentId)->toBeNull()
+        ->and(afinaSubsTypes())->toBe([SubscriptionContract::INVOICE_PAID, 'PaymentCaptured'])
+        ->and($captured[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501')->status)->toBe(InvoiceAllocation::DUPLICATE);
+});
+
+it('refunds one period paid only by notification through PaymentRefunder, the other period untouched', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2', extra: ['occurred_at' => '2026-12-06T09:59:30.000Z']));
+    afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    afinaSubsInvoices()->allocate($this->connection->id(), 'in_2', 'scommerce', 'order', '502');
+
+    $outcome = afinaSubsRefund(afinaSubsPayment('in_2')->uuid, 1490);
+    $refunded = afinaSubsEvents('PaymentRefunded');
+
+    expect($outcome->status)->toBe(RefundStatus::CONFIRMED)
+        ->and($this->mock->refunds)->toHaveCount(1)
+        ->and($this->mock->refunds[0])->toMatchArray(['remote_payment_id' => 'pi_in_2', 'capture_ref' => 'ch_2'])
+        ->and($refunded)->toHaveCount(1)
+        ->and($refunded[0]->payload['allocations'][0])->toMatchArray(['commerce_source' => 'scommerce', 'order_local_id' => '502', 'amount_minor' => 1490])
+        ->and((int) afinaSubsPayment('in_2')->refunded_minor)->toBe(1490)
+        ->and((int) afinaSubsPayment('in_1')->refunded_minor)->toBe(0);
+});
+
+it('refuses to refund a subscription payment before it is allocated', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+
+    try {
+        afinaSubsRefund(afinaSubsPayment()->uuid, 1490);
+        $reason = null;
+    } catch (RefundRefusedException $e) {
+        $reason = $e->reason;
+    }
+
+    expect($reason)->toBe(RefundRefusedException::ALLOCATION_PENDING)
+        ->and($this->mock->refunds)->toBe([])
+        ->and((require afinaPath('lang/en/global.php'))['refund_refused_allocation_pending'])->toBeString();
+});
+
+it('announces a held capture under subscriptions before a refund made in the provider dashboard', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+
+    afinaSubsDeliver('evt_re_1', 'refund.succeeded', ['payment_id' => 'pi_in_1', 'refund_id' => 're_dash_1', 'capture_id' => 'ch_1',
+        'amount_minor' => 1490, 'currency' => 'EUR', 'occurred_at' => '2026-12-06T09:59:40.000Z']);
+
+    $captured = afinaSubsEvents('PaymentCaptured');
+
+    expect(afinaSubsTypes())->toBe([SubscriptionContract::INVOICE_PAID, 'PaymentCaptured', 'PaymentRefunded'])
+        ->and($captured[0]->payload['allocations'][0])->toMatchArray(['commerce_source' => 'subscriptions', 'order_local_id' => 'in_1'])
+        ->and(afinaSubsEvents('PaymentRefunded')[0]->payload['allocations'][0]['commerce_source'])->toBe('subscriptions')
+        ->and(afinaSubsPayment()->order_local_type)->toBe(SubscriptionInvoices::INVOICE_TYPE)
+        ->and(fn () => afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501'))->toThrow(AllocationConflictException::class);
+});
+
+it('allocates to subscriptions on a site without a shop', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+
+    $allocation = afinaSubsInvoices()->allocateToSubscriptions($this->connection->id(), 'in_1', 'period-7');
+    $payment = afinaSubsPayment();
+
+    expect($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and([$payment->commerce_source, $payment->order_local_type, $payment->order_local_id])->toBe(['subscriptions', 'subscription_period', 'period-7'])
+        ->and(afinaSubsEvents('PaymentCaptured')[0]->payload['allocations'][0])->toMatchArray(['commerce_source' => 'subscriptions', 'order_local_id' => 'period-7']);
+});
+
+it('serializes an allocation with a paid notification that lands before its lock', function () {
+    $fired = false;
+    // The notification commits after allocate() starts but before it locks the invoice row.
+    DB::listen(function ($query) use (&$fired) {
+        if (!$fired && str_contains($query->sql, 'afina_subscription_invoices') && str_starts_with(strtolower(ltrim($query->sql)), 'insert')) {
+            $fired = true;
+            afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+        }
+    });
+
+    $allocation = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $payment = afinaSubsPayment();
+    $captured = afinaSubsEvents('PaymentCaptured');
+
+    expect($fired)->toBeTrue()
+        ->and($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and($allocation->paymentId)->toBe($payment->uuid)
+        ->and([$payment->commerce_source, $payment->order_local_type, $payment->order_local_id])->toBe(['scommerce', 'order', '501'])
+        ->and($captured)->toHaveCount(1)
+        ->and($captured[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(afinaSubsInvoices()->held())->toBe([]);
+});
+
+it('repairs a reservation whose payment never got the order on the next allocate()', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    // What the race left before: the invoice reserved for the order, its payment without it and PaymentCaptured unpublished.
+    DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_1')->update(['commerce_source' => 'scommerce', 'order_local_type' => 'order',
+        'order_local_id' => '501', 'allocated_at' => Carbon::now()]);
+
+    try {
+        afinaSubsRefund(afinaSubsPayment()->uuid, 1490);
+        $reason = null;
+    } catch (RefundRefusedException $e) {
+        $reason = $e->reason;
+    }
+
+    $held = afinaSubsInvoices()->held();
+    $repaired = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $again = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $payment = afinaSubsPayment();
+    $captured = afinaSubsEvents('PaymentCaptured');
+
+    expect($reason)->toBe(RefundRefusedException::ALLOCATION_PENDING)
+        ->and($held)->toHaveCount(1)
+        ->and($repaired->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and($repaired->eventIds)->toHaveCount(1)
+        ->and($again->status)->toBe(InvoiceAllocation::DUPLICATE)
+        ->and([$payment->commerce_source, $payment->order_local_type, $payment->order_local_id])->toBe(['scommerce', 'order', '501'])
+        ->and($captured)->toHaveCount(1)
+        ->and($captured[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(fn () => afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '502'))->toThrow(AllocationConflictException::class);
+});
+
+it('announces a reserved order of a stuck payment before a refund made in the provider dashboard', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_1')->update(['commerce_source' => 'scommerce', 'order_local_type' => 'order',
+        'order_local_id' => '501', 'allocated_at' => Carbon::now()]);
+
+    afinaSubsDeliver('evt_re_1', 'refund.succeeded', ['payment_id' => 'pi_in_1', 'refund_id' => 're_dash_1', 'capture_id' => 'ch_1',
+        'amount_minor' => 1490, 'currency' => 'EUR', 'occurred_at' => '2026-12-06T09:59:40.000Z']);
+
+    expect(afinaSubsTypes())->toBe([SubscriptionContract::INVOICE_PAID, 'PaymentCaptured', 'PaymentRefunded'])
+        ->and(afinaSubsEvents('PaymentCaptured')[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(afinaSubsEvents('PaymentRefunded')[0]->payload['allocations'][0]['order_local_id'])->toBe('501');
+});
+
+it('publishes each failed attempt once, in any order', function () {
+    $failed = static fn (int $attempt, string $id) => afinaSubsDeliver($id, 'invoice.payment_failed', ['payment_id' => 'pi_in_1', 'invoice_id' => 'in_1',
+        'subscription_id' => 'sub_1', 'attempt' => $attempt, 'failure_code' => 'card_declined', 'amount_minor' => 1490, 'currency' => 'EUR',
+        'occurred_at' => '2026-12-06T09:5' . $attempt . ':00.000Z']);
+
+    $failed(2, 'evt_f_2');
+    $failed(1, 'evt_f_1');
+    $failed(2, 'evt_f_2_again');
+    $failed(1, 'evt_f_1_again');
+
+    expect(array_map(static fn ($e) => $e->payload['attempt'], afinaSubsEvents(SubscriptionContract::INVOICE_FAILED)))->toBe([2, 1]);
+});
+
+it('publishes one SubscriptionInvoiceFailed per attempt and none once the invoice is paid', function () {
+    $failed = static fn (int $attempt, string $id) => afinaSubsDeliver($id, 'invoice.payment_failed', ['payment_id' => 'pi_in_1', 'invoice_id' => 'in_1',
+        'subscription_id' => 'sub_1', 'attempt' => $attempt, 'failure_code' => 'card_declined', 'next_attempt_at' => '2026-12-09T10:00:00.000Z',
+        'amount_minor' => 1490, 'currency' => 'EUR', 'occurred_at' => '2026-12-06T09:5' . $attempt . ':00.000Z']);
+
+    $failed(1, 'evt_f_1');
+    $failed(1, 'evt_f_1_again');
+    $failed(2, 'evt_f_2');
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    $failed(3, 'evt_f_3');
+
+    $events = afinaSubsEvents(SubscriptionContract::INVOICE_FAILED);
+
+    expect($events)->toHaveCount(2)
+        ->and(array_map(static fn ($e) => $e->payload['attempt'], $events))->toBe([1, 2])
+        ->and($events[0]->payload)->toMatchArray(['invoice_id' => 'in_1', 'subscription_id' => 'sub_1', 'reason' => 'card_declined',
+            'next_attempt_at' => '2026-12-09T10:00:00.000Z', 'amount_minor' => 1490, 'currency' => 'EUR', 'billing_reason' => 'cycle'])
+        ->and(DB::table('afina_payments')->count())->toBe(1)
+        ->and(afinaSubsEvents('PaymentFailed'))->toBe([]);
+});
+
+it('rejects a state observed far ahead, unchanged or not, so it never blocks a later change', function () {
+    Carbon::setTestNow('2026-12-06T10:00:00.000Z');
+    $receipt = static fn (string $id) => DB::table('afina_finance_webhook_receipts')->where('provider_event_id', $id)->value('last_error_code');
+
+    afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState());
+    afinaSubsDeliver('evt_s_same_ahead', 'subscription.updated', afinaSubsState(['occurred_at' => '2027-12-06T10:00:00.000Z']));
+    afinaSubsDeliver('evt_s_past_due_ahead', 'subscription.updated', afinaSubsState(['status' => 'past_due', 'occurred_at' => '2027-12-06T10:00:00.000Z']));
+    afinaSubsDeliver('evt_s_cancel', 'subscription.updated', afinaSubsState(['status' => 'canceled', 'occurred_at' => '2026-12-06T10:00:00.000Z']));
+
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect($receipt('evt_s_same_ahead'))->toBe('invalid_event')
+        ->and($receipt('evt_s_past_due_ahead'))->toBe('invalid_event')
+        ->and(array_map(static fn ($e) => $e->payload['status'], $changed))->toBe(['active', 'canceled'])
+        ->and($changed[1]->payload['revision'])->toBe(2)
+        ->and(afinaSubsStates()->find($this->connection->id(), 'sub_1')->observedAt)->toBe('2026-12-06T10:00:00.000Z');
+});
+
+it('opens an invoice capture under its invoice whatever payment reference it echoes, and refuses one of another payment', function () {
+    $unknown = '00000000-0000-4000-8000-000000000001';
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice(extra: ['payment_ref' => $unknown]));
+
+    $allocation = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $shop = afinaFinancePay();
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2', extra: ['payment_ref' => $shop]));
+    afinaSubsDeliver('evt_inv_3', 'invoice.paid', afinaSubsInvoice('in_3', 'ch_3', extra: ['payment_ref' => afinaSubsPayment()->uuid]));
+
+    $receipt = static fn (string $id) => DB::table('afina_finance_webhook_receipts')->where('provider_event_id', $id)->first(['status', 'last_error_code']);
+
+    expect($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and(afinaSubsEvents('PaymentCaptured'))->toHaveCount(1)
+        ->and(afinaSubsEvents('PaymentCaptured')[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and((array) $receipt('evt_inv_2'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and((array) $receipt('evt_inv_3'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and(afinaSubsPayment('in_2'))->toBeNull()
+        ->and(afinaSubsPayment('in_3'))->toBeNull()
+        ->and(afinaFinancePayment($shop)->captured_minor)->toBe(0);
+});
+
+it('links a capture journaled without the invoice to it when it comes again with it, announcing the invoice once', function () {
+    $plain = afinaFinancePay(order: '');
+    $remote = afinaFinancePayment($plain)->remote_payment_id;
+    afinaFinanceDeliver(afinaFinanceBody('evt_c_9', 'payment.captured', $plain, ['capture_id' => 'ch_9', 'payment_ref' => null]));
+    $invoice = afinaSubsInvoice('in_9', 'ch_9', 12500, ['payment_id' => $remote]);
+
+    afinaSubsDeliver('evt_inv_9', 'invoice.paid', $invoice);
+    afinaSubsDeliver('evt_inv_9_again', 'invoice.paid', $invoice);
+
+    $paid = afinaSubsEvents(SubscriptionContract::INVOICE_PAID);
+    $payment = afinaFinancePayment($plain);
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and($paid)->toHaveCount(1)
+        ->and($paid[0]->payload)->toMatchArray(['invoice_id' => 'in_9', 'payment_id' => $plain, 'amount_minor' => 12500,
+            'fact_id' => DB::table('afina_transactions')->value('fact_id')])
+        ->and(afinaSubsEvents('PaymentCaptured'))->toHaveCount(1)
+        ->and(DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_9')->value('payment_id'))->toBe($payment->id)
+        ->and(SubscriptionInvoices::isHeld((int) $payment->id))->toBeFalse()
+        ->and(afinaSubsInvoices()->held())->toBe([])
+        ->and(fn () => afinaSubsInvoices()->allocate($this->connection->id(), 'in_9', 'scommerce', 'order', '900'))->toThrow(AllocationConflictException::class);
+});
+
+it('quarantines an invoice capture journaled already against an order or another invoice, opening no payment', function () {
+    $shop = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_c_shop', 'payment.captured', $shop, ['capture_id' => 'ch_shop', 'payment_ref' => null]));
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2'));
+
+    afinaSubsDeliver('evt_inv_shop', 'invoice.paid', afinaSubsInvoice('in_1', 'ch_shop', 12500, ['payment_id' => afinaFinancePayment($shop)->remote_payment_id]));
+    afinaSubsDeliver('evt_inv_other', 'invoice.paid', afinaSubsInvoice('in_3', 'ch_2', extra: ['payment_id' => 'pi_in_2']));
+
+    $receipt = static fn (string $id) => (array) DB::table('afina_finance_webhook_receipts')->where('provider_event_id', $id)->first(['status', 'last_error_code']);
+
+    expect($receipt('evt_inv_shop'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and($receipt('evt_inv_other'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and(DB::table('afina_payments')->count())->toBe(2)
+        ->and(DB::table('afina_subscription_invoices')->whereIn('invoice_ref', ['in_1', 'in_3'])->count())->toBe(0)
+        ->and(afinaSubsEvents(SubscriptionContract::INVOICE_PAID))->toHaveCount(1);
+});
+
+it('pays an invoice on the order-less payment its remote id names, holds it until allocated and refunds it by that id', function () {
+    $plain = afinaFinancePay(amount: 1490, order: '');
+    $remote = afinaFinancePayment($plain)->remote_payment_id;
+
+    afinaSubsDeliver('evt_inv_9', 'invoice.paid', afinaSubsInvoice('in_9', 'ch_9', extra: ['payment_id' => $remote]));
+    $held = afinaSubsEvents('PaymentCaptured');
+    $allocation = afinaSubsInvoices()->allocate($this->connection->id(), 'in_9', 'scommerce', 'order', '900');
+    afinaSubsDeliver('evt_re_9', 'refund.succeeded', ['payment_id' => $remote, 'refund_id' => 're_9', 'capture_id' => 'ch_9',
+        'amount_minor' => 1490, 'currency' => 'EUR', 'occurred_at' => '2026-12-06T10:05:00.000Z']);
+
+    $payment = afinaFinancePayment($plain);
+    $refunded = afinaSubsEvents('PaymentRefunded');
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and($held)->toBe([])
+        ->and(afinaSubsEvents(SubscriptionContract::INVOICE_PAID))->toHaveCount(1)
+        ->and(afinaSubsEvents(SubscriptionContract::INVOICE_PAID)[0]->payload['payment_id'])->toBe($plain)
+        ->and($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and(afinaSubsEvents('PaymentCaptured')[0]->payload['allocations'][0]['order_local_id'])->toBe('900')
+        ->and($refunded)->toHaveCount(1)
+        ->and($refunded[0]->payload['payment_id'])->toBe($plain)
+        ->and($refunded[0]->payload['allocations'][0]['order_local_id'])->toBe('900')
+        ->and((int) $payment->refunded_minor)->toBe(1490);
+});
+
+it('pays an invoice on an order-less payment with captures announced already, announcing the invoice without an order', function () {
+    $plain = afinaFinancePay(amount: 3000, order: '');
+    $remote = afinaFinancePayment($plain)->remote_payment_id;
+    afinaFinanceDeliver(afinaFinanceBody('evt_c_8', 'payment.captured', $plain, ['capture_id' => 'ch_8', 'amount_minor' => 1510, 'payment_ref' => null]));
+
+    afinaSubsDeliver('evt_inv_9', 'invoice.paid', afinaSubsInvoice('in_9', 'ch_9', extra: ['payment_id' => $remote]));
+    afinaSubsDeliver('evt_inv_9_again', 'invoice.paid', afinaSubsInvoice('in_9', 'ch_9', extra: ['payment_id' => $remote]));
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and((int) afinaFinancePayment($plain)->captured_minor)->toBe(3000)
+        ->and(afinaSubsEvents('PaymentCaptured'))->toHaveCount(2)
+        ->and(afinaSubsEvents(SubscriptionContract::INVOICE_PAID))->toHaveCount(1)
+        ->and(afinaSubsInvoices()->held())->toBe([])
+        ->and(fn () => afinaSubsInvoices()->allocate($this->connection->id(), 'in_9', 'scommerce', 'order', '900'))->toThrow(AllocationConflictException::class);
+});
+
+it('never opens a second payment for a remote id an order, another invoice or the invoice itself already names otherwise', function () {
+    $shop = afinaFinancePay();
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+
+    afinaSubsDeliver('evt_inv_shop', 'invoice.paid', afinaSubsInvoice('in_5', 'ch_5', extra: ['payment_id' => afinaFinancePayment($shop)->remote_payment_id]));
+    afinaSubsDeliver('evt_inv_other', 'invoice.paid', afinaSubsInvoice('in_6', 'ch_6', extra: ['payment_id' => 'pi_in_1']));
+    afinaSubsDeliver('evt_inv_moved', 'invoice.paid', afinaSubsInvoice('in_1', 'ch_1b', extra: ['payment_id' => 'pi_elsewhere']));
+
+    $receipt = static fn (string $id) => (array) DB::table('afina_finance_webhook_receipts')->where('provider_event_id', $id)->first(['status', 'last_error_code']);
+
+    expect($receipt('evt_inv_shop'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and($receipt('evt_inv_other'))->toBe(['status' => 'quarantined', 'last_error_code' => 'invoice_payment_mismatch'])
+        ->and($receipt('evt_inv_moved'))->toBe(['status' => 'quarantined', 'last_error_code' => 'remote_payment_mismatch'])
+        ->and(DB::table('afina_payments')->count())->toBe(2)
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaFinancePayment($shop)->captured_minor)->toBe(0);
+});
+
+it('serializes captures of two new invoices with one remote id on a lock row, opening one payment', function () {
+    $sql = [];
+    $seen = null;
+    // SQLite cannot block a second session on a row, so the hook checks what the second capture would wait on:
+    // at the first capture's lock, the lock row exists and no payment of the remote id does yet.
+    DB::listen(function ($query) use (&$sql, &$seen) {
+        $sql[] = strtolower($query->sql);
+
+        if ($seen === null && str_contains($query->sql, 'afina_payment_remote_locks') && str_starts_with(strtolower(ltrim($query->sql)), 'insert')) {
+            $seen = [DB::table('afina_payment_remote_locks')->where('remote_payment_id', 'pi_shared')->count(),
+                DB::table('afina_payments')->where('remote_payment_id', 'pi_shared')->count()];
+        }
+    });
+
+    afinaSubsDeliver('evt_inv_a', 'invoice.paid', afinaSubsInvoice('in_a', 'ch_a', extra: ['payment_id' => 'pi_shared']));
+    $order = static function (string $needle) use ($sql): int {
+        foreach ($sql as $i => $q) {
+            if (str_contains($q, $needle)) {
+                return $i;
+            }
+        }
+
+        return -1;
+    };
+    afinaSubsDeliver('evt_inv_b', 'invoice.paid', afinaSubsInvoice('in_b', 'ch_b', extra: ['payment_id' => 'pi_shared']));
+
+    expect($seen)->toBe([1, 0])
+        ->and($order('from "afina_subscription_invoices"'))->toBeLessThan($order('afina_payment_remote_locks'))
+        ->and($order('afina_payment_remote_locks'))->toBeLessThan($order('insert into "afina_payments"'))
+        ->and(DB::table('afina_payments')->where('remote_payment_id', 'pi_shared')->count())->toBe(1)
+        ->and(DB::table('afina_finance_webhook_receipts')->where('provider_event_id', 'evt_inv_b')->value('last_error_code'))->toBe('invoice_payment_mismatch')
+        ->and(DB::table('afina_payment_remote_locks')->count())->toBe(1);
+});
+
+it('fills the references an older state brings without touching the newer lifecycle, publishing local_ref once', function () {
+    afinaSubsDeliver('evt_s_new', 'subscription.updated', afinaSubsState(['status' => 'past_due', 'occurred_at' => '2026-12-06T10:00:00.000Z',
+        'local_ref' => null, 'customer' => null]));
+    afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:59:00.000Z']));
+    afinaSubsDeliver('evt_s_old_again', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:58:00.000Z', 'local_ref' => 'member-43']));
+
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+    $state = afinaSubsStates()->find($this->connection->id(), 'sub_1');
+
+    expect($changed)->toHaveCount(2)
+        ->and($changed[0]->payload)->not->toHaveKey('local_ref')
+        ->and($changed[1]->payload)->toMatchArray(['status' => 'past_due', 'revision' => 2, 'local_ref' => 'member-42',
+            'observed_at' => '2026-12-06T10:00:00.000Z'])
+        ->and([$state->status, $state->observedAt, $state->localRef, $state->customerRef])->toBe(['past_due', '2026-12-06T10:00:00.000Z', 'member-42', 'cus_1']);
+});
+
+it('orders subscription states by provider time and numbers each change', function () {
+    afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState());
+    afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['status' => 'incomplete', 'occurred_at' => '2026-12-06T09:58:00.000Z']));
+    afinaSubsDeliver('evt_s_same', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:59:10.000Z']));
+    afinaSubsDeliver('evt_s_down', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:59:20.000Z',
+        'pending_price' => 'price_silver_m', 'pending_at' => '2027-01-06T00:00:00.000Z']));
+
+    $events = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect($events)->toHaveCount(2)
+        ->and($events[0]->payload)->toEqual([
+            'subscription_id' => 'sub_1', 'provider' => 'mock', 'provider_account' => 'acct_demo', 'environment' => 'test', 'status' => 'active',
+            'plan_ref' => 'prod_gold', 'price_ref' => 'price_gold_m', 'current_period_start' => '2026-12-06T00:00:00.000Z',
+            'current_period_end' => '2027-01-06T00:00:00.000Z', 'cancel_at_period_end' => false, 'local_ref' => 'member-42', 'revision' => 1,
+            'observed_at' => '2026-12-06T09:59:00.000Z'])
+        ->and($events[1]->payload)->toMatchArray(['revision' => 2, 'previous_status' => 'active',
+            'pending_change' => ['price_ref' => 'price_silver_m', 'effective_at' => '2027-01-06T00:00:00.000Z']])
+        ->and($events[1]->source_entity_id)->toBe($events[0]->source_entity_id)
+        ->and($this->app->make(SubscriptionStates::class)->find($this->connection->id(), 'sub_1')->observedAt)->toBe('2026-12-06T09:59:20.000Z');
+});
+
+it('lets the status further in the lifecycle win at the same instant, as the Buy Me a Coffee state does', function () {
+    $states = $this->app->make(SubscriptionStates::class);
+    $at = '2026-12-06T09:59:00.000Z';
+
+    $first = $states->apply($this->connection, new SubscriptionState('sub_1', 'past_due', $at, localRef: 'member-42'), 'test');
+    $lower = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at), 'test');
+    $higher = $states->apply($this->connection, new SubscriptionState('sub_1', 'canceled', $at), 'test');
+
+    expect([$first, $lower, $higher])->toBe([SubscriptionStates::APPLIED, SubscriptionStates::STALE, SubscriptionStates::APPLIED])
+        ->and($states->revision($this->connection->id(), 'sub_1'))->toBe(2)
+        ->and($states->find($this->connection->id(), 'sub_1')->localRef)->toBe('member-42');
+});
+
+it('changes the price now, at the period end, cancels and resumes through the provider, once per key', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m',
+        '2026-12-06T00:00:00.000Z', '2027-01-06T00:00:00.000Z', localRef: 'member-42');
+    $recurring = afinaSubsRecurring();
+    $context = afinaSubsContext();
+
+    $up = $recurring->changePriceNow($context, 'sub_1', 'price_gold_m', 'upgrade:1');
+    $again = $recurring->changePriceNow($context, 'sub_1', 'price_gold_m', 'upgrade:1');
+    afinaAdvance(1);
+    $down = $recurring->schedulePriceChange($context, 'sub_1', 'price_silver_m', 'downgrade:1');
+    afinaAdvance(1);
+    $cancel = $recurring->cancel($context, 'sub_1', true, 'cancel:1');
+    afinaAdvance(1);
+    $resume = $recurring->resume($context, 'sub_1', 'resume:1');
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect($up->status)->toBe(OutcomeStatus::CONFIRMED)
+        ->and($up->state->priceRef)->toBe('price_gold_m')
+        ->and($again->state->priceRef)->toBe('price_gold_m')
+        ->and(array_column($this->mock->subscriptionCalls, 'method'))->toBe(['changePriceNow', 'schedulePriceChange', 'cancel', 'resume'])
+        ->and($this->mock->subscriptionCalls[0]['request'])->toMatchArray(['subscription_ref' => 'sub_1', 'price_ref' => 'price_gold_m'])
+        ->and($down->state->pendingChange)->toEqual(new PendingChange('price_silver_m', '2027-01-06T00:00:00.000Z'))
+        ->and($down->state->priceRef)->toBe('price_gold_m')
+        ->and($cancel->state->cancelAtPeriodEnd)->toBeTrue()
+        ->and($resume->state->cancelAtPeriodEnd)->toBeFalse()
+        ->and(array_map(static fn ($e) => $e->payload['revision'], $changed))->toBe([1, 2, 3, 4])
+        ->and($changed[1]->payload['pending_change'])->toEqual(['price_ref' => 'price_silver_m', 'effective_at' => '2027-01-06T00:00:00.000Z'])
+        ->and($changed[2]->payload['cancel_at_period_end'])->toBeTrue();
+});
+
+it('reports a refused change without effect, and cancels at once', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::REJECTED;
+
+    $refused = afinaSubsRecurring()->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+    $missing = afinaSubsRecurring()->cancel(afinaSubsContext(), 'sub_404', false, 'cancel:404');
+    $now = afinaSubsRecurring()->cancel(afinaSubsContext(), 'sub_1', false, 'cancel:1');
+
+    expect($refused->status)->toBe(OutcomeStatus::REJECTED)
+        ->and($refused->errorCode)->toBe('card_declined')
+        ->and($missing->errorCode)->toBe('resource_missing')
+        ->and($now->state->status)->toBe('canceled')
+        ->and($now->state->canceledAt)->toBe('2026-12-06T10:00:00.000Z')
+        ->and(array_map(static fn ($e) => $e->payload['status'], afinaSubsEvents(SubscriptionContract::CHANGED)))->toBe(['canceled']);
+});
+
+it('never calls the provider twice for one key, after a refusal or an unknown outcome either', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m');
+    $recurring = afinaSubsRecurring();
+
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::REJECTED;
+    $refused = $recurring->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::UNKNOWN;
+    $unclear = $recurring->cancel(afinaSubsContext(), 'sub_1', true, 'cancel:1');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+    $refusedAgain = $recurring->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1');
+    $unclearAgain = $recurring->cancel(afinaSubsContext(), 'sub_1', true, 'cancel:1');
+
+    expect([$refused->status, $refusedAgain->status])->toBe([OutcomeStatus::REJECTED, OutcomeStatus::REJECTED])
+        ->and([$unclear->status, $unclearAgain->status])->toBe([OutcomeStatus::UNKNOWN, OutcomeStatus::UNKNOWN])
+        ->and(array_column($this->mock->subscriptionCalls, 'method'))->toBe(['changePriceNow', 'cancel'])
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toBe([]);
+});
+
+it('fans subscription events out by environment and gives a consumer with the policy every member', function () {
+    $registry = $this->app->make(\Elcreator\aFina\Events\SubscriptionRegistry::class);
+    $registry->subscribe('subs/live', [SubscriptionContract::CHANGED]);
+    $registry->subscribe('subs/test', [SubscriptionContract::CHANGED], '', 'test');
+
+    afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState(['pending_price' => 'price_silver_m', 'pending_at' => '2027-01-06T00:00:00.000Z']));
+
+    $event = afinaSubsEvents(SubscriptionContract::CHANGED)[0];
+    $view = (new Minimiser(['subs/test' => SubscriptionContract::MINIMISATION]))->project(EventRecord::forEvent($event, 1, 'local'), 'subs/test');
+    $members = array_values(array_unique(array_merge(...array_values(SubscriptionContract::MEMBERS))));
+
+    expect(DB::table('afina_deliveries')->where('event_id', $event->event_id)->pluck('consumer_id')->all())->toBe(['subs/test'])
+        ->and($view->event->payload)->toEqual($event->payload)
+        ->and($view->redactions)->toBe([])
+        ->and(SubscriptionContract::MINIMISATION['allow'])->toEqualCanonicalizing(array_map(static fn ($m) => '/' . $m, $members));
+});
+
+it('opens a hosted checkout and reads a subscription into the kept state', function () {
+    $checkout = afinaSubsRecurring()->checkout(afinaSubsContext(), 'member-42', 'price_gold_m', 'https://shop.example/thanks', 'https://shop.example/plans', 'join:42');
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_gold', 'price_gold_m', localRef: 'member-42');
+    $state = afinaSubsRecurring()->subscription(afinaSubsContext(), 'sub_1');
+
+    expect($checkout->status)->toBe(OutcomeStatus::PENDING)
+        ->and($checkout->redirectUrl)->toStartWith('https://mock.invalid/checkout/mock_cs_')
+        ->and($this->mock->subscriptionCalls[0]['request'])->toMatchArray(['local_ref' => 'member-42', 'price_ref' => 'price_gold_m', 'quantity' => 1])
+        ->and($state->priceRef)->toBe('price_gold_m')
+        ->and($this->app->make(SubscriptionStates::class)->revision($this->connection->id(), 'sub_1'))->toBe(1)
+        ->and(fn () => afinaSubsRecurring()->checkout(afinaSubsContext(), 'member-42', 'price_gold_m', 'javascript:alert(1)', 'https://shop.example', 'join:43'))
+        ->toThrow(FinanceException::class);
+});
+
+it('refuses calls for another environment, an inactive connection or a provider without recurring', function () {
+    $repo = $this->app->make(ConnectionRepository::class);
+    $live = afinaFinanceConnectionFor('live');
+    $wrong = new ExecutionContext('test', $live->id(), $live->accountKey(), AFINA_FINANCE_CORRELATION);
+    $this->app->make(ProviderRegistry::class)->registerProvider((new AfinaSubsPlainProvider())->manifest(), AfinaSubsPlainProvider::class);
+    $plain = $repo->upsert(new ConnectionChange('plain', 'payment', 'test', 'acct_plain', 'active'));
+    $plainContext = new ExecutionContext('test', $plain->id(), 'acct_plain', AFINA_FINANCE_CORRELATION);
+
+    expect(fn () => afinaSubsRecurring()->cancel($wrong, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'environment')
+        ->and(fn () => afinaSubsRecurring()->cancel($plainContext, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'does not bill subscriptions');
+
+    $repo->transitionStatus($this->connection->id(), 'disabled');
+
+    expect(fn () => afinaSubsRecurring()->cancel(afinaSubsContext(), 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'not active')
+        ->and($this->mock->subscriptionCalls)->toBe([]);
+});
+
+it('refuses a subscription event that breaks the contract and keeps the observe view thin', function () {
+    $payload = ['subscription_id' => 'sub_1', 'provider' => 'mock', 'provider_account' => 'acct_demo', 'environment' => 'test', 'status' => 'paused',
+        'plan_ref' => '', 'price_ref' => 'price_1', 'cancel_at_period_end' => false, 'revision' => 1, 'observed_at' => '2026-12-06T09:59:00.000Z'];
+    $valid = SubscriptionEvents::event(SubscriptionContract::CHANGED, ['status' => 'active'] + $payload, 'afina', $this->connection->id(), '2026-12-06T09:59:00.000Z');
+    $raw = new IntegrationEvent(IntegrationEvent::newId(), SubscriptionContract::CHANGED, 1, 'afina', 'subscription', 'c:sub_1', null,
+        '2026-12-06T09:59:00.000Z', '2026-12-06T10:00:00.000Z', AFINA_FINANCE_CORRELATION, null, $payload + ['email' => 'x']);
+    $record = EventRecord::forEvent($valid, 1, 'local');
+    $view = (new Minimiser())->project($record, 'anyone')->event->payload;
+
+    expect(fn () => SubscriptionEvents::event(SubscriptionContract::CHANGED, $payload, 'afina', $this->connection->id(), '2026-12-06T09:59:00.000Z'))
+        ->toThrow(InvalidEventException::class, '/payload/status')
+        ->and(fn () => $this->app->make(EventPublisher::class)->publish($raw))->toThrow(InvalidEventException::class, '/payload/email')
+        ->and(SubscriptionContract::errors(SubscriptionContract::INVOICE_PAID, ['amount_minor' => 1]))->toHaveKey('/currency')
+        ->and(array_keys($view))->toBe(['id', 'status', 'occurred_at', 'environment'])
+        ->and($view['status'])->toBe('active');
+});
+
+it('keeps the subscription JSON Schema and the PHP contract in step', function () {
+    $schema = json_decode((string) file_get_contents(afinaPath('resources/schemas/subscription-events.v1.json')), true, 512, JSON_THROW_ON_ERROR);
+    $defs = $schema['$defs'];
+
+    expect($schema['properties']['event_type']['enum'])->toBe(SubscriptionContract::TYPES)
+        ->and($schema['properties']['schema_version']['const'])->toBe(SubscriptionContract::VERSION)
+        ->and($schema['properties']['source_entity_type']['const'])->toBe(SubscriptionContract::ENTITY)
+        ->and($defs['status']['enum'])->toBe(SubscriptionContract::STATUSES)
+        ->and($defs['billing_reason']['enum'])->toBe(SubscriptionContract::BILLING_REASONS)
+        ->and($defs['ref']['maxLength'])->toBe(SubscriptionContract::MAX_REF)
+        ->and('/' . $defs['provider']['pattern'] . '/D')->toBe(SubscriptionContract::PROVIDER)
+        ->and(array_keys($defs[SubscriptionContract::CHANGED]['properties']['pending_change']['properties']))->toBe(SubscriptionContract::PENDING_CHANGE_MEMBERS);
+
+    foreach (SubscriptionContract::TYPES as $type) {
+        expect($defs[$type]['required'])->toBe(SubscriptionContract::REQUIRED[$type])
+            ->and(array_keys($defs[$type]['properties']))->toBe(SubscriptionContract::MEMBERS[$type])
+            ->and($defs[$type]['additionalProperties'])->toBeFalse();
+    }
+});
+
+it('resolves the recurring services from the Finance service provider', function () {
+    (new \Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();
+
+    expect($this->app->make(RecurringPayments::class))->toBe($this->app->make(RecurringPayments::class))
+        ->and($this->app->make(SubscriptionInvoices::class))->toBeInstanceOf(SubscriptionInvoices::class)
+        ->and($this->app->make(\Elcreator\aFina\Finance\Webhooks\ReceiptProcessor::class))->toBeInstanceOf(\Elcreator\aFina\Finance\Webhooks\ReceiptProcessor::class);
+});
+
+it('creates the subscription tables idempotently next to the 0.1.7 Finance tables', function () {
+    (require afinaPath('database/migrations/2026_12_18_000001_create_afina_finance_subscriptions.php'))->up();
+
+    expect(DB::getSchemaBuilder()->hasColumns('afina_subscriptions', ['connection_id', 'subscription_ref', 'status', 'pending_price_ref', 'observed_at', 'revision']))->toBeTrue()
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoices', ['connection_id', 'invoice_ref', 'payment_id', 'allocated_at']))->toBeTrue()
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoice_failures', ['invoice_id', 'attempt']))->toBeTrue()
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_payment_remote_locks', ['connection_id', 'remote_payment_id']))->toBeTrue();
+});

@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:afina:schema:subscription-events:v1",
+  "title": "aFina subscription event contract v1",
+  "description": "Envelope members that select the contract, and the payload of SubscriptionChanged, SubscriptionInvoicePaid and SubscriptionInvoiceFailed. The subject is the provider subscription (entity type subscription, entity id = <connection id>:<subscription_id>). State, not money: a paid invoice's money is its own PaymentCaptured. Optional members are present with a value or omitted.",
+  "type": "object",
+  "required": ["event_type", "schema_version", "source_entity_type", "payload"],
+  "properties": {
+    "event_type": {"enum": ["SubscriptionChanged", "SubscriptionInvoicePaid", "SubscriptionInvoiceFailed"]},
+    "schema_version": {"const": 1},
+    "source_entity_type": {"const": "subscription"},
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {"if": {"properties": {"event_type": {"const": "SubscriptionChanged"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/SubscriptionChanged"}}}},
+    {"if": {"properties": {"event_type": {"const": "SubscriptionInvoicePaid"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/SubscriptionInvoicePaid"}}}},
+    {"if": {"properties": {"event_type": {"const": "SubscriptionInvoiceFailed"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/SubscriptionInvoiceFailed"}}}}
+  ],
+  "$defs": {
+    "SubscriptionChanged": {
+      "description": "The subscription's state changed. revision grows by one per change; a consumer ignores an event whose revision is not above the one it applied.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subscription_id", "provider", "provider_account", "environment", "status", "plan_ref", "price_ref", "cancel_at_period_end", "revision", "observed_at"],
+      "properties": {
+        "subscription_id": {"$ref": "#/$defs/ref"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "provider_account": {"$ref": "#/$defs/account"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "status": {"$ref": "#/$defs/status"},
+        "previous_status": {"$ref": "#/$defs/status"},
+        "plan_ref": {"$ref": "#/$defs/provider_ref"},
+        "price_ref": {"$ref": "#/$defs/provider_ref"},
+        "current_period_start": {"$ref": "#/$defs/time"},
+        "current_period_end": {"$ref": "#/$defs/time"},
+        "cancel_at_period_end": {"type": "boolean"},
+        "canceled_at": {"$ref": "#/$defs/time"},
+        "pending_change": {
+          "description": "A price change the provider applies itself at effective_at, e.g. a downgrade at the period end.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["price_ref", "effective_at"],
+          "properties": {
+            "price_ref": {"type": "string", "minLength": 1, "maxLength": 191},
+            "effective_at": {"$ref": "#/$defs/time"}
+          }
+        },
+        "local_ref": {"$ref": "#/$defs/local_ref"},
+        "revision": {"type": "integer", "minimum": 1},
+        "observed_at": {"$ref": "#/$defs/time"}
+      }
+    },
+    "SubscriptionInvoicePaid": {
+      "description": "An invoice of the subscription was paid. Its PaymentCaptured follows once the payment is allocated to the order of the period.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["invoice_id", "subscription_id", "provider", "provider_account", "environment", "payment_id", "fact_id", "amount_minor", "currency", "paid_at", "billing_reason"],
+      "properties": {
+        "invoice_id": {"$ref": "#/$defs/ref"},
+        "subscription_id": {"$ref": "#/$defs/ref"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "provider_account": {"$ref": "#/$defs/account"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "payment_id": {"type": "string", "minLength": 1, "maxLength": 191},
+        "fact_id": {"type": "string", "minLength": 1, "maxLength": 191},
+        "amount_minor": {"$ref": "#/$defs/minor"},
+        "currency": {"$ref": "#/$defs/currency"},
+        "paid_at": {"$ref": "#/$defs/time"},
+        "billing_reason": {"$ref": "#/$defs/billing_reason"},
+        "period_start": {"$ref": "#/$defs/time"},
+        "period_end": {"$ref": "#/$defs/time"},
+        "plan_ref": {"$ref": "#/$defs/provider_ref"},
+        "price_ref": {"$ref": "#/$defs/provider_ref"},
+        "local_ref": {"$ref": "#/$defs/local_ref"}
+      }
+    },
+    "SubscriptionInvoiceFailed": {
+      "description": "A payment attempt of an invoice failed; one event per attempt. No money moved.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["invoice_id", "subscription_id", "provider", "provider_account", "environment", "failed_at", "attempt", "reason", "billing_reason"],
+      "properties": {
+        "invoice_id": {"$ref": "#/$defs/ref"},
+        "subscription_id": {"$ref": "#/$defs/ref"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "provider_account": {"$ref": "#/$defs/account"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "amount_minor": {"$ref": "#/$defs/minor"},
+        "currency": {"$ref": "#/$defs/currency"},
+        "failed_at": {"$ref": "#/$defs/time"},
+        "attempt": {"type": "integer", "minimum": 1},
+        "next_attempt_at": {"$ref": "#/$defs/time"},
+        "reason": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
+        "billing_reason": {"$ref": "#/$defs/billing_reason"},
+        "period_start": {"$ref": "#/$defs/time"},
+        "period_end": {"$ref": "#/$defs/time"},
+        "plan_ref": {"$ref": "#/$defs/provider_ref"},
+        "price_ref": {"$ref": "#/$defs/provider_ref"},
+        "local_ref": {"$ref": "#/$defs/local_ref"}
+      }
+    },
+    "ref": {"type": "string", "minLength": 1, "maxLength": 128},
+    "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+    "account": {"type": "string", "maxLength": 191, "description": "The provider account (payee) of the connection; empty when the provider names none."},
+    "environment": {"enum": ["live", "test"]},
+    "status": {"enum": ["incomplete", "active", "past_due", "canceled"]},
+    "billing_reason": {"enum": ["create", "cycle", "update", "other"]},
+    "provider_ref": {"type": "string", "maxLength": 191},
+    "local_ref": {"type": "string", "minLength": 1, "maxLength": 191, "description": "The opaque subscriber reference the site passed at checkout, echoed by the provider."},
+    "minor": {"type": "integer", "minimum": 0},
+    "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+    "time": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"}
+  }
+}
