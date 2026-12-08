@@ -8,6 +8,8 @@ use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+use Illuminate\Database\Events\TransactionBeginning;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -282,4 +284,37 @@ it('keeps the state, the code, the verifier and the tokens out of the logs and t
     foreach ([$query['state'], $query['code'], $verifier, $stored['access_token'], $stored['refresh_token'], $stored['oauth_client_secret']] as $secret) {
         expect($everything)->not->toContain($secret);
     }
+});
+
+it('issues a state under the connection row lock, so a start cannot slip between a callback\'s check and its write', function () {
+    $connection = afinaBooksConnection();
+    $log = [];
+    $events = DB::connection()->getEventDispatcher();
+    $events->listen(TransactionBeginning::class, static function () use (&$log) {
+        $log[] = 'begin';
+    });
+    $events->listen(TransactionCommitted::class, static function () use (&$log) {
+        $log[] = 'commit';
+    });
+    DB::listen(static function ($query) use (&$log) {
+        $log[] = $query->sql;
+    });
+
+    afinaOAuthConnect()->start($connection->id(), AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK);
+
+    // The outermost transaction still open at the insert of the state must start by reading the connection row.
+    $insert = array_key_last(array_filter($log, static fn (string $e) => str_starts_with($e, 'insert into "' . OAuthStates::TABLE . '"')));
+    $open = [];
+    foreach (array_slice($log, 0, $insert, true) as $i => $entry) {
+        match ($entry) {
+            'begin' => $open[] = $i,
+            'commit' => array_pop($open),
+            default => null,
+        };
+    }
+    $first = $open === [] ? null : $log[$open[0] + 1];
+
+    expect($insert)->not->toBeNull()
+        ->and($open)->not->toBe([])
+        ->and($first)->toContain('from "afina_connections" where "id" = ?');
 });

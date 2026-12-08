@@ -116,7 +116,10 @@ final class OAuthConnect
 
             $state = OAuthStates::generate();
             $request = $this->client->authorizationRequest($profile, $clientId, $secret, $redirectUri, $state);
-            $this->states->issue($state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier'], $pending);
+            // Under the row lock the callback writes under: a start is ordered before or after a callback's check and write.
+            $this->connections->withLock($connection->id(), fn () => $this->states->issue(
+                $state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier'], $pending,
+            ));
 
             return new OAuthOutcome(self::REDIRECT, $connection->id(), $connection->status(), $request['url']);
         });
