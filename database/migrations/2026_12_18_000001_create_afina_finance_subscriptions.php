@@ -8,7 +8,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Recurring payments (K48): the newest known state of each provider subscription, which orders late
  * notifications and numbers SubscriptionChanged revisions, the subscription invoices with the order each
- * paid period is allocated to, and the failed attempts of each invoice. A paid invoice's money stays in afina_payments and afina_transactions.
+ * paid period is allocated to, the failed attempts of each invoice, and lock rows that serialize invoice captures of
+ * one remote payment id. A paid invoice's money stays in afina_payments and afina_transactions.
  *
  * Created only where afina_payments exists. Same conventions as the Finance tables migration: idempotent,
  * no foreign keys, case-sensitive provider identities and a no-op down(). New tables only: data of earlier
@@ -68,6 +69,17 @@ return new class extends Migration {
 
                 $table->unique(['connection_id', 'invoice_ref'], 'afina_subscription_invoices_ref');
                 $table->index(['payment_id'], 'afina_subscription_invoices_payment');
+            });
+        }
+
+        // A lock row per connection and remote payment id: invoice captures of one remote id open at most one payment.
+        if (!Schema::hasTable('afina_payment_remote_locks')) {
+            Schema::create('afina_payment_remote_locks', function (Blueprint $table) use ($driver) {
+                $table->char('connection_id', 36);
+                IdentityCollation::apply($table->string('remote_payment_id', 191), $driver);
+                $table->dateTime('created_at', 3);
+
+                $table->primary(['connection_id', 'remote_payment_id'], 'afina_payment_remote_locks_pk');
             });
         }
 

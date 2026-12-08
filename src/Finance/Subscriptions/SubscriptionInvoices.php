@@ -48,7 +48,9 @@ use Illuminate\Support\Str;
  * - SubscriptionInvoicePaid is published once per invoice, for the first capture linked to it.
  *
  * Every path locks the invoice row before its payment, so an allocation and the first paid notification serialize
- * on that row: either the capture sees the reserved order or the allocation sees the payment.
+ * on that row: either the capture sees the reserved order or the allocation sees the payment. Before it looks a
+ * payment up by remote id or opens one, a capture also locks a row keyed by connection and remote payment id
+ * (afina_payment_remote_locks), so captures of different invoices with one remote id serialize as well.
  *
  * A failed attempt (a FAILURE fact carrying the invoice) publishes SubscriptionInvoiceFailed once per attempt
  * number, in any order, and touches no payment; after the invoice is paid, late failures are ignored.
@@ -66,6 +68,7 @@ final class SubscriptionInvoices
 
     private const TABLE = 'afina_subscription_invoices';
     private const FAILURES = 'afina_subscription_invoice_failures';
+    private const REMOTE_LOCKS = 'afina_payment_remote_locks';
 
     public function __construct(private EventPublisher $publisher)
     {
@@ -191,6 +194,8 @@ final class SubscriptionInvoices
         if ($payment !== null || !$capture) {
             return $payment;
         }
+
+        $this->lockRemote($connection->id(), $fact->remotePaymentId);
 
         // Same query as the journal's duplicate check, so no payment is opened for a capture it would skip.
         $journaled = DB::table('afina_transactions')
@@ -438,6 +443,22 @@ final class SubscriptionInvoices
         }
 
         return $payment;
+    }
+
+    /** Locks the row of a connection's remote payment id, created when missing; after the invoice row, before the payment. */
+    private function lockRemote(string $connectionId, string $remotePaymentId): void
+    {
+        if ($remotePaymentId === '') {
+            return;
+        }
+
+        $lock = static fn () => DB::table(self::REMOTE_LOCKS)->where('connection_id', $connectionId)->where('remote_payment_id', $remotePaymentId)
+            ->lockForUpdate()->first();
+
+        if ($lock() === null) {
+            DB::table(self::REMOTE_LOCKS)->insertOrIgnore(['connection_id' => $connectionId, 'remote_payment_id' => $remotePaymentId, 'created_at' => Carbon::now()]);
+            $lock();
+        }
     }
 
     /** The invoice row, created when missing, locked. */

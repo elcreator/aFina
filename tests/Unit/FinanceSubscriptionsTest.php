@@ -598,6 +598,40 @@ it('never opens a second payment for a remote id an order, another invoice or th
         ->and(afinaFinancePayment($shop)->captured_minor)->toBe(0);
 });
 
+it('serializes captures of two new invoices with one remote id on a lock row, opening one payment', function () {
+    $sql = [];
+    $seen = null;
+    // SQLite cannot block a second session on a row, so the hook checks what the second capture would wait on:
+    // at the first capture's lock, the lock row exists and no payment of the remote id does yet.
+    DB::listen(function ($query) use (&$sql, &$seen) {
+        $sql[] = strtolower($query->sql);
+
+        if ($seen === null && str_contains($query->sql, 'afina_payment_remote_locks') && str_starts_with(strtolower(ltrim($query->sql)), 'insert')) {
+            $seen = [DB::table('afina_payment_remote_locks')->where('remote_payment_id', 'pi_shared')->count(),
+                DB::table('afina_payments')->where('remote_payment_id', 'pi_shared')->count()];
+        }
+    });
+
+    afinaSubsDeliver('evt_inv_a', 'invoice.paid', afinaSubsInvoice('in_a', 'ch_a', extra: ['payment_id' => 'pi_shared']));
+    $order = static function (string $needle) use ($sql): int {
+        foreach ($sql as $i => $q) {
+            if (str_contains($q, $needle)) {
+                return $i;
+            }
+        }
+
+        return -1;
+    };
+    afinaSubsDeliver('evt_inv_b', 'invoice.paid', afinaSubsInvoice('in_b', 'ch_b', extra: ['payment_id' => 'pi_shared']));
+
+    expect($seen)->toBe([1, 0])
+        ->and($order('from "afina_subscription_invoices"'))->toBeLessThan($order('afina_payment_remote_locks'))
+        ->and($order('afina_payment_remote_locks'))->toBeLessThan($order('insert into "afina_payments"'))
+        ->and(DB::table('afina_payments')->where('remote_payment_id', 'pi_shared')->count())->toBe(1)
+        ->and(DB::table('afina_finance_webhook_receipts')->where('provider_event_id', 'evt_inv_b')->value('last_error_code'))->toBe('invoice_payment_mismatch')
+        ->and(DB::table('afina_payment_remote_locks')->count())->toBe(1);
+});
+
 it('orders subscription states by provider time and numbers each change', function () {
     afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState());
     afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['status' => 'incomplete', 'occurred_at' => '2026-12-06T09:58:00.000Z']));
@@ -795,5 +829,6 @@ it('creates the subscription tables idempotently next to the 0.1.7 Finance table
 
     expect(DB::getSchemaBuilder()->hasColumns('afina_subscriptions', ['connection_id', 'subscription_ref', 'status', 'pending_price_ref', 'observed_at', 'revision']))->toBeTrue()
         ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoices', ['connection_id', 'invoice_ref', 'payment_id', 'allocated_at']))->toBeTrue()
-        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoice_failures', ['invoice_id', 'attempt']))->toBeTrue();
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoice_failures', ['invoice_id', 'attempt']))->toBeTrue()
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_payment_remote_locks', ['connection_id', 'remote_payment_id']))->toBeTrue();
 });
