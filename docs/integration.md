@@ -198,6 +198,8 @@ to read and change them.
   files. aDolibarr also accepts the name of an environment variable that holds the key.
 - `withLock($id, $effect)` runs `$effect` in a transaction holding the connection's row lock. `credentials()` and
   `replaceCredentials()` use it too, so never call a remote service inside it.
+- `find($provider, $accountKey, $environment)` returns the connection of one binding or null, and
+  `findByConfigKey($configKey)` the one a config entry manages; no need to scan `list()`.
 
 You rarely call `upsert()` yourself. Owners create and change connections in the manager, in config
 (`afina:connections:sync`), with the `afina:connection:*` commands or through the `afina.connection.save` agent tool
@@ -225,8 +227,8 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
 
 - `schemas()` returns one `ConnectionSchema` per provider id: the type, the environments (the first is the default
   when `live` is not among them) and the fields. A `ConnectionField` has a key (lowercase, digits, `_`), a type
-  (`string`, `text`, `bool`, `int` or `enum` with `options`), `required`, a label and help (translation keys or plain
-  text). A field with `secret: true` must be `string` or `text`. It is write-only and lives in the encrypted
+  (`string`, `text`, `bool`, `int` or `enum` with `options`; `list` and `object` below), `required`, a label and help
+  (translation keys or plain text). A field with `secret: true` must be `string` or `text`. It is write-only and lives in the encrypted
   credentials.
 - `check()` checks the connection against the service, read-only, and answers a `ConnectionCheck`: a status
   (`active`, `degraded`, `needs_reauth`, `error`, `pending_auth`) and a message without secrets. Return `null` when
@@ -234,6 +236,39 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
   `error`. Read the secrets with `ConnectionRepository::credentials()` inside `check()`.
 - `deleteBlockers()` lists why a connection cannot be deleted yet, such as records that still refer to it. Return an
   empty list when nothing does. aFina itself already refuses while deliveries wait or operations are unsettled.
+
+#### Structured fields, fields bound after connect and validation
+
+- **Structured fields.** A `ConnectionField` of type `list` holds a JSON array whose items follow `items` (another
+  `ConnectionField`; any scalar when null). One of type `object` holds a JSON object whose keys follow `fields`
+  (unknown keys and missing required keys are refused; any keys when `fields` is empty). They are at most
+  `ConnectionField::MAX_STRUCTURED_BYTES` (16 KiB) as JSON and `MAX_DEPTH` (8) deep, never secret and hold no secret
+  field. Forms and `--config` take them as JSON text, whose `[]` or `{}` decides list or object at every level (so
+  `{"0": "x"}` is an object); a PHP array with keys other than 0..n-1 is an object, a list-shaped one passes as
+  either. Use them for a list of services, per-connection overrides or a
+  `mappings_file` with options. Secrets stay secret fields, entered as credentials or `credentials_env`.
+- **Bound after connect.** `boundAfterConnect: true` marks a field your package fills in after the connection is
+  made, such as the data centre or organization chosen in OAuth. It is never required up front (`missing()` still
+  lists it while empty, so the connection stays `pending_auth`), and `afina:connections:sync` never overwrites a
+  stored value: a config value that differs is reported as a warning. Settings your package writes that the schema
+  does not declare (`api_domain`, `org_snapshot`) are kept by every update, sync included.
+- **Validation before the save.** Implement `Connections\ValidatingConnectionSource` (or extend
+  `Connections\AbstractConnectionSource`, whose `validate()`, `check()` and `deleteBlockers()` do nothing) to check
+  settings before they are stored. `validate(array $fields, ConnectionSchema $schema, string $environment,
+  ?Connection $current)` gets the typed public settings merged with those kept (no secrets), the schema (its
+  provider, for a source of several), the environment and the stored connection on an update. Return a message by
+  field key, empty when fine. The manager, the console, the agent tools and config sync all call it and store
+  nothing on an objection; a throw counts as one. Keep it local: `check()` is where the service is asked. A source
+  that only implements `ConnectionSource` is never asked, so existing packages need no change.
+
+#### Config-declared connections of a package
+
+`afina:connections:sync` applies `cms.settings.aFina.connections`. A package with its own list runs
+`app(ConnectionConfigSync::class)->sync($entries, 'config', ['example_feed'])`: only entries of the given providers
+are applied (others are reported as `skipped`), and only config-managed connections of those providers whose key is
+missing are disabled. Without the providers argument the scope is the providers that have entries. Neither run
+touches connections of another provider. The report lists `created`, `updated`, `disabled`, `unchanged`, `skipped`,
+`failed` and `warnings` by config key, never a secret.
 
 ```php
 <?php
@@ -417,6 +452,18 @@ When a delivery fails on a missing mapping, the operator saves the mapping and e
 with `MappingRepository::onSaved()` and redeliver your dead deliveries that failed on that key with
 `DeliveryOperations::redeliver($deliveryId, $actorId, $reason)`. The listener runs after the commit and must only
 schedule work. aDolibarr's `requeueOnMapping()` is a complete example.
+
+### Waking parked deliveries after a change
+
+A delivery parked on something that is not an event, such as an order no connection takes yet, wakes by itself after
+a mapping of its consumer's connection (or of the default scope of its environment) is saved, and after that
+connection is created, changed or enabled. aFina calls `DeliveryOperations::wakeParked()` then for the consumers
+bound to the connection and those bound to none in its environment. For anything else, call
+`wakeParked($consumerId, $connectionId, $reason)` yourself: it makes up to `WAKE_PARKED_BATCH` (500) parked
+deliveries due per call, only parked ones, and is safe to repeat. With `$connectionId` it skips deliveries of events
+of other connections. Pass `$actorId` only for an operator's request; then it needs a reason and is always recorded.
+Every written mapping save wakes, so a handler that saves a mapping and then parks would wake the parked deliveries
+of its connection on every pass: save mappings from imports and operator actions, not from `handle()`.
 
 ## 5. Minimisation: what your consumer sees
 
@@ -613,6 +660,9 @@ constructor; they return read-only objects and change nothing.
 | Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)` |
 | The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`, optionally with `commerceSource`, `orderLocalType` and `offset` for paging: none without Finance |
 | Whether the kernel tables exist yet | `Connections\ConnectionRepository::installed()` |
+| The connection of a binding, or of a config key | `ConnectionRepository::find($provider, $accountKey, $environment)`, `findByConfigKey($configKey)`: a `Connection` or null |
+| All live mappings of a connection, by domain | `Mappings\MappingRepository::page($connectionId, $environment, $limit, $domains, $cursor)`: a `MappingPage` (`items`, `nextCursor`) |
+| The first mappings of a connection, by domain | `MappingRepository::list($connectionId, $environment, $limit, $domains)`: a list, as before |
 
 ```php
 <?php

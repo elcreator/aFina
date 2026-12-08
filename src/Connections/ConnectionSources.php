@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Elcreator\aFina\Security\SecretMask;
+
 /** The registered {@see ConnectionSource}s; the first that declares a provider answers for it. */
 final class ConnectionSources
 {
@@ -39,6 +41,30 @@ final class ConnectionSources
         $source = $this->find($connection->provider())[0];
 
         return $source?->check($connection, $actorId);
+    }
+
+    /**
+     * The answering source's objections to the settings (ValidatingConnectionSource); none from a
+     * source that does not validate. Messages are cut and scrubbed of secret-looking text.
+     *
+     * @param array<string, mixed> $fields
+     * @return array<string, string> a message by field key
+     */
+    public function validate(ConnectionSchema $schema, array $fields, string $environment, ?Connection $current = null): array
+    {
+        $source = $this->find($schema->provider)[0];
+
+        if (!$source instanceof ValidatingConnectionSource) {
+            return [];
+        }
+
+        $out = [];
+
+        foreach ($source->validate($fields, $schema, $environment, $current) as $field => $message) {
+            $out[(string) $field] = SecretMask::redact(is_string($message) ? $message : 'is not valid', 300);
+        }
+
+        return $out;
     }
 
     /** @return list<string> */

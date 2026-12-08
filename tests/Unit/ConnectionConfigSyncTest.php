@@ -13,14 +13,14 @@ use Illuminate\Support\Facades\DB;
 /**
  * `afina:connections:sync`: config entries become config-managed connections, secrets come from
  * the named environment variables only, a second run changes nothing and a removed entry is
- * disabled, never deleted.
+ * disabled, never deleted, when its provider is in the run's scope.
  */
 
 beforeEach(function () {
     $this->app = afinaConnectionsBoot();
     $this->repo = $this->app->make(ConnectionRepository::class);
     $this->env = ['ERP_KEY' => AFINA_MCP_MARKER];
-    $this->sync = fn (array $entries) => (new ConnectionConfigSync($this->repo, afinaConnections(), fn (string $name) => $this->env[$name] ?? null))->sync($entries);
+    $this->sync = fn (array $entries, ?array $providers = null) => (new ConnectionConfigSync($this->repo, afinaConnections(), fn (string $name) => $this->env[$name] ?? null))->sync($entries, 'config', $providers);
     $this->entry = ['key' => 'erp-main', 'provider' => 'fakeerp', 'environment' => 'live', 'account_key' => 'acme',
         'config' => ['base_url' => 'https://erp.example.test', 'timeout' => 10], 'credentials_env' => ['api_key' => 'ERP_KEY']];
 });
@@ -66,9 +66,9 @@ it('changes nothing on a second run, then updates what changed in config or env'
 
 it('disables a connection whose entry is gone, and takes it back when the entry returns', function () {
     ($this->sync)([$this->entry]);
-    $removed = ($this->sync)([]);
+    $removed = ($this->sync)([], ['fakeerp']);
     $gone = $this->repo->getByConfigKey('erp-main');
-    $twice = ($this->sync)([]);
+    $twice = ($this->sync)([], ['fakeerp']);
     $back = ($this->sync)([$this->entry]);
 
     expect($removed['disabled'])->toBe(['erp-main'])
@@ -96,7 +96,7 @@ it('never writes back a status read before a settings change, and takes a connec
     $report = ($this->sync)([['config' => ['base_url' => 'https://erp2.example.test']] + $this->entry]);
     $paused = $this->repo->get($c->id());
 
-    ($this->sync)([]);
+    ($this->sync)([], ['fakeerp']);
     $disabled = $this->repo->get($c->id());
     $back = ($this->sync)([['config' => ['base_url' => 'https://erp2.example.test']] + $this->entry]);
     $enabled = $this->repo->get($c->id());
