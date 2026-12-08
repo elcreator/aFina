@@ -258,18 +258,23 @@ if (!in_array($connection->status(), ['active', 'degraded'], true)) {
     return DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, "CONNECTION_NOT_ACTIVE: the connection is {$connection->status()}.");
 }
 
-if ($connection->isThrottled()) {
-    $seconds = $connection->throttledUntil()->getTimestamp() - time();
+// A deferred wait counts towards the wait limit (below); a window longer than the limit's hours waits as inactive.
+$limitSeconds = 3600 * (int) config('cms.settings.aFina.delivery.wait_limit.hours', 24);
 
-    return DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'THROTTLED: the provider asked to wait.', max(1, $seconds));
+if ($connection->isThrottled()) {
+    $seconds = max(1, $connection->throttledUntil()->getTimestamp() - time());
+    $reason = $limitSeconds > 0 && $seconds > $limitSeconds ? DeliveryOutcome::INACTIVE : DeliveryOutcome::DEFERRED;
+
+    return DeliveryOutcome::wait($reason, 'THROTTLED: the provider asked to wait.', $seconds);
 }
 
 try {
     $invoice = $api->createInvoice($order);
 } catch (ExampleRateLimited $e) {
     $connections->throttle($this->connectionId, $e->until);
+    $reason = $limitSeconds > 0 && $e->retryAfter > $limitSeconds ? DeliveryOutcome::INACTIVE : DeliveryOutcome::DEFERRED;
 
-    return DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'THROTTLED: daily quota reached.', $e->retryAfter);
+    return DeliveryOutcome::wait($reason, 'THROTTLED: daily quota reached.', $e->retryAfter);
 } catch (ExampleTokenRevoked) {
     try {
         $connections->transitionStatus($this->connectionId, 'needs_reauth', 'invalid_grant', expectFrom: ['active', 'degraded']);
@@ -728,6 +733,12 @@ $result = app(OperationRunner::class)->run(
     fn (OperationContext $op) => $api->createInvoice($orderId, $op->idempotencyKey),
     // The recovery: only reads. Search from when the operation was first recorded, not from now.
     function (OperationContext $op) use ($api, $orderId, $window): Recovery {
+        // Nothing found proves absence only once the last request can no longer arrive, finish or stay hidden.
+        // Take the time before the search: a search that starts inside the window can miss an invoice that
+        // becomes visible while it runs.
+        $sentAt = $op->lastDispatchedAt ?? $op->createdAt;
+        $windowOver = $sentAt !== null && time() > $sentAt->getTimestamp() + $window;
+
         try {
             $found = $api->findInvoiceByOrder($orderId, $op->createdAt);
         } catch (\Throwable $e) {
@@ -738,12 +749,7 @@ $result = app(OperationRunner::class)->run(
             return Recovery::found($found);
         }
 
-        // Nothing found proves absence only once the last request can no longer arrive, finish or stay hidden.
-        $sentAt = $op->lastDispatchedAt ?? $op->createdAt;
-
-        return $sentAt !== null && time() > $sentAt->getTimestamp() + $window
-            ? Recovery::absent()
-            : Recovery::inconclusive('The create may still be in flight.');
+        return $windowOver ? Recovery::absent() : Recovery::inconclusive('The create may still be in flight.');
     },
 );
 
