@@ -14,7 +14,6 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\PendingChange;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -25,9 +24,11 @@ use Illuminate\Support\Str;
  *
  * - a later observation wins; an earlier one is stale and changes nothing;
  * - at the same instant a higher provider sequence wins, when both states carry one (SubscriptionState::$sequence);
- * - otherwise the status further in the lifecycle (incomplete, active, past_due, canceled) wins, as in the Buy Me a
- *   Coffee subscription state; with the same status the stored state stays, without a change or an event, so two
- *   reads of one second never flip back and forth by the order they arrive in;
+ * - otherwise a fresh answer to a call of this site (origin `call`) wins: the site makes its own calls one after
+ *   another, so the answer that arrives last is the newest;
+ * - a notification (origin `webhook`) wins such a tie only with a status further in the lifecycle (incomplete,
+ *   active, past_due, canceled), as in the Buy Me a Coffee subscription state; with the same status the stored state
+ *   stays, without a change or an event, so a late notification of one second never undoes a change;
  * - a newer observation with the same content moves the observation time (and sequence) only, without an event.
  *
  * Each change raises `revision` by one, so a consumer applies events by revision and ignores late ones.
@@ -62,12 +63,8 @@ final class SubscriptionStates
             throw new QuarantineException('invalid_event');
         }
 
-        try {
-            return DB::transaction(fn () => $this->write($connection, $state, $causationId));
-        } catch (UniqueConstraintViolationException) {
-            // A concurrent first report inserted the row; apply on top of it.
-            return DB::transaction(fn () => $this->write($connection, $state, $causationId));
-        }
+        // Retried on a deadlock when it runs its own transaction (two first reports of one subscription).
+        return DB::transaction(fn () => $this->write($connection, $state, $causationId), 3);
     }
 
     /** The newest known state, or null when none was reported for this connection. */
@@ -84,38 +81,46 @@ final class SubscriptionStates
         return (int) DB::table(self::TABLE)->where('connection_id', $connectionId)->where('subscription_ref', $subscriptionRef)->value('revision');
     }
 
+    /**
+     * Insert first: the first report is inserted as the complete row of revision 1, or ignored when the row exists;
+     * only then is the existing row locked. No locking read ever looks for a row that may not exist yet.
+     */
     private function write(ConnectionInterface $connection, SubscriptionState $state, string $causationId): string
     {
-        $row = DB::table(self::TABLE)->where('connection_id', $connection->id())->where('subscription_ref', $state->subscriptionRef)->lockForUpdate()->first();
         $now = Carbon::now();
+        $event = $this->event($connection, $state, null, 1, $causationId);
+        $inserted = DB::table(self::TABLE)->insertOrIgnore(self::columns($state) + [
+            'uuid' => (string) Str::uuid(),
+            'connection_id' => $connection->id(),
+            'provider' => $connection->provider(),
+            'account_key' => $connection->accountKey(),
+            'environment' => $connection->environment(),
+            'revision' => 1,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
 
-        if ($row === null) {
-            $event = $this->event($connection, $state, null, 1, $causationId);
-            DB::table(self::TABLE)->insert(self::columns($state) + [
-                'uuid' => (string) Str::uuid(),
-                'connection_id' => $connection->id(),
-                'provider' => $connection->provider(),
-                'account_key' => $connection->accountKey(),
-                'environment' => $connection->environment(),
-                'revision' => 1,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+        if ($inserted === 1) {
             $this->publisher->publish($event);
 
             return self::APPLIED;
         }
 
+        $row = DB::table(self::TABLE)->where('connection_id', $connection->id())->where('subscription_ref', $state->subscriptionRef)->lockForUpdate()->first()
+            ?? throw new \RuntimeException('The subscription row was neither inserted nor found.');
+
         $stored = self::state($row);
         $incoming = $state;
         $state = new SubscriptionState($state->subscriptionRef, $state->status, $state->observedAt, $state->planRef, $state->priceRef,
             $state->currentPeriodStart, $state->currentPeriodEnd, $state->cancelAtPeriodEnd, $state->canceledAt, $state->pendingChange,
-            $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef, $state->sequence);
+            $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef, $state->sequence, $state->origin);
         $changed = $state->content() !== $stored->content();
         $order = strcmp($state->observedAt, $stored->observedAt);
 
         if ($order === 0 && $state->sequence !== null && $stored->sequence !== null) {
             $order = $state->sequence <=> $stored->sequence;
+        } elseif ($order === 0 && $state->origin === SubscriptionState::ORIGIN_CALL) {
+            $order = 1;
         }
 
         $rank = SubscriptionContract::rank($state->status) <=> SubscriptionContract::rank($stored->status);

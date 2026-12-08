@@ -1336,6 +1336,12 @@ refund it finds for the payment instead of refunding again, but only one whose i
 `RefundRequest::$recordedRefundRefs`: those are recorded already. `RefundQueries::forPayment()` gives the same
 picture outside a refund call.
 
+Never adopt an id listed in `recordedRefundRefs`. aFina does not stop it: the journal sees the provider refund id it
+holds already, records no second money movement, and confirms the new refund too, so both refunds then hold the same
+amount against the capture and the payment can no longer be refunded in full. A notification may record the
+dashboard refund while your call runs: ask `RefundQueries::forPayment()` again right before you adopt, and when you
+cannot tell, answer `RefundResult::unknown()`.
+
 **Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
 an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
 `invalid_event` or a code of your own like `dashboard_refund_held`; never a message with personal data. The receipt is
@@ -1371,8 +1377,11 @@ invoice facts with `ProviderFact::$invoice` (a `SubscriptionInvoice`): a paid in
 failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `active`, `past_due` and `canceled`, and
 let the provider apply a price change at the period end itself, never a timer of the site. When the provider has a
 counter it raises with every change of the subscription (an object version), pass it as `SubscriptionState::$sequence`:
-two states observed at the same instant are ordered by it. Without it the status further in the lifecycle wins such a
-tie, and with the same status the state stored first stays.
+two states observed at the same instant are ordered by it. Without it, a fresh answer to a call through
+`RecurringPayments` wins such a tie; a notification wins it only with a status further in the lifecycle, and with the
+same status the stored state stays. Leave `SubscriptionState::$origin` at its default: Finance sets it, to
+`SubscriptionState::ORIGIN_CALL` for answers and reads it receives and to `SubscriptionState::ORIGIN_WEBHOOK` for
+`normalize()` and replayed answers.
 
 A subscriptions package calls the provider through `RecurringPayments` and never directly. It consumes
 `SubscriptionChanged` by `revision`, and turns each `SubscriptionInvoicePaid` into an order of its own, so a refund

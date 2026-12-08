@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Finance\Webhooks;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
@@ -103,7 +104,7 @@ final class ReceiptProcessor
                 }
 
                 foreach ($normalized->subscriptions as $state) {
-                    $this->subscriptions()->apply($connection, $state, 'finance-receipt:' . $id);
+                    $this->subscriptions()->apply($connection, $state->withOrigin(SubscriptionState::ORIGIN_WEBHOOK), 'finance-receipt:' . $id);
                 }
 
                 if (!$this->settle($id, $token, self::DONE)) {

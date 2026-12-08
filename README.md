@@ -777,10 +777,12 @@ belong to a subscriptions package.
   as `pending_change` (`price_ref`, `effective_at`).
 - **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
   (`afina_subscriptions`) and ordered by its provider time. At the same instant a higher `SubscriptionState::$sequence`
-  wins when both states carry one (a counter the provider raises with every change, such as an object version);
-  otherwise the status further in the lifecycle wins (`incomplete`, `active`, `past_due`, `canceled`), and with the
-  same status the stored state stays, so two reads of one second never flip by arrival order. The sequence is not
-  published. Each change publishes `SubscriptionChanged` with a `revision`
+  wins when both states carry one (a counter the provider raises with every change, such as an object version).
+  Otherwise a fresh answer to a call of this site (`SubscriptionState::ORIGIN_CALL`, set by `RecurringPayments`) wins,
+  so the site's own changes of one second follow each other, such as a cancel and a resume. A notification wins such
+  a tie only with a status further in the lifecycle (`incomplete`, `active`, `past_due`, `canceled`); with the same
+  status the stored state stays, so a late notification of one second never undoes a change. An answer replayed for a
+  repeated key counts as a notification. Neither the sequence nor the origin is published. Each change publishes `SubscriptionChanged` with a `revision`
   one higher; a late notification changes nothing, except that it fills a `local_ref` or customer the stored state
   lacks (a `local_ref` is published as a new revision). A state observed more than the five-minute event clock skew ahead
   of now is rejected (`invalid_event`), so it never outranks later reports.

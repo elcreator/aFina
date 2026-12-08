@@ -278,16 +278,16 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     }
 
     /**
-     * The state with the given members changed and observed now; `pending: false` drops a scheduled change. Every
-     * change raises the simulated version (from 0 for a state seeded without one), as a provider with object versions
-     * does, so two answers of one instant keep their order.
+     * The state with the given members changed and observed now; `pending: false` drops a scheduled change. A state
+     * seeded with a version counts it up with every change, as a provider with object versions does; one seeded
+     * without stays without, as Stripe does.
      */
     private static function with(SubscriptionState $s, ?string $status = null, ?string $priceRef = null, ?bool $cancelAtPeriodEnd = null,
         ?string $canceledAt = null, PendingChange|false|null $pending = null): SubscriptionState
     {
         return new SubscriptionState($s->subscriptionRef, $status ?? $s->status, Timestamp::format(Carbon::now()), $s->planRef, $priceRef ?? $s->priceRef,
             $s->currentPeriodStart, $s->currentPeriodEnd, $cancelAtPeriodEnd ?? $s->cancelAtPeriodEnd, $canceledAt ?? $s->canceledAt,
-            $pending === false ? null : ($pending ?? $s->pendingChange), $s->customerRef, $s->localRef, ($s->sequence ?? 0) + 1);
+            $pending === false ? null : ($pending ?? $s->pendingChange), $s->customerRef, $s->localRef, $s->sequence === null ? null : $s->sequence + 1);
     }
 
     public function verify(WebhookRequest $request): VerifiedNotification

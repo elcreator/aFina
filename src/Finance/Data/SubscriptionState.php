@@ -16,6 +16,11 @@ use Elcreator\aFina\Finance\FinanceException;
  */
 final readonly class SubscriptionState
 {
+    /** Reported by a notification (the default); it never wins a tie at the same instant at the same status. */
+    public const ORIGIN_WEBHOOK = 'webhook';
+    /** The provider's answer to a call of this site (RecurringPayments sets it); it wins a tie at the same instant. */
+    public const ORIGIN_CALL = 'call';
+
     /**
      * @param string $subscriptionRef the provider's subscription id, at most 128 bytes
      * @param string $observedAt provider time of this state, RFC 3339 UTC with milliseconds: the event time of a
@@ -27,7 +32,9 @@ final readonly class SubscriptionState
      * @param string|null $localRef the subscriber reference the site passed at checkout, echoed back from metadata
      * @param int|null $sequence a counter the provider raises with every change of the subscription (e.g. an object
      *        version), when it has one: it orders two states observed at the same instant. Null when the provider has
-     *        none; then the stored state wins such a tie at the same status.
+     *        none; then $origin decides such a tie.
+     * @param string $origin ORIGIN_WEBHOOK or ORIGIN_CALL. Finance sets it itself: ORIGIN_CALL for a fresh answer to a call
+     *        through RecurringPayments, ORIGIN_WEBHOOK for a state from normalize() or a replayed answer.
      */
     public function __construct(
         public string $subscriptionRef,
@@ -43,6 +50,7 @@ final readonly class SubscriptionState
         public ?string $customerRef = null,
         public ?string $localRef = null,
         public ?int $sequence = null,
+        public string $origin = self::ORIGIN_WEBHOOK,
     ) {
         if ($subscriptionRef === '' || strlen($subscriptionRef) > SubscriptionContract::MAX_REF) {
             throw new FinanceException('A subscription id is 1 to ' . SubscriptionContract::MAX_REF . ' bytes.');
@@ -71,13 +79,25 @@ final readonly class SubscriptionState
         if ($sequence !== null && $sequence < 0) {
             throw new FinanceException('A subscription sequence is not negative.');
         }
+
+        if ($origin !== self::ORIGIN_WEBHOOK && $origin !== self::ORIGIN_CALL) {
+            throw new FinanceException('A subscription state comes from a webhook or a call.');
+        }
     }
 
-    /** What decides whether a newer state is a change: everything but the observation time and sequence. */
+    /** The same state, as reported by $origin. */
+    public function withOrigin(string $origin): self
+    {
+        return $origin === $this->origin ? $this : new self($this->subscriptionRef, $this->status, $this->observedAt, $this->planRef, $this->priceRef,
+            $this->currentPeriodStart, $this->currentPeriodEnd, $this->cancelAtPeriodEnd, $this->canceledAt, $this->pendingChange, $this->customerRef,
+            $this->localRef, $this->sequence, $origin);
+    }
+
+    /** What decides whether a newer state is a change: everything but the observation time, sequence and origin. */
     public function content(): array
     {
         $data = $this->toArray();
-        unset($data['observed_at'], $data['sequence']);
+        unset($data['observed_at'], $data['sequence'], $data['origin']);
 
         return $data;
     }
@@ -97,7 +117,8 @@ final readonly class SubscriptionState
             'pending_change' => $this->pendingChange?->toArray(),
             'customer_ref' => $this->customerRef,
             'local_ref' => $this->localRef,
-        ] + ($this->sequence === null ? [] : ['sequence' => $this->sequence]);
+        ] + ($this->sequence === null ? [] : ['sequence' => $this->sequence])
+            + ($this->origin === self::ORIGIN_WEBHOOK ? [] : ['origin' => $this->origin]);
     }
 
     /** @param array<string, mixed> $data the toArray() form */
@@ -119,6 +140,7 @@ final readonly class SubscriptionState
             $text('customer_ref'),
             $text('local_ref'),
             isset($data['sequence']) ? (int) $data['sequence'] : null,
+            ($data['origin'] ?? null) === self::ORIGIN_CALL ? self::ORIGIN_CALL : self::ORIGIN_WEBHOOK,
         );
     }
 }
