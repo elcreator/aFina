@@ -1162,7 +1162,8 @@ in one call, oldest binding first. `PaymentQueries` lives in Finance, so only pa
 too: `RefundRecord::$uuid` is the `refund_id` of the refund's `PaymentRefunded`, `RefundRecord::$status` one of
 `requested`, `pending`, `unknown`, `confirmed` and `failed` (every one but `failed` holds its amount), and
 `RefundRecord::$origin` is `afina` for a refund requested through `PaymentRefunder` or `provider` for one recorded from
-a provider fact alone, such as a refund made in the provider's dashboard.
+a provider fact alone, such as a refund made in the provider's dashboard. `RefundRecord::$errorCode` says why a refund
+failed or is unclear, for example `refund_recorded_elsewhere`.
 
 ### Connector webhooks
 
@@ -1320,9 +1321,9 @@ The registry checks that the class implements the contract of every declared cap
 | Contract | Methods | Notes |
 | --- | --- | --- |
 | `PaymentProviderInterface` (always) | `manifest()`, `health(ConnectionInterface)`, `create(PaymentRequest): PaymentResult` | `create()` is called only through the `OperationRunner`. Read secrets with `$request->credentials->get('secret_key')` and pass `$request->idempotencyKey` on as the provider's idempotency key. Providers return data and never store or publish anything. |
-| `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, ...). |
+| `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
-| `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. |
+| `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
 | `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. See [Recurring payments and one order per period](#recurring-payments-and-one-order-per-period). |
 
 Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
@@ -1336,11 +1337,47 @@ refund it finds for the payment instead of refunding again, but only one whose i
 `RefundRequest::$recordedRefundRefs`: those are recorded already. `RefundQueries::forPayment()` gives the same
 picture outside a refund call.
 
-Never adopt an id listed in `recordedRefundRefs`. aFina does not stop it: the journal sees the provider refund id it
-holds already, records no second money movement, and confirms the new refund too, so both refunds then hold the same
-amount against the capture and the payment can no longer be refunded in full. A notification may record the
-dashboard refund while your call runs: ask `RefundQueries::forPayment()` again right before you adopt, and when you
-cannot tell, answer `RefundResult::unknown()`.
+**One provider refund, one aFina refund.** aFina links a provider refund id to one refund of the payment and enforces
+it in the database (`afina_refund_claims`), so of two writers only one wins:
+
+- A `refund()` or `findRefund()` answer (confirmed, or pending with an id) that names a provider refund another refund
+  of the payment holds records nothing: no money, no `PaymentRefunded`, no provider id on the row. The refund becomes
+  `unknown` with the error code `refund_recorded_elsewhere` (`PaymentRefunder::RECORDED_ELSEWHERE`), keeps its amount
+  and shows the code to the operator. This closes the window between your last `RefundQueries::forPayment()` read and
+  your answer, when a notification records the dashboard refund first. Still ask again right before you adopt, so you
+  rarely land there.
+- A notification fact whose `refundRef` names one refund for a provider refund another refund holds is quarantined as
+  `refund_mismatch` and never relinked. Without `refundRef`, a fact of a provider refund that aFina recorded under a
+  site refund is a duplicate of that refund, never a second row.
+- **Not this refund.** When the only refund you hold for a request is one listed in `recordedRefundRefs` (you put the
+  request's metadata on it, but aFina recorded it under another refund), answer `findRefund()` with
+  `RefundResult::recordedElsewhere($providerRefundId)`. aFina then releases the request's reservation (`failed`, code
+  `refund_recorded_elsewhere`) once it holds `$providerRefundId` under another refund of the same payment that keeps
+  its amount; otherwise the refund stays `unknown`. A refund left `unknown` with that code is looked up again by
+  `afina:finance:recover`. From `refund()` the same answer is a plain rejection and releases at once. Never answer it
+  for a refund you are not sure about: `RefundResult::unknown()` is always safe.
+- A notification lists facts of one receipt, applied together: a fact quarantined for a mismatch holds back the other
+  facts of that receipt as well, until an operator replays or dismisses it.
+
+**Pending refunds.** A refund the provider holds as pending, without aFina metadata (a SEPA refund started in the
+dashboard), is a `FactKind::REFUND_PENDING` fact: `providerFactId` the provider refund id, `money` the amount,
+`captureRef` the capture when you know it. aFina reserves the amount on a `pending` refund of origin `provider`, so it
+counts in the refundable remainder, in `RefundQueries` and in `recordedRefundRefs`, and publishes nothing. The later
+`REFUND` fact of the same id confirms it with the one `PaymentRefunded`; `REFUND_FAILED` releases it. A repeat changes
+nothing, a pending fact after the refund was recorded is a duplicate, and one that would hold back more than is left
+is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` never
+looks up a refund aFina did not send, so keep sending its outcome; one still pending after
+`finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired` for the operator, keeps its
+amount, and its outcome fact still settles it. Older providers that never send this kind work as before, and the
+payment event contract does not change.
+
+Notifications may arrive in any order. A `REFUND_FAILED` for a refund id aFina holds no refund for yet is kept (a
+tombstone on the claim), so a `REFUND_PENDING` arriving after it reserves nothing, and one echoing a site refund of
+the same payment fails that refund with the stored code; a fact of another payment with that id is quarantined as
+`refund_mismatch`. A `REFUND` after a failure is still recorded: money you report returned wins. A
+`REFUND_FAILED` that echoes a refund (`refundRef`) must name that refund's provider id; another id, or one another
+refund holds, is quarantined as `refund_mismatch` and fails nothing. A pending or confirmed refund id journaled for
+another payment, also through another connection of the same provider account, is quarantined as `refund_mismatch`.
 
 **Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
 an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
@@ -1905,8 +1942,8 @@ The example packages test against aFina's source, without a vendor directory of 
   disposable instance and strip keys and hosts before you commit them.
 - **Payments.** Register `Finance\Testing\MockPaymentProvider` with
   `registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class)`. It simulates pending,
-  confirmed, rejected and unknown answers, recovery, refunds and signed webhooks. It is never registered on a real
-  site.
+  confirmed, rejected and unknown answers, recovery, refunds (notifications `refund.succeeded`, `refund.pending` and
+  `refund.failed`) and signed webhooks. It is never registered on a real site.
 - **Test what can go wrong**: a delivery that runs twice, a timeout after sending (the operation stays unknown and
   recovery settles it), a service outage (the consumer waits instead of spending attempts), a missing mapping, and the
   test environment never touching live data.

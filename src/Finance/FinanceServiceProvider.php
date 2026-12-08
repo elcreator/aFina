@@ -65,6 +65,7 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(OperationRunner::class),
             $app->make(PaymentJournal::class),
             recoverMaxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
+            providerPendingMaxDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.provider_pending_max_days', 30) : 30),
         ));
     }
 

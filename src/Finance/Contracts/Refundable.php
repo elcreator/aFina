@@ -29,6 +29,8 @@ interface Refundable
      * longer be in flight; before that, or with both null, it is UNKNOWN. operationLastDispatchedAt is null
      * only for an operation the runner never dispatched: one left unfinished by the upgrade that added it
      * carries the upgrade time instead, as its real dispatch may have been later than its creation.
+     * When the only refund found is one listed in $request->recordedRefundRefs, answer
+     * RefundResult::recordedElsewhere() with its id: "not this refund", final.
      */
     public function findRefund(RefundRequest $request): ?RefundResult;
 }

@@ -682,13 +682,37 @@ money went back: only a provider fact records a refund.
 - **Facts.** A refund is recorded from a `ProviderFact` of kind `FactKind::REFUND`, from the provider answer, a
   notification, the recovery or a refund made in the provider dashboard: one `refund` row in `afina_transactions`
   naming the capture as parent, `refunded_minor` on the payment and one `PaymentRefunded` through the outbox. A
-  notification that arrives before the answer confirms the same refund; a dashboard refund gets its own confirmed
-  row without an operation. A refund over the captured amount is quarantined (`over_refund`), never applied.
+  notification that arrives before the answer and echoes the refund confirms the same refund; a dashboard refund gets
+  its own confirmed row without an operation. A refund over the captured amount is quarantined (`over_refund`), never
+  applied.
   `FactKind::REFUND_FAILED` releases a pending refund. The payment status stays `captured`.
+- **Pending at the provider.** `FactKind::REFUND_PENDING` is a refund the provider holds as pending, such as a SEPA
+  refund started in its dashboard: it reserves the amount on a `pending` refund (origin `provider`) without a journal
+  row, `refunded_minor` or an event. Its later `REFUND` fact confirms that refund and publishes the one
+  `PaymentRefunded`; `REFUND_FAILED` releases it. A pending refund that would hold back more than is left is
+  quarantined (`over_refund`). `afina:finance:recover` never looks such a refund up, since aFina did not send it;
+  one still pending after `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired`
+  for the operator, keeps its amount, and its later `REFUND` or `REFUND_FAILED` fact still settles it. A replayed
+  pending notice does not revive it. Those it looks at count against the run's `--limit`.
+- **Failure before pending.** A `REFUND_FAILED` fact for a provider refund aFina has no refund for yet is kept as a
+  tombstone on its claim (`afina_refund_claims.failed_at` and `error_code`). A later `REFUND_PENDING` of that id
+  reserves nothing, and one echoing a site refund of the same payment fails that refund with the stored code; a
+  refund of another payment never takes the tombstone over (`refund_mismatch`). A later `REFUND` of that id
+  is still recorded, since money the provider reports returned wins; the claim keeps when it failed. A failure that
+  echoes a refund but names another provider refund id than that refund's, or one another refund holds, changes
+  nothing and is quarantined (`refund_mismatch`).
+- **One provider refund, one refund.** A provider refund id belongs to one refund of the payment
+  (`afina_refund_claims`, claimed under the payment lock before an id is stored or money is journaled). A
+  notification that names one refund for a provider refund another refund holds is quarantined (`refund_mismatch`)
+  and nothing is relinked. A provider answer to `refund()` or `findRefund()` that names such a provider refund records
+  nothing: the refund becomes `unknown` with the code `refund_recorded_elsewhere` and keeps its amount; the order
+  screen and the Payments tab say so. A lookup releases it (`failed`, same code) only when `findRefund()` answers
+  `RefundResult::recordedElsewhere($id)` and aFina holds that id under another refund of the payment; from
+  `refund()` that answer is a rejection like any other and releases at once, since nothing was refunded.
 - **Reading refunds.** `Finance\Refunds\RefundQueries::forPayment($paymentUuid)` lists every refund of a payment,
   oldest first, as `RefundRecord`s: `uuid`, `providerRefundId`, `status` (`requested`, `pending`, `unknown`,
   `confirmed` or `failed`), `amountMinor`, `currency`, `origin` (`afina`, or `provider` for a refund recorded from a
-  fact alone, such as one made in the dashboard) and `createdAt`. A provider also gets
+  fact alone, such as one made in the dashboard), `createdAt` and `errorCode` (such as `refund_recorded_elsewhere`). A provider also gets
   `RefundRequest::$recordedRefundRefs` with `refund()` and `findRefund()`: the provider refund ids aFina already holds
   for the payment's other refunds that keep their amount. A dashboard refund missing from it is not recorded yet, so
   the provider may answer a site refund of the same money with it instead of refunding again; one listed there is
@@ -715,6 +739,10 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   margin have passed. Before that, or with both times null, it answers `UNKNOWN`. Then the refund is `failed` with
   `not_received`, its amount is released, and its key can never send again; a new request with a new key may refund.
   `MockPaymentProvider` behaves this way with `$refundWindowSeconds` (360).
+- **Recorded elsewhere.** A refund left `unknown` with `refund_recorded_elsewhere` already has its provider answer, so
+  `afina:finance:recover` asks `findRefund()` directly, as for a `pending` one. The answer
+  `RefundResult::recordedElsewhere($providerRefundId)` releases it once `$providerRefundId` is held by another refund
+  of the payment that keeps its amount; any other answer leaves it as it is.
 - **How often.** `afina:finance:recover` runs every minute and looks at no more than `--limit` refunds (50). A refund
   whose lookup changed nothing is looked at again after 1 minute, then 2, 4 and so on up to
   `finance.recover_max_minutes` (360); any change of status starts over (`afina_refunds.recover_attempts` and

@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
@@ -49,6 +50,11 @@ use Illuminate\Support\Str;
  * Only a definitive answer releases the reservation (`failed`): a rejection, a lookup proving the
  * request never arrived, a REFUND_FAILED fact, or an operation recovery found never dispatched.
  * The provider is never called a second time for one key.
+ *
+ * A provider refund id links to one refund only. An answer naming one that another refund of the
+ * payment holds records nothing: the refund becomes `unknown` with RECORDED_ELSEWHERE and keeps its
+ * amount until findRefund() answers RefundResult::recordedElsewhere(), which releases it once aFina
+ * sees that id held by the other refund.
  */
 final class PaymentRefunder
 {
@@ -57,6 +63,10 @@ final class PaymentRefunder
     /** Error codes of a released reservation: the operation was never sent, or the provider never got it. */
     public const NOT_DISPATCHED = 'not_dispatched';
     public const NOT_RECEIVED = 'not_received';
+    /** Error code of a refund whose provider answer names a provider refund recorded under another refund. */
+    public const RECORDED_ELSEWHERE = RefundResult::RECORDED_ELSEWHERE;
+    /** Error code of a refund the provider reported pending (not sent by aFina) that stayed pending past its life. */
+    public const PROVIDER_PENDING_EXPIRED = 'provider_pending_expired';
 
     /** @var \Closure(string): bool */
     private \Closure $permitted;
@@ -65,6 +75,8 @@ final class PaymentRefunder
      * @param (\Closure(string): bool)|null $permitted whether the current principal holds a permission; default: the signed-in manager
      * @param int $staleSeconds after how long recover() releases a reservation whose refund was never dispatched
      * @param int $recoverMaxMinutes longest pause recover() makes between lookups of one refund that keep changing nothing
+     * @param int $providerPendingMaxDays after how many days recover() hands a refund the provider reported pending, and that
+     *        aFina did not send, to the operator as `unknown` (PROVIDER_PENDING_EXPIRED); it keeps its amount
      */
     public function __construct(
         private ConnectionRepository $connections,
@@ -74,8 +86,10 @@ final class PaymentRefunder
         ?\Closure $permitted = null,
         private int $staleSeconds = 900,
         private int $recoverMaxMinutes = 360,
+        private int $providerPendingMaxDays = 30,
     ) {
         $this->recoverMaxMinutes = max(1, $recoverMaxMinutes);
+        $this->providerPendingMaxDays = max(1, $providerPendingMaxDays);
         // The current manager session's own grant; refund is never implied by a role default.
         $this->permitted = $permitted ?? static fn (string $permission): bool => (int) evo()->getLoginUserID('mgr') > 0
             && (bool) evo()->hasPermission($permission, 'mgr');
@@ -127,17 +141,31 @@ final class PaymentRefunder
     /**
      * Moves uncertain refunds on without ever dispatching one: `unknown` ones by findRefund(), `pending`
      * ones by findRefund() as well (until their fact arrives), and `requested` ones older than the stale
-     * time by their operation: settled if it finished, released if it was never dispatched.
+     * time by their operation: settled if it finished, released if it was never dispatched. An `unknown`
+     * one whose answer was recorded elsewhere is looked up again too, since its operation has finished.
      *
      * A refund whose lookup changed nothing waits before the next one: 1 minute, then twice as long each
      * time up to $recoverMaxMinutes; a change of status starts over. Never-looked-at refunds come first,
      * then the longest due, so refunds that stay unclear cannot crowd the others out of $limit.
+     *
+     * A refund the provider reported pending that aFina did not send is never looked up (the provider holds no
+     * request of aFina for it); once it is older than $providerPendingMaxDays it becomes `unknown` with
+     * PROVIDER_PENDING_EXPIRED for the operator, still reserved, and its outcome fact still settles it. Those count
+     * against $limit first.
      *
      * @return int refunds that changed status
      */
     public function recover(int $limit = 50): int
     {
         $now = Carbon::now();
+        [$looked, $expired] = $this->expireProviderPending($now, $limit);
+        // One budget for the run: provider pending refunds looked at count against $limit.
+        $limit -= $looked;
+
+        if ($limit <= 0) {
+            return $expired;
+        }
+
         $stale = $now->copy()->subSeconds($this->staleSeconds);
         $rows = DB::table('afina_refunds')
             ->whereNotNull('idempotency_key')
@@ -165,7 +193,27 @@ final class PaymentRefunder
             }
         }
 
-        return $changed;
+        return $changed + $expired;
+    }
+
+    /**
+     * Provider-origin pending refunds past their life become `unknown` for the operator; their amount stays reserved.
+     *
+     * @return array{int, int} refunds looked at and refunds that changed
+     */
+    private function expireProviderPending(Carbon $now, int $limit): array
+    {
+        $before = $now->copy()->subDays($this->providerPendingMaxDays);
+        $ids = DB::table('afina_refunds')->whereNull('idempotency_key')->where('status', RefundStatus::PENDING)
+            ->where('created_at', '<', $before)->orderBy('id')->limit($limit)->pluck('id');
+        $changed = 0;
+
+        foreach ($ids as $id) {
+            $changed += DB::table('afina_refunds')->where('id', $id)->whereNull('idempotency_key')->where('status', RefundStatus::PENDING)
+                ->update(['status' => RefundStatus::UNKNOWN, 'error_code' => self::PROVIDER_PENDING_EXPIRED, 'updated_at' => $now] + RefundStatus::RECOVER_RESET);
+        }
+
+        return [count($ids), $changed];
     }
 
     /** The next lookup of a refund whose last one changed nothing; a row that moved meanwhile keeps its reset. */
@@ -188,14 +236,18 @@ final class PaymentRefunder
             return false; // uninstalled provider package: it waits, reserved
         }
 
-        if ($row->status === RefundStatus::PENDING) {
+        // The provider answered already (its operation finished), so its refund is looked up directly.
+        if ($row->status === RefundStatus::PENDING || ($row->status === RefundStatus::UNKNOWN && $row->error_code === self::RECORDED_ELSEWHERE)) {
             $operation = DB::table('afina_operations')->where('id', (string) $row->operation_id)->first();
             $found = $provider->findRefund($this->request($row, $payment, $connection, (string) $row->operation_id, (string) $row->idempotency_key,
                 self::time($operation?->created_at), self::time($operation?->last_dispatched_at)));
 
-            return match ($found?->status) {
-                OutcomeStatus::CONFIRMED => $this->confirm($row, $payment, $connection, $found),
-                OutcomeStatus::REJECTED => $this->mark($row->id, RefundStatus::FAILED, ['error_code' => $found->errorCode]),
+            return match (true) {
+                $found?->status === OutcomeStatus::CONFIRMED => $this->confirm($row, $payment, $connection, $found),
+                $found?->isRecordedElsewhere() => $this->heldElsewhere($row, $payment, $found)
+                    && $this->mark($row->id, RefundStatus::FAILED, ['error_code' => self::RECORDED_ELSEWHERE]),
+                $found?->status === OutcomeStatus::REJECTED => $this->mark($row->id, RefundStatus::FAILED, ['error_code' => $found->errorCode]),
+                $found?->status === OutcomeStatus::PENDING => $this->pending($row, $payment, $connection, $found),
                 default => false,
             };
         }
@@ -205,8 +257,8 @@ final class PaymentRefunder
         $operation = $this->runner->run(
             $this->operationRequest($row, $payment, $connection),
             static fn () => throw new OperationRejectedException(self::NOT_DISPATCHED),
-            fn (OperationContext $op) => self::recovered($provider->findRefund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey,
-                $op->createdAt, $op->lastDispatchedAt))),
+            fn (OperationContext $op) => $this->recovered($row, $payment, $provider->findRefund($this->request($row, $payment, $connection, $op->operationId,
+                $op->idempotencyKey, $op->createdAt, $op->lastDispatchedAt))),
         );
 
         $before = $row->status;
@@ -298,8 +350,8 @@ final class PaymentRefunder
             $this->operationRequest($row, $payment, $connection),
             fn (OperationContext $op) => self::answer($provider->refund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey,
                 $op->createdAt, $op->lastDispatchedAt))),
-            fn (OperationContext $op) => self::recovered($provider->findRefund($this->request($row, $payment, $connection, $op->operationId, $op->idempotencyKey,
-                $op->createdAt, $op->lastDispatchedAt))),
+            fn (OperationContext $op) => $this->recovered($row, $payment, $provider->findRefund($this->request($row, $payment, $connection, $op->operationId,
+                $op->idempotencyKey, $op->createdAt, $op->lastDispatchedAt))),
         );
 
         return $this->settle($row, $payment, $connection, $operation);
@@ -382,16 +434,29 @@ final class PaymentRefunder
 
     /**
      * A lookup's answer. Never Recovery::absent(): that would send refund() again for the same key.
-     * Not received is final instead, and the next request with a new key may refund.
+     * Not received is final instead, and the next request with a new key may refund. Recorded elsewhere
+     * is final only when aFina holds that provider refund under another refund of the payment.
      */
-    private static function recovered(?RefundResult $found): Recovery
+    private function recovered(object $row, object $payment, ?RefundResult $found): Recovery
     {
-        return match ($found?->status) {
-            null => Recovery::failed(self::NOT_RECEIVED),
-            OutcomeStatus::REJECTED => Recovery::failed($found->errorCode ?? 'rejected'),
-            OutcomeStatus::UNKNOWN => Recovery::inconclusive('Provider refund outcome unknown.'),
+        return match (true) {
+            $found === null => Recovery::failed(self::NOT_RECEIVED),
+            $found->isRecordedElsewhere() => $this->heldElsewhere($row, $payment, $found)
+                ? Recovery::failed(self::RECORDED_ELSEWHERE) : Recovery::inconclusive('Provider refund recorded elsewhere is not held here.'),
+            $found->status === OutcomeStatus::REJECTED => Recovery::failed($found->errorCode ?? 'rejected'),
+            $found->status === OutcomeStatus::UNKNOWN => Recovery::inconclusive('Provider refund outcome unknown.'),
             default => Recovery::found($found->toArray()),
         };
+    }
+
+    /** Whether another refund of the same payment holds the provider refund of a recordedElsewhere() answer and keeps its amount. */
+    private function heldElsewhere(object $row, object $payment, RefundResult $found): bool
+    {
+        $claim = RefundClaims::holder((string) $payment->connection_id, (string) $found->providerRefundId);
+
+        return $claim !== null && $claim->refund_uuid !== $row->uuid && (int) $claim->payment_id === (int) $row->payment_id
+            && DB::table('afina_refunds')->where('uuid', $claim->refund_uuid)->where('payment_id', $row->payment_id)
+                ->whereIn('status', RefundStatus::RESERVING)->exists();
     }
 
     /** Brings the refund row in line with its operation; safe to repeat. */
@@ -416,35 +481,78 @@ final class PaymentRefunder
     {
         return $result->status === OutcomeStatus::CONFIRMED
             ? $this->confirm($row, $payment, $connection, $result)
-            : $this->mark($row->id, RefundStatus::PENDING, ['provider_refund_id' => $result->providerRefundId]);
+            : $this->pending($row, $payment, $connection, $result);
     }
 
     /** The confirmed answer as a REFUND fact, deduplicated with webhooks and lookups by the provider refund id. */
     private function confirm(object $row, object $payment, Connection $connection, RefundResult $result): bool
     {
+        return $this->journal($row, $connection, $this->fact(FactKind::REFUND, $row, $payment, $result, (string) $result->refundedAt));
+    }
+
+    /** A pending answer with the provider's refund id goes through the journal as well, which links that id to this refund only. */
+    private function pending(object $row, object $payment, Connection $connection, RefundResult $result): bool
+    {
+        if ($result->providerRefundId === null) {
+            return $this->mark($row->id, RefundStatus::PENDING);
+        }
+
+        // A pending refund has no provider time yet; the journal stores none for it.
+        return $this->journal($row, $connection, $this->fact(FactKind::REFUND_PENDING, $row, $payment, $result, Timestamp::format(Carbon::now())));
+    }
+
+    private function fact(FactKind $kind, object $row, object $payment, RefundResult $result, string $at): ProviderFact
+    {
         $capture = DB::table('afina_transactions')->where('fact_id', $row->parent_fact_id)->first();
-        $fact = new ProviderFact(
-            FactKind::REFUND,
+
+        return new ProviderFact(
+            $kind,
             (string) $result->providerRefundId,
             (string) ($payment->remote_payment_id ?? $payment->uuid),
             $payment->uuid,
             new Money((int) $row->amount_minor, $row->currency),
-            (string) $result->refundedAt,
+            $at,
             $payment->method_code,
             array_filter($result->evidence, static fn ($v) => is_scalar($v) || $v === null),
             refundRef: $row->uuid,
             captureRef: $capture?->provider_fact_id,
-            fees: $result->fees,
+            fees: $kind === FactKind::REFUND ? $result->fees : [],
         );
+    }
 
+    /** @return bool whether the refund changed */
+    private function journal(object $row, Connection $connection, ProviderFact $fact): bool
+    {
         try {
-            DB::transaction(fn () => $this->journal->apply($connection, $fact, 'refund:' . $row->uuid));
+            $applied = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'refund:' . $row->uuid), 3);
         } catch (QuarantineException $e) {
+            // Another refund holds this provider refund: nothing is recorded for this one, it stays reserved for an operator.
+            if ($e->claimedBy !== null) {
+                return $this->recordedElsewhere($row->id);
+            }
+
             // Confirmed by the provider but not safe to journal: it stays reserved for an operator.
             return $this->mark($row->id, RefundStatus::UNKNOWN, ['error_code' => $e->reason]);
         }
 
-        return true;
+        return $fact->kind === FactKind::REFUND || $applied === PaymentJournal::APPLIED;
+    }
+
+    /** `unknown` with RECORDED_ELSEWHERE, from requested or pending too, so recover() looks its refund up again; never out of a final status. */
+    private function recordedElsewhere(int|string $id): bool
+    {
+        return DB::transaction(function () use ($id) {
+            $row = DB::table('afina_refunds')->where('id', $id)->lockForUpdate()->first();
+
+            if (RefundStatus::isFinal($row->status) || ($row->status === RefundStatus::UNKNOWN && $row->error_code === self::RECORDED_ELSEWHERE)) {
+                return false;
+            }
+
+            DB::table('afina_refunds')->where('id', $id)->update(['status' => RefundStatus::UNKNOWN, 'error_code' => self::RECORDED_ELSEWHERE,
+                'updated_at' => Carbon::now()] + ($row->status === RefundStatus::UNKNOWN ? [] : RefundStatus::RECOVER_RESET));
+
+            return $row->status !== RefundStatus::UNKNOWN;
+        });
     }
 
     /** Moves the row forward only (see RefundStatus::advance), under its lock. */

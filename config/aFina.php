@@ -108,6 +108,9 @@ return [
         // afina:finance:recover looks up an unclear refund again 1 minute after a lookup that settled nothing, then
         // twice as long each time, up to this many minutes.
         'recover_max_minutes' => 360,
+        // A refund the provider reported pending that aFina did not send (e.g. one started in the provider's dashboard)
+        // is never looked up; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
+        'provider_pending_max_days' => 30,
     ],
 
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).

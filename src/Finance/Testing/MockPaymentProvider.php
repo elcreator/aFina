@@ -44,7 +44,7 @@ use Elcreator\aFina\Operations\Recovery;
  * Notifications are JSON `{id, type, livemode, account, data: {payment_id,
  * payment_ref, capture_id, amount_minor, currency, method, occurred_at, failure_code?, refund_id?, refund_ref?, fees?}}`
  * of type payment.pending, payment.captured, payment.failed, payment.expired, payment.canceled,
- * refund.succeeded or refund.failed, signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
+ * refund.succeeded, refund.pending or refund.failed, signed with `X-Mock-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`
  * under the connection secret `webhook_secret`.
  *
  * An UNKNOWN outcome simulates a timeout after the payment was opened: it is kept
@@ -366,6 +366,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             'payment.expired' => FactKind::EXPIRED,
             'payment.canceled' => FactKind::CANCELED,
             'refund.succeeded' => FactKind::REFUND,
+            'refund.pending' => FactKind::REFUND_PENDING,
             'refund.failed' => FactKind::REFUND_FAILED,
             default => null,
         };
@@ -374,7 +375,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             return ProviderFacts::none();
         }
 
-        $refund = in_array($kind, [FactKind::REFUND, FactKind::REFUND_FAILED], true);
+        $refund = in_array($kind, [FactKind::REFUND, FactKind::REFUND_PENDING, FactKind::REFUND_FAILED], true);
 
         return new ProviderFacts(new ProviderFact(
             $kind,
@@ -386,7 +387,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             },
             (string) $data['payment_id'],
             isset($data['payment_ref']) ? (string) $data['payment_ref'] : null,
-            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) || ($invoice !== null && isset($data['amount_minor']))
+            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND, FactKind::REFUND_PENDING], true) || ($invoice !== null && isset($data['amount_minor']))
                 ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
             (string) $data['occurred_at'],
             (string) ($data['method'] ?? ''),

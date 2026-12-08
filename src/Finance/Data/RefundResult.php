@@ -10,7 +10,14 @@ use Elcreator\aFina\Finance\FinanceException;
 final readonly class RefundResult
 {
     /**
-     * @param string|null $providerRefundId required for CONFIRMED; for PENDING when the provider gave one
+     * Error code of recordedElsewhere(): the refund the provider holds for this request is recorded under another aFina
+     * refund, so this one returned no money of its own.
+     */
+    public const RECORDED_ELSEWHERE = 'refund_recorded_elsewhere';
+
+    /**
+     * @param string|null $providerRefundId required for CONFIRMED; for PENDING when the provider gave one; for
+     *        REJECTED with RECORDED_ELSEWHERE the refund recorded elsewhere
      * @param string|null $refundedAt required for CONFIRMED: provider time, RFC 3339 UTC with milliseconds
      * @param string|null $errorCode for REJECTED: a lowercase code such as `charge_already_refunded`, never message text
      * @param array<string, scalar|null> $evidence normalized, without secrets or card data
@@ -59,6 +66,23 @@ final readonly class RefundResult
     public static function rejected(string $errorCode, array $evidence = []): self
     {
         return new self(OutcomeStatus::REJECTED, null, null, $errorCode, $evidence);
+    }
+
+    /**
+     * "Not this refund", final: the only refund the provider holds for this request is $providerRefundId, and aFina
+     * recorded it under another refund of the payment (it is in RefundRequest::$recordedRefundRefs). From findRefund(),
+     * aFina releases the reservation (`failed`, error code RECORDED_ELSEWHERE) only when it holds that id under another
+     * refund of the same payment that keeps its amount; otherwise the refund stays reserved as unclear.
+     */
+    public static function recordedElsewhere(string $providerRefundId, array $evidence = []): self
+    {
+        return new self(OutcomeStatus::REJECTED, $providerRefundId, null, self::RECORDED_ELSEWHERE, $evidence);
+    }
+
+    /** Whether this is a recordedElsewhere() answer. */
+    public function isRecordedElsewhere(): bool
+    {
+        return $this->status === OutcomeStatus::REJECTED && $this->errorCode === self::RECORDED_ELSEWHERE && $this->providerRefundId !== null;
     }
 
     public static function unknown(): self
