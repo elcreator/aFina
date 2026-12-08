@@ -66,3 +66,30 @@ it('keeps rendering bytes another document still uses', function () {
 
     expect(stream_get_contents(afinaDocFiles()->read(afinaDocQueries()->find($other->id)->filesOf(DocumentFile::VISUAL)[0])))->toBe(AFINA_DOC_PDF);
 });
+
+it('keeps the rendering bytes when the transaction around an erasure rolls back', function () {
+    DB::connection()->setTransactionManager(new Illuminate\Database\DatabaseTransactionsManager());
+    $disk = Container::getInstance()->make('filesystem')->disk('storage');
+
+    DB::beginTransaction();
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $during = $disk->exists($this->pdf->path);
+    DB::rollBack();
+
+    expect($during)->toBeTrue();
+
+    expect($disk->exists($this->pdf->path))->toBeTrue()
+        ->and(afinaDocQueries()->find($this->id)->restrictedAt)->toBeNull();
+
+    DB::transaction(fn () => (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request'));
+
+    expect($disk->exists($this->pdf->path))->toBeFalse();
+});
+
+it('records no actor for a status reported after the erasure', function () {
+    (new SubjectData())->erase(new SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    afinaDocRegistry()->transition($this->id, new StatusReport(DocumentStatus::RESPONSE, DocumentStatus::ACCEPTED, reason: 'ok', actor: 'Jana Nováková'));
+
+    expect(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[1]->actor)->toBeNull()
+        ->and(afinaDocQueries()->history($this->id, DocumentStatus::RESPONSE)[1]->reason)->toBeNull();
+});

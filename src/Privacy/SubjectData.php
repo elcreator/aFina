@@ -176,10 +176,13 @@ final class SubjectData
             return ['erasure_id' => $erasureId, 'summary' => $summary];
         });
 
-        // After the commit: a rollback must not leave rows pointing at removed bytes.
-        foreach ($removed as $file) {
-            ($this->files ?? Container::getInstance()->make(DocumentFiles::class))->delete($file);
-        }
+        // After the outermost commit: a rollback must not leave rows pointing at removed bytes.
+        $delete = function () use ($removed): void {
+            foreach ($removed as $file) {
+                ($this->files ?? Container::getInstance()->make(DocumentFiles::class))->delete($file);
+            }
+        };
+        $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($delete) : $delete();
 
         return $result;
     }

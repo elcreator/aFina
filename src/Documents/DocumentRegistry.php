@@ -237,7 +237,20 @@ final class DocumentRegistry
         $times = (array) json_decode((string) ($row->status_times ?? '{}'), true);
         $history = $db->table('afina_document_statuses')->where('document_id', $row->id)->where('dimension', $dimension);
 
-        if ($report->status === $current || $history->clone()->where('status', $report->status)->where('status_at', self::column($report->at))->exists()) {
+        if ($history->clone()->where('status', $report->status)->where('status_at', self::column($report->at))->exists()) {
+            return [null, false, false];
+        }
+
+        $restricted = $row->restricted_at !== null;
+
+        // The same status reported again later: its time moves on so an older report stays late; no event.
+        if ($report->status === $current) {
+            if (isset($times[$dimension]) && $report->at > $times[$dimension]) {
+                $db->table('afina_document_statuses')->insert(self::historyRow($row, $report, $current, true, null, $restricted));
+                $times[$dimension] = $report->at;
+                $db->table('afina_documents')->where('id', $row->id)->update(['status_times' => self::json($times), 'updated_at' => Carbon::now()]);
+            }
+
             return [null, false, false];
         }
 
@@ -250,21 +263,7 @@ final class DocumentRegistry
         }
 
         $eventId = $late ? null : IntegrationEvent::newId();
-        $reason = $row->restricted_at === null && $report->reason !== null ? SecretMask::redact($report->reason, 500) : null;
-        $db->table('afina_document_statuses')->insert([
-            'document_id' => $row->id,
-            'dimension' => $dimension,
-            'status' => $report->status,
-            'previous_status' => $current,
-            'reason' => $reason === '' ? null : $reason,
-            'source' => $report->source,
-            'actor' => $report->actor,
-            'evidence' => $report->evidence,
-            'status_at' => self::column($report->at),
-            'applied' => !$late,
-            'event_id' => $eventId,
-            'created_at' => Carbon::now(),
-        ]);
+        $db->table('afina_document_statuses')->insert(self::historyRow($row, $report, $current, !$late, $eventId, $restricted));
 
         if ($late) {
             return [null, true, false];
@@ -312,12 +311,12 @@ final class DocumentRegistry
         $now = Carbon::now();
         $changed = false;
 
-        $original = $document->original();
+        // The stored original and every incoming one must be the same content.
+        $originals = array_map(static fn (DocumentFile $f) => $f->sha256,
+            array_filter([$document->original(), ...$files], static fn (?DocumentFile $f) => $f?->role === DocumentFile::ORIGINAL));
 
-        foreach ($files as $file) {
-            if ($file->role === DocumentFile::ORIGINAL && $original !== null && $original->sha256 !== $file->sha256) {
-                throw new DocumentConflictException(['original'], "Document {$document->id} already holds another original file; an original is never replaced.");
-            }
+        if (count(array_unique($originals)) > 1) {
+            throw new DocumentConflictException(['original'], "Document {$document->id} would hold two different original files; an original is never replaced.");
         }
 
         $held = array_map(static fn (DocumentLink $l) => $l->key(), $document->links);
@@ -389,6 +388,31 @@ final class DocumentRegistry
         }
 
         return $update !== [] || $changed;
+    }
+
+    /**
+     * A status history row; after an erasure without the reason and the actor, which may name a person.
+     *
+     * @return array<string, mixed>
+     */
+    private static function historyRow(object $row, StatusReport $report, ?string $previous, bool $applied, ?string $eventId, bool $restricted): array
+    {
+        $reason = !$restricted && $report->reason !== null ? SecretMask::redact($report->reason, 500) : null;
+
+        return [
+            'document_id' => $row->id,
+            'dimension' => $report->dimension,
+            'status' => $report->status,
+            'previous_status' => $previous,
+            'reason' => $reason === '' ? null : $reason,
+            'source' => $report->source,
+            'actor' => $restricted ? null : $report->actor,
+            'evidence' => $report->evidence,
+            'status_at' => self::column($report->at),
+            'applied' => $applied,
+            'event_id' => $eventId,
+            'created_at' => Carbon::now(),
+        ];
     }
 
     private function had(DbConnection $db, object $row, string $dimension, string $status): bool

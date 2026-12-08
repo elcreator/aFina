@@ -372,3 +372,30 @@ it('publishes a file whose hash holds a card-like digit run between letters', fu
     expect($result->eventIds)->toHaveCount(1)
         ->and((new EventStore())->find($result->eventIds[0])->event->payload['files'][0]['sha256'])->toBe($sha);
 });
+
+it('advances the time of a repeated status so an older report stays late', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice())->document->id;
+    $registry = afinaDocRegistry();
+    $registry->transition($id, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, '2027-01-15T10:00:00.000Z'));
+    $again = $registry->transition($id, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, '2027-01-15T12:00:00.000Z', source: 'peppol'));
+    $old = $registry->transition($id, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, '2027-01-15T11:00:00.000Z'));
+
+    expect($again->eventIds)->toBe([])
+        ->and($again->document->statusTimes[DocumentStatus::DELIVERY])->toBe('2027-01-15T12:00:00.000Z')
+        ->and($old->late)->toHaveCount(1)
+        ->and($old->document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and(array_map(static fn (StatusReport $r) => [$r->status, $r->applied], afinaDocQueries()->history($id, DocumentStatus::DELIVERY)))
+        ->toBe([[DocumentStatus::DELIVERED, true], [DocumentStatus::DELIVERED, true], [DocumentStatus::FAILED, false]]);
+});
+
+it('refuses two different originals in one attach or amend call', function () {
+    $files = afinaDocFiles();
+    $a = $files->put(AFINA_DOC_UBL, DocumentFile::ORIGINAL, 'application/xml');
+    $b = $files->put(str_replace('0001', '0009', AFINA_DOC_UBL), DocumentFile::ORIGINAL, 'application/xml');
+    $id = afinaDocRegistry()->record(afinaDocInvoice())->document->id;
+
+    expect(fn () => afinaDocRegistry()->attach($id, $a, $b))->toThrow(DocumentConflictException::class)
+        ->and(fn () => afinaDocRegistry()->amend($id, files: [$a, $b]))->toThrow(DocumentConflictException::class)
+        ->and(afinaDocQueries()->find($id)->files)->toBe([])
+        ->and(afinaDocRegistry()->attach($id, $a, $a)->files)->toHaveCount(1);
+});
