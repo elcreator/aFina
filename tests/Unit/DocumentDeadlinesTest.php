@@ -398,6 +398,24 @@ it('checks deadline events against the contract and keeps them apart from the st
             $broken->correlation_id, null, ['basis' => ''] + $broken->payload)))->toThrow(InvalidEventException::class, '/payload/basis');
 });
 
+it('copies an older deadline the document already met as fulfilled, as of the status, without an event', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [
+        afinaDeadline('2027-01-14', fulfilledBy: [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]),
+        afinaDeadline('2027-01-15', DocumentDeadline::ISSUE_BY, [DocumentStatus::DELIVERY => [DocumentStatus::DELIVERED]]),
+    ]))->document->id;
+    DB::connection()->getSchemaBuilder()->drop('afina_document_deadlines');
+    afinaDocRegistry()->transition($id, new StatusReport(DocumentStatus::REPORTING, DocumentStatus::REPORTED, '2027-01-13T10:00:00.000Z', evidence: 'upo-5'));
+
+    (require afinaPath('database/migrations/2026_12_16_000001_create_afina_document_deadlines.php'))->up();
+    $report = afinaWatcher()->run();
+
+    expect([afinaWatched($id)->state, afinaWatched($id)->fulfilledAt, afinaWatched($id)->evidence])->toBe(['fulfilled', '2027-01-13T10:00:00.000Z', 'upo-5'])
+        ->and(afinaWatched($id)->overdueAt)->toBeNull()
+        ->and(afinaWatched($id, 'issue_by')->state)->toBe('warned')
+        ->and([$report['overdue'], $report['warned']])->toBe([0, 1])
+        ->and(array_column(afinaDeadlineEvents(), 'type'))->toBe([DocumentContract::DEADLINE_APPROACHING]);
+});
+
 it('copies deadlines recorded before the watch table, a past one as overdue without an event', function () {
     $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-10'), afinaDeadline('2027-02-10', DocumentDeadline::ISSUE_BY)]))->document->id;
     DB::connection()->getSchemaBuilder()->drop('afina_document_deadlines');

@@ -164,14 +164,17 @@ final class DeadlineStore
     }
 
     /**
-     * Copies the deadlines documents recorded before the watch table existed (the migration). One whose last
-     * day already ended starts as overdue without an event: nobody reported it met, and announcing every old
-     * deadline at once on the first run would flood the subscribers. Re-runnable: a row there already stays.
+     * Copies the deadlines documents recorded before the watch table existed (the migration). One a status the
+     * document reached meets starts fulfilled, as at insert; one whose last day already ended otherwise starts as
+     * overdue without an event: nobody reported it met, and announcing every old deadline at once on the first
+     * run would flood the subscribers. Re-runnable: a row there already stays.
      */
     public static function adopt(DbConnection $db, Carbon $now): void
     {
         $db->table('afina_documents')->whereNotNull('deadlines')->select(['id', 'deadlines'])->chunkById(200, static function ($documents) use ($db, $now) {
             foreach ($documents as $document) {
+                $inserted = [];
+
                 foreach ((array) json_decode((string) $document->deadlines, true) as $data) {
                     try {
                         $deadline = DocumentDeadline::fromArray((array) $data);
@@ -179,8 +182,7 @@ final class DeadlineStore
                         continue;
                     }
 
-                    $past = $deadline->dueAt()->lessThanOrEqualTo($now);
-                    $db->table(self::TABLE)->insertOrIgnore([
+                    $added = $db->table(self::TABLE)->insertOrIgnore([
                         'document_id' => $document->id,
                         'kind' => $deadline->kind,
                         'due' => $deadline->due,
@@ -188,11 +190,18 @@ final class DeadlineStore
                         'basis' => $deadline->basis,
                         'fulfilled_by' => $deadline->fulfilledBy === [] ? null : json_encode($deadline->fulfilledBy, JSON_THROW_ON_ERROR),
                         'due_at' => self::column($deadline->dueAt()),
-                        'state' => $past ? WatchedDeadline::OVERDUE : WatchedDeadline::OPEN,
-                        'overdue_at' => $past ? self::column($now) : null,
+                        'state' => WatchedDeadline::OPEN,
                         'created_at' => $now,
                         'updated_at' => $now,
                     ]);
+                    $inserted = $added === 1 ? [...$inserted, $deadline->kind] : $inserted;
+                }
+
+                if ($inserted !== []) {
+                    // As at insert: a status the document reached meanwhile meets the deadline; what is left and past is overdue.
+                    self::closeByHistory($db, (int) $document->id, $now);
+                    $db->table(self::TABLE)->where('document_id', $document->id)->whereIn('kind', $inserted)->where('state', WatchedDeadline::OPEN)
+                        ->where('due_at', '<=', self::column($now))->update(['state' => WatchedDeadline::OVERDUE, 'overdue_at' => self::column($now)]);
                 }
             }
         });
