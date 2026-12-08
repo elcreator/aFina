@@ -1515,14 +1515,17 @@ $orderId = $event->source_entity_id;
 $unpaid = $shop instanceof OrderQueryProviderInterface
     && $shop->openOrders(new OrderQuery(ids: [$orderId], limit: 1))->items !== [];
 
-if ($unpaid && !$this->proformas->issued($orderId)) {
-    $this->proformas->issue($shop->get($orderId));
+// The event may be late: the buyer can have switched to a card since. Decide on the current order.
+$current = $shop->get($orderId);
+
+if ($unpaid && $current->paymentMethod?->kind === PaymentMethod::BANK_TRANSFER && !$this->proformas->issued($orderId)) {
+    $this->proformas->issue($current);
 }
 
 return DeliveryOutcome::succeeded();
 ```
 
-A paid or cancelled order gets no proforma. Your own record of issued proformas makes a repeated or late event
+A paid or cancelled order, or one whose current method is no longer a bank transfer, gets no proforma. Your own record of issued proformas makes a repeated or late event
 harmless. Record the proforma with `DocumentRegistry` (see [Recording legal documents](#recording-legal-documents))
 so the shop and the manager see it.
 
