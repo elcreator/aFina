@@ -167,6 +167,30 @@ it('never links a pending answer to a provider refund another refund holds', fun
         ->and(afinaClaimsMoney($payment))->toBe(['journal' => 1, 'refunded' => 4000, 'events' => 1]);
 });
 
+it('records nothing for a confirmed answer naming a refund the provider reported pending under its own row, which then confirms once', function () {
+    $payment = afinaClaimsCaptured();
+    // The provider row holds the refund but has no journal row yet: the claim alone decides.
+    $this->mock->beforeRefundAnswer = function (RefundRequest $request, RefundResult $applied) use ($payment) {
+        afinaClaimsNotify('evt_dash_pending', 'refund.pending', $payment, $applied->providerRefundId, 4000);
+    };
+
+    $site = afinaClaimsRefund($payment, 4000);
+    $provider = DB::table('afina_refunds')->whereNull('idempotency_key')->first();
+
+    expect([$site->status, $site->errorCode, $site->providerRefundId])->toBe([RefundStatus::UNKNOWN, PaymentRefunder::RECORDED_ELSEWHERE, null])
+        ->and($provider)->toMatchObject(['status' => 'pending', 'amount_minor' => 4000])
+        ->and(afinaClaimsMoney($payment))->toBe(['journal' => 0, 'refunded' => 0, 'events' => 0]);
+
+    // A failure echoing the site refund for the provider row's refund is not the site refund's.
+    afinaFinanceDeliver(afinaFinanceBody('evt_failed', 'refund.failed', $payment, ['refund_id' => $provider->provider_refund_id, 'refund_ref' => $site->refundId]));
+    afinaClaimsNotify('evt_done', 'refund.succeeded', $payment, $provider->provider_refund_id, 4000);
+
+    expect(afinaClaimsReceipt('evt_failed')->last_error_code)->toBe('refund_mismatch')
+        ->and(afinaClaimsRow($site->refundId))->toMatchObject(['status' => 'unknown', 'provider_refund_id' => null])
+        ->and(afinaClaimsRow($provider->uuid)->status)->toBe('confirmed')
+        ->and(afinaClaimsMoney($payment))->toBe(['journal' => 1, 'refunded' => 4000, 'events' => 1]);
+});
+
 it('stores the provider refund id of a pending answer on its own refund through the claim', function () {
     $payment = afinaClaimsCaptured();
     $this->mock->nextRefund = OutcomeStatus::PENDING;

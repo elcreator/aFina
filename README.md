@@ -682,8 +682,9 @@ money went back: only a provider fact records a refund.
 - **Facts.** A refund is recorded from a `ProviderFact` of kind `FactKind::REFUND`, from the provider answer, a
   notification, the recovery or a refund made in the provider dashboard: one `refund` row in `afina_transactions`
   naming the capture as parent, `refunded_minor` on the payment and one `PaymentRefunded` through the outbox. A
-  notification that arrives before the answer confirms the same refund; a dashboard refund gets its own confirmed
-  row without an operation. A refund over the captured amount is quarantined (`over_refund`), never applied.
+  notification that arrives before the answer and echoes the refund confirms the same refund; a dashboard refund gets
+  its own confirmed row without an operation. A refund over the captured amount is quarantined (`over_refund`), never
+  applied.
   `FactKind::REFUND_FAILED` releases a pending refund. The payment status stays `captured`.
 - **Pending at the provider.** `FactKind::REFUND_PENDING` is a refund the provider holds as pending, such as a SEPA
   refund started in its dashboard: it reserves the amount on a `pending` refund (origin `provider`) without a journal
@@ -695,8 +696,9 @@ money went back: only a provider fact records a refund.
   notification that names one refund for a provider refund another refund holds is quarantined (`refund_mismatch`)
   and nothing is relinked. A provider answer to `refund()` or `findRefund()` that names such a provider refund records
   nothing: the refund becomes `unknown` with the code `refund_recorded_elsewhere` and keeps its amount; the order
-  screen and the Payments tab say so. It is released (`failed`, same code) only when `findRefund()` answers
-  `RefundResult::recordedElsewhere($id)` and aFina holds that id under another refund of the payment.
+  screen and the Payments tab say so. A lookup releases it (`failed`, same code) only when `findRefund()` answers
+  `RefundResult::recordedElsewhere($id)` and aFina holds that id under another refund of the payment; from
+  `refund()` that answer is a rejection like any other and releases at once, since nothing was refunded.
 - **Reading refunds.** `Finance\Refunds\RefundQueries::forPayment($paymentUuid)` lists every refund of a payment,
   oldest first, as `RefundRecord`s: `uuid`, `providerRefundId`, `status` (`requested`, `pending`, `unknown`,
   `confirmed` or `failed`), `amountMinor`, `currency`, `origin` (`afina`, or `provider` for a refund recorded from a

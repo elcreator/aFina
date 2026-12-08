@@ -27,7 +27,8 @@ final readonly class RefundRequest
      * @param list<string> $recordedRefundRefs provider refund ids aFina already holds for the other refunds of this payment
      *        (requested, pending, unknown or confirmed; never failed ones, never this refund), e.g. a dashboard refund
      *        recorded from a notification. A refund the provider made outside aFina and that is not listed here is not
-     *        recorded yet; one listed here must never be returned as this refund.
+     *        recorded yet; one listed here must never be returned as this refund (aFina would record nothing for it and
+     *        leave it `unknown`, see RefundResult::recordedElsewhere()).
      */
     public function __construct(
         public string $refundId,

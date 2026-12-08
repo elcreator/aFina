@@ -1354,8 +1354,10 @@ it in the database (`afina_refund_claims`), so of two writers only one wins:
   `RefundResult::recordedElsewhere($providerRefundId)`. aFina then releases the request's reservation (`failed`, code
   `refund_recorded_elsewhere`) once it holds `$providerRefundId` under another refund of the same payment that keeps
   its amount; otherwise the refund stays `unknown`. A refund left `unknown` with that code is looked up again by
-  `afina:finance:recover`. Never answer it for a refund you are not sure about: `RefundResult::unknown()` is always
-  safe.
+  `afina:finance:recover`. From `refund()` the same answer is a plain rejection and releases at once. Never answer it
+  for a refund you are not sure about: `RefundResult::unknown()` is always safe.
+- A notification lists facts of one receipt, applied together: a fact quarantined for a mismatch holds back the other
+  facts of that receipt as well, until an operator replays or dismisses it.
 
 **Pending refunds.** A refund the provider holds as pending, without aFina metadata (a SEPA refund started in the
 dashboard), is a `FactKind::REFUND_PENDING` fact: `providerFactId` the provider refund id, `money` the amount,
