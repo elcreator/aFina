@@ -196,6 +196,41 @@ it('publishes the canonical PaymentCaptured payload through the outbox', functio
         ->and($payload['fees'])->toBe([]);
 });
 
+it('journals the capture of a stored payment whose order has no commerce source instead of quarantining it', function () {
+    $payment = afinaFinancePay();
+    // As initiation stored it before the commerce source was required.
+    DB::table('afina_payments')->where('uuid', $payment)->update(['commerce_source' => '']);
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_nosource', 'payment.captured', $payment));
+    $event = (new EventStore())->after(0)[0]->event;
+
+    expect(DB::table('afina_finance_webhook_receipts')->value('status'))->toBe('done')
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaFinancePayment($payment)->status)->toBe('captured')
+        ->and($event->payload['allocations'])->toBe([])
+        ->and($event->payload['extras'])->toBe(['unallocated_order' => ['order_local_id' => '813', 'reason' => 'no_commerce_source']]);
+});
+
+it('fills fees from the provider fact into the PaymentCaptured and the journal metadata', function () {
+    $payment = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_fee', 'payment.captured', $payment, ['fees' => [
+        ['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing'],
+        ['amount_minor' => 50, 'currency' => 'USD', 'kind' => 'platform'],
+    ]]));
+
+    $event = (new EventStore())->after(0)[0]->event;
+    $fact = \Elcreator\aFina\Events\Payments\PaymentFact::fromEvent($event);
+
+    expect($event->payload['fees'])->toBe([
+        ['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing'],
+        ['amount_minor' => 50, 'currency' => 'USD', 'kind' => 'platform'],
+    ])
+        ->and($fact->feesIn('EUR'))->toBe(390)
+        ->and($fact->fees[1]->kind)->toBe('platform')
+        ->and(json_decode(DB::table('afina_transactions')->value('metadata'), true)['fees'][0])
+        ->toBe(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']);
+});
+
 it('keeps a test-mode payment away from live consumers', function () {
     $registry = $this->app->make(SubscriptionRegistry::class);
     $live = new AfinaFinanceRecordingSubscriber('azoho.live.payments.v1');
@@ -499,7 +534,7 @@ it('fails a pending payment once with one minimised PaymentFailed, whatever repe
             'payment_id' => $payment, 'status' => 'failed', 'outcome' => 'failure', 'reason' => 'insufficient_funds', 'provider' => 'mock',
             'provider_ref' => 'failure:' . $row->remote_payment_id, 'amount_minor' => 12500, 'currency' => 'EUR', 'failed_at' => '2026-12-06T09:59:00.000Z',
             'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'test',
-            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']],
+            'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']], 'fees' => [],
         ]);
 });
 

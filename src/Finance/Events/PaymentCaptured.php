@@ -3,12 +3,17 @@
 namespace Elcreator\aFina\Finance\Events;
 
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Payments\PaymentAllocation;
+use Elcreator\aFina\Events\Payments\PaymentEvents;
+use Elcreator\aFina\Events\Payments\PaymentFact;
+use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 
 /**
  * Builds the canonical PaymentCaptured envelope (Finance spec section 11).
  * `payload.environment` is the transport discriminator and always equals
  * `payload.context.environment`; context correlation and causation equal the envelope's.
+ * The payload meets the payment event contract v1 (Events\Payments\PaymentContract).
  */
 final class PaymentCaptured
 {
@@ -19,53 +24,68 @@ final class PaymentCaptured
     /**
      * @param object $payment afina_payments row
      * @param object $transaction afina_transactions values just written
+     * @param list<PaymentFee> $fees what the provider reported for this capture
      */
-    public static function event(object $payment, object $transaction, ExecutionContext $context, string $eventId, string $capturedAt, string $recordedAt): IntegrationEvent
+    public static function event(object $payment, object $transaction, ExecutionContext $context, string $eventId, string $capturedAt, string $recordedAt, array $fees = []): IntegrationEvent
     {
-        $allocations = [];
-
-        if ($payment->order_local_id !== '') {
-            $allocations[] = [
-                // Derived from the fact, so a rebuilt payload keeps the same allocation identity.
-                'allocation_id' => self::uuidFrom($transaction->fact_id . '/allocation/0'),
-                'commerce_source' => $payment->commerce_source,
-                'order_local_id' => $payment->order_local_id,
-                'amount_minor' => (int) $transaction->amount_minor,
-            ];
-        }
-
-        return new IntegrationEvent(
-            $eventId,
+        $fact = new PaymentFact(
             self::TYPE,
-            1,
-            self::SOURCE,
-            self::ENTITY,
-            $payment->uuid,
-            // Internal payment sources have no connection; the envelope then omits it.
-            $payment->connection_id === '' ? null : $payment->connection_id,
-            $capturedAt,
-            $recordedAt,
-            $context->correlationId,
-            $context->causationId,
-            [
-                'fact_id' => $transaction->fact_id,
+            (int) $transaction->amount_minor,
+            $transaction->currency,
+            $payment->ledger_kind,
+            $payment->provider,
+            $transaction->provider_fact_id,
+            $context->environment,
+            self::allocations($payment, $transaction),
+            $fees,
+            $transaction->method_code,
+            extras: self::orderExtras($payment),
+            factId: $transaction->fact_id,
+            details: [
                 'parent_fact_id' => null,
                 'payment_id' => $payment->uuid,
                 'transaction_id' => $transaction->uuid,
-                'provider' => $payment->provider,
-                'provider_ref' => $transaction->provider_fact_id,
                 'provider_account' => $payment->account_key,
-                'amount_minor' => (int) $transaction->amount_minor,
-                'currency' => $transaction->currency,
                 'captured_at' => $capturedAt,
-                'ledger_kind' => $payment->ledger_kind,
-                'method_code' => $transaction->method_code,
-                'environment' => $context->environment,
                 'context' => $context->toArray(),
-                'allocations' => $allocations,
-                'fees' => [],
             ],
         );
+
+        // Internal payment sources have no connection; the envelope then omits it.
+        return PaymentEvents::event($fact, self::SOURCE, $payment->uuid, $capturedAt, $payment->connection_id === '' ? null : $payment->connection_id,
+            $eventId, $recordedAt, $context->correlationId, $context->causationId, self::ENTITY);
+    }
+
+    /**
+     * @internal The order link of a capture or refund row.
+     *
+     * A payment stored before initiation required a commerce source may name an order without one. Its
+     * money is still recorded, never quarantined for a missing label, but without an allocation: guessing a
+     * source could let a consumer such as the shop ledger mark an order of another system paid. The order
+     * id stays visible in `extras.unallocated_order` (see orderExtras()), so no consumer acts on it unasked.
+     *
+     * @return list<PaymentAllocation>
+     */
+    public static function allocations(object $payment, object $transaction): array
+    {
+        if ($payment->order_local_id === '' || $payment->commerce_source === '') {
+            return [];
+        }
+
+        // Derived from the fact, so a rebuilt payload keeps the same allocation identity.
+        return [new PaymentAllocation($payment->commerce_source, $payment->order_local_id, (int) $transaction->amount_minor,
+            self::uuidFrom($transaction->fact_id . '/allocation/0'))];
+    }
+
+    /**
+     * @internal `extras` of a payment whose order has no commerce source; empty otherwise.
+     * @return array{unallocated_order?: array{order_local_id: string, reason: string}}
+     */
+    public static function orderExtras(object $payment): array
+    {
+        return $payment->order_local_id !== '' && $payment->commerce_source === ''
+            ? ['unallocated_order' => ['order_local_id' => $payment->order_local_id, 'reason' => 'no_commerce_source']]
+            : [];
     }
 
     /** @internal Name-based UUID (v5 layout) so derived ids are stable. */

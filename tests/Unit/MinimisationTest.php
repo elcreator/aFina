@@ -46,7 +46,7 @@ function afinaK10Event(array $payload, string $entityId = '1001'): IntegrationEv
 {
     return IntegrationEvent::fromArray([
         'event_id' => IntegrationEvent::newId(),
-        'event_type' => 'PaymentCaptured',
+        'event_type' => 'OrderPaid',
         'schema_version' => 1,
         'source' => 'shop',
         'source_entity_type' => 'order',

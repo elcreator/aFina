@@ -71,6 +71,63 @@ positions follow commit order without gaps. The cost is that concurrent publishe
 publish late in the source transaction. `aggregate_seq` counts per `(source, source_entity_type, source_entity_id)`.
 Each record carries the residency label from the `residency` setting.
 
+## Payment events
+
+`PaymentCaptured`, `PaymentRefunded` and `PaymentFailed` share one payload contract, version 1, whatever their
+`source`: Finance, a donation connector or any other package. The JSON Schema is
+[resources/schemas/payment-events.v1.json](resources/schemas/payment-events.v1.json); the PHP side is
+`Events\Payments\PaymentContract`. The outbox refuses such an event that breaks the contract before it writes
+anything, with an `InvalidEventException` that names every offending member (`/payload/fees is required`).
+
+| Member | Type | Notes |
+| --- | --- | --- |
+| `amount_minor` | integer ≥ 1 | Minor units of `currency`. Required. |
+| `currency` | ISO 4217 code | Required. |
+| `ledger_kind` | `deposit`, `final` or `manual` | Required. A refund keeps the kind of its capture. |
+| `provider` | lowercase id | Required. The provider or internal source, e.g. `stripe`, `giftcard`. |
+| `provider_ref` | string | Required. The provider's id of this money movement; null only in a `PaymentFailed` whose create the provider refused. |
+| `environment` | `live` or `test` | Required. Fan-out follows it. |
+| `allocations` | list | Required, empty when the money pays no order (a donation). Items: `commerce_source`, `order_local_id`, optional `amount_minor` and `allocation_id`; together never more than `amount_minor`. |
+| `fees` | list | Required, empty when the provider reported none. Items: `amount_minor`, `currency` (may differ from the payment's) and `kind` (`processing`, `platform` or another lowercase code). |
+| `method_code` | string | Optional. |
+| `fact_id` | string | Optional. The canonical fact of this money movement. |
+| `refund_of` | object | `PaymentRefunded` only: the capture by `fact_id`, `provider_ref` or both. |
+| `lines` | list | `PaymentRefunded` only: `line_key`, `amount_minor`, optional `quantity` (decimal string). |
+| `backfill` | `true` | Optional history marker. |
+| `extras` | object | Optional, omitted when empty: everything only one source knows. |
+
+The other members are named by the schema per type and are optional: `payment_id`, `provider_account` and, Finance's,
+`transaction_id`, `context`, `captured_at` (`PaymentCaptured`, which also keeps `parent_fact_id: null`),
+`refund_id`, `parent_fact_id`, `parent_provider_ref`, `refunded_at`, `reason` (`PaymentRefunded`), and `status`
+(`failed`), `outcome`, `reason`, `failed_at` (`PaymentFailed`). Any other member is refused: source-specific data
+goes into `extras`.
+
+- **Consumers** (aDolibarr, aZoho, aAnalytics) read the common members only, and `extras` only for a source they
+  know. Minimisation keeps `extras` away from them: observe and analytics drop it with `fees`, and an allowlist keeps
+  it only when a pointer names `/extras` (a `*` in an allowlist never matches it; masks such as `/*/email` still
+  apply inside an allowed `extras`).
+- **Orders without a commerce source.** A Finance payment stored before initiation required a commerce source
+  may name an order without one. Its money is still recorded, but the events carry no allocation for it: the order
+  id is in `extras.unallocated_order` (`order_local_id`, `reason: no_commerce_source`), so no consumer acts on an
+  order of an unknown system.
+- **Typed reading.** `PaymentFact::fromEvent()` returns the typed payload (`money()`, `allocations`, `fees`,
+  `feesIn()`, `refundOf`, `lines`, `extras`, and the type's other members in `details`) and refuses a payload that
+  breaks the contract. With `lenient: true` it never throws: use it for a minimised view and for history stored
+  before the contract. Missing members get neutral defaults (no `environment` reads as live), unreadable items are
+  skipped, unknown members land in `extras` under their own name and every problem is listed in `violations`.
+
+  ```php
+  use Elcreator\aFina\Events\Payments\PaymentFact;
+
+  $fact = PaymentFact::fromEvent($event, lenient: true);
+  $fee = $fact->feesIn($fact->currency);  // fees reported in the payment's currency
+  $orders = array_map(static fn ($a) => $a->orderLocalId, $fact->allocations);
+  ```
+
+- **Publishing.** Build the event with `PaymentEvents::captured()`, `refunded()` or `failed()`, which throw at once
+  for a payload that breaks the contract (see
+  [Publishing payment events](docs/integration.md#publishing-payment-events)).
+
 ## Delivery
 
 `php artisan afina:deliver` hands queued deliveries to the subscribers registered in that process. A subscriber
@@ -536,7 +593,10 @@ operations come later.
   another object of that payment. The same event id with a different body, a notification for another environment
   or account, and an unknown payment are quarantined, never matched by amount.
 - **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
-  `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Facts are
+  `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
+  provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
+  confirmed refund answer (`RefundResult::confirmed()` argument `fees`) go into the event's `fees` and the journal
+  row's metadata. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. Payment status never moves back, except that a provider failure fails a `pending` payment.
   `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.
@@ -557,7 +617,8 @@ operations come later.
   revive it, and money that arrives after all is still captured. Each failure publishes one `PaymentFailed`
   through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused
   create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
-  `failed_at`, `ledger_kind`, `method_code`, `environment` and `allocations` (`commerce_source`, `order_local_id`); no execution context, provider account or customer data.
+  `failed_at`, `ledger_kind`, `method_code`, `environment`, `allocations` (`commerce_source`, `order_local_id`) and
+  `fees`; no execution context, provider account or customer data.
   No journal row is written, because no money moved.
 - **Refunds.** A provider that refunds declares the capability `refund` and implements
   `Finance\Contracts\Refundable`: `refund(RefundRequest): RefundResult` and `findRefund(RefundRequest): ?RefundResult`.
@@ -600,7 +661,8 @@ money went back: only a provider fact records a refund.
   `FactKind::REFUND_FAILED` releases a pending refund. The payment status stays `captured`.
 - **Event.** `PaymentRefunded` carries `refund_id`, `payment_id`, `fact_id`, `parent_fact_id`, `provider`,
   `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
-  `refunded_at`, `reason`, `ledger_kind`, `method_code`, `environment` and `allocations`; no customer data. An
+  `refund_of` (`fact_id` and `provider_ref` of the capture), `refunded_at`, `reason`, `ledger_kind`, `method_code`,
+  `environment`, `allocations`, `lines` (empty) and `fees`; no customer data. An
   observer sees only id, status, amount, currency and time.
 
 ### Refund recovery

@@ -419,6 +419,7 @@ final class PaymentRefunder
             array_filter($result->evidence, static fn ($v) => is_scalar($v) || $v === null),
             refundRef: $row->uuid,
             captureRef: $capture?->provider_fact_id,
+            fees: $result->fees,
         );
 
         try {

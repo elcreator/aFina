@@ -117,6 +117,12 @@ function afinaMcpConnection(string $provider = 'dolibarr', string $environment =
 function afinaMcpEvent(string $orderId = '813', string $type = 'OrderCreated', string $entityType = 'order', string $entityId = ''): string
 {
     $registry = Container::getInstance()->make(SubscriptionRegistry::class);
+    $personal = ['customer' => ['email' => AFINA_MCP_MARKER . '@example.com', 'name' => 'Ann ' . AFINA_MCP_MARKER], 'token' => AFINA_MCP_MARKER];
+    // A payment event meets the payment event contract; the personal data then sits in extras.
+    $payload = $type === 'PaymentCaptured'
+        ? ['amount_minor' => 4990, 'currency' => 'EUR', 'ledger_kind' => 'final', 'provider' => 'mock', 'provider_ref' => 'cap_' . $orderId,
+            'environment' => 'live', 'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => $orderId]], 'fees' => [], 'extras' => $personal]
+        : ['status' => 'paid', 'amount_minor' => 4990, 'currency' => 'EUR', 'environment' => 'live'] + $personal;
 
     return (new OutboxPublisher($registry, 'eu'))->publish(IntegrationEvent::fromArray([
         'event_id' => IntegrationEvent::newId(),
@@ -128,8 +134,7 @@ function afinaMcpEvent(string $orderId = '813', string $type = 'OrderCreated', s
         'occurred_at' => '2026-12-06T09:00:00.000Z',
         'recorded_at' => '2026-12-06T09:00:00.000Z',
         'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02',
-        'payload' => ['status' => 'paid', 'amount_minor' => 4990, 'currency' => 'EUR', 'environment' => 'live',
-            'customer' => ['email' => AFINA_MCP_MARKER . '@example.com', 'name' => 'Ann ' . AFINA_MCP_MARKER], 'token' => AFINA_MCP_MARKER],
+        'payload' => $payload,
     ]))->record->event->event_id;
 }
 

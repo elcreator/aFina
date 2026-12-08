@@ -16,7 +16,7 @@ Most packages play one or two of these roles. Pick yours first: it decides which
 | --- | --- | --- | --- |
 | ERP or accounting connector | Sends shop orders and payments to an external system and remembers what it created there | `ConnectorManifest`, `ConnectionRepository`, `EventSubscriberInterface`, `OperationRunner`, `MappingRepository`, `ExternalReferenceRepository` | aDolibarr |
 | Payment provider | Opens payments at checkout, turns the provider's notifications into captures and refunds | Finance: `ProviderManifest`, `PaymentProviderInterface`, `WebhookPaymentProvider`, `RecoversCreate`, `Refundable` | aFinaStripe |
-| Connector with webhooks | Receives signed notifications from a service (no checkout) and records them as facts and events | `ConnectorManifest`, `WebhookRegistry`, `ConnectorWebhookVerifierInterface`, `ConnectorWebhookProcessorInterface`, `CanonicalFactRegistry`, `EventPublisher` | aFinaBuymeacoffee |
+| Connector with webhooks | Receives signed notifications from a service (no checkout) and records them as facts and events | `ConnectorManifest`, `WebhookRegistry`, `ConnectorWebhookVerifierInterface`, `ConnectorWebhookProcessorInterface`, `CanonicalFactRegistry`, `EventPublisher`, `PaymentEvents` | aFinaBuymeacoffee |
 | Internal payment source | Takes money without a gateway (gift card, store credit) and records it as a capture | Finance: `ProviderRegistry::registerInternalSource()`, `InternalPayments` | aVoucher |
 | Event consumer without an external service | Reacts to events inside the site, for example issues a gift card when an order is paid | `EventSubscriberInterface`, `SubscriptionRegistry`, `OrderProviderInterface` | aVoucher |
 | Transport | Carries events to a hosted service | `Transport\RemoteTransportInterface` (see [Optional transport](../README.md#optional-transport)) | aSync |
@@ -590,8 +590,9 @@ DB::transaction(function () use ($connection, $receiptId, $occurredAt) {
 ```
 
 `EventPublisher::publish()` is a transactional outbox: inside an open transaction it joins it, so a rollback leaves
-nothing behind. See [Events](../README.md#events) and [Facts and connector
-webhooks](../README.md#facts-and-connector-webhooks). To find a recorded fact later, such as the capture a refund
+nothing behind. When consumers should treat the money as a payment, publish a `PaymentCaptured` built with
+`PaymentEvents` instead of your own type (see [Publishing payment events](#publishing-payment-events)). See
+[Events](../README.md#events) and [Facts and connector webhooks](../README.md#facts-and-connector-webhooks). To find a recorded fact later, such as the capture a refund
 belongs to, use `FactQueries` ([Reading kernel state](#reading-kernel-state)).
 
 ### Reading kernel state
@@ -815,6 +816,9 @@ The registry checks that the class implements the contract of every declared cap
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. |
 
+Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
+`PaymentFee`, which reach the event's `fees`.
+
 The most important rule: **answer `unknown` when you do not know.** A timeout after sending is
 `OutcomeStatus::UNKNOWN` (or `RefundResult::unknown()`), never a guess and never `REJECTED`. aFina then recovers through
 your recovery callback or `findRefund()` instead of opening a second payment or refunding twice. Money is recorded only
@@ -832,14 +836,74 @@ capture with `InternalPayments::capture(new InternalCapture(...))` **inside** th
 money; without an open transaction the call is refused. One capture per source and reference, so a repeat returns the
 first one. The full example is in [Internal payment sources](../README.md#internal-payment-sources).
 
+### Publishing payment events
+
+A package that learns about money itself, without Finance, such as a donation platform connector, publishes
+`PaymentCaptured`, `PaymentRefunded` and `PaymentFailed` in the shared contract (see
+[Payment events](../README.md#payment-events)). The outbox refuses anything else, so build them with
+`Events\Payments\PaymentEvents`, which throws at once, before your transaction writes anything, and names every
+offending member:
+
+```php
+<?php
+
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentEvents;
+use Elcreator\aFina\Events\Payments\PaymentFee;
+use Elcreator\aFina\Events\Payments\PaymentReference;
+
+$publisher = $app->make(EventPublisher::class);
+
+$publisher->publish(PaymentEvents::captured(
+    source: 'aexample',
+    entityId: 'donation:77:captured',        // aggregate of this money movement
+    occurredAt: '2026-12-06T10:00:00.000Z',
+    money: new Money(500, 'USD'),
+    ledgerKind: 'final',
+    provider: 'aexample',
+    providerRef: 'donation:77:captured',
+    environment: 'live',
+    allocations: [],                         // a donation pays no order
+    fees: [new PaymentFee(new Money(25, 'USD'), PaymentFee::PLATFORM)],
+    factId: $result->factId,                 // CanonicalFactResult, when you record a fact
+    extras: ['family' => 'donation', 'supporter_id' => '9001'],
+    connectionId: $connection->id(),
+    eventId: $result->eventId,
+));
+
+$publisher->publish(PaymentEvents::refunded(
+    source: 'aexample',
+    entityId: 'donation:77:refunded',
+    occurredAt: '2026-12-08T09:00:00.000Z',
+    money: new Money(500, 'USD'),
+    ledgerKind: 'final',                     // the kind of the capture, never "refund"
+    provider: 'aexample',
+    providerRef: 'donation:77:refunded',
+    environment: 'live',
+    refundOf: new PaymentReference(providerRef: 'donation:77:captured'),
+    connectionId: $connection->id(),
+));
+```
+
+- Required are `money`, `ledgerKind`, `provider`, `providerRef`, `environment`, `allocations` and `fees` (both
+  may be empty). An order payment gives one `PaymentAllocation` per order it pays.
+- Anything only your source knows goes into `extras`, a flat object: never new top-level members. Consumers read
+  `extras` only when they know your source, and minimisation hands it out only to a policy that names `/extras`.
+- Defaults: a new event id and correlation id, entity type `payment`, and the recording time now (never before
+  `occurredAt`). Publish a test event with `environment: 'test'`; only consumers that declared the test environment
+  get it.
+- `PaymentEvents::event(PaymentFact $fact, ...)` publishes a `PaymentFact` you built yourself.
+
 ### Consuming payment events
 
 Finance publishes `PaymentCaptured`, `PaymentRefunded` and `PaymentFailed` through the outbox
-(`Finance\Events\PaymentCaptured::TYPE` and so on). Subscribe to them like any event. Their payloads carry `provider`,
-`ledger_kind`, `method_code`, `environment` and `allocations` (`commerce_source`, `order_local_id`), which is what a
-connector usually needs to find the order; the README lists every field. Test payments reach only consumers that
-declared the test environment. Other packages may publish events under the same type names (aFinaBuymeacoffee
-publishes its own `PaymentCaptured`), so check `source` or the fields you rely on.
+(`Finance\Events\PaymentCaptured::TYPE` and so on), and other packages publish them under the same contract.
+Subscribe to them like any event. Their payloads carry `provider`, `ledger_kind`, `method_code`, `environment`,
+`allocations` (`commerce_source`, `order_local_id`) and `fees`, which is what a connector usually needs to find the
+order; the README lists every member. Read the common members only, and `extras` only for a source you know. Your
+consumer gets a minimised view, so read it with `PaymentFact::fromEvent($event, lenient: true)`, which never throws
+on a missing member. Test payments reach only consumers that declared the test environment.
 
 ## 10. sCommerce orders
 
@@ -1029,6 +1093,7 @@ See [Development](../README.md#development).
 - [ ] You never read or write aFina's `afina_*` tables; use the repositories, services and
       [read APIs](#reading-kernel-state). Your own tables have your package's prefix, never `afina_`.
 - [ ] Shop data comes from `OrderProviderInterface`, never from `s_orders`.
+- [ ] Payment events you publish are built with `PaymentEvents`; source-specific data sits in `extras`.
 - [ ] Code that needs the client's IP address asks the request (`request()->ip()`; aVoucher resolves the `request`
       service and calls `ip()`), so the site's trusted proxy settings apply, never `$_SERVER['REMOTE_ADDR']` directly.
 - [ ] Test and live stay apart: test consumers declare the test environment, and test events never create live data.

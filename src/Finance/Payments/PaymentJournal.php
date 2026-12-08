@@ -210,7 +210,7 @@ final class PaymentJournal
         $eventId = IntegrationEvent::newId();
 
         try {
-            $event = PaymentCaptured::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now));
+            $event = PaymentCaptured::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now), $fact->fees);
         } catch (InvalidEventException) {
             throw new QuarantineException('invalid_event'); // e.g. provider time far ahead of ours
         }
@@ -232,7 +232,7 @@ final class PaymentJournal
             'occurred_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
             'recorded_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v'),
             'evidence_hash' => Jcs::hash($fact->evidence === [] ? new \stdClass() : $fact->evidence),
-            'metadata' => Jcs::encode(['method_code' => $transaction->method_code]),
+            'metadata' => Jcs::encode(['method_code' => $transaction->method_code] + self::fees($fact)),
             'correlation_id' => $context->correlationId,
             'causation_id' => $causationId,
             'event_id' => $eventId,
@@ -312,7 +312,7 @@ final class PaymentJournal
         $eventId = IntegrationEvent::newId();
 
         try {
-            $event = PaymentRefunded::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now));
+            $event = PaymentRefunded::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now), $fact->fees);
         } catch (InvalidEventException) {
             throw new QuarantineException('invalid_event');
         }
@@ -334,7 +334,7 @@ final class PaymentJournal
             'occurred_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
             'recorded_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v'),
             'evidence_hash' => Jcs::hash($fact->evidence === [] ? new \stdClass() : $fact->evidence),
-            'metadata' => Jcs::encode(['refund_id' => $refundId]),
+            'metadata' => Jcs::encode(['refund_id' => $refundId] + self::fees($fact)),
             'correlation_id' => $context->correlationId,
             'causation_id' => $causationId,
             'event_id' => $eventId,
@@ -422,5 +422,11 @@ final class PaymentJournal
         };
 
         return $capture ?? throw new QuarantineException('refund_parent_unknown');
+    }
+
+    /** @return array{fees?: list<array{amount_minor: int, currency: string, kind: string}>} journal metadata of the reported fees */
+    private static function fees(ProviderFact $fact): array
+    {
+        return $fact->fees === [] ? [] : ['fees' => array_map(static fn ($fee) => $fee->toArray(), $fact->fees)];
     }
 }

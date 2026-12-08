@@ -8,6 +8,7 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\PublishResult;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Events\Timestamp;
@@ -33,6 +34,9 @@ use Illuminate\Support\Str;
  *
  * A new event also wakes the parked deliveries waiting on its subject (Parking), in the same
  * transaction: a rollback wakes nobody.
+ *
+ * A PaymentCaptured, PaymentRefunded or PaymentFailed that breaks the payment event contract is
+ * refused before anything is written (PaymentContract), whoever publishes it.
  */
 final class OutboxPublisher implements EventPublisher
 {
@@ -50,6 +54,8 @@ final class OutboxPublisher implements EventPublisher
 
     public function publish(IntegrationEvent $event): PublishResult
     {
+        PaymentContract::assertValid($event);
+
         // Before the counter, the serialization and the hash: card data is never stored or hashed.
         $hit = PanScanner::find($event->payload);
 
