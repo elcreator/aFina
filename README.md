@@ -903,8 +903,8 @@ The redirect URI is the manager's module URL followed by `/oauth/callback` (buil
 request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
 `localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
 to `127.0.0.1`, and set `oauth.callback_url` when the manager is behind a proxy. Changing the redirect URI needs the
-provider's app changed too; with client registration, aFina registers again on the next connect and the connection
-needs that connect.
+provider's app changed too; with client registration, aFina registers again on the next connect and keeps the old
+client and grant until that connect succeeds.
 
 Only a manager with `afina_manage` starts a connect, and the provider's answer is accepted only in the same
 manager's session, within 10 minutes and once (`afina_oauth_states` keeps a hash of each state, never the state).

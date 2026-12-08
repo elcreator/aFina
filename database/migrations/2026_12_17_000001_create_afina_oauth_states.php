@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * One-time `state` values of the OAuth connect flow (Connections\OAuth\OAuthStates): hashes only, bound to the
- * connection, the manager, the redirect URI and the client, with the PKCE verifier encrypted. Re-runnable; down()
- * drops it, as the rows live ten minutes.
+ * connection, the manager, the redirect URI and the client, with the PKCE verifier and a client registered for the
+ * connect (kept until its callback succeeds) encrypted. Re-runnable; down() drops it, as the rows live ten minutes.
  */
 return new class extends Migration {
     public function up(): void
@@ -24,6 +24,7 @@ return new class extends Migration {
             $table->char('redirect_hash', 64);
             $table->char('client_hash', 16);
             $table->text('verifier')->nullable();
+            $table->text('pending_client')->nullable();
             $table->dateTime('expires_at');
             $table->dateTime('consumed_at')->nullable();
             $table->dateTime('created_at');

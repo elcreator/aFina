@@ -7,6 +7,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -94,17 +95,40 @@ it('registers a client once (DCR), sends PKCE S256, scopes and the resource, and
     expect($this->server->calls('/oauth/register'))->toHaveCount(1);
 });
 
-it('registers again when the callback URL changed, so the old grant no longer counts', function () {
+it('registers again when the callback URL changed, but keeps the working client and grant until the new connect succeeds', function () {
     $connection = afinaInvoiceConnection();
     afinaOAuthConnected($connection);
+    $before = afinaOAuthStored($connection);
     $moved = 'https://shop.example.test/manager/modules/x/oauth/callback';
 
+    // The owner starts with the new URL, then denies: the old client and grant keep working.
+    $denied = afinaOAuthConnect()->start($connection->id(), AFINA_MCP_MANAGER, $moved);
+    $deniedQuery = $this->server->authorize((string) $denied->url);
+    $deniedDone = afinaOAuthConnect()->complete(['error' => 'access_denied', 'state' => $deniedQuery['state']], AFINA_MCP_MANAGER, $moved);
+    afinaAdvance(3600);
+    $token = OAuthTokens::for($connection)->accessToken();
+
+    expect($deniedDone->outcome)->toBe(OAuthConnect::ACCESS_DENIED)
+        ->and(afinaOAuthQuery((string) $denied->url)['client_id'])->not->toBe($before[OAuthCredentials::CLIENT_ID])
+        ->and(afinaOAuthStored($connection)[OAuthCredentials::CLIENT_ID])->toBe($before[OAuthCredentials::CLIENT_ID])
+        ->and(afinaOAuthStored($connection)[OAuthCredentials::CLIENT_REDIRECT])->toBe($before[OAuthCredentials::CLIENT_REDIRECT])
+        ->and(afinaConnections()->oauthConnected($connection->id()))->toBeTrue()
+        ->and($token)->toBe(afinaOAuthStored($connection)[OAuthCredentials::ACCESS_TOKEN])
+        ->and(json_encode(DB::table(OAuthStates::TABLE)->get()))->not->toContain('dcr-secret-');
+
+    // The next start reuses the pending registration; approving swaps client and grant together.
     $started = afinaOAuthConnect()->start($connection->id(), AFINA_MCP_MANAGER, $moved);
+    $pending = afinaOAuthQuery((string) $started->url)['client_id'];
+    $done = afinaOAuthConnect()->complete($this->server->authorize((string) $started->url), AFINA_MCP_MANAGER, $moved);
+    $after = afinaOAuthStored($connection);
 
     expect($this->server->calls('/oauth/register'))->toHaveCount(2)
-        ->and(afinaOAuthQuery((string) $started->url)['client_id'])->not->toBe('dcr-client-1')
-        ->and(afinaOAuthStored($connection)[OAuthCredentials::CLIENT_REDIRECT])->toBe(OAuthCredentials::redirectHash($moved))
-        ->and(afinaConnections()->oauthConnected($connection->id()))->toBeFalse();
+        ->and($pending)->toBe(afinaOAuthQuery((string) $denied->url)['client_id'])
+        ->and([$done->outcome, $done->status])->toBe([OAuthConnect::CONNECTED, 'active'])
+        ->and($after[OAuthCredentials::CLIENT_ID])->toBe($pending)
+        ->and($after[OAuthCredentials::CLIENT_REDIRECT])->toBe(OAuthCredentials::redirectHash($moved))
+        ->and($after[OAuthCredentials::GRANT_CLIENT])->toBe(OAuthCredentials::clientHash($pending))
+        ->and($after[OAuthCredentials::ACCESS_TOKEN])->not->toBe($token);
 });
 
 it('says why a registration failed and stores no client', function (string|int $fault, string $outcome) {

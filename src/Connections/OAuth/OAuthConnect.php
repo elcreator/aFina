@@ -98,11 +98,17 @@ final class OAuthConnect
                 return $fail(self::NO_SITE_URL);
             }
 
-            if ($profile->registration !== null && ($error = $this->register($connection, $profile, $redirectUri)) !== null) {
-                return $fail($error->reason === OAuthException::UNREACHABLE ? self::UNREACHABLE : self::REGISTRATION_FAILED);
+            $pending = null;
+
+            if ($profile->registration !== null) {
+                $pending = $this->register($connection, $profile, $redirectUri);
+
+                if ($pending instanceof OAuthException) {
+                    return $fail($pending->reason === OAuthException::UNREACHABLE ? self::UNREACHABLE : self::REGISTRATION_FAILED);
+                }
             }
 
-            [$clientId, $secret] = OAuthCredentials::client($profile, $this->connections->credentials($connection->id()));
+            [$clientId, $secret] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($connection->id()));
 
             if ($clientId === '' || $secret === '') {
                 return $fail(self::MISSING_CLIENT);
@@ -110,7 +116,7 @@ final class OAuthConnect
 
             $state = OAuthStates::generate();
             $request = $this->client->authorizationRequest($profile, $clientId, $secret, $redirectUri, $state);
-            $this->states->issue($state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier']);
+            $this->states->issue($state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier'], $pending);
 
             return new OAuthOutcome(self::REDIRECT, $connection->id(), $connection->status(), $request['url']);
         });
@@ -175,7 +181,8 @@ final class OAuthConnect
             return $fail(self::NOT_OAUTH);
         }
 
-        [$clientId, $secret] = OAuthCredentials::client($profile, $this->connections->credentials($id));
+        $pending = $bound['pending_client'];
+        [$clientId, $secret] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($id));
 
         if ($clientId === '' || $secret === '') {
             return $fail(self::MISSING_CLIENT);
@@ -199,7 +206,7 @@ final class OAuthConnect
         $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;
 
         // Checked again under the lock: a newer connect, a disable or another client wins over this callback.
-        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $profile, $grant, $expiresAt): ?string {
+        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $profile, $grant, $expiresAt, $pending, $redirectUri): ?string {
             if (!$this->states->latest($bound['id'], $current->id())) {
                 return OAuthStates::USED;
             }
@@ -208,13 +215,19 @@ final class OAuthConnect
                 return self::DISABLED;
             }
 
-            [$clientId] = OAuthCredentials::client($profile, $this->connections->credentials($current->id()));
+            [$clientId] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($current->id()));
 
             if (!hash_equals($bound['client_hash'], OAuthCredentials::clientHash($clientId))) {
                 return self::CLIENT_CHANGED;
             }
 
-            $this->connections->replaceOAuthCredentials($current->id(), OAuthCredentials::grantUpdate($grant, $clientId, $expiresAt, false));
+            // A client registered for this connect replaces the stored one together with the grant, never before.
+            $client = $pending === null ? [] : [
+                OAuthCredentials::CLIENT_ID => $pending[0],
+                OAuthCredentials::CLIENT_SECRET => $pending[1],
+                OAuthCredentials::CLIENT_REDIRECT => OAuthCredentials::redirectHash($redirectUri),
+            ];
+            $this->connections->replaceOAuthCredentials($current->id(), $client + OAuthCredentials::grantUpdate($grant, $clientId, $expiresAt, false));
 
             return null;
         });
@@ -229,30 +242,28 @@ final class OAuthConnect
         return new OAuthOutcome(self::CONNECTED, $id, $tested->connection->status());
     }
 
-    /** Registers the client unless one is stored for this redirect URI; the error, or null when there is a client. */
-    private function register(Connection $connection, OAuthProfile $profile, string $redirectUri): ?OAuthException
+    /**
+     * The client for a connect under client registration: null for the stored one when it was registered for this
+     * redirect URI, otherwise one registered for this connect (or the one an unfinished connect registered), which
+     * stays pending on the state until its callback succeeds, so the working client and grant are kept meanwhile.
+     *
+     * @return array{0: string, 1: string}|OAuthException|null
+     */
+    private function register(Connection $connection, OAuthProfile $profile, string $redirectUri): array|OAuthException|null
     {
-        return $this->connections->withLock($connection->id(), function (Connection $current) use ($profile, $redirectUri): ?OAuthException {
+        return $this->connections->withLock($connection->id(), function (Connection $current) use ($profile, $redirectUri): array|OAuthException|null {
             $credentials = $this->connections->credentials($current->id());
-            $for = OAuthCredentials::redirectHash($redirectUri);
 
-            if (($credentials[OAuthCredentials::CLIENT_ID] ?? '') !== '' && hash_equals((string) ($credentials[OAuthCredentials::CLIENT_REDIRECT] ?? ''), $for)) {
+            if (($credentials[OAuthCredentials::CLIENT_ID] ?? '') !== ''
+                && hash_equals((string) ($credentials[OAuthCredentials::CLIENT_REDIRECT] ?? ''), OAuthCredentials::redirectHash($redirectUri))) {
                 return null;
             }
 
             try {
-                [$clientId, $secret] = $this->client->register($profile, $redirectUri);
+                return $this->states->pendingClient($current->id(), $redirectUri) ?? $this->client->register($profile, $redirectUri);
             } catch (OAuthException $e) {
                 return $e;
             }
-
-            $this->connections->replaceOAuthCredentials($current->id(), [
-                OAuthCredentials::CLIENT_ID => $clientId,
-                OAuthCredentials::CLIENT_SECRET => $secret,
-                OAuthCredentials::CLIENT_REDIRECT => $for,
-            ]);
-
-            return null;
         });
     }
 

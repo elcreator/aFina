@@ -10,7 +10,8 @@ use Illuminate\Support\Facades\DB;
 /**
  * The `state` of the OAuth connect flow (`afina_oauth_states`): 32 random bytes, base64url, stored as a SHA-256 hash
  * only, bound to the connection, the manager who started it, the redirect URI and the client (both as hashes), with
- * the PKCE verifier encrypted next to it. Valid for TTL seconds and once: consuming is one conditional UPDATE, so two
+ * the PKCE verifier encrypted next to it, and a client registered for this connect (DCR) that replaces the stored
+ * one only when the callback succeeds. Valid for TTL seconds and once: consuming is one conditional UPDATE, so two
  * callbacks racing with the same state cannot both pass, and an expired state is used up too. Starting the
  * connection again uses up its earlier states. Rows older than a day go when a new state is issued.
  */
@@ -38,12 +39,14 @@ final class OAuthStates
     }
 
     /** Stores the state with what it is bound to and uses up the connection's earlier states. */
-    public function issue(string $state, string $connectionId, int $userId, string $redirectUri, string $clientHash, ?string $verifier): void
+    /** @param ?array{0: string, 1: string} $pendingClient id and secret of a client registered for this connect */
+    public function issue(string $state, string $connectionId, int $userId, string $redirectUri, string $clientHash, ?string $verifier, ?array $pendingClient = null): void
     {
         $now = Carbon::now()->utc();
         $hash = hash('sha256', $state);
+        $pending = $pendingClient === null ? null : $this->crypt->encrypt((string) json_encode(array_values($pendingClient)), self::pendingContext($connectionId, $redirectUri));
 
-        $this->db()->transaction(function (ConnectionInterface $db) use ($state, $hash, $now, $connectionId, $userId, $redirectUri, $clientHash, $verifier) {
+        $this->db()->transaction(function (ConnectionInterface $db) use ($hash, $now, $connectionId, $userId, $redirectUri, $clientHash, $verifier, $pending) {
             $db->table(self::TABLE)->where('created_at', '<', $now->copy()->subDay()->format(self::FORMAT))->delete();
             $db->table(self::TABLE)->where('connection_id', $connectionId)->whereNull('consumed_at')->update(['consumed_at' => $now->format(self::FORMAT)]);
             $db->table(self::TABLE)->insert([
@@ -53,6 +56,7 @@ final class OAuthStates
                 'redirect_hash' => OAuthCredentials::redirectHash($redirectUri),
                 'client_hash' => $clientHash,
                 'verifier' => $verifier === null ? null : $this->crypt->encrypt($verifier, 'oauth-state:' . $hash),
+                'pending_client' => $pending,
                 'expires_at' => $now->copy()->addSeconds(self::TTL)->format(self::FORMAT),
                 'created_at' => $now->format(self::FORMAT),
             ]);
@@ -62,7 +66,7 @@ final class OAuthStates
     /**
      * Uses the state up and returns what it is bound to.
      *
-     * @return array{id: int, connection_id: string, user_id: int, redirect_hash: string, client_hash: string, verifier: ?string}|string
+     * @return array{id: int, connection_id: string, user_id: int, redirect_hash: string, client_hash: string, verifier: ?string, pending_client: ?array{0: string, 1: string}}|string
      *     the binding, or INVALID, USED or EXPIRED
      */
     public function consume(string $state): array|string
@@ -95,7 +99,39 @@ final class OAuthStates
             'redirect_hash' => (string) $row->redirect_hash,
             'client_hash' => (string) $row->client_hash,
             'verifier' => $row->verifier === null ? null : $this->crypt->decrypt((string) $row->verifier, 'oauth-state:' . $hash),
+            'pending_client' => $this->pending($row),
         ];
+    }
+
+    /**
+     * The client registered for the connection's last connect with this redirect URI that did not finish, to start
+     * again without registering another.
+     *
+     * @return ?array{0: string, 1: string}
+     */
+    public function pendingClient(string $connectionId, string $redirectUri): ?array
+    {
+        $row = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('redirect_hash', OAuthCredentials::redirectHash($redirectUri))
+            ->whereNotNull('pending_client')->orderByDesc('id')->first();
+
+        return $row === null ? null : $this->pending($row);
+    }
+
+    /** @return ?array{0: string, 1: string} */
+    private function pending(object $row): ?array
+    {
+        if ($row->pending_client === null) {
+            return null;
+        }
+
+        $client = json_decode($this->crypt->decrypt((string) $row->pending_client, self::pendingContext((string) $row->connection_id, null, (string) $row->redirect_hash)), true);
+
+        return is_array($client) && is_string($client[0] ?? null) && is_string($client[1] ?? null) ? [$client[0], $client[1]] : null;
+    }
+
+    private static function pendingContext(string $connectionId, ?string $redirectUri, ?string $redirectHash = null): string
+    {
+        return 'oauth-client:' . $connectionId . ':' . ($redirectHash ?? OAuthCredentials::redirectHash((string) $redirectUri));
     }
 
     /** Whether no later connect of the connection was started after this state. */

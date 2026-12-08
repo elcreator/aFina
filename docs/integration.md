@@ -410,7 +410,8 @@ does not use OAuth, such as one with a static API key):
   not sent again is kept either way.
 - `registration`: an `OAuthRegistration` for dynamic client registration (RFC 7591): the endpoint and the metadata
   to send, such as `client_name`. aFina adds `redirect_uris` (never yours), the grant and response types and the
-  client authentication method, registers once per connection and again when the redirect URI changed. Without it,
+  client authentication method, registers once per connection and again when the redirect URI changed (the new
+  client replaces the old one, with the grant, only when that connect succeeds). Without it,
   the schema declares the secret fields `client_id` and `client_secret`, which the owner fills in from the
   provider's developer console.
 - `claims`: claims to read from the access token or the ID token when it is a JWT, such as `org_id`, and `fields`:
