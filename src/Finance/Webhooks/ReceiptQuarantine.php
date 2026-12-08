@@ -30,18 +30,26 @@ final class ReceiptQuarantine
     {
     }
 
+    /** The most receipts one page lists. */
+    public const MAX_LIMIT = 500;
+
     /**
-     * Quarantined receipts, newest first; with $withDismissed, dismissed ones too.
+     * Quarantined receipts by id, oldest first, one page after the receipt id $after (0: from the start); with
+     * $withDismissed, dismissed ones too. Keyset paging: pass `next_after` back until it is null, so a receipt that
+     * arrives or leaves meanwhile never shifts another one off the pages.
      *
-     * @return list<array{id: int, connection_id: string, provider: string, environment: string, event_type: string,
+     * @param int $limit 1 to MAX_LIMIT
+     * @return array{receipts: list<array{id: int, connection_id: string, provider: string, environment: string, event_type: string,
      *     provider_event_id: string, status: string, code: ?string, attempts: int, replays: int, received_at: ?string,
-     *     quarantined_at: ?string, dismissed_at: ?string, dismissed_by: ?string, dismiss_reason: ?string}> times in UTC
+     *     quarantined_at: ?string, dismissed_at: ?string, dismissed_by: ?string, dismiss_reason: ?string}>, next_after: ?int} times in UTC
      */
-    public function list(int $limit = 50, int $offset = 0, bool $withDismissed = false): array
+    public function list(int $limit = 100, int $after = 0, bool $withDismissed = false): array
     {
-        return DB::table(self::TABLE)
+        $limit = max(1, min(self::MAX_LIMIT, $limit));
+        $rows = DB::table(self::TABLE)
             ->whereIn('status', $withDismissed ? [ReceiptProcessor::QUARANTINED, ReceiptProcessor::DISMISSED] : [ReceiptProcessor::QUARANTINED])
-            ->orderByDesc('id')->limit(max(1, min(500, $limit)))->offset(max(0, $offset))
+            ->where('id', '>', max(0, $after))
+            ->orderBy('id')->limit($limit + 1)
             ->get(['id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'last_error_code', 'attempts', 'replays',
                 'received_at', 'quarantined_at', 'updated_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason'])
             ->map(static fn (object $r) => [
@@ -62,6 +70,10 @@ final class ReceiptQuarantine
                 'dismissed_by' => $r->dismissed_by === null ? null : (string) $r->dismissed_by,
                 'dismiss_reason' => $r->dismiss_reason === null ? null : (string) $r->dismiss_reason,
             ])->values()->all();
+        $more = count($rows) > $limit;
+        $rows = array_slice($rows, 0, $limit);
+
+        return ['receipts' => $rows, 'next_after' => $more ? $rows[$limit - 1]['id'] : null];
     }
 
     /**

@@ -1003,3 +1003,17 @@ it('inserts the first report before it locks anything, and applies a report whos
         ->and($states->revision($this->connection->id(), 'sub_1'))->toBe(2)
         ->and(file_get_contents(afinaPath('src/Finance/Subscriptions/SubscriptionStates.php')))->not->toContain('UniqueConstraintViolationException');
 });
+
+it('keeps the stored state for the same instant and the same provider version, whatever the status or origin', function () {
+    $states = afinaSubsStates();
+    $at = '2026-12-06T09:59:00.000Z';
+
+    $first = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, priceRef: 'price_gold_m', sequence: 4), 'test');
+    $further = $states->apply($this->connection, new SubscriptionState('sub_1', 'canceled', $at, priceRef: 'price_gold_m', sequence: 4), 'test');
+    $call = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, priceRef: 'price_silver_m', sequence: 4,
+        origin: SubscriptionState::ORIGIN_CALL), 'test');
+
+    expect([$first, $further, $call])->toBe([SubscriptionStates::APPLIED, SubscriptionStates::STALE, SubscriptionStates::STALE])
+        ->and($states->find($this->connection->id(), 'sub_1'))->toMatchObject(['status' => 'active', 'priceRef' => 'price_gold_m', 'sequence' => 4])
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toHaveCount(1);
+});

@@ -204,18 +204,70 @@ it('lists quarantined receipts by their metadata only, newest first, and dismiss
     $other = afinaQuarantineOrphan('evt_orphan_2', 'pi_other');
     afinaQuarantine()->dismiss($orphan, 'manager:7', 'not ours');
 
-    $open = afinaQuarantine()->list();
-    $all = afinaQuarantine()->list(withDismissed: true);
+    $open = afinaQuarantine()->list()['receipts'];
+    $all = afinaQuarantine()->list(withDismissed: true)['receipts'];
 
     expect(array_column($open, 'id'))->toBe([$other])
-        ->and(array_column($all, 'id'))->toBe([$other, $orphan])
+        ->and(array_column($all, 'id'))->toBe([$orphan, $other])
         ->and(array_keys($open[0]))->toBe(['id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'code', 'attempts',
             'replays', 'received_at', 'quarantined_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason'])
         ->and($open[0])->toMatchArray(['provider' => MockPaymentProvider::ID, 'environment' => 'test', 'event_type' => 'payment.captured',
             'provider_event_id' => 'evt_orphan_2', 'code' => 'unknown_payment', 'quarantined_at' => '2026-12-06T10:00:00.000Z'])
-        ->and($all[1])->toMatchArray(['status' => 'dismissed', 'dismissed_by' => 'manager:7', 'dismiss_reason' => 'not ours'])
+        ->and($all[0])->toMatchArray(['status' => 'dismissed', 'dismissed_by' => 'manager:7', 'dismiss_reason' => 'not ours'])
         ->and(json_encode($all))->not->toContain('pi_other')
         ->and(json_encode($all))->not->toContain((string) DB::table('afina_payments')->value('uuid'));
+});
+
+it('reaches every one of 600 quarantined receipts page by page, from the service and from the console', function () {
+    $connection = afinaFinanceConnectionFor('test');
+    $rows = [];
+
+    for ($i = 1; $i <= 600; $i++) {
+        $rows[] = ['connection_id' => $connection->id(), 'provider' => MockPaymentProvider::ID, 'account_key' => 'acct_demo', 'environment' => 'test',
+            'provider_event_id' => 'evt_bulk_' . $i, 'event_type' => 'payment.captured', 'body_hash' => 'sha256:' . str_repeat('0', 64), 'payload' => 'x',
+            'status' => $i % 7 === 0 ? 'done' : 'quarantined', 'last_error_code' => 'unknown_payment', 'attempts' => 1, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()];
+    }
+
+    foreach (array_chunk($rows, 100) as $chunk) {
+        DB::table('afina_finance_webhook_receipts')->insert($chunk);
+    }
+
+    $expected = DB::table('afina_finance_webhook_receipts')->where('status', 'quarantined')->orderBy('id')->pluck('id')->map(static fn ($id) => (int) $id)->all();
+    $seen = [];
+    $after = 0;
+    $pages = 0;
+
+    do {
+        $page = afinaQuarantine()->list(500, $after);
+        $seen = [...$seen, ...array_column($page['receipts'], 'id')];
+        $after = $page['next_after'] ?? 0;
+        $pages++;
+    } while ($page['next_after'] !== null);
+
+    $processor = $this->app->make(ReceiptProcessor::class);
+    $console = [];
+    $cursor = '0';
+    $commands = 0;
+
+    do {
+        [$code, $out] = afinaRunCommand(new ProcessReceiptsCommand(), ['--list' => true, '--after' => $cursor, '--limit' => '200'], $processor);
+        preg_match_all('/^\|\s+(\d+)\s+\|/m', $out, $m);
+        $console = [...$console, ...array_map('intval', $m[1])];
+        $cursor = preg_match('/more: --after=(\d+)/', $out, $next) === 1 ? $next[1] : null;
+        $commands++;
+    } while ($code === 0 && $cursor !== null);
+
+    [$tooMany] = afinaRunCommand(new ProcessReceiptsCommand(), ['--list' => true, '--limit' => '5000'], $processor);
+
+    expect(count($expected))->toBe(515)
+        ->and($seen)->toBe($expected)
+        ->and($pages)->toBe(2)
+        ->and($console)->toBe($expected)
+        ->and($commands)->toBe(3)
+        ->and(count(afinaQuarantine()->list(5000)['receipts']))->toBe(ReceiptQuarantine::MAX_LIMIT)
+        ->and(afinaQuarantine()->list()['receipts'])->toHaveCount(100)
+        ->and($tooMany)->toBe(0)
+        ->and(afinaRunCommand(new ProcessReceiptsCommand(), ['--list' => true, '--after' => 'x'], $processor)[0])->toBe(1);
 });
 
 it('lists, replays and dismisses from afina:finance-receipts, and still processes due receipts without options', function () {
@@ -274,5 +326,5 @@ it('adds the quarantine trail and the subscription sequence to a 0.1.8 install, 
     expect($schema->hasColumns('afina_finance_webhook_receipts', ['quarantined_at', 'replays', 'replayed_at', 'replayed_by', 'dismissed_at', 'dismissed_by', 'dismiss_reason']))->toBeTrue()
         ->and($schema->hasColumn('afina_subscriptions', 'sequence'))->toBeTrue()
         ->and(afinaReceipt($orphan))->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'unknown_payment', 'replays' => 0, 'quarantined_at' => null])
-        ->and(afinaQuarantine()->list()[0]['quarantined_at'])->toBe('2026-12-06T10:00:00.000Z');
+        ->and(afinaQuarantine()->list()['receipts'][0]['quarantined_at'])->toBe('2026-12-06T10:00:00.000Z');
 });

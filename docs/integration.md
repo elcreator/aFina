@@ -1377,7 +1377,7 @@ invoice facts with `ProviderFact::$invoice` (a `SubscriptionInvoice`): a paid in
 failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `active`, `past_due` and `canceled`, and
 let the provider apply a price change at the period end itself, never a timer of the site. When the provider has a
 counter it raises with every change of the subscription (an object version), pass it as `SubscriptionState::$sequence`:
-two states observed at the same instant are ordered by it. Without it, a fresh answer to a call through
+two states observed at the same instant are ordered by it, and with the same sequence the stored state stays. Without it, a fresh answer to a call through
 `RecurringPayments` wins such a tie; a notification wins it only with a status further in the lifecycle, and with the
 same status the stored state stays. Leave `SubscriptionState::$origin` at its default: Finance sets it, to
 `SubscriptionState::ORIGIN_CALL` for answers and reads it receives and to `SubscriptionState::ORIGIN_WEBHOOK` for

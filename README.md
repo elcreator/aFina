@@ -610,8 +610,9 @@ operations come later.
 - **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing
   after ten attempts goes there too (`processing_failed`). Each move into quarantine stamps `quarantined_at` and fires
   `afina.FinanceReceiptQuarantined`. The Payments tab lists them by metadata only (provider, environment, connection,
-  event type and id, code, time). `php artisan afina:finance-receipts --list` (with `--all`, dismissed ones too)
-  shows the same. `--replay=<id>` processes one again at once with fresh attempts, after the cause is fixed: facts
+  event type and id, code, time), the newest 50 with the total. `php artisan afina:finance-receipts --list` (with
+  `--all`, dismissed ones too) lists them all, oldest first, 100 per page (`--limit`, at most 500); while more follow
+  it prints the cursor of the next page, `--after=<id>`. `--replay=<id>` processes one again at once with fresh attempts, after the cause is fixed: facts
   are deduplicated, so a replay never records money twice, and a receipt that still cannot be applied returns to
   quarantine with its replay counted. A notification for another environment or account (`binding_mismatch`) is never
   replayed. `--dismiss=<id> --reason="..."` closes one without processing (status `dismissed`) and keeps who
@@ -777,7 +778,8 @@ belong to a subscriptions package.
   as `pending_change` (`price_ref`, `effective_at`).
 - **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
   (`afina_subscriptions`) and ordered by its provider time. At the same instant a higher `SubscriptionState::$sequence`
-  wins when both states carry one (a counter the provider raises with every change, such as an object version).
+  wins when both states carry one (a counter the provider raises with every change, such as an object version), and
+  the same sequence keeps the stored state.
   Otherwise a fresh answer to a call of this site (`SubscriptionState::ORIGIN_CALL`, set by `RecurringPayments`) wins,
   so the site's own changes of one second follow each other, such as a cancel and a resume. A notification wins such
   a tie only with a status further in the lifecycle (`incomplete`, `active`, `past_due`, `canceled`); with the same

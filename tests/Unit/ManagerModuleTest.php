@@ -471,3 +471,20 @@ it('shows payment notifications in quarantine by their metadata, with a badge, t
         ->and($html . $overview . json_encode($list))->not->toContain(AFINA_MCP_MARKER)
         ->and($overview)->toContain('title="Payment notifications in quarantine: 2"');
 });
+
+it('tells how many quarantined notifications the payments tab leaves out and how to list them all', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $rows = [];
+
+    for ($i = 1; $i <= 60; $i++) {
+        $rows[] = ['connection_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e55', 'provider' => 'stripe', 'account_key' => 'acct_1', 'environment' => 'live',
+            'provider_event_id' => 'evt_q_' . $i, 'event_type' => 'charge.refunded', 'body_hash' => 'sha256:' . str_repeat('0', 64), 'payload' => 'x',
+            'status' => 'quarantined', 'last_error_code' => 'unknown_payment', 'attempts' => 1, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()];
+    }
+
+    DB::table('afina_finance_webhook_receipts')->insert($rows);
+    $html = (string) afinaManagerGet(['tab' => 'payments'])->getContent();
+
+    expect($html)->toContain('Showing the newest 50 of 60.')->toContain('php artisan afina:finance-receipts --list')
+        ->toContain('evt_q_60')->not->toContain('evt_q_10<');
+});

@@ -294,6 +294,7 @@ return [
     'ui_receipts_quarantine' => 'Payment notifications in quarantine',
     'ui_receipts_quarantine_intro' => 'Verified notifications from payment providers that aFina could not apply safely, for example a refund of a payment it does not know. Nothing was recorded from them. Only their metadata is shown.',
     'ui_receipts_quarantine_how' => 'After fixing the cause, process one again with :replay, or close it with :dismiss. Closing keeps the notification.',
+    'ui_receipts_quarantine_more' => 'Showing the newest :shown of :total. List all of them, oldest first, with :command; it prints the --after cursor of the next page.',
     'ui_receipt_code' => 'Reason',
     'ui_receipt_event_id' => 'Provider event id',
     'ui_receipt_replays' => 'Replays',

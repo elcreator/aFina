@@ -24,6 +24,7 @@ use Illuminate\Support\Str;
  *
  * - a later observation wins; an earlier one is stale and changes nothing;
  * - at the same instant a higher provider sequence wins, when both states carry one (SubscriptionState::$sequence);
+ *   the same sequence keeps the stored state, whatever the status or origin;
  * - otherwise a fresh answer to a call of this site (origin `call`) wins: the site makes its own calls one after
  *   another, so the answer that arrives last is the newest;
  * - a notification (origin `webhook`) wins such a tie only with a status further in the lifecycle (incomplete,
@@ -116,16 +117,19 @@ final class SubscriptionStates
             $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef, $state->sequence, $state->origin);
         $changed = $state->content() !== $stored->content();
         $order = strcmp($state->observedAt, $stored->observedAt);
+        $sameVersion = false;
 
         if ($order === 0 && $state->sequence !== null && $stored->sequence !== null) {
             $order = $state->sequence <=> $stored->sequence;
+            // The same instant and the same provider version: nothing newer, whatever the status or origin.
+            $sameVersion = $order === 0;
         } elseif ($order === 0 && $state->origin === SubscriptionState::ORIGIN_CALL) {
             $order = 1;
         }
 
         $rank = SubscriptionContract::rank($state->status) <=> SubscriptionContract::rank($stored->status);
 
-        if ($order < 0 || ($order === 0 && $rank <= 0)) {
+        if ($order < 0 || $sameVersion || ($order === 0 && $rank <= 0)) {
             return $this->fillRefs($connection, $row, $stored, $incoming, $causationId);
         }
 

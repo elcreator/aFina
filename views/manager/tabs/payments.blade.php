@@ -39,6 +39,9 @@
                 @endforeach
                 </tbody>
             </table>
+            @if($data['receipts']['has_more'])
+                <p class="af-small af-muted">{{ $ui->t('ui_receipts_quarantine_more', ['shown' => count($data['receipts']['receipts']), 'total' => $data['receipts']['total'], 'command' => 'php artisan afina:finance-receipts --list']) }}</p>
+            @endif
             <p class="af-small">{{ $ui->t('ui_receipts_quarantine_how', ['replay' => 'php artisan afina:finance-receipts --replay=<id>', 'dismiss' => 'php artisan afina:finance-receipts --dismiss=<id> --reason="..."']) }}</p>
         </section>
     @endif

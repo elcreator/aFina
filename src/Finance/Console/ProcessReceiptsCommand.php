@@ -14,9 +14,10 @@ use Illuminate\Console\Command;
 class ProcessReceiptsCommand extends Command
 {
     protected $signature = 'afina:finance-receipts
-        {--limit=50 : Most receipts to process in this run, or to list}
-        {--list : List quarantined receipts (metadata only) instead of processing}
+        {--limit= : Most receipts to process in this run (default 50), or to list on one page (default 100, at most 500)}
+        {--list : List quarantined receipts (metadata only), oldest first, instead of processing}
         {--all : With --list, dismissed receipts too}
+        {--after=0 : With --list, start after this receipt id (the cursor the previous page printed)}
         {--replay= : Id of a quarantined receipt to process again now}
         {--dismiss= : Id of a quarantined receipt to close without processing (needs --reason)}
         {--actor= : Who acts, kept on the receipt (default: console)}
@@ -27,7 +28,7 @@ class ProcessReceiptsCommand extends Command
     public function handle(ReceiptProcessor $processor): int
     {
         $quarantine = new ReceiptQuarantine($processor);
-        $limit = max(1, (int) $this->option('limit'));
+        $limit = $this->option('limit') === null ? null : max(1, (int) $this->option('limit'));
 
         try {
             if ($this->option('replay') !== null) {
@@ -52,7 +53,14 @@ class ProcessReceiptsCommand extends Command
         }
 
         if ($this->option('list')) {
-            $rows = $quarantine->list($limit, 0, (bool) $this->option('all'));
+            if (preg_match('/^[0-9]{1,19}$/D', trim((string) $this->option('after'))) !== 1) {
+                $this->error('[afina:finance-receipts] --after is a receipt id from the previous page.');
+
+                return self::FAILURE;
+            }
+
+            $page = $quarantine->list(min(ReceiptQuarantine::MAX_LIMIT, $limit ?? 100), (int) trim((string) $this->option('after')), (bool) $this->option('all'));
+            $rows = $page['receipts'];
 
             if ($rows === []) {
                 $this->info('[afina:finance-receipts] no quarantined receipts.');
@@ -65,10 +73,14 @@ class ProcessReceiptsCommand extends Command
                     $r['provider_event_id'], $r['connection_id'], $r['quarantined_at'] ?? '', $r['replays'],
                     $r['dismissed_at'] === null ? '' : "{$r['dismissed_at']} {$r['dismissed_by']}: {$r['dismiss_reason']}"], $rows));
 
+            if ($page['next_after'] !== null) {
+                $this->info("[afina:finance-receipts] more: --after={$page['next_after']}");
+            }
+
             return self::SUCCESS;
         }
 
-        $claimed = $processor->processDue($limit);
+        $claimed = $processor->processDue($limit ?? 50);
         $this->info("[afina:finance-receipts] processed {$claimed}.");
 
         return self::SUCCESS;
