@@ -5,10 +5,19 @@ require_once __DIR__ . '/../oauth.php';
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\ConnectionAdmin;
+use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Connections\OAuth\Hybrid\HybridOAuthClient;
+use Elcreator\aFina\Connections\OAuth\OAuthClient;
+use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFina\Connections\OAuth\OAuthException;
+use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+use Elcreator\aFina\Mcp\Tools\ConnectionsTool;
+use Elcreator\aFina\Mcp\Tools\ConnectionTestTool;
+use Illuminate\Config\Repository as ConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -284,4 +293,46 @@ it('keeps tokens and secrets out of logs, checks, status reasons and exception m
     }
 
     expect($everything)->not->toContain('Bearer ')->and($row->status)->toBe('needs_reauth');
+});
+
+it('keeps tokens and the OAuth keys out of the agent tools', function () {
+    $stored = afinaOAuthStored($this->books);
+    $listed = afinaMcpCall(ConnectionsTool::class, ['provider' => 'fakebooks']);
+    $tested = afinaMcpCall(ConnectionTestTool::class, ['connection' => $this->books->id()]);
+    $json = $listed['json'] . $tested['json'];
+
+    expect($listed['ok'])->toBeTrue()
+        ->and($tested['ok'])->toBeTrue()
+        ->and($json)->toContain($this->books->id());
+
+    foreach ([$stored['access_token'], $stored['refresh_token'], AFINA_OAUTH_SECRET, 'oauth_client', 'grant_client', 'expires_at'] as $secret) {
+        expect($json)->not->toContain($secret);
+    }
+});
+
+it('connects and refreshes through the service provider\'s own wiring, whose HTTP factory a later fake reaches', function () {
+    $app = Container::getInstance();
+    // The provider's OAuth bindings, taken from a scratch container so the test's keys and sources stay.
+    $scratch = new Container();
+    $scratch->instance('config', new ConfigRepository());
+    (new aFinaServiceProvider($scratch))->register();
+
+    foreach ([OAuthStates::class, OAuthClient::class, OAuthConnect::class] as $abstract) {
+        $binding = $scratch->getBindings()[$abstract];
+        $app->forgetInstance($abstract);
+        $app->bind($abstract, $binding['concrete'], $binding['shared']);
+    }
+    // Resolved before the fake, as a worker would; then what Http::fake() does: swap the container's factory.
+    $app->make(OAuthClient::class);
+    $app->instance(Factory::class, $this->server->attach(new Factory()));
+    $connection = afinaBooksConnection('wired');
+
+    $done = afinaOAuthConnected($connection);
+    afinaAdvance(3600);
+    $token = OAuthTokens::for($connection)->accessToken();
+
+    expect($app->make(OAuthClient::class))->toBeInstanceOf(HybridOAuthClient::class)
+        ->and([$done->outcome, $done->status])->toBe(['connected', 'active'])
+        ->and($token)->toBe(afinaOAuthStored($connection)[OAuthCredentials::ACCESS_TOKEN])
+        ->and(($this->grants)())->toBe(1);
 });
