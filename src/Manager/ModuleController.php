@@ -308,7 +308,7 @@ final class ModuleController
         ];
 
         try {
-            $badges = ['documents' => $operations->documentDeadlineCounts()['overdue']];
+            $badges = ['documents' => $operations->documentDeadlineCounts()['overdue'], 'payments' => $operations->financeReceiptCount()];
         } catch (\Throwable) {
             $badges = []; // a badge never breaks the page
         }

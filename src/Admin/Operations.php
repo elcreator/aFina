@@ -77,7 +77,8 @@ use Psr\Log\NullLogger;
  * Kept free of any protocol or UI: permissions, argument checks and the shape of every answer run
  * in the ordinary test suite. Every method checks the manager's permission itself and answers from
  * an allowlist of fields: no credentials, webhook secrets, connection config, raw payloads,
- * receipts, payment context or customer data. Event payloads are shown only through the observe
+ * receipt bodies, payment context or customer data (a quarantined payment receipt is shown by its
+ * metadata only). Event payloads are shown only through the observe
  * view of the minimisation policy. Changes are recorded under the actor of {@see Access}.
  */
 final class Operations
@@ -544,6 +545,66 @@ final class Operations
                 'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),
             ])->all(),
         ];
+    }
+
+    /**
+     * Payment webhook receipts in quarantine (or, with `status` dismissed, closed by an operator), newest first: the
+     * provider, environment, connection, event type and id, the quarantine code and times, never the notification.
+     * They are replayed or dismissed with `afina:finance-receipts`. Empty without Finance.
+     *
+     * @param array<string, mixed> $a status (quarantined|dismissed), page, limit
+     */
+    public function financeReceipts(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $status = $this->text($a, 'status', 16) ?: 'quarantined';
+
+        if (!in_array($status, ['quarantined', 'dismissed'], true)) {
+            throw AdminFailure::invalid('status', 'status is quarantined or dismissed.');
+        }
+
+        [$page, $limit] = $this->paging($a);
+        // By table name: the kernel reads Finance tables but never imports Finance.
+        $installed = Schema::hasTable('afina_finance_webhook_receipts') && Schema::hasColumn('afina_finance_webhook_receipts', 'quarantined_at');
+        $query = $this->db()->table('afina_finance_webhook_receipts')->where('status', $status);
+        $total = $installed ? (clone $query)->count() : 0;
+        $rows = $installed ? $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get([
+            'id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'last_error_code', 'attempts', 'replays',
+            'received_at', 'quarantined_at', 'updated_at', 'replayed_at', 'replayed_by', 'dismissed_at', 'dismissed_by', 'dismiss_reason',
+        ]) : collect();
+
+        return [
+            'total' => $total,
+            'page' => $page,
+            'limit' => $limit,
+            'has_more' => $page * $limit < $total,
+            'receipts' => $rows->map(static fn (object $r) => [
+                'id' => (int) $r->id,
+                'connection_id' => (string) $r->connection_id,
+                'provider' => (string) $r->provider,
+                'environment' => (string) $r->environment,
+                'event_type' => (string) $r->event_type,
+                'provider_event_id' => (string) $r->provider_event_id,
+                'status' => (string) $r->status,
+                'code' => $r->last_error_code === null ? null : (string) $r->last_error_code,
+                'attempts' => (int) $r->attempts,
+                'replays' => (int) $r->replays,
+                'received_at' => self::time($r->received_at),
+                // Receipts quarantined before the time was kept show their last change.
+                'quarantined_at' => self::time($r->quarantined_at ?? $r->updated_at),
+                'replayed' => $r->replayed_at === null ? null : ['at' => self::time($r->replayed_at), 'by' => (string) $r->replayed_by],
+                'dismissed' => $r->dismissed_at === null ? null : ['at' => self::time($r->dismissed_at), 'by' => (string) $r->dismissed_by, 'reason' => (string) $r->dismiss_reason],
+            ])->all(),
+        ];
+    }
+
+    /** How many payment webhook receipts wait in quarantine; 0 without Finance. */
+    public function financeReceiptCount(array $a = []): int
+    {
+        $this->access->require(Permissions::VIEW);
+
+        return Schema::hasTable('afina_finance_webhook_receipts')
+            ? $this->db()->table('afina_finance_webhook_receipts')->where('status', 'quarantined')->count() : 0;
     }
 
     /**

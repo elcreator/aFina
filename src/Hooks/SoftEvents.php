@@ -24,6 +24,13 @@ final class SoftEvents
     /** `{reason, order_local_id, method_code, ip, at}` */
     public const PAYMENT_ATTEMPT_REFUSED = 'afina.PaymentAttemptRefused';
 
+    /**
+     * `{receipt_id, connection_id, provider, environment, event_type, code, at}`: a verified payment notification went
+     * into quarantine and waits for an operator (`afina:finance-receipts --list`). Fired once per transition, after it
+     * is stored; never with the notification, the payment or the customer.
+     */
+    public const FINANCE_RECEIPT_QUARANTINED = 'afina.FinanceReceiptQuarantined';
+
     /** `{action, subject, dry_run}`; listeners answer for their own package. */
     public const SUBJECT_DATA = 'evo.SubjectData';
 
@@ -103,6 +110,21 @@ final class SoftEvents
             'order_local_id' => $orderLocalId === '' ? null : $orderLocalId,
             'method_code' => $methodCode === '' ? null : $methodCode,
             'ip' => self::ip(),
+            'at' => self::now(),
+        ]);
+    }
+
+    /** @param string $code the quarantine code, such as `unknown_payment` or `binding_mismatch` */
+    public static function financeReceiptQuarantined(int $receiptId, string $connectionId, string $provider, string $environment, string $eventType,
+        string $code): void
+    {
+        self::fire(self::FINANCE_RECEIPT_QUARANTINED, [
+            'receipt_id' => $receiptId,
+            'connection_id' => $connectionId,
+            'provider' => $provider,
+            'environment' => $environment,
+            'event_type' => $eventType,
+            'code' => $code,
             'at' => self::now(),
         ]);
     }

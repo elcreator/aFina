@@ -848,3 +848,172 @@ it('creates the subscription tables idempotently next to the 0.1.7 Finance table
         ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoice_failures', ['invoice_id', 'attempt']))->toBeTrue()
         ->and(DB::getSchemaBuilder()->hasColumns('afina_payment_remote_locks', ['connection_id', 'remote_payment_id']))->toBeTrue();
 });
+
+// ---------------------------------------------------------------- K49: a tie at the same instant
+
+it('keeps the stored state when another one with the same status and no sequence is observed at the same instant', function () {
+    $states = $this->app->make(SubscriptionStates::class);
+    $at = '2026-12-06T09:59:00.000Z';
+
+    $first = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, 'prod_gold', 'price_gold_m', localRef: 'member-42'), 'test');
+    $intermediate = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, 'prod_gold', 'price_silver_m'), 'test');
+    $again = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, 'prod_gold', 'price_gold_m', localRef: 'member-42'), 'test');
+    $later = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:01.000Z', 'prod_gold', 'price_silver_m'), 'test');
+
+    expect([$first, $intermediate, $again, $later])->toBe([SubscriptionStates::APPLIED, SubscriptionStates::STALE, SubscriptionStates::STALE, SubscriptionStates::APPLIED])
+        ->and(array_map(static fn ($e) => $e->payload['price_ref'], afinaSubsEvents(SubscriptionContract::CHANGED)))->toBe(['price_gold_m', 'price_silver_m'])
+        ->and($states->revision($this->connection->id(), 'sub_1'))->toBe(2);
+});
+
+it('orders two states of the same instant by the provider sequence, before the lifecycle rank', function () {
+    $states = $this->app->make(SubscriptionStates::class);
+    $at = '2026-12-06T09:59:00.000Z';
+    $state = static fn (string $status, string $price, ?int $sequence) => new SubscriptionState('sub_1', $status, $at, 'prod_gold', $price, sequence: $sequence);
+
+    $results = [
+        $states->apply($this->connection, $state('past_due', 'price_gold_m', 5), 'test'),
+        $states->apply($this->connection, $state('active', 'price_gold_m', 4), 'test'),        // older version: stale
+        $states->apply($this->connection, $state('active', 'price_gold_m', 6), 'test'),        // newer version wins over a further status
+        $states->apply($this->connection, $state('active', 'price_silver_m', 6), 'test'),      // same version: the stored one stays
+        $states->apply($this->connection, $state('active', 'price_silver_m', null), 'test'),   // nothing to compare: the stored one stays
+        $states->apply($this->connection, $state('canceled', 'price_gold_m', null), 'test'),   // nothing to compare: the further status wins
+    ];
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect($results)->toBe([SubscriptionStates::APPLIED, SubscriptionStates::STALE, SubscriptionStates::APPLIED, SubscriptionStates::STALE,
+        SubscriptionStates::STALE, SubscriptionStates::APPLIED])
+        ->and(array_map(static fn ($e) => [$e->payload['status'], $e->payload['price_ref'], $e->payload['revision']], $changed))
+        ->toBe([['past_due', 'price_gold_m', 1], ['active', 'price_gold_m', 2], ['canceled', 'price_gold_m', 3]])
+        ->and($changed[0]->payload)->not->toHaveKey('sequence')
+        ->and($states->find($this->connection->id(), 'sub_1')->sequence)->toBeNull();
+});
+
+it('moves the stored sequence with every newer observation, so an old version never outranks a later instant', function () {
+    $states = $this->app->make(SubscriptionStates::class);
+
+    $states->apply($this->connection, new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:00.000Z', priceRef: 'price_gold_m', sequence: 9), 'test');
+    // A later instant with the same content and a lower counter (the provider reset it): only time and sequence move.
+    $unchanged = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:01.000Z', priceRef: 'price_gold_m', sequence: 2), 'test');
+    $next = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:01.000Z', priceRef: 'price_silver_m', sequence: 3), 'test');
+
+    expect([$unchanged, $next])->toBe([SubscriptionStates::UNCHANGED, SubscriptionStates::APPLIED])
+        ->and($states->find($this->connection->id(), 'sub_1'))->toMatchObject(['priceRef' => 'price_silver_m', 'sequence' => 3, 'observedAt' => '2026-12-06T09:59:01.000Z']);
+});
+
+it('reads the sequence from notifications and keeps it out of the content and of a state without one', function () {
+    afinaSubsDeliver('evt_seq_1', 'subscription.updated', afinaSubsState(['sequence' => 7]));
+    afinaSubsDeliver('evt_seq_0', 'subscription.updated', afinaSubsState(['sequence' => 6, 'price' => 'price_silver_m']));
+    afinaSubsDeliver('evt_seq_2', 'subscription.updated', afinaSubsState(['sequence' => 8, 'price' => 'price_silver_m']));
+    $plain = new SubscriptionState('sub_2', 'active', '2026-12-06T09:59:00.000Z');
+    $versioned = new SubscriptionState('sub_2', 'active', '2026-12-06T09:59:00.000Z', sequence: 4);
+
+    expect(array_map(static fn ($e) => $e->payload['price_ref'], afinaSubsEvents(SubscriptionContract::CHANGED)))->toBe(['price_gold_m', 'price_silver_m'])
+        ->and(afinaSubsStates()->find($this->connection->id(), 'sub_1')->sequence)->toBe(8)
+        ->and($plain->toArray())->not->toHaveKey('sequence')
+        ->and($versioned->toArray()['sequence'])->toBe(4)
+        ->and($versioned->content())->toBe($plain->content())
+        ->and(SubscriptionState::fromArray($versioned->toArray()))->toEqual($versioned)
+        ->and(SubscriptionState::fromArray($plain->toArray()))->toEqual($plain)
+        ->and(fn () => new SubscriptionState('sub_2', 'active', '2026-12-06T09:59:00.000Z', sequence: -1))->toThrow(FinanceException::class, 'sequence');
+});
+
+it('counts the simulated subscription version up with each change of a versioned subscription', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m', sequence: 1);
+    $recurring = afinaSubsRecurring();
+    $context = afinaSubsContext();
+
+    // Both answers are observed at the same frozen instant: the version orders them.
+    $up = $recurring->changePriceNow($context, 'sub_1', 'price_gold_m', 'upgrade:1');
+    $cancel = $recurring->cancel($context, 'sub_1', true, 'cancel:1');
+
+    expect([$up->state->sequence, $cancel->state->sequence])->toBe([2, 3])
+        ->and(afinaSubsStates()->find($this->connection->id(), 'sub_1'))->toMatchObject(['priceRef' => 'price_gold_m', 'cancelAtPeriodEnd' => true, 'sequence' => 3])
+        ->and(array_map(static fn ($e) => $e->payload['revision'], afinaSubsEvents(SubscriptionContract::CHANGED)))->toBe([1, 2]);
+});
+
+it('lets answers to the site calls of one second follow each other, never a replayed answer or a late notification', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m',
+        '2026-12-06T00:00:00.000Z', '2027-01-06T00:00:00.000Z', localRef: 'member-42');
+    $recurring = afinaSubsRecurring();
+    $context = afinaSubsContext();
+    $now = '2026-12-06T10:00:00.000Z';
+
+    // All at the frozen 10:00:00.000, as a provider clock of whole seconds reports them.
+    $cancel = $recurring->cancel($context, 'sub_1', true, 'cancel:1');
+    $resume = $recurring->resume($context, 'sub_1', 'resume:1');
+    $replayed = $recurring->cancel($context, 'sub_1', true, 'cancel:1'); // the stored first answer
+    afinaSubsDeliver('evt_late_cancel', 'subscription.updated', afinaSubsState(['plan' => 'prod_silver', 'price' => 'price_silver_m',
+        'period_start' => '2026-12-06T00:00:00.000Z', 'period_end' => '2027-01-06T00:00:00.000Z', 'cancel_at_period_end' => true, 'occurred_at' => $now]));
+    $stored = afinaSubsStates()->find($this->connection->id(), 'sub_1');
+
+    expect([$cancel->state->cancelAtPeriodEnd, $resume->state->cancelAtPeriodEnd, $replayed->state->cancelAtPeriodEnd])->toBe([true, false, true])
+        ->and(array_map(static fn ($r) => $r->state->sequence, [$cancel, $resume]))->toBe([null, null])
+        ->and($stored)->toMatchObject(['cancelAtPeriodEnd' => false, 'observedAt' => $now, 'origin' => SubscriptionState::ORIGIN_WEBHOOK])
+        ->and(array_map(static fn ($e) => $e->payload['cancel_at_period_end'], afinaSubsEvents(SubscriptionContract::CHANGED)))->toBe([true, false])
+        ->and(DB::table('afina_finance_webhook_receipts')->where('provider_event_id', 'evt_late_cancel')->value('status'))->toBe('done');
+});
+
+it('lets an answer to a call win a tie over any stored state, and a notification only with a further status', function () {
+    $states = afinaSubsStates();
+    $at = '2026-12-06T09:59:00.000Z';
+    $state = static fn (string $status, string $price, string $origin, ?int $sequence = null) => new SubscriptionState('sub_1', $status, $at, 'prod_gold', $price,
+        sequence: $sequence, origin: $origin);
+    $call = SubscriptionState::ORIGIN_CALL;
+    $hook = SubscriptionState::ORIGIN_WEBHOOK;
+
+    $results = [
+        $states->apply($this->connection, $state('past_due', 'price_gold_m', $hook), 'test'),
+        $states->apply($this->connection, $state('active', 'price_gold_m', $call), 'test'),        // a call over a stored notification, even back in the lifecycle
+        $states->apply($this->connection, $state('active', 'price_silver_m', $call), 'test'),      // a call over a stored call
+        $states->apply($this->connection, $state('active', 'price_gold_m', $hook), 'test'),        // a notification at the same status: stays
+        $states->apply($this->connection, $state('canceled', 'price_silver_m', $hook), 'test'),    // a notification with a further status
+        $states->apply($this->connection, $state('canceled', 'price_silver_m', $call, 7), 'test'), // same content: unchanged
+        $states->apply($this->connection, $state('active', 'price_gold_m', $call, 6), 'test'),     // both versioned: the version decides first
+    ];
+
+    expect($results)->toBe([SubscriptionStates::APPLIED, SubscriptionStates::APPLIED, SubscriptionStates::APPLIED, SubscriptionStates::STALE,
+        SubscriptionStates::APPLIED, SubscriptionStates::UNCHANGED, SubscriptionStates::STALE])
+        ->and(array_map(static fn ($e) => [$e->payload['status'], $e->payload['price_ref']], afinaSubsEvents(SubscriptionContract::CHANGED)))
+        ->toBe([['past_due', 'price_gold_m'], ['active', 'price_gold_m'], ['active', 'price_silver_m'], ['canceled', 'price_silver_m']])
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED)[0]->payload)->not->toHaveKey('origin')
+        ->and(fn () => new SubscriptionState('sub_1', 'active', $at, origin: 'dashboard'))->toThrow(FinanceException::class, 'webhook or a call')
+        ->and($state('active', 'p', $call)->content())->toBe($state('active', 'p', $hook)->content())
+        ->and(SubscriptionState::fromArray($state('active', 'p', $call)->toArray())->origin)->toBe($call)
+        ->and($state('active', 'p', $hook)->toArray())->not->toHaveKey('origin');
+});
+
+it('inserts the first report before it locks anything, and applies a report whose row another worker inserted', function () {
+    $states = afinaSubsStates();
+    $statements = [];
+    DB::listen(static function ($query) use (&$statements) {
+        if (str_contains($query->sql, 'afina_subscriptions')) {
+            $statements[] = strtok(strtolower(ltrim($query->sql)), ' ');
+        }
+    });
+
+    $first = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:00.000Z', priceRef: 'price_gold_m'), 'test');
+    $firstStatements = $statements;
+    $statements = [];
+    $second = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', '2026-12-06T09:59:01.000Z', priceRef: 'price_silver_m'), 'test');
+
+    expect([$first, $second])->toBe([SubscriptionStates::APPLIED, SubscriptionStates::APPLIED])
+        ->and($firstStatements)->toBe(['insert'])
+        ->and(array_slice($statements, 0, 2))->toBe(['insert', 'select'])
+        ->and(DB::table('afina_subscriptions')->count())->toBe(1)
+        ->and($states->revision($this->connection->id(), 'sub_1'))->toBe(2)
+        ->and(file_get_contents(afinaPath('src/Finance/Subscriptions/SubscriptionStates.php')))->not->toContain('UniqueConstraintViolationException');
+});
+
+it('keeps the stored state for the same instant and the same provider version, whatever the status or origin', function () {
+    $states = afinaSubsStates();
+    $at = '2026-12-06T09:59:00.000Z';
+
+    $first = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, priceRef: 'price_gold_m', sequence: 4), 'test');
+    $further = $states->apply($this->connection, new SubscriptionState('sub_1', 'canceled', $at, priceRef: 'price_gold_m', sequence: 4), 'test');
+    $call = $states->apply($this->connection, new SubscriptionState('sub_1', 'active', $at, priceRef: 'price_silver_m', sequence: 4,
+        origin: SubscriptionState::ORIGIN_CALL), 'test');
+
+    expect([$first, $further, $call])->toBe([SubscriptionStates::APPLIED, SubscriptionStates::STALE, SubscriptionStates::STALE])
+        ->and($states->find($this->connection->id(), 'sub_1'))->toMatchObject(['status' => 'active', 'priceRef' => 'price_gold_m', 'sequence' => 4])
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toHaveCount(1);
+});

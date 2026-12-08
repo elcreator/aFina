@@ -814,3 +814,73 @@ it('backs off a refund whose lookup cannot even start, and keeps it reserved', f
         ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
         ->and($this->mock->refundLookups)->toBe(0);
 });
+
+// ---------------------------------------------------------------- K49: reading recorded refunds
+
+it('reads the refunds of a payment for packages, oldest first, with their origin', function () {
+    $payment = afinaRefundsCaptured();
+    afinaFinanceDeliver(afinaRefundBody('evt_dash_q', 'refund.succeeded', $payment, ['refund_id' => 're_dash_q', 'amount_minor' => 2000]));
+    afinaAdvance(1);
+    $mine = afinaRefund($payment, 3000, 'k-mine');
+    $this->mock->nextRefund = OutcomeStatus::REJECTED;
+    afinaAdvance(1);
+    $refused = afinaRefund($payment, 1000, 'k-refused');
+    $queries = $this->app->make(\Elcreator\aFina\Finance\Refunds\RefundQueries::class);
+
+    $records = $queries->forPayment($payment);
+
+    expect(array_map(static fn ($r) => [$r->providerRefundId, $r->status, $r->amountMinor, $r->currency, $r->origin], $records))->toBe([
+        ['re_dash_q', 'confirmed', 2000, 'EUR', 'provider'],
+        [$mine->providerRefundId, 'confirmed', 3000, 'EUR', 'afina'],
+        [null, 'failed', 1000, 'EUR', 'afina'],
+    ])
+        ->and($records[1]->uuid)->toBe($mine->refundId)
+        ->and($records[2]->uuid)->toBe($refused->refundId)
+        ->and($records[0]->createdAt?->format(DATE_ATOM))->toBe('2026-12-06T10:00:00+00:00')
+        ->and($records[1]->createdAt?->format(DATE_ATOM))->toBe('2026-12-06T10:00:01+00:00')
+        ->and($queries->forPayment('00000000-0000-4000-8000-000000000001'))->toBe([])
+        ->and($queries->forPayment(''))->toBe([])
+        ->and($queries->forPayment(afinaRefundsCaptured('live')))->toBe([]);
+});
+
+it('reads no refunds where Finance has no refunds table', function () {
+    $payment = afinaRefundsCaptured();
+    \Illuminate\Support\Facades\Schema::drop('afina_refunds');
+
+    expect((new \Elcreator\aFina\Finance\Refunds\RefundQueries())->forPayment($payment))->toBe([]);
+});
+
+it('tells the provider which refunds of the payment aFina recorded already, never its own or failed ones', function () {
+    $payment = afinaRefundsCaptured();
+    afinaFinanceDeliver(afinaRefundBody('evt_dash_r', 'refund.succeeded', $payment, ['refund_id' => 're_dash_r', 'amount_minor' => 2000]));
+    $this->mock->nextRefund = OutcomeStatus::PENDING;
+    $pending = afinaRefund($payment, 1000, 'k-pending');
+    $this->mock->nextRefund = OutcomeStatus::CONFIRMED;
+    // A failed refund the provider named is not recorded money.
+    DB::table('afina_refunds')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'payment_id' => afinaFinancePayment($payment)->id,
+        'parent_fact_id' => DB::table('afina_transactions')->where('type', 'capture')->value('fact_id'), 'amount_minor' => 500, 'currency' => 'EUR',
+        'status' => 'failed', 'provider_refund_id' => 're_failed', 'reason' => '', 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+
+    $third = afinaRefund($payment, 4000, 'k-third');
+    $again = afinaRefund($payment, 4000, 'k-third');
+    afinaAdvance(120);
+    $this->app->make(PaymentRefunder::class)->recover();
+
+    expect($pending->status)->toBe(RefundStatus::PENDING)
+        ->and($this->mock->refunds[0]['recorded_refund_refs'])->toBe(['re_dash_r'])
+        ->and($this->mock->refunds[1]['recorded_refund_refs'])->toBe(['re_dash_r', $pending->providerRefundId])
+        ->and([$third->status, $again->status])->toBe([RefundStatus::CONFIRMED, RefundStatus::CONFIRMED])
+        ->and($this->mock->refunds)->toHaveCount(2)
+        // The pending refund's lookup lists the others, not itself.
+        ->and($this->mock->refundLookupRequests[0]['refund_id'])->toBe($pending->refundId)
+        ->and($this->mock->refundLookupRequests[0]['recorded_refund_refs'])->toBe(['re_dash_r', $third->providerRefundId]);
+});
+
+it('keeps a request without recorded refunds compatible with providers built before them', function () {
+    $connection = afinaFinanceConnectionFor('test');
+    $request = new RefundRequest('r', 'p', $connection, new \Elcreator\aFina\Finance\Data\ExecutionContext('test', $connection->id(), 'acct_demo', AFINA_FINANCE_CORRELATION),
+        'o', 'k', 'pi', 'cap', new Money(100, 'EUR'), '', new \Elcreator\aFina\Finance\Data\ScopedCredentials(static fn () => []));
+
+    expect($request->recordedRefundRefs)->toBe([])
+        ->and($request->toArray()['recorded_refund_refs'])->toBe([]);
+});

@@ -137,7 +137,7 @@ final class RecurringPayments
             throw new FinanceException('The provider answered with another subscription.');
         }
 
-        $this->record($connection, $state, 'subscription-read');
+        $this->record($connection, $state->withOrigin(SubscriptionState::ORIGIN_CALL), 'subscription-read');
 
         return $state;
     }
@@ -162,7 +162,10 @@ final class RecurringPayments
         $result = self::result($operation);
 
         if ($result->state !== null) {
-            $this->record($connection, $result->state, 'operation:' . $operation->operationId);
+            // Only an answer this call received wins a tie; one stored for a repeated key is as old as its call.
+            $fresh = $operation->executed && !$operation->fenced;
+            $this->record($connection, $result->state->withOrigin($fresh ? SubscriptionState::ORIGIN_CALL : SubscriptionState::ORIGIN_WEBHOOK),
+                'operation:' . $operation->operationId);
         }
 
         return $result;

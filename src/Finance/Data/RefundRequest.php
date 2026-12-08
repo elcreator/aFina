@@ -24,6 +24,10 @@ final readonly class RefundRequest
      *        $operationCreatedAt when it is null (never dispatched; an operation left unfinished by the upgrade that
      *        added it carries the upgrade time); with both null it cannot conclude "never received". Both may be up
      *        to a second early (stored precision), so keep a clock margin.
+     * @param list<string> $recordedRefundRefs provider refund ids aFina already holds for the other refunds of this payment
+     *        (requested, pending, unknown or confirmed; never failed ones, never this refund), e.g. a dashboard refund
+     *        recorded from a notification. A refund the provider made outside aFina and that is not listed here is not
+     *        recorded yet; one listed here must never be returned as this refund.
      */
     public function __construct(
         public string $refundId,
@@ -39,6 +43,7 @@ final readonly class RefundRequest
         public ScopedCredentials $credentials,
         public ?\DateTimeImmutable $operationCreatedAt = null,
         public ?\DateTimeImmutable $operationLastDispatchedAt = null,
+        public array $recordedRefundRefs = [],
     ) {
     }
 
@@ -58,6 +63,7 @@ final readonly class RefundRequest
             'reason' => $this->reason,
             'operation_created_at' => $this->operationCreatedAt === null ? null : Timestamp::format($this->operationCreatedAt),
             'operation_last_dispatched_at' => $this->operationLastDispatchedAt === null ? null : Timestamp::format($this->operationLastDispatchedAt),
+            'recorded_refund_refs' => $this->recordedRefundRefs,
         ];
     }
 }

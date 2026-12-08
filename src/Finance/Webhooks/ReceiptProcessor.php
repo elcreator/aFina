@@ -4,11 +4,13 @@ namespace Elcreator\aFina\Finance\Webhooks;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +23,9 @@ use Illuminate\Support\Str;
  * deduplication (provider event id) and fact deduplication (provider fact id)
  * are independent, so provider retries and worker retries never double a fact.
  * Subscription states the notification reports are applied in the same transaction (SubscriptionStates).
+ *
+ * A receipt that cannot be applied safely, or that ran out of attempts, goes into quarantine: it waits for an
+ * operator (ReceiptQuarantine: replay or dismiss) and `afina.FinanceReceiptQuarantined` is fired once.
  */
 final class ReceiptProcessor
 {
@@ -29,8 +34,10 @@ final class ReceiptProcessor
     public const DONE = 'done';
     public const RETRY = 'retry';
     public const QUARANTINED = 'quarantined';
+    /** Closed by an operator without processing; the receipt and its payload stay. */
+    public const DISMISSED = 'dismissed';
 
-    private const TABLE = 'afina_finance_webhook_receipts';
+    public const TABLE = 'afina_finance_webhook_receipts';
     private const MAX_ATTEMPTS = 10;
 
     public function __construct(
@@ -97,7 +104,7 @@ final class ReceiptProcessor
                 }
 
                 foreach ($normalized->subscriptions as $state) {
-                    $this->subscriptions()->apply($connection, $state, 'finance-receipt:' . $id);
+                    $this->subscriptions()->apply($connection, $state->withOrigin(SubscriptionState::ORIGIN_WEBHOOK), 'finance-receipt:' . $id);
                 }
 
                 if (!$this->settle($id, $token, self::DONE)) {
@@ -107,7 +114,7 @@ final class ReceiptProcessor
                 return self::DONE;
             }, 3); // retried on a deadlock, e.g. two captures of one invoice or remote payment id
         } catch (QuarantineException $e) {
-            return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::QUARANTINED : null;
+            return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::quarantined($receipt, $e->reason) : null;
         } catch (LeaseLostException) {
             return null;
         } catch (\Throwable) {
@@ -124,7 +131,20 @@ final class ReceiptProcessor
     {
         $status = $attempts >= self::MAX_ATTEMPTS ? self::QUARANTINED : self::RETRY;
 
-        return $this->settle($id, $token, $status, $code, min(3600, 30 * 2 ** max(0, $attempts - 1))) ? $status : null;
+        if (!$this->settle($id, $token, $status, $code, min(3600, 30 * 2 ** max(0, $attempts - 1)))) {
+            return null;
+        }
+
+        return $status === self::QUARANTINED ? self::quarantined(DB::table(self::TABLE)->where('id', $id)->first(), $code) : $status;
+    }
+
+    /** Tells listeners about a receipt that just went into quarantine; returns QUARANTINED. */
+    public static function quarantined(object $receipt, string $code): string
+    {
+        SoftEvents::financeReceiptQuarantined((int) $receipt->id, (string) $receipt->connection_id, (string) $receipt->provider,
+            (string) $receipt->environment, (string) $receipt->event_type, $code);
+
+        return self::QUARANTINED;
     }
 
     private function claim(int $id): ?string
@@ -162,6 +182,6 @@ final class ReceiptProcessor
                 'last_error_code' => $error,
                 'next_at' => $status === self::RETRY ? $now->copy()->addSeconds($retryIn) : null,
                 'updated_at' => $now,
-            ]) === 1;
+            ] + ($status === self::QUARANTINED ? ['quarantined_at' => $now] : [])) === 1;
     }
 }
