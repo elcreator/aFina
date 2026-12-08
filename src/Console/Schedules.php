@@ -13,14 +13,24 @@ final class Schedules
 {
     public static function everyMinute(Container $app, string $command): void
     {
-        $add = static function (Schedule $schedule) use ($command): void {
+        self::every($app, $command, 1);
+    }
+
+    /** Every $minutes minutes (1 to 60) from the top of the hour. */
+    public static function every(Container $app, string $command, int $minutes): void
+    {
+        $minutes = max(1, min(60, $minutes));
+
+        $add = static function (Schedule $schedule) use ($command, $minutes): void {
             foreach ($schedule->events() as $event) {
                 if ((string) ($event->description ?? '') === $command) {
                     return;
                 }
             }
 
-            $schedule->command($command)->everyMinute()->withoutOverlapping()->name($command);
+            $event = $schedule->command($command);
+            $minutes === 1 ? $event->everyMinute() : $event->cron(($minutes === 60 ? '0' : "*/{$minutes}") . ' * * * *');
+            $event->withoutOverlapping()->name($command);
         };
 
         // As ServiceProvider::callAfterResolving(): also when the Schedule was resolved before this boot.

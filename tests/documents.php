@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Documents\DeadlineWatcher;
 use Elcreator\aFina\Documents\DocumentChange;
 use Elcreator\aFina\Documents\DocumentDates;
 use Elcreator\aFina\Documents\DocumentFiles;
@@ -56,6 +57,7 @@ function afinaDocumentsWire(Container $app): Container
         DocumentRetention::fromSettings($settings),
         $app->make(DocumentQueries::class),
     ));
+    $app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings($settings, $app->make(EventPublisher::class)));
 
     return $app;
 }

@@ -10,10 +10,11 @@ use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
 
 /**
- * Document event contract v1: the payload of `DocumentIssued` and `DocumentStatusChanged`
+ * Document event contract v1: the payload of `DocumentIssued` and `DocumentStatusChanged`, and of the
+ * deadline events `DocumentDeadlineApproaching` and `DocumentDeadlineMissed`
  * (resources/schemas/document-events.v1.json). The outbox refuses such an event that breaks it.
- * Members are closed and thin: ids, links, statuses, the total and file metadata. No recipient, no
- * legal number, no reason text and no file location: read those with DocumentQueries.
+ * Members are closed and thin: ids, links, statuses, the total, file metadata and the deadline. No
+ * recipient, no legal number, no reason text and no file location: read those with DocumentQueries.
  */
 final class DocumentContract
 {
@@ -23,16 +24,29 @@ final class DocumentContract
     public const STATUS_CHANGED = 'DocumentStatusChanged';
     public const TYPES = [self::ISSUED, self::STATUS_CHANGED];
 
+    public const DEADLINE_APPROACHING = 'DocumentDeadlineApproaching';
+    public const DEADLINE_MISSED = 'DocumentDeadlineMissed';
+    /** Published by DeadlineWatcher; kept apart from TYPES, so a subscriber to the status events does not get them. */
+    public const DEADLINE_TYPES = [self::DEADLINE_APPROACHING, self::DEADLINE_MISSED];
+
     public const REQUIRED = ['document_id', 'provider', 'environment', 'kind', 'direction', 'format', 'dimension', 'status', 'status_at',
         'statuses', 'orders', 'payments', 'documents', 'files'];
 
     public const COMMON = ['document_id', 'provider', 'environment', 'kind', 'direction', 'format', 'jurisdiction', 'issue_date', 'time_zone',
         'amount_minor', 'currency', 'orders', 'payments', 'documents', 'dimension', 'status', 'status_at', 'statuses', 'files'];
 
+    public const DEADLINE_REQUIRED = ['document_id', 'provider', 'environment', 'kind', 'direction', 'format', 'orders', 'statuses',
+        'deadline_kind', 'due', 'time_zone', 'due_at'];
+
+    public const DEADLINE = ['document_id', 'provider', 'environment', 'kind', 'direction', 'format', 'jurisdiction', 'orders', 'statuses',
+        'deadline_kind', 'due', 'time_zone', 'due_at', 'basis'];
+
     /** Members per type, in payload order. */
     public const MEMBERS = [
         self::ISSUED => self::COMMON,
         self::STATUS_CHANGED => [...self::COMMON, 'previous_status'],
+        self::DEADLINE_APPROACHING => self::DEADLINE,
+        self::DEADLINE_MISSED => self::DEADLINE,
     ];
 
     /** Members of the items of each list. */
@@ -47,7 +61,13 @@ final class DocumentContract
 
     public static function applies(string $eventType): bool
     {
-        return in_array($eventType, self::TYPES, true);
+        return in_array($eventType, self::TYPES, true) || in_array($eventType, self::DEADLINE_TYPES, true);
+    }
+
+    /** @return list<string> */
+    public static function required(string $type): array
+    {
+        return in_array($type, self::DEADLINE_TYPES, true) ? self::DEADLINE_REQUIRED : self::REQUIRED;
     }
 
     /** @throws InvalidEventException listing every offending member as `/payload/...` */
@@ -88,7 +108,7 @@ final class DocumentContract
 
         $errors = [];
 
-        foreach (self::REQUIRED as $member) {
+        foreach (self::required($type) as $member) {
             if (!array_key_exists($member, $payload)) {
                 $errors["/$member"] = 'is required';
             }
@@ -147,13 +167,15 @@ final class DocumentContract
             'direction' => in_array($v, LegalDocument::DIRECTIONS, true) ? null : 'must be outbound or inbound',
             'format' => in_array($v, LegalDocument::FORMATS, true) ? null : 'must be one of ' . implode(', ', LegalDocument::FORMATS),
             'jurisdiction' => is_string($v) && preg_match('/^[A-Z]{2}$/D', $v) ? null : 'must be an ISO 3166-1 alpha-2 code',
-            'issue_date' => DocumentDates::date($v) ? null : 'must be a calendar date Y-m-d',
+            'issue_date', 'due' => DocumentDates::date($v) ? null : 'must be a calendar date Y-m-d',
             'time_zone' => EventValidator::boundedString($v, 1, 64) ? null : 'must be an IANA time zone',
             'amount_minor' => is_int($v) && $v >= 0 && $v <= Jcs::MAX_SAFE_INT ? null : 'must be a non-negative integer of minor units',
             'currency' => is_string($v) && CurrencyTable::exponent($v) !== null ? null : 'must be an ISO 4217 code',
             'dimension' => in_array($v, DocumentStatus::DIMENSIONS, true) ? null : 'must be one of ' . implode(', ', DocumentStatus::DIMENSIONS),
             'status', 'previous_status' => is_string($v) && preg_match('/^[a-z_]{1,16}$/D', $v) ? null : 'must be a status',
-            'status_at' => is_string($v) && Timestamp::parse($v) !== null ? null : 'must be an RFC 3339 UTC time with milliseconds',
+            'status_at', 'due_at' => is_string($v) && Timestamp::parse($v) !== null ? null : 'must be an RFC 3339 UTC time with milliseconds',
+            'deadline_kind' => is_string($v) && preg_match('/^[a-z][a-z0-9_]{1,31}$/D', $v) ? null : 'must be a lowercase deadline kind',
+            'basis' => EventValidator::boundedString($v, 1, 191) ? null : 'must be a string of 1 to 191 characters',
             'statuses' => self::statuses($v),
             'orders', 'payments', 'documents', 'files' => is_array($v) && array_is_list($v) ? null : 'must be a list (empty when there is none)',
             default => null,

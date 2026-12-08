@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.documents')]
-#[Description('Read-only. Legal documents (invoices, credit notes, receipts) that packages recorded, newest first, at most 50 per page: issuer, jurisdiction, series and legal number, kind, format, legal dates with their time zone, totals with the VAT breakdown, the status of each dimension (lifecycle: draft, issued, cancelled; submission; delivery; response, the buyer\'s answer; reporting to the tax authority) with its history, linked orders, payments and documents, provider identifiers, deadlines, the retention end and file metadata (role, type, SHA-256, size). No recipient data, no reason texts and no file content; files are downloaded in the manager.')]
+#[Description('Read-only. Legal documents (invoices, credit notes, receipts) that packages recorded, newest first, at most 50 per page: issuer, jurisdiction, series and legal number, kind, format, legal dates with their time zone, totals with the VAT breakdown, the status of each dimension (lifecycle: draft, issued, cancelled; submission; delivery; response, the buyer\'s answer; reporting to the tax authority) with its history, linked orders, payments and documents, provider identifiers, deadlines with their state (open, warned, overdue, fulfilled, waived; the date and basis come from the issuing package, aFina does not check them legally), the retention end and file metadata (role, type, SHA-256, size). `deadlines` in the answer counts the documents with an approaching and an overdue deadline. No recipient data, no reason texts and no file content; files are downloaded in the manager.')]
 #[IsReadOnly]
 class DocumentsTool extends AfinaTool
 {
@@ -30,6 +30,8 @@ class DocumentsTool extends AfinaTool
             'provider' => $schema->string()->description('Only documents of this provider id, such as efaktura'),
             'environment' => $schema->string()->description('test or live'),
             'kind' => $schema->string()->description('invoice, credit_note, advance_invoice, tax_invoice, fiscal_receipt or other'),
+            'deadline' => $schema->string()->enum(['approaching', 'overdue'])
+                ->description('Only documents with a deadline within its warning time (approaching) or past its last day and not met or waived (overdue)'),
             'page' => $schema->integer()->min(1)->description('Page, from 1'),
             'limit' => $schema->integer()->min(1)->max(50)->description('Items per page, at most 50 (default 20)'),
         ];

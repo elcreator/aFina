@@ -308,6 +308,7 @@ it('declares reads as GET and every change as POST, all inside the module group'
         'index' => 'get', 'documentFile' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
         'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
+        'deadlineWaive' => 'post',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
 

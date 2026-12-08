@@ -184,7 +184,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.consumers` | read | none |
 | `afina.mappings` | read | `connection`* |
 | `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
-| `afina.documents` | read | `order`, `number`, `provider`, `environment`, `kind`, `page`, `limit` (legal documents and their statuses; no recipient data or files) |
+| `afina.documents` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operations` | read | none |
 | `afina.scommerce.payment_methods` | read | none (sCommerce only) |
 | `afina.scommerce.backfill_status` | read | none (sCommerce only) |

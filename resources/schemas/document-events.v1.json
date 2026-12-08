@@ -2,17 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:afina:schema:document-events:v1",
   "title": "aFina legal document event contract v1",
-  "description": "Envelope members that select the contract, and the payload of DocumentIssued and DocumentStatusChanged. The subject is the document (source afina, entity type legal_document, entity id = document_id). Thin by design: no recipient, legal number, reason text or file location; read them with DocumentQueries. Optional members are present with a value or omitted.",
+  "description": "Envelope members that select the contract, and the payload of DocumentIssued, DocumentStatusChanged, DocumentDeadlineApproaching and DocumentDeadlineMissed. The subject is the document (source afina, entity type legal_document, entity id = document_id). Thin by design: no recipient, legal number, reason text or file location; read them with DocumentQueries. Optional members are present with a value or omitted.",
   "type": "object",
   "required": ["event_type", "schema_version", "payload"],
   "properties": {
-    "event_type": {"enum": ["DocumentIssued", "DocumentStatusChanged"]},
+    "event_type": {"enum": ["DocumentIssued", "DocumentStatusChanged", "DocumentDeadlineApproaching", "DocumentDeadlineMissed"]},
     "schema_version": {"const": 1},
     "payload": {"type": "object"}
   },
   "allOf": [
     {"if": {"properties": {"event_type": {"const": "DocumentIssued"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentIssued"}}}},
-    {"if": {"properties": {"event_type": {"const": "DocumentStatusChanged"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentStatusChanged"}}}}
+    {"if": {"properties": {"event_type": {"const": "DocumentStatusChanged"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentStatusChanged"}}}},
+    {"if": {"properties": {"event_type": {"const": "DocumentDeadlineApproaching"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentDeadlineApproaching"}}}},
+    {"if": {"properties": {"event_type": {"const": "DocumentDeadlineMissed"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/DocumentDeadlineMissed"}}}}
   ],
   "$defs": {
     "DocumentIssued": {
@@ -70,6 +72,52 @@
         "previous_status": {"$ref": "#/$defs/status"}
       }
     },
+    "DocumentDeadlineApproaching": {
+      "description": "A deadline the issuing package recorded came within its warning time (documents.deadlines.warn_before); published once per deadline end. occurred_at is when the watcher saw it. aFina does not check that the deadline is legally right.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_id", "provider", "environment", "kind", "direction", "format", "orders", "statuses", "deadline_kind", "due", "time_zone", "due_at"],
+      "properties": {
+        "document_id": {"$ref": "#/$defs/uuid"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "direction": {"$ref": "#/$defs/direction"},
+        "format": {"$ref": "#/$defs/format"},
+        "jurisdiction": {"$ref": "#/$defs/country"},
+        "orders": {"$ref": "#/$defs/orders"},
+        "statuses": {"$ref": "#/$defs/statuses"},
+        "deadline_kind": {"$ref": "#/$defs/deadline_kind"},
+        "due": {"$ref": "#/$defs/date"},
+        "time_zone": {"type": "string", "minLength": 1, "maxLength": 64, "description": "IANA zone of the last day"},
+        "due_at": {"$ref": "#/$defs/time"},
+        "basis": {"$ref": "#/$defs/basis"}
+      }
+    },
+    "DocumentDeadlineMissed": {
+      "description": "The last day of a deadline ended without the package reporting it met or an operator waiving it; published once per deadline end, without DocumentDeadlineApproaching when it was never warned. occurred_at is due_at.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_id", "provider", "environment", "kind", "direction", "format", "orders", "statuses", "deadline_kind", "due", "time_zone", "due_at"],
+      "properties": {
+        "document_id": {"$ref": "#/$defs/uuid"},
+        "provider": {"$ref": "#/$defs/provider"},
+        "environment": {"$ref": "#/$defs/environment"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "direction": {"$ref": "#/$defs/direction"},
+        "format": {"$ref": "#/$defs/format"},
+        "jurisdiction": {"$ref": "#/$defs/country"},
+        "orders": {"$ref": "#/$defs/orders"},
+        "statuses": {"$ref": "#/$defs/statuses"},
+        "deadline_kind": {"$ref": "#/$defs/deadline_kind"},
+        "due": {"$ref": "#/$defs/date"},
+        "time_zone": {"type": "string", "minLength": 1, "maxLength": 64, "description": "IANA zone of the last day"},
+        "due_at": {"$ref": "#/$defs/time"},
+        "basis": {"$ref": "#/$defs/basis"}
+      }
+    },
+    "deadline_kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$", "description": "issue_by, report_by, deliver_by, advance_document_by or another code of the package"},
+    "basis": {"type": "string", "minLength": 1, "maxLength": 191, "description": "The rule the package says the deadline follows, such as SK 222/2004 § 85o"},
     "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
     "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
     "environment": {"enum": ["live", "test"]},

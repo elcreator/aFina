@@ -4,7 +4,7 @@
     it is a standalone page with its own plain styles. Server-rendered, no script: reads are links
     and GET forms, every change is a POST form carrying the session's CSRF token.
 
-    View data: $ui (Ui), $tab, $filters, $data, $canManage, $notice, $count, $failure (?AdminFailure), $theme (?array).
+    View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $failure (?AdminFailure), $theme (?array).
 --}}
 <!DOCTYPE html>
 @if($theme)
@@ -37,7 +37,7 @@
 
     <nav class="af-tabs" aria-label="{{ $ui->t('module_name') }}">
         @foreach(\Elcreator\aFina\Manager\ModuleController::TABS as $name)
-            <a class="af-tab" href="{{ $ui->url(['tab' => $name]) }}" @if($name === $tab) aria-current="page" @endif>{{ $ui->t('tab_' . $name) }}</a>
+            <a class="af-tab" href="{{ $ui->url(['tab' => $name]) }}" @if($name === $tab) aria-current="page" @endif>{{ $ui->t('tab_' . $name) }}@if($badges[$name] ?? 0) <span class="af-badge is-bad" title="{{ $ui->t('ui_tab_badge_' . $name, ['n' => $badges[$name]]) }}">{{ $badges[$name] }}</span>@endif</a>
         @endforeach
     </nav>
 
