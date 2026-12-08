@@ -93,7 +93,8 @@ function afinaK40PersonRow(array $override = []): array
             'email' => 'Jana@Example.com', 'phone' => '+421900111222',
             'address' => ['country' => 'sk', 'state' => 'Bratislavsky kraj', 'city' => 'Bratislava', 'street' => 'Obchodna 12', 'zip' => '81106']]),
         'delivery_info' => json_encode(['method' => 'courier', 'cost' => 3.9]),
-        'payment_info' => json_encode(['method' => 'cash', 'token' => 'private-token']),
+        // No method: an order with one has no prior fingerprint since K45, and the fingerprint tests need them.
+        'payment_info' => json_encode(['token' => 'private-token']),
         'meta' => json_encode(['integration' => ['environment' => 'live', 'actorId' => 7, 'source' => 'storefront',
             'reference' => 'resolver-ref', 'testRecipients' => ['qa@example.com']], 'inventory' => ['due' => '2026-10-19 10:00:00']]),
         'lang' => 'sk',
@@ -267,7 +268,7 @@ it('derives delivery from the method or the lines when sCommerce stored no flag'
         ->and($required([], []))->toBeNull();
 });
 
-it('maps the stored payment schedule and nothing else of payment_info', function () {
+it('maps the stored payment schedule and method and nothing else of payment_info', function () {
     $snapshot = (new OrderMapper())->snapshot(afinaK40PersonRow(['payment_info' => json_encode([
         'method' => 'card', 'token' => 'private-token',
         'schedule' => [
@@ -280,7 +281,8 @@ it('maps the stored payment schedule and nothing else of payment_info', function
     expect($snapshot->toArray()['payment_schedule'])->toBe([
         ['id' => '1', 'kind' => 'deposit', 'amount' => ['amount_minor' => 900, 'currency' => 'EUR'], 'due' => 'checkout', 'label' => 'Deposit'],
         ['id' => '2', 'kind' => 'final', 'amount' => ['amount_minor' => 2100, 'currency' => 'EUR'], 'due' => 'on_status:6', 'label' => null],
-    ])->and(json_encode($snapshot->toArray()))->not->toContain('private-token');
+    ])->and($snapshot->toArray()['payment_method'])->toBe(['code' => 'card', 'kind' => 'card', 'provider' => null, 'label' => null])
+        ->and(json_encode($snapshot->toArray()))->not->toContain('private-token');
 });
 
 it('maps the variant SKU and the stored unit prices net and gross of each line', function () {
@@ -587,4 +589,17 @@ it('keeps an order query source bound before the adapter registers', function ()
 
     expect($app->make(OrderQueryProviderInterface::class))->toBe($other)
         ->and($app->make(OrderProviderInterface::class))->toBeInstanceOf(SCommerceAdapter::class);
+});
+
+it('publishes the payment method of an order stored before K40 even when nothing else changed', function () {
+    $ingest = $this->app->make(OrderIngest::class);
+    $row = afinaK40CompanyRow(['payment_info' => json_encode(['method' => 'bank_invoice', 'token' => 'private-token'])]);
+    $ingest->ingest($row);
+    DB::table('afina_source_state')->where('local_id', '21')->update(['last_fingerprint' => AFINA_PRE_K40_COMPANY_FINGERPRINT]);
+
+    $event = $ingest->ingest($row)?->record->event;
+
+    expect($event?->event_type)->toBe('OrderUpdated')
+        ->and($event->payload['payment_method'])->toBe(['code' => 'bank_invoice', 'kind' => 'bank_transfer', 'provider' => null, 'label' => null])
+        ->and(json_encode($event->payload))->not->toContain('private-token');
 });

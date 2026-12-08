@@ -11,6 +11,9 @@ final readonly class OrderSnapshot
     /** Keys added in K40; see priorFingerprints(). */
     public const K40_KEYS = ['customer', 'billing_address', 'delivery_required', 'payment_schedule', 'meta', 'lang', 'domain'];
 
+    /** Keys added in K45; see priorFingerprints(). */
+    public const K45_KEYS = ['payment_method'];
+
     /**
      * @param list<OrderLine> $lines
      * @param array<string, mixed> $contact scalar fields only
@@ -24,6 +27,7 @@ final readonly class OrderSnapshot
      * @param array<string, mixed>|null $meta allowlisted, non-personal keys of the source's order metadata
      * @param string|null $lang the source's language code of the order
      * @param string|null $domain the source's site or domain key of the order
+     * @param PaymentMethod|null $paymentMethod the method the buyer chose; null when the source stored none
      */
     public function __construct(
         public string $source,
@@ -52,6 +56,7 @@ final readonly class OrderSnapshot
         public ?array $meta = null,
         public ?string $lang = null,
         public ?string $domain = null,
+        public ?PaymentMethod $paymentMethod = null,
     ) {
         if ($paymentSchedule !== null && (!array_is_list($paymentSchedule)
             || array_filter($paymentSchedule, static fn ($item) => !$item instanceof PaymentInstallment) !== [])) {
@@ -65,7 +70,7 @@ final readonly class OrderSnapshot
             $this->guestIdentity, $this->contact, $this->shipping, $this->status, $this->paymentStatus, $this->createdAt,
             $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals,
             $this->customer, $this->billingAddress, $this->deliveryRequired, $this->paymentSchedule, $this->meta, $this->lang,
-            $this->domain);
+            $this->domain, $this->paymentMethod);
     }
 
     /** @return array<string, mixed> */
@@ -99,6 +104,7 @@ final readonly class OrderSnapshot
             'meta' => $this->meta,
             'lang' => $this->lang,
             'domain' => $this->domain,
+            'payment_method' => $this->paymentMethod?->toArray(),
         ];
     }
 
@@ -113,19 +119,28 @@ final readonly class OrderSnapshot
 
     /**
      * Fingerprints earlier versions stored for this content: before K40 (without the K40 keys), before K22,
-     * then before K44 (a customer without `company_id` and `tax_id`). OrderIngest matches them once to move a
-     * stored order to fingerprint() without a revision or an event, so a deploy that adds fields publishes
-     * nothing for unchanged orders. The one before K44 only while both ids are null: ids an order already
-     * held are news for consumers and come as OrderUpdated.
+     * before K45 (without `payment_method`), then before K44 (a customer without `company_id` and `tax_id`).
+     * OrderIngest matches them once to move a stored order to fingerprint() without a revision or an event, so a
+     * deploy that adds fields publishes nothing for unchanged orders. The one before K44 only while both ids are
+     * null: ids an order already held are news for consumers and come as OrderUpdated.
+     *
+     * None at all for an order with a payment method: no earlier version had it, and consumers act on it (a
+     * proforma for a bank transfer), so the method comes once as OrderUpdated on the order's next ingest.
+     * Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
      *
      * @return list<string>
      */
     public function priorFingerprints(): array
     {
-        $prior = [Jcs::hash($this->withoutKeys(self::K40_KEYS, OrderLine::K40_KEYS)), $this->legacyFingerprint()];
+        if ($this->paymentMethod !== null) {
+            return [];
+        }
+
+        $prior = [Jcs::hash($this->withoutKeys([...self::K40_KEYS, ...self::K45_KEYS], OrderLine::K40_KEYS)), $this->legacyFingerprint(),
+            Jcs::hash($this->withoutKeys(self::K45_KEYS, []))];
 
         if ($this->customer !== null && $this->customer->companyId === null && $this->customer->taxId === null) {
-            $beforeK44 = $this->withoutKeys([], []);
+            $beforeK44 = $this->withoutKeys(self::K45_KEYS, []);
             $beforeK44['customer'] = array_diff_key($beforeK44['customer'], array_flip(OrderCustomer::K44_KEYS));
             $prior[] = Jcs::hash($beforeK44);
         }
@@ -133,10 +148,10 @@ final readonly class OrderSnapshot
         return $prior;
     }
 
-    /** The fingerprint as stored before K22, without the reference, totals, line tax keys and the K40 keys. */
+    /** The fingerprint as stored before K22, without the reference, totals, line tax keys, the K40 and K45 keys. */
     public function legacyFingerprint(): string
     {
-        return Jcs::hash($this->withoutKeys([...self::K40_KEYS, 'reference', 'totals'], [...OrderLine::K40_KEYS, ...OrderLine::TAX_KEYS]));
+        return Jcs::hash($this->withoutKeys([...self::K40_KEYS, ...self::K45_KEYS, 'reference', 'totals'], [...OrderLine::K40_KEYS, ...OrderLine::TAX_KEYS]));
     }
 
     /**
