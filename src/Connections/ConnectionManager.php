@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Operations\OperationState;
@@ -27,6 +28,7 @@ final class ConnectionManager
         private ConnectionRepository $connections,
         private ConnectionSources $sources,
         private ?SubscriptionRegistry $subscriptions = null,
+        private ?DeliveryOperations $deliveries = null,
     ) {
     }
 
@@ -62,8 +64,9 @@ final class ConnectionManager
         [$schema, $type, $environment, $accountKey] = $this->binding($provider, $type, $environment, $accountKey);
         $config = $this->normalizeConfig($schema, $config);
         $credentials = $this->normalizeCredentials($schema, $credentials);
+        $this->validateFields($schema, $config, $environment);
 
-        if (($existing = $this->find($provider, $environment, $accountKey)) !== null) {
+        if (($existing = $this->connections->find($schema->provider, $accountKey, $environment)) !== null) {
             throw new ConnectionRefused(ConnectionRefused::EXISTS, "A {$provider} connection for this account and environment exists already ({$existing->id()}); change that one.", 'account');
         }
 
@@ -80,7 +83,11 @@ final class ConnectionManager
             }
         }
 
-        return $this->test($connection->id(), $actorId);
+        $saved = $this->test($connection->id(), $actorId);
+        // A consumer that routes between connections may have parked an order no connection took yet.
+        $this->wakeParked($saved->connection, 'connection_created');
+
+        return $saved;
     }
 
     /**
@@ -107,12 +114,15 @@ final class ConnectionManager
 
         $config = $this->normalizeConfig($schema, $config) + $kept;
         $credentials = $this->normalizeCredentials($schema, $credentials);
+        $this->validateFields($schema, $config, $connection->environment(), $connection);
 
         if ($connection->configRevision() !== $expectedRevision) {
             throw $this->conflict($connection);
         }
 
-        if ($config !== $connection->config()) {
+        $changed = $config !== $connection->config();
+
+        if ($changed) {
             $this->write($connection, $config, $expectedRevision);
         }
 
@@ -120,7 +130,13 @@ final class ConnectionManager
             $this->replaceCredentials($connection, $credentials, null);
         }
 
-        return $this->test($id, $actorId);
+        $saved = $this->test($id, $actorId);
+
+        if ($changed || $credentials !== []) {
+            $this->wakeParked($saved->connection, 'connection_updated');
+        }
+
+        return $saved;
     }
 
     /**
@@ -176,7 +192,10 @@ final class ConnectionManager
             }
         });
 
-        return $this->test($id, $actorId);
+        $saved = $this->test($id, $actorId);
+        $this->wakeParked($saved->connection, 'connection_enabled');
+
+        return $saved;
     }
 
     /**
@@ -318,7 +337,7 @@ final class ConnectionManager
      * setting, a secret, a wrong type or a missing required setting is refused.
      *
      * @param array<array-key, mixed> $config
-     * @return array<string, scalar>
+     * @return array<string, scalar|array<array-key, mixed>>
      */
     public function normalizeConfig(ConnectionSchema $schema, array $config): array
     {
@@ -335,13 +354,17 @@ final class ConnectionManager
                 throw ConnectionRefused::invalid('config.' . $key, "{$key} is a secret: enter it as a credential, never as a setting.");
             }
 
-            if ($value !== null && $value !== '') {
-                $out[$key] = $this->value($field, $value, 'config.' . $key);
+            $value = $value === null || $value === '' ? null : $this->value($field, $value, 'config.' . $key);
+
+            // An empty list or object counts as left out, like an empty string.
+            if ($value !== null && $value !== []) {
+                $out[$key] = $value;
             }
         }
 
         foreach ($schema->publicFields() as $field) {
-            if ($field->required && !array_key_exists($field->key, $out)) {
+            // Bound after connect: its package fills it in later; until then `missing()` lists it.
+            if ($field->required && !$field->boundAfterConnect && !array_key_exists($field->key, $out)) {
                 throw ConnectionRefused::invalid('config.' . $field->key, "The setting {$field->key} is required.");
             }
         }
@@ -421,6 +444,175 @@ final class ConnectionManager
         return $missing;
     }
 
+    /**
+     * Asks the provider's source to check the settings about to be stored (ValidatingConnectionSource),
+     * before anything is written. The manager calls it on create and update, config sync on every write.
+     *
+     * @param array<string, mixed> $config the typed settings, merged with those kept
+     * @throws ConnectionRefused (invalid) naming the first field objected to; details hold `field: message` for each
+     */
+    public function validateFields(ConnectionSchema $schema, array $config, string $environment, ?Connection $current = null): void
+    {
+        try {
+            $errors = $this->sources->validate($schema, $config, $environment, $current);
+        } catch (\Throwable $e) {
+            // Fails closed: settings nobody could check are not stored.
+            throw ConnectionRefused::invalid('config', "The settings of {$schema->provider} could not be validated (" . (new \ReflectionClass($e))->getShortName() . ').');
+        }
+
+        if ($errors === []) {
+            return;
+        }
+
+        $details = array_map(static fn (string $field, string $message) => "{$field}: {$message}", array_keys($errors), $errors);
+
+        throw new ConnectionRefused(ConnectionRefused::INVALID, 'The settings are not valid: ' . implode('; ', $details), 'config.' . array_key_first($errors), $details);
+    }
+
+    /**
+     * Makes the parked deliveries this connection's change may concern due now
+     * (DeliveryOperations::wakeParkedFor()): its consumers and the unbound ones of its environment.
+     * Best effort: a failure here never fails the change, the park's recheck covers it.
+     *
+     * @return int deliveries woken
+     */
+    public function wakeParked(Connection $connection, string $reason): int
+    {
+        if ($this->deliveries === null || $this->subscriptions === null) {
+            return 0;
+        }
+
+        try {
+            return $this->deliveries->wakeParkedFor($this->subscriptions, $connection->id(), $connection->environment(), $reason);
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * A list or object value: JSON text or an array, its items or keys typed by the field's schema,
+     * at most MAX_STRUCTURED_BYTES as JSON and MAX_DEPTH deep.
+     *
+     * @return array<array-key, mixed>
+     */
+    private function structured(ConnectionField $field, mixed $value, string $name, int $depth): array
+    {
+        $fail = static fn (string $why) => throw ConnectionRefused::invalid($name, "{$field->key} {$why}.");
+
+        if (is_string($value)) {
+            try {
+                $value = trim($value) === '' ? [] : json_decode($value, true, ConnectionField::MAX_DEPTH + 1, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                $fail('is not valid JSON');
+            }
+        }
+
+        if (!is_array($value)) {
+            $fail($field->type === 'list' ? 'is a list' : 'is an object');
+        }
+
+        if ($value === []) {
+            return [];
+        }
+
+        if ($depth === 0 && strlen((string) json_encode($value)) > ConnectionField::MAX_STRUCTURED_BYTES) {
+            $fail('is larger than ' . ConnectionField::MAX_STRUCTURED_BYTES . ' bytes as JSON');
+        }
+
+        if ($depth >= ConnectionField::MAX_DEPTH) {
+            $fail('is nested too deep');
+        }
+
+        if ($field->type === 'list') {
+            if (!array_is_list($value)) {
+                $fail('is a list, not an object');
+            }
+
+            $out = [];
+
+            foreach ($value as $i => $item) {
+                $out[] = $field->items === null
+                    ? $this->free($item, "{$name}.{$i}", $depth + 1, true)
+                    : $this->value($field->items, $item, "{$name}.{$i}", $depth + 1);
+            }
+
+            return $out;
+        }
+
+        if ($value !== [] && array_is_list($value)) {
+            $fail('is an object, not a list');
+        }
+
+        if ($field->fields === []) {
+            $out = [];
+
+            foreach ($value as $key => $item) {
+                $out[(string) $key] = $this->free($item, "{$name}.{$key}", $depth + 1, false);
+            }
+
+            return $out;
+        }
+
+        $out = [];
+        $nested = new ConnectionSchema($field->key, 'object', ['-'], $field->fields);
+
+        foreach ($value as $key => $item) {
+            $child = $nested->field((string) $key) ?? $fail('has no key ' . $key);
+
+            if ($item !== null && $item !== '') {
+                $item = $this->value($child, $item, "{$name}.{$key}", $depth + 1);
+
+                if ($item !== []) {
+                    $out[$child->key] = $item;
+                }
+            }
+        }
+
+        $ordered = [];
+
+        foreach ($field->fields as $child) {
+            if (array_key_exists($child->key, $out)) {
+                $ordered[$child->key] = $out[$child->key];
+            } elseif ($child->required) {
+                $fail("needs {$child->key}");
+            }
+        }
+
+        return $ordered;
+    }
+
+    /** An item of a list or object without a schema: a scalar, or (in an object) nested JSON. */
+    private function free(mixed $item, string $name, int $depth, bool $scalarOnly): mixed
+    {
+        if (is_string($item)) {
+            if (mb_strlen($item) > ConnectionField::MAX_LENGTH || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $item) === 1) {
+                throw ConnectionRefused::invalid($name, 'A value is too long or holds control characters.');
+            }
+
+            return $item;
+        }
+
+        if ($item === null || is_int($item) || is_float($item) || is_bool($item)) {
+            return $item;
+        }
+
+        if ($scalarOnly || !is_array($item)) {
+            throw ConnectionRefused::invalid($name, 'The items of this list are plain values.');
+        }
+
+        if ($depth >= ConnectionField::MAX_DEPTH) {
+            throw ConnectionRefused::invalid($name, 'The value is nested too deep.');
+        }
+
+        $out = [];
+
+        foreach ($item as $key => $value) {
+            $out[$key] = $this->free($value, "{$name}.{$key}", $depth + 1, false);
+        }
+
+        return $out;
+    }
+
     /** The source's check, with known secret values and secret-looking text removed from its answer. */
     private function check(Connection $connection, ?string $actorId, array $secrets): ConnectionCheck
     {
@@ -441,9 +633,14 @@ final class ConnectionManager
         return new ConnectionCheck($check->status, $clean($check->message), $checks, $check->checked);
     }
 
-    private function value(ConnectionField $field, mixed $value, string $name): string|int|bool
+    /** @return string|int|bool|array<array-key, mixed> */
+    private function value(ConnectionField $field, mixed $value, string $name, int $depth = 0): string|int|bool|array
     {
         $fail = static fn (string $why) => throw ConnectionRefused::invalid($name, "{$field->key} {$why}.");
+
+        if (in_array($field->type, ConnectionField::STRUCTURED, true)) {
+            return $this->structured($field, $value, $name, $depth);
+        }
 
         switch ($field->type) {
             case 'bool':
@@ -539,17 +736,6 @@ final class ConnectionManager
         $current = $this->connections->get($connection->id())->configRevision();
 
         return new ConnectionRefused(ConnectionRefused::CONFLICT, "Connection {$connection->id()} changed meanwhile (now revision {$current}); reload and try again.", 'expected_revision', [(string) $current]);
-    }
-
-    private function find(string $provider, string $environment, string $accountKey): ?Connection
-    {
-        foreach ($this->connections->list($provider) as $connection) {
-            if ($connection->environment() === $environment && $connection->accountKey() === $accountKey) {
-                return $connection;
-            }
-        }
-
-        return null;
     }
 
     /** @return list<string> */

@@ -8,11 +8,16 @@ use Elcreator\aFina\Security\CryptException;
  * Brings the connections declared in `cms.settings.aFina.connections` into the database, for
  * `afina:connections:sync` (run by hand or on deploy). Each entry is
  * `{key, provider, type, environment, account_key, config, credentials_env: {secret: ENV_NAME}}`.
+ * A package with connections of its own runs it on its own list with its providers as the scope.
  *
  * A new key creates a config-managed connection, a changed entry or secret updates it, and a
- * config-managed connection whose key is gone is disabled, never deleted; its entry coming back takes
- * it back by a status move. A settings write keeps the status stored under its row lock, so a status
- * a connector set meanwhile stays. Secrets are read from
+ * config-managed connection of a provider in scope whose key is gone is disabled, never deleted;
+ * its entry coming back takes it back by a status move. The scope is the providers of the entries,
+ * or the providers given: connections of other providers are never touched. A settings write keeps
+ * the status stored under its row lock, so a status a connector set meanwhile stays, and it keeps
+ * the settings the schema does not declare (the package's own) and a stored field bound after
+ * connect; a config value that differs from such a field is reported as a warning. The source's
+ * validation runs before anything is written. Secrets are read from
  * the named environment variables only, compared with the stored ones and never printed or
  * logged; an unset variable leaves the stored secret alone. A second run without changes writes
  * nothing. A connection is checked only when something about it changed.
@@ -33,16 +38,39 @@ final class ConnectionConfigSync
 
     /**
      * @param array<array-key, mixed> $entries
+     * @param ?list<string> $providers the scope: only entries of these providers are applied (the rest are skipped)
+     *     and only their connections disabled; null takes the providers of the entries
      * @return array{created: list<string>, updated: list<string>, disabled: list<string>, unchanged: list<string>,
-     *     failed: array<string, string>, warnings: list<string>} config keys by outcome; failures and warnings name no secret
+     *     failed: array<string, string>, warnings: list<string>, skipped: list<string>} config keys by outcome; failures and warnings name no secret
      */
-    public function sync(array $entries, ?string $actorId = 'config'): array
+    public function sync(array $entries, ?string $actorId = 'config', ?array $providers = null): array
     {
-        $report = ['created' => [], 'updated' => [], 'disabled' => [], 'unchanged' => [], 'failed' => [], 'warnings' => []];
+        $report = ['created' => [], 'updated' => [], 'disabled' => [], 'unchanged' => [], 'failed' => [], 'warnings' => [], 'skipped' => []];
         $seen = [];
+        $only = null;
+        $scope = [];
+
+        if ($providers !== null) {
+            $only = [];
+
+            foreach ($providers as $provider) {
+                $only[trim((string) $provider)] = true;
+            }
+        }
 
         foreach (array_values($entries) as $i => $entry) {
             $key = is_array($entry) && is_string($entry['key'] ?? null) ? $entry['key'] : '#' . $i;
+            $provider = is_array($entry) && is_scalar($entry['provider'] ?? null) ? trim((string) $entry['provider']) : '';
+
+            if ($only !== null && !isset($only[$provider])) {
+                $report['skipped'][] = $key;
+
+                continue;
+            }
+
+            if ($provider !== '') {
+                $scope[$provider] = true;
+            }
 
             try {
                 if (isset($seen[$key])) {
@@ -57,14 +85,14 @@ final class ConnectionConfigSync
             }
         }
 
-        foreach ($this->connections->list() as $connection) {
-            $key = $connection->configKey();
+        foreach (array_keys($only ?? $scope) as $provider) {
+            foreach ($this->connections->list((string) $provider) as $connection) {
+                $key = $connection->configKey();
 
-            if ($connection->managedBy() !== 'config' || $key === null || isset($seen[$key])) {
-                continue;
-            }
+                if ($connection->managedBy() !== 'config' || $key === null || isset($seen[$key]) || $connection->status() === 'disabled') {
+                    continue;
+                }
 
-            if ($connection->status() !== 'disabled') {
                 try {
                     $this->connections->transitionStatus($connection->id(), 'disabled', 'removed_from_config');
                     $report['disabled'][] = $key;
@@ -95,20 +123,21 @@ final class ConnectionConfigSync
         $connection = $this->connections->getByConfigKey($key);
 
         if ($connection === null) {
-            foreach ($this->connections->list($schema->provider) as $other) {
-                if ($other->environment() === $environment && $other->accountKey() === $account) {
-                    throw new ConnectionRefused(ConnectionRefused::EXISTS, "Connection {$other->id()} has this provider, account and environment already"
-                        . ($other->managedBy() === 'ui' ? ' and is managed in the manager' : '') . '.', 'key');
-                }
+            $other = $this->connections->find($schema->provider, $account, $environment);
+
+            if ($other !== null) {
+                throw new ConnectionRefused(ConnectionRefused::EXISTS, "Connection {$other->id()} has this provider, account and environment already"
+                    . ($other->managedBy() === 'ui' ? ' and is managed in the manager' : '') . '.', 'key');
             }
 
+            $this->manager->validateFields($schema, $config, $environment);
             $connection = $this->connections->upsert(new ConnectionChange($schema->provider, $type, $environment, $account, 'pending_auth', $config, null, $key));
 
             if ($secrets !== []) {
                 $this->connections->replaceCredentials($connection->id(), 0, $secrets);
             }
 
-            $this->manager->test($connection->id(), $actorId);
+            $this->manager->wakeParked($this->manager->test($connection->id(), $actorId)->connection, 'connection_created');
 
             return 'created';
         }
@@ -119,11 +148,22 @@ final class ConnectionConfigSync
         }
 
         $changed = false;
+        $merged = $this->merge($schema, $config, $connection->config(), $key, $warnings);
+        $this->manager->validateFields($schema, $merged, $environment, $connection);
 
-        if ($config !== $connection->config()) {
-            // The status stored now, under the row lock: a status moved since the read above stays.
-            $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->upsert($this->change($connection, $current->status(), $config, $key)));
-            $changed = true;
+        if (!self::same($merged, $connection->config())) {
+            // Merged again from the row under its lock: settings the package wrote since the read above stay,
+            // and so does a status moved meanwhile.
+            $this->connections->withLock($connection->id(), function (Connection $current) use ($schema, $config, $key, &$changed) {
+                $ignored = [];
+                $merged = $this->merge($schema, $config, $current->config(), $key, $ignored);
+
+                if (!self::same($merged, $current->config())) {
+                    $this->connections->upsert(new ConnectionChange($current->provider(), $current->type(), $current->environment(), $current->accountKey(),
+                        $current->status(), $merged, $current->configRevision(), $key));
+                    $changed = true;
+                }
+            });
         }
 
         if ($connection->status() === 'disabled') {
@@ -147,9 +187,42 @@ final class ConnectionConfigSync
             return 'unchanged';
         }
 
-        $this->manager->test($connection->id(), $actorId);
+        $this->manager->wakeParked($this->manager->test($connection->id(), $actorId)->connection, 'connection_updated');
 
         return 'updated';
+    }
+
+    /**
+     * The settings to store: the declared ones from config, in schema order, except a field bound
+     * after connect that holds a value already (kept, a differing config value only warned about),
+     * then the stored settings the schema does not declare, as they are.
+     *
+     * @param array<string, mixed> $declared
+     * @param array<string, mixed> $stored
+     * @param list<string> $warnings
+     * @return array<string, mixed>
+     */
+    private function merge(ConnectionSchema $schema, array $declared, array $stored, string $key, array &$warnings): array
+    {
+        $out = [];
+        $keys = [];
+
+        foreach ($schema->publicFields() as $field) {
+            $keys[$field->key] = true;
+            $have = $stored[$field->key] ?? null;
+
+            if ($field->boundAfterConnect && $have !== null && $have !== '' && $have !== []) {
+                if (array_key_exists($field->key, $declared) && $declared[$field->key] !== $have) {
+                    $warnings[] = "{$key}: {$field->key} is bound after connecting and keeps its stored value; the config value differs.";
+                }
+
+                $out[$field->key] = $have;
+            } elseif (array_key_exists($field->key, $declared)) {
+                $out[$field->key] = $declared[$field->key];
+            }
+        }
+
+        return $out + array_diff_key($stored, $keys);
     }
 
     /**
@@ -185,9 +258,26 @@ final class ConnectionConfigSync
         return $this->manager->normalizeCredentials($schema, $values);
     }
 
-    private function change(Connection $connection, string $status, ?array $config, string $key): ConnectionChange
+    /**
+     * The same settings, in any order of the top-level keys: a package that wrote its own keys first
+     * leaves nothing to write.
+     *
+     * @param array<string, mixed> $a
+     * @param array<string, mixed> $b
+     */
+    private static function same(array $a, array $b): bool
     {
-        return new ConnectionChange($connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $status, $config, $connection->configRevision(), $key);
+        if (count($a) !== count($b)) {
+            return false;
+        }
+
+        foreach ($a as $key => $value) {
+            if (!array_key_exists($key, $b) || $b[$key] !== $value) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function environment(string $name): ?string

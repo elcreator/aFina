@@ -24,6 +24,9 @@
         </select>
     @elseif($field['type'] === 'int')
         <input type="number" step="1" name="{{ $name }}" value="{{ $value }}" @if($required) required @endif>
+    @elseif(in_array($field['type'], ['list', 'object'], true))
+        {{-- Structured: edited as JSON, checked against the field's schema on save. --}}
+        <textarea name="{{ $name }}" rows="4" class="af-wide" @if($required) required @endif>{{ $value === null ? '' : json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) }}</textarea>
     @elseif($field['type'] === 'text')
         <textarea name="{{ $name }}" rows="3" @if($required) required @endif>{{ $value }}</textarea>
     @else

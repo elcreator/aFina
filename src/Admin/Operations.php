@@ -738,6 +738,34 @@ final class Operations
         return ['subject' => $subject->key(), 'consumer' => $consumer === '' ? null : $consumer, 'woken' => $count];
     }
 
+    /**
+     * Makes one consumer's parked deliveries due now (DeliveryOperations::wakeParked()), optionally
+     * only those of events of one connection or of none; a batch per call, idempotent, audited.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function deliveriesWakeParked(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $consumer = $this->required($a, 'consumer', 128);
+        $connection = $this->text($a, 'connection', 64);
+        $reason = $this->reason($a);
+
+        if ($connection !== '') {
+            $connection = $this->connection($connection)->id();
+        }
+
+        $count = 0;
+
+        $this->deliveryAction(function (DeliveryOperations $ops) use ($consumer, $connection, $reason, &$count) {
+            $count = $ops->wakeParked($consumer, $connection === '' ? null : $connection, $reason, $this->access->actorId());
+        });
+
+        return ['consumer' => $consumer, 'connection' => $connection === '' ? null : $connection, 'woken' => $count,
+            'more' => $count === DeliveryOperations::WAKE_PARKED_BATCH];
+    }
+
     /** @param array<string, mixed> $a */
     public function mappingSave(array $a): array
     {
