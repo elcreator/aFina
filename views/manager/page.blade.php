@@ -1,10 +1,12 @@
 {{--
     The aFina module page, rendered into the manager's main frame by a routing module, so it owns
     the whole document. On Evolution 3.6+ with evo-ui it lives in evo-ui's shell and theme; on 3.5
-    it is a standalone page with its own plain styles. Server-rendered, no script: reads are links
-    and GET forms, every change is a POST form carrying the session's CSRF token.
+    it is a standalone page with its own plain styles. Server-rendered, no script but the copy button
+    of the OAuth redirect URI: reads are links and GET forms, every change is a POST form carrying the
+    session's CSRF token.
 
-    View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $failure (?AdminFailure), $theme (?array).
+    View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $failure (?AdminFailure),
+    $theme (?array), $oauth (connections tab: the OAuth callback URL, whether it is local, the outcome to explain).
 --}}
 <!DOCTYPE html>
 @if($theme)

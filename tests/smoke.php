@@ -42,7 +42,8 @@ if ($app['config']->get('cms.settings.aFina.enabled') !== true) {
 }
 
 foreach (get_declared_classes() as $class) {
-    if (str_starts_with($class, 'Elcreator\\aFina\\Finance\\') || stripos($class, 'scommerce') !== false) {
+    // hybridauth is needed only once a connection is connected with OAuth, never to boot.
+    if (str_starts_with($class, 'Elcreator\\aFina\\Finance\\') || stripos($class, 'scommerce') !== false || str_starts_with($class, 'Hybridauth\\')) {
         $fail("loaded optional class {$class}");
     }
 }

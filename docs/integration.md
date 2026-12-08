@@ -387,6 +387,182 @@ final class FeedConnectionSource implements ConnectionSource
 $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources) => $sources->add(new FeedConnectionSource()));
 ```
 
+### OAuth connections
+
+A service that authorizes with OAuth 2 (authorization code) is connected by the kernel: the *Connect* button on the
+connection's card, the callback, the state, PKCE, client registration and the token refresh are aFina's. Your
+package declares how the provider speaks OAuth and asks for an access token when it calls the API. It never builds an
+authorize URL, handles the callback or stores a token itself, and it needs no OAuth library: aFina's own client is on
+`elcreator/hybridauth`.
+
+**Declaring the profile.** Your `ConnectionSource` also implements `Connections\OAuth\OAuthConnectionSource`, whose
+`oauthProfile(Connection $connection)` returns an `OAuthProfile` for the connection (or `null` when this connection
+does not use OAuth, such as one with a static API key):
+
+- `authorizeUrl`, `tokenUrl` and `revokeUrl` (RFC 7009, used on disconnect; optional), all `https://` or `http://`.
+- `scopes` (sent space-separated; none when empty) and `resource` (RFC 8707, sent to the authorize and every token
+  request).
+- `pkce`: `OAuthProfile::PKCE_REQUIRED`, `PKCE_SUPPORTED` (S256 is sent; the default) or `PKCE_NONE` for a provider
+  that refuses an unknown parameter.
+- `clientAuth`: `OAuthProfile::CLIENT_BASIC` (HTTP Basic; the default) or `CLIENT_POST` (`client_id` and
+  `client_secret` in the form body).
+- `rotatesRefreshToken`: whether a refresh answers a new refresh token that replaces the old one. A refresh token
+  not sent again is kept either way.
+- `registration`: an `OAuthRegistration` for dynamic client registration (RFC 7591): the endpoint and the metadata
+  to send, such as `client_name`. aFina adds `redirect_uris` (never yours), the grant and response types and the
+  client authentication method, registers once per connection and again when the redirect URI changed. Without it,
+  the schema declares the secret fields `client_id` and `client_secret`, which the owner fills in from the
+  provider's developer console.
+- `claims`: claims to read from the access token or the ID token when it is a JWT, such as `org_id`, and `fields`:
+  extra keys of the token answer to keep. They are read without verifying the signature, so treat them as a hint
+  (prefill a field bound after connect, show which account was connected), never as proof.
+- `headers`: extra headers of the token, registration and revocation requests, such as the `User-Agent` a
+  provider requires. `Authorization` is aFina's.
+
+The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
+`refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the
+connection's encrypted credentials, written by the kernel without raising `credentials_revision`, and are never
+listed by `storedSecretKeys()`, shown or logged.
+
+**Getting a token.** `OAuthTokens::for($connection)->accessToken()` returns a valid access token, refreshed when it
+expires within `oauth.refresh_before_seconds` (300), under the connection's row lock: concurrent workers make one
+refresh between them and all get its token. It throws `OAuthException` with a `reason`:
+
+- `OAuthException::INACTIVE`: the connection is paused or disabled (nothing is sent), or not `active`/`degraded`.
+  Inside `check()` use `OAuthTokens::forCheck($connection)`, which also serves `pending_auth`, `needs_reauth` and
+  `error`, so a check after the connect can make the connection `active`.
+- `NOT_CONNECTED`: no grant yet, or the grant of another client. `REFUSED`: the provider refused the grant
+  (`oauthError` is `invalid_grant`, `invalid_client`, `connection_revoked`, ...); aFina has already moved the
+  connection to `needs_reauth` with that reason, and the owner connects again.
+- `UNREACHABLE`, `REJECTED`, `INVALID_RESPONSE`: the token endpoint failed; nothing changed, retry later.
+- `IN_TRANSACTION`: a provider that rotates refresh tokens is not refreshed inside your open database transaction,
+  whose rollback would lose the new refresh token. Get the token before opening one.
+
+When the API answers 401 for a token aFina handed out, call `renew()` once and retry; `invalidate()` drops the
+stored token only while it is still the one you got. When the API says the authorization was revoked, call
+`reportRevoked()` (reason `connection_revoked` by default): the connection moves to `needs_reauth` and sends nothing
+more. `claims()` returns the claims kept at the last token answer, `connected()` whether a grant is held and
+`disconnect()` revokes the refresh token at the provider (best effort), drops the grant and moves the connection to
+`pending_auth`. Messages of `OAuthException` are fixed texts without the provider's answer.
+
+A provider without PKCE that takes a client id and secret from its developer console, wants HTTP Basic and a
+`User-Agent`, and keeps refresh tokens:
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
+use Elcreator\aFina\Connections\OAuth\OAuthException;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+
+final class BooksConnectionSource implements OAuthConnectionSource
+{
+    public function schemas(): array
+    {
+        return [new ConnectionSchema(
+            provider: 'example_books',
+            type: 'invoicing',
+            environments: ['live'],
+            fields: [
+                new ConnectionField(key: 'account', required: true, label: 'aExample::global.field_account'),
+                new ConnectionField(key: 'client_id', required: true, secret: true, label: 'aExample::global.field_client_id'),
+                new ConnectionField(key: 'client_secret', required: true, secret: true, label: 'aExample::global.field_client_secret'),
+            ],
+            name: 'aExample::global.connection_books',
+        )];
+    }
+
+    public function oauthProfile(Connection $connection): ?OAuthProfile
+    {
+        return new OAuthProfile(
+            authorizeUrl: 'https://app.books.example/oauth',
+            tokenUrl: 'https://app.books.example/oauth/token',
+            pkce: OAuthProfile::PKCE_NONE,
+            clientAuth: OAuthProfile::CLIENT_BASIC,
+            headers: ['User-Agent' => 'aExample (shop.example.com)'],
+        );
+    }
+
+    public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+    {
+        try {
+            $token = OAuthTokens::forCheck($connection)->accessToken();
+        } catch (OAuthException $e) {
+            return match ($e->reason) {
+                OAuthException::NOT_CONNECTED => new ConnectionCheck('pending_auth', 'Connect the account.'),
+                OAuthException::REFUSED => new ConnectionCheck('needs_reauth', 'Connect the account again.'),
+                default => ConnectionCheck::failed('The token endpoint did not answer.'),
+            };
+        }
+
+        return BooksClient::withToken($token)->ping() ? new ConnectionCheck('active') : ConnectionCheck::failed('The API refused the token.');
+    }
+
+    public function deleteBlockers(Connection $connection): array
+    {
+        return [];
+    }
+}
+```
+
+A provider that registers clients (DCR), requires PKCE, scopes and a resource indicator, rotates refresh tokens and
+names the organization in a JWT claim:
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
+use Elcreator\aFina\Connections\OAuth\OAuthRegistration;
+
+public function oauthProfile(Connection $connection): ?OAuthProfile
+{
+    return new OAuthProfile(
+        authorizeUrl: 'https://auth.invoices.example/oauth/authorize',
+        tokenUrl: 'https://auth.invoices.example/oauth/token',
+        revokeUrl: 'https://auth.invoices.example/oauth/revoke',
+        scopes: ['openid', 'offline_access', 'invoice:write'],
+        resource: 'https://api.invoices.example/v1',
+        pkce: OAuthProfile::PKCE_REQUIRED,
+        rotatesRefreshToken: true,
+        registration: new OAuthRegistration(
+            endpoint: 'https://auth.invoices.example/oauth/register',
+            metadata: ['client_name' => 'aFina', 'software_id' => 'aexample'],
+        ),
+        claims: ['org_id'],
+    );
+}
+```
+
+Calling the API with it, renewing once on a 401 and passing a revoked authorization on:
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+
+$tokens = OAuthTokens::for($connection);
+$response = $http->withToken($tokens->accessToken())->post($url, $body);
+
+if ($response->status() === 401) {
+    $response = $http->withToken($tokens->renew())->post($url, $body);
+}
+
+if ($response->json('error') === 'connection_revoked') {
+    $tokens->reportRevoked();
+}
+
+$organization = $tokens->claims()['org_id'] ?? null;
+```
+
+Tests: run the connect against a fake provider behind `Http::fake()` (the kernel's client uses the bound
+`Illuminate\Http\Client\Factory`). Store a grant for a test with the kernel's own flow, or fake `OAuthClient`.
+
 ### Checking mapping values
 
 If your connector class also implements `Connectors\MappingValueValidator`, the manager's Mappings tab and the

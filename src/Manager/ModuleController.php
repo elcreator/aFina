@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Manager;
 
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\ConnectionAdmin;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
@@ -190,6 +191,36 @@ final class ModuleController
         ]);
     }
 
+    /** POST: off to the provider's authorize page, or back to the connection with the reason. */
+    public function oauthConnect(Request $request): HttpResponse
+    {
+        $in = $request->request->all();
+        $id = self::scalar($in['connection'] ?? '');
+
+        try {
+            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url());
+        } catch (AdminFailure $e) {
+            return $this->page($request, ['tab' => 'connections'] + self::filters('connections', ['edit' => $id]), $e);
+        }
+
+        return isset($started['url']) ? self::away($started['url']) : self::oauthBack($request, $started['connection'] ?? $id, $started['outcome']);
+    }
+
+    /**
+     * GET from the provider (the browser comes back with the manager session): finishes the connect and always goes
+     * back to the connections tab with an outcome code. Never echoes the query.
+     */
+    public function oauthCallback(Request $request): HttpResponse
+    {
+        try {
+            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::url());
+        } catch (AdminFailure $e) {
+            return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
+        }
+
+        return self::oauthBack($request, $done['connection'], $done['outcome']);
+    }
+
     /**
      * Downloads a file of a legal document, checked against its hash, as an attachment; never inline, so
      * a stored XML or HTML file cannot run in the manager's origin.
@@ -269,6 +300,12 @@ final class ModuleController
         }
 
         $notice = in_array($query['notice'] ?? null, self::NOTICES, true) && $failure === null ? (string) $query['notice'] : null;
+        $callback = $tab === 'connections' ? OAuthCallback::url() : '';
+        $oauth = $tab !== 'connections' ? null : [
+            'callback' => $callback,
+            'local' => $callback !== '' && OAuthCallback::local($callback),
+            'outcome' => in_array($query['oauth'] ?? null, ConnectionAdmin::OAUTH_OUTCOMES, true) ? (string) $query['oauth'] : null,
+        ];
 
         try {
             $badges = ['documents' => $operations->documentDeadlineCounts()['overdue']];
@@ -286,7 +323,23 @@ final class ModuleController
             'notice' => $notice,
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,
+            'oauth' => $oauth,
         ], $failure?->status ?? 200);
+    }
+
+    private static function oauthBack(Request $request, ?string $connectionId, string $outcome): HttpResponse
+    {
+        $query = ['tab' => 'connections']
+            + ($connectionId !== null && preg_match('/^[0-9a-f-]{36}$/D', $connectionId) === 1 ? ['edit' => $connectionId] : [])
+            + ['oauth' => $outcome];
+
+        return self::away(self::moduleUrl($request) . '?' . http_build_query($query));
+    }
+
+    /** A redirect that keeps the authorize URL, or the callback's code, out of caches and of the next site's Referer. */
+    private static function away(string $url): RedirectResponse
+    {
+        return new RedirectResponse($url, 303, ['Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer']);
     }
 
     /** @param array<string, mixed> $data */

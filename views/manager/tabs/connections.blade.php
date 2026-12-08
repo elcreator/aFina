@@ -7,6 +7,9 @@
     $editSecrets = $edit === null ? [] : array_values(array_filter($edit['fields'], static fn ($f) => $f['secret']));
     $addSecrets = $add === null ? [] : array_values(array_filter($add['fields'], static fn ($f) => $f['secret']));
 @endphp
+@if(($oauth['outcome'] ?? null) !== null)
+    <div class="af-alert {{ $oauth['outcome'] === 'connected' ? 'af-ok' : 'af-error' }}" role="status">{{ $ui->t('oauth_outcome_' . $oauth['outcome']) }}</div>
+@endif
 @if(($data['connections'] ?? []) === [])
     <p class="af-muted">{{ $ui->t('ui_connections_none') }}</p>
 @else
@@ -89,6 +92,29 @@
                         <button type="submit" class="af-btn">{{ $ui->t('ui_connection_save') }}</button>
                     </div>
                 </form>
+            @endif
+            @if(($edit['oauth'] ?? null) !== null)
+                <h3>{{ $ui->t('ui_oauth_title') }}</h3>
+                <p>{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_connected' : 'ui_oauth_not_connected') }}</p>
+                @if($ec['status'] !== 'disabled')
+                    <form class="af-form" method="post" action="{{ $ui->action('connections/oauth/connect') }}">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="connection" value="{{ $ec['id'] }}">
+                        <button type="submit" class="af-btn">{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_reconnect' : 'ui_oauth_connect') }}</button>
+                    </form>
+                @endif
+                @if(($oauth['callback'] ?? '') !== '')
+                    <div class="af-form">
+                        <label>{{ $ui->t('ui_oauth_redirect_uri') }}<input type="text" id="af-oauth-callback" readonly size="60" value="{{ $oauth['callback'] }}"></label>
+                        <button type="button" class="af-btn is-plain" onclick="navigator.clipboard.writeText(document.getElementById('af-oauth-callback').value)">{{ $ui->t('ui_oauth_copy') }}</button>
+                    </div>
+                    <p class="af-note">{{ $ui->t('ui_oauth_redirect_note') }}</p>
+                    @if($oauth['local'])
+                        <p class="af-note">{{ $ui->t('ui_oauth_localhost') }}</p>
+                    @endif
+                @else
+                    <p class="af-note">{{ $ui->t('ui_oauth_no_callback') }}</p>
+                @endif
             @endif
             <div class="af-form">
                 <form method="post" action="{{ $ui->action('connections/test') }}">

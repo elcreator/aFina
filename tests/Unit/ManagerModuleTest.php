@@ -294,7 +294,7 @@ it('puts the CSRF token in every change form and lets the core refuse a change w
         ->and(DB::table('afina_deliveries')->where('id', $this->dead)->value('status'))->toBe(DeliveryStatus::QUEUED);
 });
 
-it('declares reads as GET and every change as POST, all inside the module group', function () {
+it('declares reads as GET and every change as POST but the OAuth callback, all inside the module group', function () {
     $routes = (string) file_get_contents(afinaPath('routes/manager.php'));
     preg_match_all('/Route::(\w+)\(\'([^\']+)\', \[ModuleController::class, \'(\w+)\'\]/', $routes, $m, PREG_SET_ORDER);
     $declared = [];
@@ -309,6 +309,7 @@ it('declares reads as GET and every change as POST, all inside the module group'
         'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
         'deadlineWaive' => 'post',
+        'oauthConnect' => 'post', 'oauthCallback' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
 

@@ -67,6 +67,23 @@ final class ConnectionSources
         return $out;
     }
 
+    /**
+     * The OAuth profile of the connection from the answering source (OAuth\OAuthConnectionSource), or null.
+     *
+     * @throws ConnectionException when the provider's schema declares a key aFina keeps for OAuth
+     */
+    public function oauthProfile(Connection $connection): ?OAuth\OAuthProfile
+    {
+        [$source, $schema] = $this->find($connection->provider());
+        $profile = $source instanceof OAuth\OAuthConnectionSource ? $source->oauthProfile($connection) : null;
+
+        if ($profile !== null && array_intersect(array_map(static fn (ConnectionField $f) => $f->key, $schema->fields), OAuth\OAuthCredentials::KEYS) !== []) {
+            throw new ConnectionException("Connection schema {$schema->provider}: a field uses a key aFina keeps for OAuth tokens.");
+        }
+
+        return $profile;
+    }
+
     /** @return list<string> */
     public function deleteBlockers(Connection $connection): array
     {

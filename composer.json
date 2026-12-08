@@ -10,7 +10,8 @@
     "ext-mbstring": "*",
     "ext-openssl": "*",
     "ext-pdo": "*",
-    "evolution-cms/evolution": "^3.5.9"
+    "evolution-cms/evolution": "^3.5.9",
+    "elcreator/hybridauth": "^3.13.1"
   },
   "require-dev": {
     "pestphp/pest": "^4.0"
