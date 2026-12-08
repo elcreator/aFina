@@ -387,3 +387,20 @@ it('uses a token without a refresh token until it really expires, not up to the 
         ->and($status)->toBe('active')
         ->and([$expired->reason, $expired->oauthError])->toBe([OAuthException::REFUSED, 'token_expired']);
 });
+
+it('refreshes a token that lives shorter than the margin once, at half its lifetime, not on every call', function () {
+    $this->server->ttl = 60;
+    $short = afinaBooksConnection('short-lived');
+    afinaOAuthConnected($short);
+    $first = afinaOAuthStored($short)[OAuthCredentials::ACCESS_TOKEN];
+
+    $calls = [OAuthTokens::for($short)->accessToken(), OAuthTokens::for($short)->accessToken()];
+    afinaAdvance(31);
+    $renewed = OAuthTokens::for($short)->accessToken();
+    $again = [OAuthTokens::for($short)->accessToken(), OAuthTokens::for($short)->accessToken()];
+
+    expect($calls)->toBe([$first, $first])
+        ->and($renewed)->not->toBe($first)
+        ->and($again)->toBe([$renewed, $renewed])
+        ->and(($this->grants)())->toBe(1);
+});

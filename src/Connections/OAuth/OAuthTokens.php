@@ -218,7 +218,7 @@ final class OAuthTokens
             $expires = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
             $refresh = (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '');
 
-            if ($stored !== '' && $this->fresh($expires, $refresh !== '') && (!$force || $refresh === '')) {
+            if ($stored !== '' && $this->fresh($credentials, $refresh !== '') && (!$force || $refresh === '')) {
                 return [$stored, $expires, null];
             }
 
@@ -303,7 +303,7 @@ final class OAuthTokens
         $stored = (string) ($credentials[OAuthCredentials::ACCESS_TOKEN] ?? '');
         $expires = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
 
-        if ($stored === '' || !$this->fresh($expires, (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '') !== '')) {
+        if ($stored === '' || !$this->fresh($credentials, (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '') !== '')) {
             return null;
         }
 
@@ -313,11 +313,28 @@ final class OAuthTokens
         return $stored;
     }
 
-    /** The refresh margin applies only when the token can be refreshed; otherwise it serves until it expires. */
-    private function fresh(?int $expiresAt, bool $refreshable): bool
+    /**
+     * Whether the stored access token serves as it is. The refresh margin applies only when the token can be
+     * refreshed, and at most half its lifetime, so a short-lived token is not stale on issue; otherwise it serves
+     * until it expires.
+     */
+    private function fresh(array $credentials, bool $refreshable): bool
     {
+        $expiresAt = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
+
         // No lifetime said: valid until the provider refuses it.
-        return $expiresAt === null || $expiresAt - ($refreshable ? $this->refreshBefore : self::CLOCK_SKEW) > Carbon::now()->getTimestamp();
+        if ($expiresAt === null) {
+            return true;
+        }
+
+        $margin = self::CLOCK_SKEW;
+
+        if ($refreshable) {
+            $issuedAt = ($credentials[OAuthCredentials::ISSUED_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::ISSUED_AT];
+            $margin = $issuedAt === null ? $this->refreshBefore : min($this->refreshBefore, intdiv(max(0, $expiresAt - $issuedAt), 2));
+        }
+
+        return $expiresAt - $margin > Carbon::now()->getTimestamp();
     }
 
     private static function make(Connection|string $connection, bool $forCheck): self

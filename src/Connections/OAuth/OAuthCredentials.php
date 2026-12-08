@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Connections\OAuth;
 
+use Carbon\Carbon;
+
 /**
  * The credential keys aFina writes for an OAuth connection, next to the secrets its package declares. They are
  * written by {@see \Elcreator\aFina\Connections\ConnectionRepository::replaceOAuthCredentials()}, which leaves
@@ -9,6 +11,7 @@ namespace Elcreator\aFina\Connections\OAuth;
  * listed as stored secrets of the connection. A package's schema must not declare any of them.
  *
  * - the grant: `access_token`, `refresh_token`, `expires_at` (unix seconds, empty when the provider said nothing),
+ *   `oauth_issued_at` (unix seconds the access token was stored, to know its lifetime),
  *   `grant_client` (a short hash of the client the grant was issued to: a grant of another client counts as none),
  *   `oauth_scope` and `oauth_claims` (JSON of the claims and fields the profile asks for);
  * - the registered client (dynamic client registration only): `oauth_client_id`, `oauth_client_secret` and
@@ -22,6 +25,7 @@ final class OAuthCredentials
     public const GRANT_CLIENT = 'grant_client';
     public const SCOPE = 'oauth_scope';
     public const CLAIMS = 'oauth_claims';
+    public const ISSUED_AT = 'oauth_issued_at';
 
     public const CLIENT_ID = 'oauth_client_id';
     public const CLIENT_SECRET = 'oauth_client_secret';
@@ -31,7 +35,7 @@ final class OAuthCredentials
     public const DECLARED_CLIENT_ID = 'client_id';
     public const DECLARED_CLIENT_SECRET = 'client_secret';
 
-    public const GRANT = [self::ACCESS_TOKEN, self::REFRESH_TOKEN, self::EXPIRES_AT, self::GRANT_CLIENT, self::SCOPE, self::CLAIMS];
+    public const GRANT = [self::ACCESS_TOKEN, self::REFRESH_TOKEN, self::EXPIRES_AT, self::GRANT_CLIENT, self::SCOPE, self::CLAIMS, self::ISSUED_AT];
 
     public const KEYS = [...self::GRANT, self::CLIENT_ID, self::CLIENT_SECRET, self::CLIENT_REDIRECT];
 
@@ -85,6 +89,7 @@ final class OAuthCredentials
         $update = [
             self::ACCESS_TOKEN => $grant->accessToken,
             self::EXPIRES_AT => $expiresAt === null ? null : (string) $expiresAt,
+            self::ISSUED_AT => $expiresAt === null ? null : (string) Carbon::now()->getTimestamp(),
             self::GRANT_CLIENT => self::clientHash($clientId),
             self::SCOPE => $grant->scope === '' ? null : $grant->scope,
             self::CLAIMS => $grant->claims === [] ? null : json_encode($grant->claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
