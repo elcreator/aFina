@@ -34,7 +34,7 @@ final class RefundQueries
         }
 
         return $this->db()->table('afina_refunds')->where('payment_id', $paymentId)->orderBy('id')
-            ->get(['uuid', 'provider_refund_id', 'status', 'amount_minor', 'currency', 'idempotency_key', 'created_at'])
+            ->get(['uuid', 'provider_refund_id', 'status', 'amount_minor', 'currency', 'idempotency_key', 'error_code', 'created_at'])
             ->map(static fn (object $r) => new RefundRecord(
                 (string) $r->uuid,
                 $r->provider_refund_id === null ? null : (string) $r->provider_refund_id,
@@ -44,6 +44,7 @@ final class RefundQueries
                 // Only PaymentRefunder writes a key; a refund recorded from a fact alone has none.
                 $r->idempotency_key === null ? RefundRecord::ORIGIN_PROVIDER : RefundRecord::ORIGIN_AFINA,
                 $r->created_at === null ? null : Carbon::parse((string) $r->created_at)->utc()->toImmutable(),
+                $r->error_code === null ? null : (string) $r->error_code,
             ))->values()->all();
     }
 

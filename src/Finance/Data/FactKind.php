@@ -25,6 +25,13 @@ enum FactKind: string
     case REFUND = 'refund';
     /** A refund the provider definitively failed before money moved: releases its reservation, no journal row. */
     case REFUND_FAILED = 'refund_failed';
+    /**
+     * A refund the provider holds as pending, money not returned yet (e.g. a refund started in the provider's dashboard).
+     * providerFactId is the provider's refund id, money the amount. It reserves the amount on a `pending` refund row, a
+     * row of its own when refundRef is null; no journal row and no PaymentRefunded. A later REFUND or REFUND_FAILED fact
+     * of the same refund id confirms or fails that row.
+     */
+    case REFUND_PENDING = 'refund_pending';
 
     public function isFailure(): bool
     {

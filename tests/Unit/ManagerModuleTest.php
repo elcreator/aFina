@@ -410,6 +410,21 @@ it('shows the agent tools and the payments tab when an unsettled refund is looke
         ->and(substr_count($html, 'next check with the provider'))->toBe(1);
 });
 
+it('explains on the payments tab a refund whose provider answer was recorded as another refund', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $payment = DB::table('afina_payments')->where('order_local_id', '813')->value('id');
+    DB::table('afina_refunds')->insert(['uuid' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e94', 'payment_id' => $payment,
+        'parent_fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e90', 'amount_minor' => 100, 'currency' => 'EUR', 'status' => 'unknown', 'reason' => '',
+        'idempotency_key' => 'afina.payment.refund:k50', 'error_code' => 'refund_recorded_elsewhere',
+        'created_at' => '2026-12-06 10:00:00.000', 'updated_at' => '2026-12-06 10:00:00.000']);
+
+    $html = (string) afinaManagerGet(['tab' => 'payments', 'order' => '813'])->getContent();
+
+    expect(afinaMcpOps()->payments(['order' => '813'])['payments'][0]['refunds'][0]['error'])->toBe('refund_recorded_elsewhere')
+        ->and($html)->toContain('refund_recorded_elsewhere')
+        ->toContain('the provider named a refund recorded as another refund of this payment');
+});
+
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {
     $app = new class extends Illuminate\Container\Container {
         public array $modules = [];

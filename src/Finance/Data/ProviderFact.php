@@ -23,8 +23,8 @@ final readonly class ProviderFact
      * @param array<string, scalar|null> $evidence normalized, without secrets or card data
      * @param string $reason for a failure kind: a machine code such as `insufficient_funds` (lowercase, at most
      *        64 bytes), never provider message text; empty uses the kind's default
-     * @param string|null $refundRef for a refund kind: the aFina refund uuid echoed back from refund() metadata;
-     *        null for a refund made outside aFina (e.g. in the provider's dashboard)
+     * @param string|null $refundRef for a refund kind (REFUND, REFUND_PENDING, REFUND_FAILED): the aFina refund uuid echoed
+     *        back from refund() metadata; null for a refund made outside aFina (e.g. in the provider's dashboard)
      * @param string|null $captureRef for a refund kind: providerFactId of the capture it returns, when the provider names it
      * @param list<PaymentFee> $fees fees the provider reported for this money movement; empty when it reported none.
      *        They reach the event's `fees` and the journal row's metadata.
@@ -55,7 +55,7 @@ final readonly class ProviderFact
             throw new FinanceException('A provider fact time is RFC 3339 UTC with milliseconds.');
         }
 
-        if (in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) && ($money === null || $money->amount_minor <= 0)) {
+        if (in_array($kind, [FactKind::CAPTURE, FactKind::REFUND, FactKind::REFUND_PENDING], true) && ($money === null || $money->amount_minor <= 0)) {
             throw new FinanceException('A capture or refund carries a positive amount.');
         }
 

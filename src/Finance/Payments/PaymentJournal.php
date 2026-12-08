@@ -16,6 +16,7 @@ use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\Events\PaymentRefunded;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Refunds\RefundClaims;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Illuminate\Support\Facades\DB;
@@ -40,7 +41,12 @@ use Illuminate\Support\Str;
  * PaymentRefunded. Whether it comes from the refund() answer, a webhook, a recovery lookup or
  * the dashboard, the provider refund id deduplicates it. It never takes a capture or the
  * payment below zero: such a fact is quarantined. A refund failure fact fails its row and so
- * releases the reservation; it writes no journal row.
+ * releases the reservation; it writes no journal row. A pending refund fact reserves its amount
+ * on a `pending` row without a journal row or an event.
+ *
+ * A provider refund id belongs to one refund row (RefundClaims): a refund fact that names one
+ * refund row for a provider refund another row holds links nothing and is quarantined as
+ * `refund_mismatch`, with QuarantineException::$claimedBy naming the holder.
  *
  * A fact that carries a subscription invoice (ProviderFact::$invoice) needs no payment opened before: a capture
  * opens one payment per invoice and publishes SubscriptionInvoicePaid, and its PaymentCaptured waits until the
@@ -83,7 +89,8 @@ final class PaymentJournal
             FactKind::CAPTURE => $this->capture($payment, $connection, $fact, $causationId),
             FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED => $this->fail($payment, $fact, $causationId),
             FactKind::REFUND => $this->refund($payment, $connection, $fact, $causationId),
-            FactKind::REFUND_FAILED => $this->refundFailed($payment, $fact),
+            FactKind::REFUND_FAILED => $this->refundFailed($payment, $connection, $fact),
+            FactKind::REFUND_PENDING => $this->refundPending($payment, $connection, $fact),
         };
     }
 
@@ -296,12 +303,8 @@ final class PaymentJournal
             throw new QuarantineException('currency_mismatch');
         }
 
-        $row = $this->refundRow($payment, $fact);
-
-        if ($row !== null && ((int) $row->amount_minor !== $money->amount_minor
-            || ($row->provider_refund_id !== null && $row->provider_refund_id !== $fact->providerFactId))) {
-            throw new QuarantineException('refund_mismatch');
-        }
+        $row = $this->refundRow($payment, $connection, $fact);
+        $this->matches($row, $fact);
 
         $now = Carbon::now();
         $existing = DB::table('afina_transactions')
@@ -313,8 +316,25 @@ final class PaymentJournal
             ->first();
 
         if ($existing !== null) {
-            // The journal has it; a row the fact names but that missed it (a crash, a second path) is linked now.
-            if ($row !== null && $row->status !== RefundStatus::CONFIRMED) {
+            if ((int) $existing->payment_id !== (int) $payment->id) {
+                throw new QuarantineException('refund_mismatch'); // the money was journaled for another payment
+            }
+
+            if ($row === null) {
+                return self::DUPLICATE;
+            }
+
+            // Recorded under another refund: never relinked to this one.
+            $owner = json_decode((string) $existing->metadata, true)['refund_id'] ?? null;
+
+            if (is_string($owner) && $owner !== $row->uuid) {
+                throw new QuarantineException('refund_mismatch', $owner);
+            }
+
+            $this->claim($connection, $payment, $fact, $row->uuid);
+
+            // The journal has it under this row; a row that missed its link (a crash, a second path) is linked now.
+            if ($row->status !== RefundStatus::CONFIRMED) {
                 DB::table('afina_refunds')->where('id', $row->id)->update(['status' => RefundStatus::CONFIRMED,
                     'provider_refund_id' => $fact->providerFactId, 'fact_id' => $existing->fact_id, 'error_code' => null, 'updated_at' => $now] + RefundStatus::RECOVER_RESET);
             }
@@ -340,6 +360,7 @@ final class PaymentJournal
         $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR))
             ->withCausation($causationId)->withActor($row?->actor);
         $refundId = $row?->uuid ?? (string) Str::uuid();
+        $this->claim($connection, $payment, $fact, $refundId);
         $transaction = (object) [
             'uuid' => (string) Str::uuid(),
             'fact_id' => IntegrationEvent::newId(),
@@ -411,9 +432,9 @@ final class PaymentJournal
         return self::APPLIED;
     }
 
-    private function refundFailed(object $payment, ProviderFact $fact): string
+    private function refundFailed(object $payment, ConnectionInterface $connection, ProviderFact $fact): string
     {
-        $row = $this->refundRow($payment, $fact);
+        $row = $this->refundRow($payment, $connection, $fact);
 
         if ($row === null) {
             return self::UNCHANGED; // nothing was reserved for it here
@@ -428,6 +449,10 @@ final class PaymentJournal
             throw new QuarantineException('refund_reversed');
         }
 
+        if ($row->provider_refund_id === null) {
+            $this->claim($connection, $payment, $fact, $row->uuid);
+        }
+
         DB::table('afina_refunds')->where('id', $row->id)->update([
             'status' => RefundStatus::FAILED,
             'provider_refund_id' => $row->provider_refund_id ?? $fact->providerFactId,
@@ -438,8 +463,79 @@ final class PaymentJournal
         return self::APPLIED;
     }
 
-    /** The refund row the fact names by the echoed refund uuid, else by the provider refund id; locked. */
-    private function refundRow(object $payment, ProviderFact $fact): ?object
+    /**
+     * A refund the provider holds as pending: the row the fact names moves to `pending` with the provider refund id,
+     * and one the dashboard started gets a `pending` row of its own that reserves its amount. No money is journaled.
+     */
+    private function refundPending(object $payment, ConnectionInterface $connection, ProviderFact $fact): string
+    {
+        $money = $fact->money;
+
+        if ($money->currency !== $payment->currency) {
+            throw new QuarantineException('currency_mismatch');
+        }
+
+        $row = $this->refundRow($payment, $connection, $fact);
+        $this->matches($row, $fact);
+        $now = Carbon::now();
+
+        if ($row !== null) {
+            if (RefundStatus::isFinal($row->status)) {
+                return self::UNCHANGED; // its outcome is known already
+            }
+
+            $this->claim($connection, $payment, $fact, $row->uuid);
+
+            if ($row->status === RefundStatus::PENDING && $row->provider_refund_id === $fact->providerFactId) {
+                return self::DUPLICATE;
+            }
+
+            DB::table('afina_refunds')->where('id', $row->id)->update(['status' => RefundStatus::PENDING,
+                'provider_refund_id' => $fact->providerFactId, 'error_code' => null, 'updated_at' => $now] + RefundStatus::RECOVER_RESET);
+
+            return self::APPLIED;
+        }
+
+        $journaled = DB::table('afina_transactions')->where('provider', $payment->provider)->where('account_key', $payment->account_key)
+            ->where('environment', $payment->environment)->where('provider_fact_id', $fact->providerFactId)->where('type', FactKind::REFUND->value);
+
+        if ($journaled->exists()) {
+            return self::DUPLICATE; // a late pending notice of a refund recorded already
+        }
+
+        $capture = $this->parentCapture($payment, null, $fact);
+        $reserving = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereIn('status', RefundStatus::RESERVING);
+        $ofCapture = (int) (clone $reserving)->where('parent_fact_id', $capture->fact_id)->sum('amount_minor');
+        $ofPayment = (int) (clone $reserving)->sum('amount_minor');
+
+        // Reserved refunds count as PaymentRefunder counts them: never more held back than came in.
+        if ($ofCapture + $money->amount_minor > (int) $capture->amount_minor || $ofPayment + $money->amount_minor > (int) $payment->captured_minor) {
+            throw new QuarantineException('over_refund');
+        }
+
+        $uuid = (string) Str::uuid();
+        $this->claim($connection, $payment, $fact, $uuid);
+        DB::table('afina_refunds')->insert([
+            'uuid' => $uuid,
+            'payment_id' => $payment->id,
+            'parent_fact_id' => $capture->fact_id,
+            'amount_minor' => $money->amount_minor,
+            'currency' => $money->currency,
+            'status' => RefundStatus::PENDING,
+            'provider_refund_id' => $fact->providerFactId,
+            'reason' => $fact->reason,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        return self::APPLIED;
+    }
+
+    /**
+     * The refund row the fact names by the echoed refund uuid, else the one holding its provider refund id; locked.
+     * A provider refund id held by a refund of another payment is a mismatch.
+     */
+    private function refundRow(object $payment, ConnectionInterface $connection, ProviderFact $fact): ?object
     {
         if ($fact->refundRef !== null) {
             $row = DB::table('afina_refunds')->where('uuid', $fact->refundRef)->lockForUpdate()->first();
@@ -451,7 +547,40 @@ final class PaymentJournal
             return $row;
         }
 
+        $claim = RefundClaims::holder($connection->id(), $fact->providerFactId);
+
+        if ($claim !== null) {
+            if ((int) $claim->payment_id !== (int) $payment->id) {
+                throw new QuarantineException('refund_mismatch', (string) $claim->refund_uuid);
+            }
+
+            $row = DB::table('afina_refunds')->where('uuid', $claim->refund_uuid)->lockForUpdate()->first();
+
+            if ($row !== null) {
+                return $row;
+            }
+        }
+
         return DB::table('afina_refunds')->where('payment_id', $payment->id)->where('provider_refund_id', $fact->providerFactId)->lockForUpdate()->first();
+    }
+
+    /** A row the fact names must be for the same amount and, once it has one, the same provider refund id. */
+    private function matches(?object $row, ProviderFact $fact): void
+    {
+        if ($row !== null && ((int) $row->amount_minor !== $fact->money->amount_minor
+            || ($row->provider_refund_id !== null && $row->provider_refund_id !== $fact->providerFactId))) {
+            throw new QuarantineException('refund_mismatch');
+        }
+    }
+
+    /** Links the fact's provider refund id to $refundUuid, or quarantines it when another refund holds it already. */
+    private function claim(ConnectionInterface $connection, object $payment, ProviderFact $fact, string $refundUuid): void
+    {
+        $holder = RefundClaims::claim($connection->id(), (int) $payment->id, $fact->providerFactId, $refundUuid);
+
+        if ($holder !== $refundUuid) {
+            throw new QuarantineException('refund_mismatch', $holder);
+        }
     }
 
     /** The capture a refund returns: its row's, the one the provider names, or the payment's only capture. */

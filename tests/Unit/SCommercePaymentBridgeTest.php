@@ -1018,6 +1018,25 @@ it('keeps one refund, one event and one ledger row when the webhook comes before
         ->and((int) $order->fresh()->payment_status)->toBe(6);
 });
 
+it('tells the order screen when the provider answered with a refund recorded as another refund, and writes one ledger row', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order, $paymentId] = afinaBridgePaid();
+    // The refund made in the provider's dashboard is recorded from its webhook while the site refund adopts it.
+    afinaFinanceMock()->beforeRefundAnswer = function ($request, $applied) use ($paymentId, $order) {
+        afinaFinanceDeliver(afinaFinanceBody('evt_dash_' . $order->id, 'refund.succeeded', $paymentId,
+            ['refund_id' => $applied->providerRefundId, 'capture_id' => 'cap_' . $order->id, 'amount_minor' => 4990], true), 'live');
+    };
+
+    $result = afinaBridgeRefund($key, $order, 49.90);
+    afinaBridgeWorker()->run(100);
+
+    expect([$result->outcome, $result->message])->toBe([PaymentOperationResult::PENDING, 'aFina::global.refund_recorded_elsewhere'])
+        ->and(DB::table('afina_transactions')->where('type', 'refund')->count())->toBe(1)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1)
+        ->and(DB::table('s_order_payments')->where('kind', 'refund')->count())->toBe(1);
+});
+
 it('answers pending while the outcome is unknown and refuses a second refund of the reserved money', function () {
     AfinaTestCore::$loginUserId = 42;
     AfinaTestCore::$permissions = ['afina_refund'];

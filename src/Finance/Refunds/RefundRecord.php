@@ -14,7 +14,9 @@ final readonly class RefundRecord
      * @param string $status a RefundStatus value: requested, pending, unknown, confirmed or failed; every one but failed
      *        holds its amount against the capture
      * @param string $origin `afina` for a refund requested through PaymentRefunder, `provider` for one recorded from a
-     *        provider fact alone, such as a refund made in the provider's dashboard
+     *        provider fact alone, such as a refund made in the provider's dashboard (`pending` while the provider holds it as pending)
+     * @param string|null $errorCode why a refund failed or is unclear, a lowercase code such as `refund_recorded_elsewhere`
+     *        (its provider answer named a provider refund another refund of the payment holds); null when there is none
      */
     public function __construct(
         public string $uuid,
@@ -24,6 +26,7 @@ final readonly class RefundRecord
         public string $currency,
         public string $origin,
         public ?\DateTimeImmutable $createdAt,
+        public ?string $errorCode = null,
     ) {
     }
 }

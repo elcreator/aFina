@@ -93,8 +93,10 @@ final class PaymentOperations
 
         return match ($outcome->status) {
             RefundStatus::CONFIRMED => $this->project($request, $outcome, $capture->payment_uuid),
-            RefundStatus::FAILED => self::failed('refund_failed', ['code' => (string) $outcome->errorCode]),
-            RefundStatus::UNKNOWN => new PaymentOperationResult(PaymentOperationResult::PENDING, $outcome->providerRefundId, (string) __('aFina::global.refund_unknown')),
+            RefundStatus::FAILED => $outcome->errorCode === PaymentRefunder::RECORDED_ELSEWHERE
+                ? self::failed('refund_failed_recorded_elsewhere') : self::failed('refund_failed', ['code' => (string) $outcome->errorCode]),
+            RefundStatus::UNKNOWN => new PaymentOperationResult(PaymentOperationResult::PENDING, $outcome->providerRefundId,
+                (string) __('aFina::global.' . ($outcome->errorCode === PaymentRefunder::RECORDED_ELSEWHERE ? 'refund_recorded_elsewhere' : 'refund_unknown'))),
             default => new PaymentOperationResult(PaymentOperationResult::PENDING, $outcome->providerRefundId, (string) __('aFina::global.refund_pending')),
         };
     }
