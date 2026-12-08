@@ -1372,8 +1372,9 @@ amount, and its outcome fact still settles it. Older providers that never send t
 payment event contract does not change.
 
 Notifications may arrive in any order. A `REFUND_FAILED` for a refund id aFina holds no refund for yet is kept (a
-tombstone on the claim), so a `REFUND_PENDING` arriving after it reserves nothing, and one echoing a site refund fails
-that refund with the stored code. A `REFUND` after a failure is still recorded: money you report returned wins. A
+tombstone on the claim), so a `REFUND_PENDING` arriving after it reserves nothing, and one echoing a site refund of
+the same payment fails that refund with the stored code; a fact of another payment with that id is quarantined as
+`refund_mismatch`. A `REFUND` after a failure is still recorded: money you report returned wins. A
 `REFUND_FAILED` that echoes a refund (`refundRef`) must name that refund's provider id; another id, or one another
 refund holds, is quarantined as `refund_mismatch` and fails nothing. A pending or confirmed refund id journaled for
 another payment, also through another connection of the same provider account, is quarantined as `refund_mismatch`.

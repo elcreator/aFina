@@ -693,10 +693,11 @@ money went back: only a provider fact records a refund.
   quarantined (`over_refund`). `afina:finance:recover` never looks such a refund up, since aFina did not send it;
   one still pending after `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired`
   for the operator, keeps its amount, and its later `REFUND` or `REFUND_FAILED` fact still settles it. A replayed
-  pending notice does not revive it.
+  pending notice does not revive it. Those it looks at count against the run's `--limit`.
 - **Failure before pending.** A `REFUND_FAILED` fact for a provider refund aFina has no refund for yet is kept as a
   tombstone on its claim (`afina_refund_claims.failed_at` and `error_code`). A later `REFUND_PENDING` of that id
-  reserves nothing, and one echoing a site refund fails that refund with the stored code. A later `REFUND` of that id
+  reserves nothing, and one echoing a site refund of the same payment fails that refund with the stored code; a
+  refund of another payment never takes the tombstone over (`refund_mismatch`). A later `REFUND` of that id
   is still recorded, since money the provider reports returned wins; the claim keeps when it failed. A failure that
   echoes a refund but names another provider refund id than that refund's, or one another refund holds, changes
   nothing and is quarantined (`refund_mismatch`).

@@ -526,6 +526,50 @@ it('hands a provider refund pending past finance.provider_pending_max_days to th
         ->and(afinaClaimsMoney($payment))->toBe(['journal' => 1, 'refunded' => 10000, 'events' => 1]);
 });
 
+it('never lets a refund of another payment take over a tombstone of the provider refund id', function () {
+    $first = afinaClaimsCaptured();
+    afinaFinanceDeliver(afinaFinanceBody('evt_failed', 'refund.failed', $first, ['refund_id' => 're_sepa', 'failure_code' => 'expired_card']));
+    $second = afinaFinancePay('test', 12500, '814');
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_814', 'payment.captured', $second, ['capture_id' => 'cap_2']));
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $site = afinaClaimsRefund($second, 4000);
+    $connection = afinaFinanceConnectionFor('test')->id();
+    $before = (array) RefundClaims::holder($connection, 're_sepa');
+
+    afinaClaimsNotify('evt_b_pending', 'refund.pending', $second, 're_sepa', 4000, $site->refundId);
+    afinaClaimsNotify('evt_b_done', 'refund.succeeded', $second, 're_sepa', 4000, $site->refundId);
+    afinaFinanceDeliver(afinaFinanceBody('evt_b_failed', 'refund.failed', $second, ['refund_id' => 're_sepa', 'refund_ref' => $site->refundId]));
+
+    expect(array_map(static fn ($e) => afinaClaimsReceipt($e)->last_error_code, ['evt_b_pending', 'evt_b_done', 'evt_b_failed']))
+        ->toBe(['refund_mismatch', 'refund_mismatch', 'refund_mismatch'])
+        ->and((array) RefundClaims::holder($connection, 're_sepa'))->toBe($before)
+        ->and(afinaClaimsRow($site->refundId))->toMatchObject(['status' => 'unknown', 'provider_refund_id' => null])
+        ->and(afinaClaimsMoney($second))->toBe(['journal' => 0, 'refunded' => 0, 'events' => 0])
+        ->and(RefundClaims::claim($connection, (int) afinaFinancePayment($second)->id, 're_sepa', $site->refundId))->toBe('');
+});
+
+it('spends one recover budget on expired provider pending refunds and the refunds it looks up', function () {
+    $payment = afinaClaimsCaptured();
+    afinaClaimsNotify('evt_p1', 'refund.pending', $payment, 're_p1', 1000);
+    afinaClaimsNotify('evt_p2', 'refund.pending', $payment, 're_p2', 1000);
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaClaimsRefund($payment, 1000, 'k-1');
+    afinaClaimsRefund($payment, 1000, 'k-2');
+    $refunder = $this->app->make(PaymentRefunder::class);
+    afinaAdvance(30 * 86400 + 1);
+
+    $first = $refunder->recover(2);
+    $lookups = $this->mock->refundLookups;
+
+    expect($first)->toBe(2)
+        ->and($lookups)->toBe(0)
+        ->and(DB::table('afina_refunds')->where('error_code', PaymentRefunder::PROVIDER_PENDING_EXPIRED)->count())->toBe(2);
+
+    $refunder->recover(3);
+
+    expect($this->mock->refundLookups)->toBe(2);
+});
+
 it('reads the provider pending life from the configuration', function () {
     $this->app['config']->set('cms.settings.aFina.finance.provider_pending_max_days', 2);
     (new Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();

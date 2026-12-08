@@ -614,6 +614,10 @@ final class PaymentJournal
     {
         $holder = RefundClaims::claim($connection->id(), (int) $payment->id, $fact->providerFactId, $refundUuid);
 
+        if ($holder === '') {
+            throw new QuarantineException('refund_mismatch'); // reported failed for another payment
+        }
+
         if ($holder !== $refundUuid) {
             throw new QuarantineException('refund_mismatch', $holder);
         }

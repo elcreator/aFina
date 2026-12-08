@@ -18,10 +18,12 @@ final class RefundClaims
 
     /**
      * Claims the provider refund id for $refundUuid unless another refund holds it, and locks the claim. A tombstone
-     * (failed before any refund held it) is taken over by $refundUuid and keeps its failed_at and error_code.
+     * (failed before any refund held it) of the same payment is taken over by $refundUuid and keeps its failed_at and
+     * error_code; one of another payment is not.
      * Insert first, then lock by the key: a locking read of a missing key would take an InnoDB gap lock.
      *
-     * @return string the uuid of the refund that holds it, $refundUuid when this call won or it held it already
+     * @return string the uuid of the refund that holds it, $refundUuid when this call won or it held it already, or ''
+     *         for a tombstone of another payment
      */
     public static function claim(string $connectionId, int $paymentId, string $providerRefundId, string $refundUuid, ?string $connection = null): string
     {
@@ -29,7 +31,12 @@ final class RefundClaims
         $db->table(self::TABLE)->insertOrIgnore(['connection_id' => $connectionId, 'provider_refund_id' => $providerRefundId,
             'refund_uuid' => $refundUuid, 'payment_id' => $paymentId, 'created_at' => Carbon::now()]);
         $key = static fn () => $db->table(self::TABLE)->where('connection_id', $connectionId)->where('provider_refund_id', $providerRefundId);
-        $holder = trim((string) $key()->lockForUpdate()->value('refund_uuid')); // CHAR pads on some drivers
+        $claim = $key()->lockForUpdate()->first();
+        $holder = trim((string) $claim->refund_uuid); // CHAR pads on some drivers
+
+        if ($holder === '' && (int) $claim->payment_id !== $paymentId) {
+            return '';
+        }
 
         if ($holder === '') {
             $key()->where('refund_uuid', '')->update(['refund_uuid' => $refundUuid]);

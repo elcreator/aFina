@@ -150,14 +150,22 @@ final class PaymentRefunder
      *
      * A refund the provider reported pending that aFina did not send is never looked up (the provider holds no
      * request of aFina for it); once it is older than $providerPendingMaxDays it becomes `unknown` with
-     * PROVIDER_PENDING_EXPIRED for the operator, still reserved, and its outcome fact still settles it.
+     * PROVIDER_PENDING_EXPIRED for the operator, still reserved, and its outcome fact still settles it. Those count
+     * against $limit first.
      *
      * @return int refunds that changed status
      */
     public function recover(int $limit = 50): int
     {
         $now = Carbon::now();
-        $expired = $this->expireProviderPending($now, $limit);
+        [$looked, $expired] = $this->expireProviderPending($now, $limit);
+        // One budget for the run: provider pending refunds looked at count against $limit.
+        $limit -= $looked;
+
+        if ($limit <= 0) {
+            return $expired;
+        }
+
         $stale = $now->copy()->subSeconds($this->staleSeconds);
         $rows = DB::table('afina_refunds')
             ->whereNotNull('idempotency_key')
@@ -188,8 +196,12 @@ final class PaymentRefunder
         return $changed + $expired;
     }
 
-    /** Provider-origin pending refunds past their life become `unknown` for the operator; their amount stays reserved. */
-    private function expireProviderPending(Carbon $now, int $limit): int
+    /**
+     * Provider-origin pending refunds past their life become `unknown` for the operator; their amount stays reserved.
+     *
+     * @return array{int, int} refunds looked at and refunds that changed
+     */
+    private function expireProviderPending(Carbon $now, int $limit): array
     {
         $before = $now->copy()->subDays($this->providerPendingMaxDays);
         $ids = DB::table('afina_refunds')->whereNull('idempotency_key')->where('status', RefundStatus::PENDING)
@@ -201,7 +213,7 @@ final class PaymentRefunder
                 ->update(['status' => RefundStatus::UNKNOWN, 'error_code' => self::PROVIDER_PENDING_EXPIRED, 'updated_at' => $now] + RefundStatus::RECOVER_RESET);
         }
 
-        return $changed;
+        return [count($ids), $changed];
     }
 
     /** The next lookup of a refund whose last one changed nothing; a row that moved meanwhile keeps its reset. */
