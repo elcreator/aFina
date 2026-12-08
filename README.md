@@ -1201,7 +1201,8 @@ or `"8.5"`.
 
 None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
-fingerprint on its next ingest without a revision or an event.
+fingerprint on its next ingest without a revision or an event, unless it has a payment method (see **Payment
+method** below).
 
 These fields are read from what sCommerce stores. A key sCommerce core never writes is read only when a site's
 checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null` otherwise.
@@ -1243,7 +1244,8 @@ adapters.
   as another: the Slovak DIČ, the routing identifier of eFaktúra, is not the IČO.
 - An order stored before these fields whose content is otherwise unchanged takes the new fingerprint on its next
   ingest without an event. A VAT id with spaces or a lowercase prefix is now written differently, so such an order
-  gets one `OrderUpdated` on its next ingest, as does an order whose checkout stored a company id.
+  gets one `OrderUpdated` on its next ingest, as does an order whose checkout stored a company id or a payment
+  method.
 
 **Payment method.** `payment_method` (`Commerce\PaymentMethod`) tells which method the buyer chose, so a package
 can tell "bank transfer, waiting for the money" from "card, waiting for the webhook":
@@ -1293,7 +1295,8 @@ cover them with the rest of the stored snapshot. The fingerprint covers the new 
 is an `OrderUpdated`. An order stored before them (`OrderSnapshot::priorFingerprints()`) whose content is otherwise
 unchanged takes the new fingerprint on its next ingest without a revision or an event. So for such an order, a first
 change after the deploy that touches only the new fields (billing address, schedule, `lang`, `domain`) is taken
-without an event too. It reaches consumers with the order's next change.
+without an event too. It reaches consumers with the order's next change. An order with a payment method is the
+exception: it matches no earlier fingerprint and comes as `OrderUpdated`.
 
 ### Payment methods
 

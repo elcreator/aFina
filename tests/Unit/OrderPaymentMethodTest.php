@@ -271,6 +271,10 @@ it('gives the payment method to observe and analytics consumers, and to an allow
     $method = ['code' => 'bank_invoice', 'kind' => 'bank_transfer', 'provider' => null, 'label' => null];
     $observe = $minimiser->project($record, 'anyone');
     $stats = $minimiser->project($record, 'stats');
+    // As the delivery worker reads it back from the outbox: canonical bytes (sorted keys), decoded.
+    $stored = $minimiser->project(EventRecord::forEvent(IntegrationEvent::fromJson($record->event->toJson()), 1, 'eu', 1), 'anyone');
+
+    expect($stored->event->payload['payment_method'] ?? null)->toEqual($observe->event->payload['payment_method']);
 
     expect(array_keys($observe->event->payload))->toBe(['id', 'status', 'occurred_at', 'environment', 'payment_method'])
         ->and($observe->event->payload['payment_method'])->toBe($method)
