@@ -317,7 +317,8 @@ it('keeps the document JSON Schema and the PHP contract in step', function () {
     $defs = $schema['$defs'];
     $statuses = array_values(array_unique(array_merge(...array_values(DocumentStatus::VALUES))));
 
-    expect($schema['properties']['event_type']['enum'])->toBe(DocumentContract::TYPES)
+    expect($schema['properties']['event_type']['enum'])->toBe([...DocumentContract::TYPES, ...DocumentContract::DEADLINE_TYPES])
+        ->and('/' . $defs['deadline_kind']['pattern'] . '/D')->toBe('/^[a-z][a-z0-9_]{1,31}$/D')
         ->and($schema['properties']['schema_version']['const'])->toBe(DocumentContract::VERSION)
         ->and($defs['kind']['enum'])->toBe(LegalDocument::KINDS)
         ->and($defs['format']['enum'])->toBe(LegalDocument::FORMATS)
@@ -332,8 +333,8 @@ it('keeps the document JSON Schema and the PHP contract in step', function () {
         ->and('/' . $defs['uuid']['pattern'] . '/D')->toBe(DocumentContract::UUID)
         ->and('/' . $defs['files']['items']['properties']['mime']['pattern'] . '/D')->toBe(str_replace('\/', '/', DocumentFile::MIME));
 
-    foreach (DocumentContract::TYPES as $type) {
-        expect($defs[$type]['required'])->toBe(DocumentContract::REQUIRED)
+    foreach ([...DocumentContract::TYPES, ...DocumentContract::DEADLINE_TYPES] as $type) {
+        expect($defs[$type]['required'])->toBe(DocumentContract::required($type))
             ->and(array_keys($defs[$type]['properties']))->toBe(DocumentContract::MEMBERS[$type])
             ->and($defs[$type]['additionalProperties'])->toBeFalse();
     }

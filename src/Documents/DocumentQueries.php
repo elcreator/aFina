@@ -98,6 +98,22 @@ final class DocumentQueries
     }
 
     /**
+     * The deadlines of a document with where each stands (WatchedDeadline), the earliest end first.
+     *
+     * @return list<WatchedDeadline>
+     */
+    public function deadlines(string $id): array
+    {
+        if (!$this->installed()) {
+            return [];
+        }
+
+        $documentId = $this->db()->table('afina_documents')->where('uuid', $id)->value('id');
+
+        return $documentId === null ? [] : DeadlineStore::forDocuments($this->db(), [(int) $documentId => $id])[(int) $documentId] ?? [];
+    }
+
+    /**
      * @param list<object> $rows `afina_documents` rows
      * @return list<LegalDocument>
      * @internal for the kernel (DocumentRegistry, the admin layer and privacy)

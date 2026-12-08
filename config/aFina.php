@@ -166,6 +166,17 @@ return [
             'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],
             'CZ' => ['years' => 10, 'basis' => 'CZ 235/2004 Sb. § 35'],
         ],
+        // Watching the deadlines packages record (`afina:documents:deadlines`, from the CMS scheduler). aFina
+        // computes no deadline and never says one is legally right; the package gives the date and its basis.
+        'deadlines' => [
+            // How often the watcher runs, in minutes (1 to 60).
+            'every_minutes' => 5,
+            // Hours before the end of the last day that DocumentDeadlineApproaching is published, per deadline
+            // kind (`report_by`, `issue_by`, ...), else `default`. 0: no warning, only DocumentDeadlineMissed.
+            'warn_before' => [
+                'default' => 24,
+            ],
+        ],
     ],
 
     // The aFina module under Modules in the manager (afina_view to read, afina_manage to act).

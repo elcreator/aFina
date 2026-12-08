@@ -919,7 +919,7 @@ issuing package reports and refuses to let issued evidence change. See
   and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
   (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
   falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,
-  `report_by`, `advance_document_by`) as data.
+  `report_by`, `advance_document_by`), which aFina watches (see **Deadlines** below).
 - **Events.** `DocumentIssued` (once, when the lifecycle reaches issued) and `DocumentStatusChanged` (one dimension
   changed), contract v1 in [resources/schemas/document-events.v1.json](resources/schemas/document-events.v1.json),
   checked by the outbox like payment events. Their subject is the document (`afina/legal_document/<id>`), so a
@@ -934,6 +934,40 @@ issuing package reports and refuses to let issued evidence change. See
   reasons, and removes visual renderings.
 - **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
   and reasons on the manager pages and the downloads. Agents (`afina.documents`) never get recipient data or files.
+
+### Deadlines
+
+A package that knows a document must be issued, reported or delivered by a certain day records that as a
+`DocumentDeadline`: a kind (`issue_by`, `report_by`, `deliver_by`, `advance_document_by` or its own code), the last
+day as a calendar date in a time zone, and the rule it follows as `basis` (such as `SK 222/2004 § 85o`). **aFina
+computes no deadline and does not claim that one is legally right:** the rules of each country stay in the package
+that knows them, and so does the responsibility for the date. aFina keeps it, warns and publishes events.
+
+- **The watch.** `afina:documents:deadlines` runs from the CMS scheduler every `documents.deadlines.every_minutes`
+  minutes (5 by default). A deadline is `open` until it comes within `documents.deadlines.warn_before` hours of the
+  end of its last day (per kind, else `default`, 24 by default; 0 turns the warning off): it becomes `warned` and
+  `DocumentDeadlineApproaching` is published. When the last day ends (midnight in the deadline's own time zone) it
+  becomes `overdue` and `DocumentDeadlineMissed` is published; a deadline recorded after its end publishes only the
+  miss. Each move is a conditional update with its event in the same transaction, so two runs at once never publish
+  an event twice.
+- **Met or set aside.** The package reports a deadline met with `DocumentRegistry::fulfil()` (time and evidence), or
+  names the statuses that meet it when recording it (`fulfilledBy`, such as reporting `reported`): the first of them
+  that becomes current fulfils it, as of the status time, also when the status came first. A report older than the
+  current status of its dimension fulfils nothing. A manager with `afina_manage` can **waive** a deadline on the
+  Documents tab, with a reason. `fulfilled` and `waived` are final: neither the watcher nor a late report moves
+  them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
+  and an end it had before comes back with what was announced for it, so no end is announced twice.
+- **Events.** `DocumentDeadlineApproaching` and `DocumentDeadlineMissed` are contract v1 document events
+  (`DocumentContract::DEADLINE_TYPES`, kept apart from `DocumentContract::TYPES`), with the document as their subject.
+  The payload is the document's id, provider, kind, orders and statuses and the deadline (kind, last day, zone, end in
+  UTC, basis), never a person, the legal number or the waiver's reason. aFina sends no e-mail: subscribers decide what
+  an event means for them.
+- **Where to look.** The Documents tab filters by approaching or overdue deadlines and shows each document's
+  deadlines with their state; its tab carries the number of documents with an overdue one. `afina.documents` takes
+  `deadline=approaching|overdue`. Both lists go by the clock, so they are right even before the watcher ran.
+- **Privacy.** An erasure removes the reason of a waiver, and a waiver of a restricted document keeps none; the
+  manager who waived (`manager:<id>`) stays. The reason and the manager show on the manager pages only, never to
+  agents.
 
 ## Manager module
 
@@ -965,9 +999,11 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
 - **Payments**: by order and status, with amounts, the pending stage, provider facts, refunds with their status
   (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
   customer data.
-- **Documents**: legal documents by order and number, with the status of each dimension and its history, links,
-  identifiers, deadlines, the retention end and the files. With `afina_documents_view`, the recipient, the reasons
-  and the download of each file (an attachment, checked against its hash).
+- **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
+  dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
+  tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
+  `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
+  its hash).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
 - **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),
@@ -1003,7 +1039,7 @@ explicit even for it.
 | `afina.consumers` | read | `afina_view` | |
 | `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
 | `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
-| `afina.documents` | read | `afina_view` | no recipient data, reasons or files; 50 per page |
+| `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
 | `afina.operations` | read | `afina_view` | |
 | `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |

@@ -1353,6 +1353,56 @@ foreach ($documents->forOrder($orderId, 'live', commerceSource: 'scommerce', ord
 $same = $documents->findByNumber('live', 'SK', '2020123456', 'FA-2027-0001', series: 'FA');
 ```
 
+### Document deadlines
+
+Your package computes the deadlines of its documents from the law it knows; aFina stores them, watches them and
+publishes events (see [Deadlines](../README.md#deadlines)). aFina never computes a deadline and does not claim one is
+legally right, so give the rule as `basis`: the manager shows it next to the date.
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+
+$registry = app(DocumentRegistry::class);
+
+// Record: with the document, or later with amend(). Reporting `reported` meets this one by itself.
+$registry->amend($documentId, deadlines: [
+    new DocumentDeadline(DocumentDeadline::REPORT_BY, '2027-01-20', 'Europe/Bratislava', basis: 'SK 222/2004 § 85o',
+        fulfilledBy: [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]),
+    new DocumentDeadline(DocumentDeadline::ADVANCE_DOCUMENT_BY, '2027-01-30', 'Europe/Prague', basis: 'CZ 235/2004 Sb. § 28'),
+]);
+
+// Met: no status says so, so report it with the time and a reference to the proof.
+$registry->fulfil($documentId, DocumentDeadline::ADVANCE_DOCUMENT_BY, $taxDocumentIssuedAt, evidence: $taxDocumentId);
+
+// Where they stand: open, warned, overdue, fulfilled or waived.
+foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
+    $late = $watched->late();  // met after its last day ended
+}
+```
+
+- **Recording.** One deadline per kind and document; a later one of the same kind replaces it. The same deadline
+  again changes nothing. A new last day reopens a deadline that is still watched (open, warned or overdue), so it
+  warns and can be missed again for that day; a fulfilled or waived deadline stays so. An end the deadline had
+  before (a stale replay of your first report, say) comes back with its state and events: no end is announced twice. `$due` is the last day in `$timeZone`: the
+  deadline is missed at the following midnight there.
+- **Fulfilling.** `fulfilledBy` maps dimensions to statuses: the first of them that becomes current on the document
+  fulfils the deadline as of the status time, with the status evidence, also when the document had reached it before
+  the deadline was recorded. A report that arrives late (older than the current status of its dimension) fulfils
+  nothing. Otherwise call `DocumentRegistry::fulfil()`; a second call changes nothing, and a deadline fulfilled after
+  it was missed keeps its `DocumentDeadlineMissed` (`WatchedDeadline::late()` says so).
+- **Taking one off.** A package fulfils a deadline that no longer applies (with the evidence why, such as the id of the
+  cancelling document); only an operator with `afina_manage` waives one, with a reason, on the Documents tab.
+- **Events.** Subscribe to `DocumentContract::DEADLINE_TYPES` (`DocumentDeadlineApproaching`,
+  `DocumentDeadlineMissed`) like any document event: the subject is the document and the payload carries its orders
+  and statuses and `deadline_kind`, `due`, `time_zone`, `due_at` and `basis`. They are not in `DocumentContract::TYPES`,
+  so a subscriber to the status events does not get them. Each is published once per deadline end; the miss is
+  dated at the end of the last day. aFina sends no e-mail: an alert is your subscriber's choice.
+
 ## 10. sCommerce orders
 
 Never read `s_orders` or other shop tables yourself. When sCommerce is installed (PHP 8.4), aFina's adapter reads

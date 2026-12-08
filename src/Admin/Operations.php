@@ -19,12 +19,19 @@ use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Documents\DeadlineStore;
+use Elcreator\aFina\Documents\DeadlineWatcher;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Documents\DocumentException;
 use Elcreator\aFina\Documents\DocumentFile;
 use Elcreator\aFina\Documents\DocumentFileException;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Documents\WatchedDeadline;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Mappings\MappingChange;
@@ -544,7 +551,7 @@ final class Operations
      * file metadata. The recipient, the recipient checks and status reasons only on the manager pages and
      * only with afina_documents_view; never to agents.
      *
-     * @param array<string, mixed> $a order, number, provider, environment, kind, page, limit
+     * @param array<string, mixed> $a order, number, provider, environment, kind, deadline (approaching|overdue), page, limit
      */
     public function documents(array $a): array
     {
@@ -567,8 +574,28 @@ final class Operations
             $query->whereIn('id', $this->db()->table('afina_document_links')->where('type', 'order')->where('target_id', $order)->select('document_id'));
         }
 
+        $watch = DeadlineStore::installed($this->db());
+
+        if (($deadline = $this->text($a, 'deadline', 16)) !== '') {
+            if (!in_array($deadline, DeadlineWatcher::FILTERS, true)) {
+                throw AdminFailure::invalid('deadline', 'deadline is approaching or overdue.');
+            }
+
+            $watch ? $query->whereIn('id', $this->deadlineWatcher()->scope($this->db()->table(DeadlineStore::TABLE), $deadline)->select('document_id'))
+                : $query->whereRaw('1 = 0');
+        }
+
         $total = (clone $query)->count();
-        $documents = $this->app->make(DocumentQueries::class)->hydrateMany($query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get()->all());
+        $rows = $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get()->all();
+        $documents = $this->app->make(DocumentQueries::class)->hydrateMany($rows);
+        $uuids = [];
+
+        foreach ($rows as $row) {
+            $uuids[(int) $row->id] = (string) $row->uuid;
+        }
+
+        $watched = DeadlineStore::forDocuments($this->db(), $uuids);
+        $ids = array_flip($uuids);
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
         $queries = $this->app->make(DocumentQueries::class);
 
@@ -578,7 +605,12 @@ final class Operations
             'limit' => $limit,
             'has_more' => $page * $limit < $total,
             'can_download' => $this->access->can(Permissions::DOCUMENTS),
-            'documents' => array_map(static fn (LegalDocument $d) => $d->toArray($personal) + [
+            'deadlines' => $this->deadlineCounts(),
+            'documents' => array_map(static fn (LegalDocument $d) => [
+                // Where each deadline stands; the declared ones when the watch table is missing.
+                'deadlines' => $watch ? array_map(static fn (WatchedDeadline $w) => $w->toArray($personal), $watched[$ids[$d->id]] ?? [])
+                    : array_map(static fn (DocumentDeadline $x) => $x->toArray(), $d->deadlines),
+            ] + $d->toArray($personal) + [
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,
@@ -622,6 +654,41 @@ final class Operations
         }
 
         return ['file' => $file, 'document' => $document, 'stream' => $stream];
+    }
+
+    /**
+     * How many documents have a deadline approaching and how many one overdue, by the clock (as the
+     * `deadline` filter of documents()); zeros before the migrations ran.
+     *
+     * @return array{approaching: int, overdue: int}
+     */
+    public function documentDeadlineCounts(array $a = []): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        return $this->deadlineCounts();
+    }
+
+    /** @return array{approaching: int, overdue: int} */
+    private function deadlineCounts(): array
+    {
+        $counts = ['approaching' => 0, 'overdue' => 0];
+
+        if (!Schema::hasTable('afina_documents') || !DeadlineStore::installed($this->db())) {
+            return $counts;
+        }
+
+        foreach (DeadlineWatcher::FILTERS as $filter) {
+            $counts[$filter] = $this->deadlineWatcher()->scope($this->db()->table(DeadlineStore::TABLE), $filter)->distinct()->count('document_id');
+        }
+
+        return $counts;
+    }
+
+    private function deadlineWatcher(): DeadlineWatcher
+    {
+        return $this->app->bound(DeadlineWatcher::class) ? $this->app->make(DeadlineWatcher::class)
+            : DeadlineWatcher::fromSettings((array) $this->app['config']->get('cms.settings.' . aFinaServiceProvider::NAME . '.documents', []));
     }
 
     /**
@@ -758,6 +825,43 @@ final class Operations
         $this->deliveryAction(fn (DeliveryOperations $ops) => $ops->ignore($id, $this->access->actorId(), $reason));
 
         return ['delivery' => $id, 'status' => DeliveryStatus::IGNORED];
+    }
+
+    /**
+     * Sets a document deadline aside: it leaves the watch and the overdue count, with the reason and the
+     * manager (`manager:<id>`) on the deadline. Idempotent; a fulfilled deadline is refused.
+     *
+     * @param array<string, mixed> $a document (id), kind, reason
+     */
+    public function documentDeadlineWaive(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $document = strtolower($this->required($a, 'document', 36));
+        $kind = $this->required($a, 'kind', 32);
+        $reason = $this->reason($a);
+
+        if (preg_match(self::UUID, $document) !== 1) {
+            throw AdminFailure::invalid('document', 'document is a document id (uuid) from afina.documents.');
+        }
+
+        if (!Schema::hasTable('afina_documents') || !DeadlineStore::installed($this->db())) {
+            throw AdminFailure::refused('aFina has no document deadlines table on this site; run the migrations.');
+        }
+
+        $known = array_filter($this->app->make(DocumentQueries::class)->deadlines($document), static fn (WatchedDeadline $w) => $w->deadline->kind === $kind);
+
+        if ($known === []) {
+            throw AdminFailure::notFound("No {$kind} deadline on document {$document}.");
+        }
+
+        try {
+            $waived = $this->app->make(DocumentRegistry::class)->waive($document, $kind, $reason, $this->access->actorId());
+        } catch (DocumentException $e) {
+            throw AdminFailure::refused($e->getMessage()); // fulfilled already
+        }
+
+        return ['document' => $document, 'deadline' => $waived->toArray(true)];
     }
 
     /**

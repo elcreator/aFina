@@ -29,6 +29,9 @@ use Illuminate\Support\Str;
  * dimension is kept in the history only, without an event. In record(), a status without its own time
  * that its dimension already had is skipped, so retrying a record() never moves a status back; report
  * a retry with transition() or with the provider's time.
+ *
+ * Deadlines are watched by DeadlineWatcher; a status that becomes current fulfils the deadlines that name it
+ * in the same transaction, and fulfil() reports one met otherwise.
  */
 final class DocumentRegistry
 {
@@ -152,6 +155,59 @@ final class DocumentRegistry
             $this->append($db, $row, $links, $files, $identifiers, $deadlines, $checks);
 
             return $this->reload($db, $row);
+        });
+    }
+
+    /**
+     * Marks a deadline of the document met: it leaves the watch, also when it was overdue already (its
+     * `DocumentDeadlineMissed` stays published; `late()` tells). Idempotent: a fulfilled or waived deadline
+     * stays as it is.
+     *
+     * @param string $kind the deadline's kind, such as DocumentDeadline::REPORT_BY
+     * @param \DateTimeInterface|string|null $at when it was met (RFC 3339 UTC); now by default
+     * @param string|null $evidence a reference to the proof: a document file id, a provider message id, a receipt number
+     * @throws DocumentException an unknown document, or a document without a deadline of that kind
+     */
+    public function fulfil(string $documentId, string $kind, \DateTimeInterface|string|null $at = null, ?string $evidence = null): WatchedDeadline
+    {
+        $at = $at instanceof \DateTimeInterface ? Timestamp::format($at) : ($at ?? Timestamp::format(Carbon::now()));
+
+        if (Timestamp::parse($at) === null) {
+            throw new \InvalidArgumentException('A fulfilment time is an RFC 3339 UTC time with milliseconds or a DateTimeInterface.');
+        }
+
+        if ($evidence !== null && ($evidence === '' || mb_strlen($evidence) > 191)) {
+            throw new \InvalidArgumentException('A fulfilment evidence is 1 to 191 characters.');
+        }
+
+        return $this->onDeadline($documentId, $kind, static fn (DbConnection $db, object $row) => DeadlineStore::fulfil($db, $row, $at, null, $evidence, Carbon::now()));
+    }
+
+    /**
+     * Sets a watched deadline aside with the operator's reason. Idempotent for a waived one.
+     *
+     * @throws DocumentException an unknown document or deadline, or a fulfilled one
+     * @internal for the admin layer, which checks afina_manage; packages fulfil deadlines instead
+     */
+    public function waive(string $documentId, string $kind, string $reason, string $actor): WatchedDeadline
+    {
+        if (trim($reason) === '' || trim($actor) === '') {
+            throw new \InvalidArgumentException('Waiving a deadline needs a reason and an actor.');
+        }
+
+        return $this->onDeadline($documentId, $kind, static fn (DbConnection $db, object $row, object $document) => DeadlineStore::waive($db, $row, trim($reason),
+            trim($actor), $document->restricted_at !== null, Carbon::now()));
+    }
+
+    /** @param \Closure(DbConnection, object, object): bool $move */
+    private function onDeadline(string $documentId, string $kind, \Closure $move): WatchedDeadline
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($documentId, $kind, $move) {
+            $document = $this->lockById($db, $documentId);
+            $row = DeadlineStore::locked($db, (int) $document->id, $kind) ?? throw new DocumentException("Document {$documentId} has no {$kind} deadline.");
+            $move($db, $row, $document);
+
+            return DeadlineStore::hydrate($db->table(DeadlineStore::TABLE)->where('id', $row->id)->first(), (string) $document->uuid);
         });
     }
 
@@ -281,6 +337,7 @@ final class DocumentRegistry
         }
 
         $db->table('afina_documents')->where('id', $row->id)->update($update);
+        DeadlineStore::closeByStatus($db, (int) $row->id, $dimension, $report->status, $report->at, $report->evidence, Carbon::now());
         $document = $this->reload($db, $row);
 
         if ($dimension === DocumentStatus::LIFECYCLE && $report->status === DocumentStatus::DRAFT) {
@@ -381,6 +438,7 @@ final class DocumentRegistry
         }
 
         $dues = [];
+        $watch = [];
 
         foreach ($document->deadlines as $deadline) {
             $dues[$deadline->kind] = $deadline->toArray();
@@ -389,8 +447,18 @@ final class DocumentRegistry
         foreach ($deadlines as $deadline) {
             if (($dues[$deadline->kind] ?? null) !== $deadline->toArray()) {
                 $dues[$deadline->kind] = $deadline->toArray();
+                $watch[$deadline->kind] = $deadline;
                 $update['deadlines'] = self::json(array_values($dues));
             }
+        }
+
+        if ($watch !== [] && DeadlineStore::installed($db)) {
+            foreach ($watch as $deadline) {
+                DeadlineStore::put($db, (int) $row->id, $deadline, $now);
+            }
+
+            // A deadline recorded after the status that meets it is met already.
+            DeadlineStore::closeByHistory($db, (int) $row->id, $now);
         }
 
         $latest = array_map(static fn (RecipientCheck $c) => $c->toArray(), $document->checks);

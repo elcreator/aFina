@@ -36,7 +36,7 @@ final class ModuleController
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page'],
-        'documents' => ['order', 'number', 'page'],
+        'documents' => ['order', 'number', 'deadline', 'page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
@@ -44,7 +44,8 @@ final class ModuleController
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled',
-        'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test'];
+        'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
+        'deadline_waived'];
 
     public function index(Request $request): HttpResponse
     {
@@ -182,6 +183,13 @@ final class ModuleController
         });
     }
 
+    public function deadlineWaive(Request $request): HttpResponse
+    {
+        return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
+            $o->documentDeadlineWaive(self::pick($in, ['document', 'kind', 'reason'])), 'deadline_waived',
+        ]);
+    }
+
     /**
      * Downloads a file of a legal document, checked against its hash, as an attachment; never inline, so
      * a stored XML or HTML file cannot run in the manager's origin.
@@ -262,11 +270,18 @@ final class ModuleController
 
         $notice = in_array($query['notice'] ?? null, self::NOTICES, true) && $failure === null ? (string) $query['notice'] : null;
 
+        try {
+            $badges = ['documents' => $operations->documentDeadlineCounts()['overdue']];
+        } catch (\Throwable) {
+            $badges = []; // a badge never breaks the page
+        }
+
         return $this->html('aFina::manager.page', [
             'ui' => $this->ui($request, $tab, $filters),
             'tab' => $tab,
             'filters' => $filters,
             'data' => $data,
+            'badges' => array_filter($badges),
             'canManage' => $access->can(Permissions::MANAGE),
             'notice' => $notice,
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,

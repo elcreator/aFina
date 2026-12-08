@@ -27,3 +27,4 @@ Route::post('/scommerce/backfill', [ModuleController::class, 'backfillStart'])->
 Route::post('/scommerce/backfill/cancel', [ModuleController::class, 'backfillCancel'])->name('afina.manager.backfill_cancel');
 Route::post('/connections/save', [ModuleController::class, 'connectionSave'])->name('afina.manager.connection_save');
 Route::post('/connections/test', [ModuleController::class, 'connectionTest'])->name('afina.manager.connection_test');
+Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');

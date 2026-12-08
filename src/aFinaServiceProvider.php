@@ -11,6 +11,7 @@ use Elcreator\aFina\Console\ConnectionCommand;
 use Elcreator\aFina\Console\ConnectionsSyncCommand;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Console\DeliveriesCommand;
+use Elcreator\aFina\Console\DocumentDeadlinesCommand;
 use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Console\SubjectEraseCommand;
@@ -24,6 +25,7 @@ use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\HistoryLane;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\DeadlineWatcher;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
@@ -239,6 +241,10 @@ class aFinaServiceProvider extends ServiceProvider
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
             $app->make(DocumentQueries::class),
         ));
+        $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
+            $app->make(EventPublisher::class),
+        ));
         $this->app->singleton(WebhookRegistry::class);
         $this->app->singleton(WebhookReceipts::class);
         // Inline by default; `queued` fails closed without store_body.
@@ -288,8 +294,10 @@ class aFinaServiceProvider extends ServiceProvider
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class,
-            DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class]);
+            DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
+        Schedules::every($this->app, 'afina:documents:deadlines',
+            (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
         if (

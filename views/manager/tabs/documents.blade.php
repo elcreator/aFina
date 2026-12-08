@@ -1,6 +1,7 @@
 @php
     $list = $data['list'] ?? null;
     $tone = ['issued' => 'is-ok', 'accepted' => 'is-ok', 'delivered' => 'is-ok', 'reported' => 'is-ok', 'rejected' => 'is-bad', 'failed' => 'is-bad', 'cancelled' => 'is-bad', 'unknown' => 'is-warn', 'pending' => 'is-warn'];
+    $deadlineTone = ['warned' => 'is-warn', 'overdue' => 'is-bad', 'fulfilled' => 'is-ok'];
 @endphp
 @if(!($data['installed'] ?? false))
     <p class="af-muted">{{ $ui->t('ui_documents_none') }}</p>
@@ -9,10 +10,22 @@
         <input type="hidden" name="tab" value="documents">
         <label>{{ $ui->t('ui_order') }}<input type="text" name="order" value="{{ $filters['order'] ?? '' }}"></label>
         <label>{{ $ui->t('ui_document_number') }}<input type="text" name="number" value="{{ $filters['number'] ?? '' }}"></label>
+        <label>{{ $ui->t('ui_document_deadlines') }}
+            <select name="deadline"><option value="">{{ $ui->t('ui_all') }}</option>
+                @foreach(['approaching', 'overdue'] as $filter)<option value="{{ $filter }}" @selected(($filters['deadline'] ?? '') === $filter)>{{ $ui->t('ui_deadline_filter_' . $filter) }}</option>@endforeach
+            </select>
+        </label>
         <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_filter') }}</button>
         <a href="{{ $ui->url(['tab' => 'documents']) }}">{{ $ui->t('ui_reset') }}</a>
     </form>
     <p class="af-note">{{ $ui->t('ui_documents_intro') }}@if(!$list['can_download']) {{ $ui->t('ui_documents_personal') }}@endif</p>
+    @if($list['deadlines']['overdue'] > 0 || $list['deadlines']['approaching'] > 0)
+        <p>
+            @if($list['deadlines']['overdue'] > 0)<a class="af-badge is-bad" href="{{ $ui->url(['tab' => 'documents', 'deadline' => 'overdue']) }}">{{ $ui->t('ui_deadlines_overdue', ['n' => $list['deadlines']['overdue']]) }}</a>@endif
+            @if($list['deadlines']['approaching'] > 0)<a class="af-badge is-warn" href="{{ $ui->url(['tab' => 'documents', 'deadline' => 'approaching']) }}">{{ $ui->t('ui_deadlines_approaching', ['n' => $list['deadlines']['approaching']]) }}</a>@endif
+        </p>
+    @endif
+    <p class="af-small af-muted">{{ $ui->t('ui_deadlines_note') }}</p>
 
     <p class="af-muted">{{ $ui->t('ui_found', ['n' => $list['total']]) }}</p>
     @foreach($list['documents'] as $d)
@@ -49,8 +62,41 @@
                 @foreach($d['payments'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
                 @foreach($d['documents'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
                 @if($d['identifiers'] !== []) · {{ $ui->t('ui_document_identifiers') }}: @foreach($d['identifiers'] as $key => $value){{ $key }} <code>{{ $value }}</code> @endforeach @endif
-                @if($d['deadlines'] !== []) · {{ $ui->t('ui_document_deadlines') }}: @foreach($d['deadlines'] as $due){{ $due['kind'] }} {{ $due['due'] }} @endforeach @endif
             </p>
+            @if($d['deadlines'] !== [])
+                <table class="af-table">
+                    <thead><tr><th>{{ $ui->t('ui_document_deadlines') }}</th><th>{{ $ui->t('ui_deadline_due') }}</th><th>{{ $ui->t('ui_status') }}</th><th>{{ $ui->t('ui_deadline_basis') }}</th><th></th></tr></thead>
+                    <tbody>
+                    @foreach($d['deadlines'] as $due)
+                        @php($state = $due['state'] ?? null)
+                        <tr>
+                            <td><code>{{ $due['kind'] }}</code></td>
+                            <td>{{ $due['due'] }} <span class="af-small af-muted">({{ $due['time_zone'] }})</span></td>
+                            <td>
+                                @if($state !== null)<span class="af-badge {{ $deadlineTone[$state] ?? '' }}">{{ $ui->t('ui_deadline_state_' . $state) }}</span>@endif
+                                @if($state === 'fulfilled') <span class="af-small">{{ $ui->time($due['fulfilled_at']) }}@if($due['late']) · {{ $ui->t('ui_deadline_late') }}@endif @if($due['fulfilled_status']) · {{ $due['fulfilled_status'] }}@endif @if($due['evidence']) · <code>{{ $due['evidence'] }}</code>@endif</span>@endif
+                                @if($state === 'waived') <span class="af-small">{{ $ui->time($due['waived_at']) }}@if($due['waived_by'] ?? null) · {{ $due['waived_by'] }}@endif @if($due['waive_reason'] ?? null) · {{ $due['waive_reason'] }}@endif</span>@endif
+                            </td>
+                            <td class="af-small">{{ $due['basis'] ?? '' }}</td>
+                            <td>
+                                @if($canManage && in_array($state, ['open', 'warned', 'overdue'], true))
+                                    <details class="af-act"><summary>{{ $ui->t('ui_deadline_waive') }}</summary>
+                                        <form class="af-form" method="post" action="{{ $ui->action('documents/deadlines/waive') }}">
+                                            @include('aFina::manager.partials.form')
+                                            <input type="hidden" name="document" value="{{ $d['id'] }}">
+                                            <input type="hidden" name="kind" value="{{ $due['kind'] }}">
+                                            <p class="af-small">{{ $ui->t('ui_deadline_waive_hint') }}</p>
+                                            <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                                            <button type="submit" class="af-btn">{{ $ui->t('ui_deadline_waive') }}</button>
+                                        </form>
+                                    </details>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            @endif
             @if($d['files'] !== [])
                 <table class="af-table">
                     <thead><tr><th>{{ $ui->t('ui_document_files') }}</th><th>{{ $ui->t('ui_type') }}</th><th>SHA-256</th><th class="num">{{ $ui->t('ui_size') }}</th><th></th></tr></thead>
