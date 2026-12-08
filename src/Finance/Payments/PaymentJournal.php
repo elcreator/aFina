@@ -539,6 +539,16 @@ final class PaymentJournal
             return self::DUPLICATE; // a late pending notice of a refund that failed already
         }
 
+        // Claims are per connection; another binding of the same provider account may hold this pending refund unjournaled.
+        $claimedElsewhere = DB::table('afina_refund_claims as c')->join('afina_payments as p', 'p.id', '=', 'c.payment_id')
+            ->where('c.provider_refund_id', $fact->providerFactId)->where('c.connection_id', '!=', $connection->id())
+            ->where('p.provider', $payment->provider)->where('p.account_key', $payment->account_key)->where('p.environment', $payment->environment)
+            ->where('c.payment_id', '!=', $payment->id)->exists();
+
+        if ($claimedElsewhere) {
+            throw new QuarantineException('refund_mismatch');
+        }
+
         $capture = $this->parentCapture($payment, null, $fact);
         $reserving = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereIn('status', RefundStatus::RESERVING);
         $ofCapture = (int) (clone $reserving)->where('parent_fact_id', $capture->fact_id)->sum('amount_minor');

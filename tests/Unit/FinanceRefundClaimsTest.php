@@ -498,6 +498,20 @@ it('quarantines a pending notice of a refund journaled for a payment of another 
         ->and(DB::table('afina_refunds')->where('payment_id', afinaFinancePayment($second)->id)->count())->toBe(0);
 });
 
+it('quarantines a pending notice of a refund still pending for a payment of another connection on the same account', function () {
+    $first = afinaClaimsCaptured();
+    afinaClaimsNotify('evt_dash_pending', 'refund.pending', $first, 're_shared', 4000);
+    // As if the first payment's connection were another binding of the same provider account: its claim is not ours.
+    DB::table('afina_refund_claims')->update(['connection_id' => 'another-connection']);
+    $second = afinaFinancePay('test', 12500, '815');
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_815', 'payment.captured', $second, ['capture_id' => 'cap_3']));
+
+    afinaClaimsNotify('evt_other_pending', 'refund.pending', $second, 're_shared', 4000);
+
+    expect(afinaClaimsReceipt('evt_other_pending'))->toMatchObject(['status' => 'quarantined', 'last_error_code' => 'refund_mismatch'])
+        ->and(DB::table('afina_refunds')->where('payment_id', afinaFinancePayment($second)->id)->count())->toBe(0);
+});
+
 it('hands a provider refund pending past finance.provider_pending_max_days to the operator, reserved, until its outcome arrives', function () {
     $payment = afinaClaimsCaptured();
     afinaClaimsNotify('evt_pending', 'refund.pending', $payment, 're_sepa', 10000);
