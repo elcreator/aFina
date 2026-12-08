@@ -243,7 +243,9 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
   `ConnectionField`; any scalar when null). One of type `object` holds a JSON object whose keys follow `fields`
   (unknown keys and missing required keys are refused; any keys when `fields` is empty). They are at most
   `ConnectionField::MAX_STRUCTURED_BYTES` (16 KiB) as JSON and `MAX_DEPTH` (8) deep, never secret and hold no secret
-  field. Forms and `--config` take them as JSON text. Use them for a list of services, per-connection overrides or a
+  field. Forms and `--config` take them as JSON text, whose `[]` or `{}` decides list or object at every level (so
+  `{"0": "x"}` is an object); a PHP array with keys other than 0..n-1 is an object, a list-shaped one passes as
+  either. Use them for a list of services, per-connection overrides or a
   `mappings_file` with options. Secrets stay secret fields, entered as credentials or `credentials_env`.
 - **Bound after connect.** `boundAfterConnect: true` marks a field your package fills in after the connection is
   made, such as the data centre or organization chosen in OAuth. It is never required up front (`missing()` still

@@ -154,9 +154,16 @@ final class ConnectionConfigSync
         if (!self::same($merged, $connection->config())) {
             // Merged again from the row under its lock: settings the package wrote since the read above stay,
             // and so does a status moved meanwhile.
-            $this->connections->withLock($connection->id(), function (Connection $current) use ($schema, $config, $key, &$changed) {
+            $this->connections->withLock($connection->id(), function (Connection $current) use ($schema, $config, $key, $merged, &$changed) {
                 $ignored = [];
-                $merged = $this->merge($schema, $config, $current->config(), $key, $ignored);
+                $locked = $this->merge($schema, $config, $current->config(), $key, $ignored);
+
+                if (!self::same($locked, $merged)) {
+                    // The package wrote meanwhile: what is written now is checked, not what was checked above.
+                    $this->manager->validateFields($schema, $locked, $current->environment(), $current);
+                }
+
+                $merged = $locked;
 
                 if (!self::same($merged, $current->config())) {
                     $this->connections->upsert(new ConnectionChange($current->provider(), $current->type(), $current->environment(), $current->accountKey(),

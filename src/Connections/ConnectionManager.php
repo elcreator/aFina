@@ -493,23 +493,34 @@ final class ConnectionManager
      * A list or object value: JSON text or an array, its items or keys typed by the field's schema,
      * at most MAX_STRUCTURED_BYTES as JSON and MAX_DEPTH deep.
      *
+     * JSON text says which container it is, at every level: an object with numeric keys is an
+     * object, never a list. A PHP array cannot say: one with keys other than 0..n-1 is an object,
+     * and a list-shaped one passes as either.
+     *
+     * @param bool $json whether the value comes from JSON text, where an array is always a JSON list
      * @return array<array-key, mixed>
      */
-    private function structured(ConnectionField $field, mixed $value, string $name, int $depth): array
+    private function structured(ConnectionField $field, mixed $value, string $name, int $depth, bool $json = false): array
     {
         $fail = static fn (string $why) => throw ConnectionRefused::invalid($name, "{$field->key} {$why}.");
 
         if (is_string($value)) {
             try {
-                $value = trim($value) === '' ? [] : json_decode($value, true, ConnectionField::MAX_DEPTH + 1, JSON_THROW_ON_ERROR);
+                $value = trim($value) === '' ? [] : json_decode($value, false, ConnectionField::MAX_DEPTH + 1, JSON_THROW_ON_ERROR);
+                $json = true;
             } catch (\JsonException) {
                 $fail('is not valid JSON');
             }
         }
 
+        $object = $value instanceof \stdClass;
+        $value = $object ? get_object_vars($value) : $value;
+
         if (!is_array($value)) {
             $fail($field->type === 'list' ? 'is a list' : 'is an object');
         }
+
+        $list = !$object && ($json || array_is_list($value));
 
         if ($value === []) {
             return [];
@@ -524,7 +535,7 @@ final class ConnectionManager
         }
 
         if ($field->type === 'list') {
-            if (!array_is_list($value)) {
+            if (!$list) {
                 $fail('is a list, not an object');
             }
 
@@ -533,13 +544,13 @@ final class ConnectionManager
             foreach ($value as $i => $item) {
                 $out[] = $field->items === null
                     ? $this->free($item, "{$name}.{$i}", $depth + 1, true)
-                    : $this->value($field->items, $item, "{$name}.{$i}", $depth + 1);
+                    : $this->value($field->items, $item, "{$name}.{$i}", $depth + 1, $json);
             }
 
             return $out;
         }
 
-        if ($value !== [] && array_is_list($value)) {
+        if ($list && $json) {
             $fail('is an object, not a list');
         }
 
@@ -560,7 +571,7 @@ final class ConnectionManager
             $child = $nested->field((string) $key) ?? $fail('has no key ' . $key);
 
             if ($item !== null && $item !== '') {
-                $item = $this->value($child, $item, "{$name}.{$key}", $depth + 1);
+                $item = $this->value($child, $item, "{$name}.{$key}", $depth + 1, $json);
 
                 if ($item !== []) {
                     $out[$child->key] = $item;
@@ -595,6 +606,8 @@ final class ConnectionManager
         if ($item === null || is_int($item) || is_float($item) || is_bool($item)) {
             return $item;
         }
+
+        $item = $item instanceof \stdClass ? get_object_vars($item) : $item;
 
         if ($scalarOnly || !is_array($item)) {
             throw ConnectionRefused::invalid($name, 'The items of this list are plain values.');
@@ -634,12 +647,12 @@ final class ConnectionManager
     }
 
     /** @return string|int|bool|array<array-key, mixed> */
-    private function value(ConnectionField $field, mixed $value, string $name, int $depth = 0): string|int|bool|array
+    private function value(ConnectionField $field, mixed $value, string $name, int $depth = 0, bool $json = false): string|int|bool|array
     {
         $fail = static fn (string $why) => throw ConnectionRefused::invalid($name, "{$field->key} {$why}.");
 
         if (in_array($field->type, ConnectionField::STRUCTURED, true)) {
-            return $this->structured($field, $value, $name, $depth);
+            return $this->structured($field, $value, $name, $depth, $json);
         }
 
         switch ($field->type) {

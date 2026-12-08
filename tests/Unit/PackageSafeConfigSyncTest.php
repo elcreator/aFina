@@ -51,6 +51,11 @@ final class AfinaK43Source extends AbstractConnectionSource
     {
         $this->validated[] = [$fields, $environment, $current?->id()];
 
+        if (($fields['api_domain'] ?? '') === 'https://www.zohoapis.com' && ($fields['data_centre'] ?? '') === 'eu') {
+            // A relation between a declared setting and one the package wrote.
+            return ['data_centre' => 'does not match the API domain'];
+        }
+
         return ($fields['label'] ?? '') === 'bad' ? ['label' => 'is not allowed here'] : [];
     }
 }
@@ -187,8 +192,19 @@ it('refuses a structured value that does not fit its schema before anything is w
     'wrong nested type' => [['overrides' => ['tax_code' => 'VAT20', 'rounding' => 'half']], 'config.overrides.rounding'],
     'bad JSON' => [['services' => '["books"'], 'config.services'],
     'too large' => [['extra' => ['blob' => str_repeat('x', 1990), 'more' => array_fill(0, 10, str_repeat('y', 1990))]], 'config.extra'],
-    'list for an object' => [['extra' => ['a', 'b']], 'config.extra'],
+    'JSON list for an object' => [['extra' => '["a", "b"]'], 'config.extra'],
+    'JSON object for a list' => [['services' => '{"0": "books"}'], 'config.services'],
+    'JSON object for a nested list' => [['extra' => '{"x": 1}', 'services' => '[{"0": "books"}]'], 'config.services.0'],
 ]);
+
+it('keeps the JSON container: an object with numeric keys is an object, and an array of any keys may be one', function () {
+    $c = afinaConnections()->create('k43crm', '', 'live', 'acme', ['data_centre' => 'eu', 'extra' => '{"0": "zero", "1": {"2": "two"}}'])->connection;
+    $array = afinaConnections()->create('k43crm', '', 'test', 'acme', ['data_centre' => 'eu', 'extra' => ['zero', 'one']])->connection;
+
+    expect($c->config()['extra'])->toBe([0 => 'zero', 1 => [2 => 'two']])
+        // A PHP array cannot say which it is: a list-shaped one is taken as an object of numeric keys.
+        ->and($array->config()['extra'])->toBe(['zero', 'one']);
+});
 
 it('declares structured and bound fields only within the rules, and shows the new keys only when set', function () {
     $plain = new ConnectionField('base_url');
@@ -293,6 +309,33 @@ it('keeps what the package writes between the sync read and its row lock', funct
     expect($wrote)->toBeTrue()
         ->and($report['updated'])->toBe(['crm-main'])
         ->and($this->repo->get($c->id())->config())->toBe(['label' => 'Renamed', 'data_centre' => 'eu', 'organization_id' => '20000000001', 'api_domain' => 'https://www.zohoapis.eu']);
+});
+
+it('validates the settings merged again under the row lock, so a package write in between cannot slip past the validator', function () {
+    ($this->sync)([$this->entry]);
+    $c = $this->repo->findByConfigKey('crm-main');
+    $wrote = false;
+    DB::listen(function ($query) use (&$wrote, $c) {
+        if (!$wrote && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"config_key" = ?')) {
+            $wrote = true;
+            afinaK43PackageWrites($this->repo, $c->id(), ['api_domain' => 'https://www.zohoapis.com']);
+        }
+    });
+
+    $report = ($this->sync)([['config' => ['label' => 'Renamed', 'data_centre' => 'eu']] + $this->entry]);
+
+    expect($wrote)->toBeTrue()
+        ->and($report['failed']['crm-main'])->toBe('The settings are not valid: data_centre: does not match the API domain')
+        ->and($this->repo->get($c->id())->config())->toBe(['api_domain' => 'https://www.zohoapis.com', 'label' => 'Main', 'data_centre' => 'eu']);
+});
+
+it('shows an object field with numeric keys as a JSON object in the manager form', function () {
+    $c = afinaConnections()->create('k43crm', '', 'live', 'acme', ['data_centre' => 'eu', 'extra' => '{"0": "zero"}'])->connection;
+    $edit = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $c->id()])->getContent();
+
+    preg_match('/<textarea name="config\[extra\]"[^>]*>(.*?)<\/textarea>/s', $edit, $m);
+
+    expect(json_decode(html_entity_decode($m[1] ?? '', ENT_QUOTES)))->toEqual((object) ['0' => 'zero']);
 });
 
 it('renders structured settings as JSON in the manager form, never insists on a bound field, and saves the form back unchanged', function () {
