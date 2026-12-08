@@ -5,6 +5,8 @@ namespace Elcreator\aFina\SCommerce;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -52,6 +54,7 @@ final class SCommerceBootstrap
         if (!$app->bound(OrderMapper::class)) {
             $app->singleton(OrderMapper::class, static fn ($app) => OrderMapper::fromSettings(
                 $app->bound('config') ? (array) $app['config']->get('cms.settings.aFina', []) : [],
+                self::providerOf($app),
             ));
         }
 
@@ -130,5 +133,27 @@ final class SCommerceBootstrap
         Schedules::everyMinute($app, self::SCAN_COMMAND);
 
         PaymentBridge::register($app);
+    }
+
+    /**
+     * The provider of an aFina connection by public id, for the payment method of a snapshot; null for a
+     * connection that does not exist. Read each time (one unique-key lookup): a cached value would outlive a
+     * deleted connection in a long-running worker and make its snapshots differ from other processes'.
+     *
+     * @return \Closure(string): ?string
+     */
+    private static function providerOf(Container $app): \Closure
+    {
+        return static function (string $publicId) use ($app): ?string {
+            if (!$app->bound(ConnectionRepository::class)) {
+                return null;
+            }
+
+            try {
+                return $app->make(ConnectionRepository::class)->getByPublicId($publicId)->provider();
+            } catch (ConnectionException) {
+                return null;
+            }
+        };
     }
 }

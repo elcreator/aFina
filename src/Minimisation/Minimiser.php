@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Minimisation;
 
+use Elcreator\aFina\Commerce\PaymentMethod;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\EventValidator;
 
@@ -11,7 +12,7 @@ use Elcreator\aFina\Events\EventValidator;
  * every removed or masked path is listed in transport.redactions.
  *
  * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency,
- * time, environment and a `backfill: true` marker; `allowlist` keeps the listed JSON
+ * time, environment, a `backfill: true` marker and an order's `payment_method`; `allowlist` keeps the listed JSON
  * Pointers (`*` matches one segment, but never the top-level `extras`: source-specific data
  * reaches a consumer only when its policy names `/extras`) and may mask listed ones to their last
  * 4 characters; `full` keeps the payload. Observe and analytics drop `extras` and `fees`.
@@ -25,6 +26,9 @@ final class Minimiser
     public const ALLOWLIST = 'allowlist';
     public const FULL = 'full';
     public const ANALYTICS = 'analytics';
+
+    /** Event types whose payload is an order snapshot, the only ones whose `payment_method` observe keeps. */
+    public const ORDER_EVENTS = ['OrderCreated', 'OrderUpdated'];
 
     /**
      * @param array<string, array{mode?: string, allow?: list<string>, mask?: list<string>}> $recipients
@@ -125,13 +129,56 @@ final class Minimiser
             $view['backfill'] = true;
         }
 
+        // An order's payment method is not personal data: any consumer may tell a bank transfer from a card.
+        // Only of order events: another event's schema may give the same key other content.
+        $order = $record->event->source_entity_type === 'order' && in_array($record->event->event_type, self::ORDER_EVENTS, true);
+        $method = $order ? self::paymentMethod($payload['payment_method'] ?? null, $redactions) : null;
+
+        if ($method !== null) {
+            $view['payment_method'] = $method;
+        }
+
         foreach (array_keys($payload) as $key) {
-            if (!in_array($key, ['status', 'amount_minor', 'currency', 'money', 'environment'], true) && !($key === 'backfill' && isset($view['backfill']))) {
+            if (!in_array($key, ['status', 'amount_minor', 'currency', 'money', 'environment'], true) && !($key === 'backfill' && isset($view['backfill']))
+                && !($key === 'payment_method' && $method !== null)) {
                 $redactions[] = ['path' => self::pointer('', (string) $key), 'method' => 'drop'];
             }
         }
 
         return $view;
+    }
+
+    /**
+     * The `code`, `kind`, `provider` and `label` of a snapshot's payment method, by shape: strings, a kind from the
+     * closed list, nothing else. Null without a string code.
+     *
+     * @param list<array{path: string, method: string}> $redactions
+     * @return array<string, ?string>|null
+     */
+    private static function paymentMethod(mixed $method, array &$redactions): ?array
+    {
+        if (!is_array($method) || !is_string($method['code'] ?? null) || $method['code'] === '') {
+            return null;
+        }
+
+        $kept = [];
+
+        foreach ($method as $key => $value) {
+            $valid = match ($key) {
+                'code' => true,
+                'kind' => $value === null || in_array($value, PaymentMethod::KINDS, true),
+                'provider', 'label' => $value === null || is_string($value),
+                default => false,
+            };
+
+            if ($valid) {
+                $kept[$key] = $value;
+            } else {
+                $redactions[] = ['path' => self::pointer('/payment_method', (string) $key), 'method' => 'drop'];
+            }
+        }
+
+        return $kept;
     }
 
     /**

@@ -456,7 +456,8 @@ owner who saves the connection form at the same time.
 ## Data minimisation and data subjects
 
 Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
-observe-only: an opaque id, status, amount, currency and time (plus the environment and a `backfill: true` marker). `allowlist` keeps listed JSON Pointers
+observe-only: an opaque id, status, amount, currency and time (plus the environment, a `backfill: true` marker and an order's
+`payment_method`). `allowlist` keeps listed JSON Pointers
 (optionally masked); `full` must be chosen per consumer. `analytics` is the observe view plus `method_code` and the
 order link of each allocation (see **Consuming payment facts for analytics**). Removed paths are listed in the record's
 `redactions`, and the view's `payload_hash` covers the filtered payload only. Payloads holding a card
@@ -1200,7 +1201,8 @@ or `"8.5"`.
 
 None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
-fingerprint on its next ingest without a revision or an event.
+fingerprint on its next ingest without a revision or an event, unless it has a payment method (see **Payment
+method** below).
 
 These fields are read from what sCommerce stores. A key sCommerce core never writes is read only when a site's
 checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null` otherwise.
@@ -1221,7 +1223,8 @@ checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null`
 | `billing_address.country` | `user_info.address.country` when it is two letters (uppercased), else `null` |
 | `billing_address.country_text` | `user_info.address.country` as entered (free text), for consumers that map country names |
 | `delivery_required` | `delivery_info.required` when stored (`false` for a cart without shipped lines), else `true` with a delivery method, else whether a line requires shipping; `null` without lines |
-| `payment_schedule` | `payment_info.schedule` (`payment-schedule`): `{id, kind, amount, due, label}` per item. No other `payment_info` key is read |
+| `payment_schedule` | `payment_info.schedule` (`payment-schedule`): `{id, kind, amount, due, label}` per item |
+| `payment_method` | `payment_info.method`: `{code, kind, provider, label}`, or `null` when the order stored no method (payments switched off). See **Payment method** below. Besides `schedule` and `method`, no `payment_info` key is read: gateway replies merged into it at checkout stay out |
 | `meta` | only `s_orders.meta.integration.source` (the checkout path, such as `storefront`). Test recipients, actor ids, resolver references and inventory state stay out |
 | `lang`, `domain` | `s_orders.lang` and `s_orders.domain` (the site key) as stored, `null` where the column is missing |
 | line `variant_sku` | the effective `sku` when it differs from `product_sku` |
@@ -1241,7 +1244,50 @@ adapters.
   as another: the Slovak DIČ, the routing identifier of eFaktúra, is not the IČO.
 - An order stored before these fields whose content is otherwise unchanged takes the new fingerprint on its next
   ingest without an event. A VAT id with spaces or a lowercase prefix is now written differently, so such an order
-  gets one `OrderUpdated` on its next ingest, as does an order whose checkout stored a company id.
+  gets one `OrderUpdated` on its next ingest, as does an order whose checkout stored a company id or a payment
+  method.
+
+**Payment method.** `payment_method` (`Commerce\PaymentMethod`) tells which method the buyer chose, so a package
+can tell "bank transfer, waiting for the money" from "card, waiting for the webhook":
+
+- `code`: the checkout key sCommerce stores in `payment_info.method`, as is: the method name followed by the row
+  identifier of `s_payment_methods` (`bank_invoice`, `cash`, `bank_invoice2` for a second row). An aFina method is
+  `afina_<connection public id>_<method code>`.
+- `kind`: one of the closed list below, from `commerce.payment_kinds` in `config/aFina.php` (code => kind). An aFina
+  method is looked up by its whole code, then by its method code (`card`). A code that is not listed has no kind
+  (`null`). aFina never guesses one.
+- `provider`: for an aFina method, the provider of its connection (`stripe`, `mock`, ...); `null` for other methods
+  and once the connection is deleted.
+- `label`: `null` for sCommerce, which keeps no method title on the order. Reading the title from
+  `s_payment_methods` would change the snapshot of every old order when an admin renames the method. Other shop
+  adapters may fill it with a display name, never with personal data.
+
+| `kind` | Meaning | Default codes |
+|---|---|---|
+| `bank_transfer` | the buyer pays to a bank account after ordering | `bank_invoice` (sCommerce), `bank_transfer` |
+| `card` | a card payment through a gateway | `card` |
+| `cash_on_delivery` | cash or card paid to the courier | none; map `cash` to it where that is how cash is paid |
+| `cash` | cash in person | `cash` (sCommerce) |
+| `wallet` | a wallet such as PayPal, Apple Pay or Google Pay | `paypal`, `apple_pay`, `google_pay` |
+| `other` | any other known method (vouchers, direct debit, ...) | none |
+
+```php
+// config/aFina.php: entries replace the defaults one by one; null clears a kind.
+'commerce' => [
+    'payment_kinds' => [
+        'cash' => 'cash_on_delivery',
+        'bank_invoice2' => 'bank_transfer',
+        'sepa_debit' => 'other',
+    ],
+],
+```
+
+A kind outside the list is read as `null`. `payment_method` is not personal data: the observe and analytics views
+keep it (only the four keys, as strings), and an allowlist consumer lists `/payment_method`. An order stored before
+it whose content is otherwise unchanged and that has no method takes the new fingerprint without an event. An order
+that has a method gets one `OrderUpdated` on its next ingest (any save), since its method is news to consumers. The
+deploy itself publishes nothing: unchanged orders are not read again. A changed method or kind (also by a change of
+`payment_kinds`) is an `OrderUpdated` on the order's next ingest.
 
 `customer` and `billing_address` are personal data, like `contact`. An observe-only consumer never gets them. An
 allowlist consumer gets only the JSON Pointers it lists, such as `/customer/vat_id`. Erasure and subject export
@@ -1249,7 +1295,8 @@ cover them with the rest of the stored snapshot. The fingerprint covers the new 
 is an `OrderUpdated`. An order stored before them (`OrderSnapshot::priorFingerprints()`) whose content is otherwise
 unchanged takes the new fingerprint on its next ingest without a revision or an event. So for such an order, a first
 change after the deploy that touches only the new fields (billing address, schedule, `lang`, `domain`) is taken
-without an event too. It reaches consumers with the order's next change.
+without an event too. It reaches consumers with the order's next change. An order with a payment method is the
+exception: it matches no earlier fingerprint and comes as `OrderUpdated`.
 
 ### Payment methods
 

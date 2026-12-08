@@ -134,6 +134,19 @@ return [
             'tax_id' => ['tax_id', 'dic'],
             'vat_id' => ['vat', 'vat_id', 'ic_dph', 'vat_number'],
         ],
+        // Kind of each payment method code of the snapshot's `payment_method`: bank_transfer, card, cash_on_delivery,
+        // cash, wallet or other; null for none. A code is the sCommerce checkout key (`bank_invoice`) or the method code
+        // of an aFina row (`card`). Entries replace the defaults one by one; e.g. 'cash' => 'cash_on_delivery' where
+        // cash is paid to the courier. An unknown code has no kind.
+        'payment_kinds' => [
+            'bank_invoice' => 'bank_transfer',
+            'cash' => 'cash',
+            'card' => 'card',
+            'bank_transfer' => 'bank_transfer',
+            'paypal' => 'wallet',
+            'apple_pay' => 'wallet',
+            'google_pay' => 'wallet',
+        ],
     ],
 
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.

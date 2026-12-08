@@ -636,6 +636,8 @@ for a statistics consumer such as aAnalytics; see
 
 The observe and analytics views keep the `backfill: true` marker of orders loaded from the shop's history (see
 [Orders from before aFina](#orders-from-before-afina)). An allowlist policy needs `/backfill` in its list to see it.
+They also keep an order's `payment_method` (`code`, `kind`, `provider`, `label`), which is not personal data; an
+allowlist policy lists `/payment_method`.
 
 ### Data subjects
 
@@ -1475,12 +1477,57 @@ never guessed:
 - `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order
   paid in one payment.
 - `meta` (allowlisted, non-personal keys only), `lang` and `domain`.
+- `paymentMethod` (`PaymentMethod`: `code`, `kind`, `provider`, `label`): the method the buyer chose, `null` when
+  the order stored none. `kind` is one of `PaymentMethod::KINDS` (`bank_transfer`, `card`, `cash_on_delivery`,
+  `cash`, `wallet`, `other`), or `null` when the site did not classify the code. Not personal data.
 - On lines: `variantSku` (the effective SKU when it differs from the product SKU), `unitPriceNet`, `unitPriceGross`,
   `taxNet` and `taxGross`.
 
 Where each field comes from in sCommerce, and which ones it never stores, is in [Order snapshot
 fields](../README.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
-otherwise unchanged publishes no `OrderUpdated` after aFina is updated.
+otherwise unchanged publishes no `OrderUpdated` after aFina is updated. The payment method is the exception: an
+order stored before it that has one gets one `OrderUpdated` on its next save, carrying the method.
+
+### Acting on the payment method
+
+An invoicing package can issue a proforma (an advance invoice with the bank details) for an order paid by bank
+transfer, and leave card and wallet orders to their gateway. The kernel only says which method was chosen. Issuing
+the document, and remembering that it was issued, is the package's work. Ask for `/payment_method` in the allowlist
+and take both `OrderCreated` and `OrderUpdated`: the method of an older order may arrive in an update.
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\OrderQuery;
+use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
+use Elcreator\aFina\Commerce\PaymentMethod;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+
+// In handle() for an OrderCreated or OrderUpdated.
+if (($event->payload['payment_method']['kind'] ?? null) !== PaymentMethod::BANK_TRANSFER) {
+    // A card or wallet order is paid through its gateway.
+    return DeliveryOutcome::succeeded(['skipped' => 'not_bank_transfer']);
+}
+
+$orderId = $event->source_entity_id;
+
+// Not paid in full and not cancelled, by the source's own status codes.
+$unpaid = $shop instanceof OrderQueryProviderInterface
+    && $shop->openOrders(new OrderQuery(ids: [$orderId], limit: 1))->items !== [];
+
+// The event may be late: the buyer can have switched to a card since. Decide on the current order.
+$current = $shop->get($orderId);
+
+if ($unpaid && $current->paymentMethod?->kind === PaymentMethod::BANK_TRANSFER && !$this->proformas->issued($orderId)) {
+    $this->proformas->issue($current);
+}
+
+return DeliveryOutcome::succeeded();
+```
+
+A paid or cancelled order, or one whose current method is no longer a bank transfer, gets no proforma. Your own record of issued proformas makes a repeated or late event
+harmless. Record the proforma with `DocumentRegistry` (see [Recording legal documents](#recording-legal-documents))
+so the shop and the manager see it.
 
 ## 11. Manager and AI agents (MCP)
 

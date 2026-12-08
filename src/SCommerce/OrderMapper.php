@@ -8,9 +8,11 @@ use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\OrderTotals;
 use Elcreator\aFina\Commerce\PaymentInstallment;
+use Elcreator\aFina\Commerce\PaymentMethod;
 use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 
 /**
  * Maps a raw `s_orders` row (attributes, JSON columns encoded or decoded) to a snapshot.
@@ -20,6 +22,7 @@ use Elcreator\aFina\Events\Money;
  * line `tax_*` keys and `s_orders.totals`); a missing or malformed value stays null.
  * The customer comes from `user_info`; `company`, `vat_validated` and the company ids only when a site's checkout
  * added them, under the names of `commerce.customer_fields` (the first non-empty one wins).
+ * The payment method is `payment_info.method`, its kind from `commerce.payment_kinds` over PAYMENT_KINDS.
  */
 final class OrderMapper
 {
@@ -47,12 +50,45 @@ final class OrderMapper
         'vat_id' => ['vat', 'vat_id', 'ic_dph', 'vat_number'],
     ];
 
+    /**
+     * Kinds of known payment method codes: the sCommerce core methods by their checkout key, and the method codes
+     * of aFina rows (`afina_<connection public id>_<method code>`). A site's `commerce.payment_kinds` adds codes
+     * and replaces kinds; an unknown code has no kind.
+     */
+    public const PAYMENT_KINDS = [
+        'bank_invoice' => PaymentMethod::BANK_TRANSFER,
+        'cash' => PaymentMethod::CASH,
+        'card' => PaymentMethod::CARD,
+        'bank_transfer' => PaymentMethod::BANK_TRANSFER,
+        'paypal' => PaymentMethod::WALLET,
+        'apple_pay' => PaymentMethod::WALLET,
+        'google_pay' => PaymentMethod::WALLET,
+    ];
+
     /** @var array<string, list<string>> */
     private array $customerFields;
 
-    /** @param array<string, mixed> $customerFields id => `user_info` keys, as `commerce.customer_fields` holds them */
-    public function __construct(array $customerFields = [])
+    /** @var array<string, ?string> */
+    private array $paymentKinds;
+
+    /**
+     * @param array<string, mixed> $customerFields id => `user_info` keys, as `commerce.customer_fields` holds them
+     * @param array<string, mixed> $paymentKinds code => kind, as `commerce.payment_kinds` holds them
+     * @param (\Closure(string): ?string)|null $providerOf the aFina provider of a connection by its public id
+     */
+    public function __construct(array $customerFields = [], array $paymentKinds = [], private ?\Closure $providerOf = null)
     {
+        $kinds = self::PAYMENT_KINDS;
+
+        foreach ($paymentKinds as $code => $kind) {
+            if (is_string($code) && $code !== '') {
+                // A kind outside the closed list is no kind, not the default.
+                $kinds[$code] = in_array($kind, PaymentMethod::KINDS, true) ? $kind : null;
+            }
+        }
+
+        $this->paymentKinds = $kinds;
+
         $fields = self::CUSTOMER_FIELDS;
 
         foreach ($customerFields as $id => $keys) {
@@ -66,12 +102,19 @@ final class OrderMapper
         $this->customerFields = $fields;
     }
 
-    /** @param array<string, mixed> $settings the aFina settings (`cms.settings.aFina`) */
-    public static function fromSettings(array $settings): self
+    /**
+     * @param array<string, mixed> $settings the aFina settings (`cms.settings.aFina`)
+     * @param (\Closure(string): ?string)|null $providerOf the aFina provider of a connection by its public id
+     */
+    public static function fromSettings(array $settings, ?\Closure $providerOf = null): self
     {
-        $commerce = $settings['commerce'] ?? null;
+        $commerce = is_array($settings['commerce'] ?? null) ? $settings['commerce'] : [];
 
-        return new self(is_array($commerce) && is_array($commerce['customer_fields'] ?? null) ? $commerce['customer_fields'] : []);
+        return new self(
+            is_array($commerce['customer_fields'] ?? null) ? $commerce['customer_fields'] : [],
+            is_array($commerce['payment_kinds'] ?? null) ? $commerce['payment_kinds'] : [],
+            $providerOf,
+        );
     }
 
     /** @param array<string, mixed> $row */
@@ -85,6 +128,7 @@ final class OrderMapper
         $delivery = self::json($row['delivery_info'] ?? null);
         $lines = $this->lines(self::json($row['products'] ?? null), $currency);
         $customer = $this->customer($user);
+        $payment = self::json($row['payment_info'] ?? null);
 
         return new OrderSnapshot(
             self::SOURCE,
@@ -110,10 +154,11 @@ final class OrderMapper
             $customer,
             self::billingAddress($user, $customer),
             self::deliveryRequired($delivery, $lines),
-            self::paymentSchedule(self::json($row['payment_info'] ?? null), $currency),
+            self::paymentSchedule($payment, $currency),
             self::meta(self::json($row['meta'] ?? null)),
             self::text($row['lang'] ?? null),
             self::text($row['domain'] ?? null),
+            $this->paymentMethod($payment),
         );
     }
 
@@ -254,7 +299,34 @@ final class OrderMapper
     }
 
     /**
-     * `payment_info.schedule` (sCommerce `payment-schedule`); other `payment_info` keys stay out.
+     * `payment_info.method`, the checkout key (method name and row identifier) sCommerce stores, as is. The rest of
+     * `payment_info` (gateway replies merged at checkout) stays out. sCommerce keeps no title on the order, so
+     * there is no label: a title read from `s_payment_methods` would change old orders when an admin renames it.
+     */
+    private function paymentMethod(array $payment): ?PaymentMethod
+    {
+        $code = self::text($payment['method'] ?? null);
+
+        if ($code === null) {
+            return null;
+        }
+
+        $afina = str_starts_with($code, CheckoutPayments::NAME) ? CheckoutPayments::parse(substr($code, strlen(CheckoutPayments::NAME))) : null;
+        $kind = null;
+
+        foreach ([$code, $afina[1] ?? null] as $key) {
+            if ($key !== null && array_key_exists($key, $this->paymentKinds)) {
+                $kind = $this->paymentKinds[$key];
+
+                break;
+            }
+        }
+
+        return new PaymentMethod($code, $kind, $afina !== null && $this->providerOf !== null ? ($this->providerOf)($afina[0]) : null);
+    }
+
+    /**
+     * `payment_info.schedule` (sCommerce `payment-schedule`).
      *
      * @return list<PaymentInstallment>|null
      */

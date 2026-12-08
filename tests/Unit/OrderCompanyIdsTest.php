@@ -42,7 +42,8 @@ function afinaK44CompanyRow(array $user = [], array $override = []): array
             ['line_key' => '7:0', 'product_id' => 7, 'option_id' => 0, 'sku' => 'A-1', 'product_sku' => 'A-1', 'title' => 'Chair',
                 'quantity' => 2, 'priceAsFloat' => 10.5, 'sumAsFloat' => 21.0, 'requires_shipping' => true, 'tracks_inventory' => true],
         ]),
-        'payment_info' => json_encode(['method' => 'cash']),
+        // No method: an order with one has no prior fingerprint since K45, and the fingerprint tests need them.
+        'payment_info' => json_encode([]),
         'meta' => json_encode(['integration' => ['environment' => 'live', 'source' => 'storefront']]),
         'cost' => '30.00000',
         'currency' => 'eur',
@@ -214,4 +215,16 @@ it('leaves the whole customer out of the fingerprints from before K40 and K22, c
     expect($ids->customer->companyId)->toBe('36123456')
         ->and($ids->priorFingerprints()[0])->toBe($plain->priorFingerprints()[0])
         ->and($ids->legacyFingerprint())->toBe($plain->legacyFingerprint());
+});
+
+it('publishes the payment method of an order stored before K44 even when nothing else changed', function () {
+    $adapter = afinaK44Register();
+    $row = afinaK44CompanyRow([], ['payment_info' => json_encode(['method' => 'cash'])]);
+    DB::table('s_orders')->insert($row);
+    $ingest = Container::getInstance()->make(OrderIngest::class);
+    $ingest->ingest($adapter->row('21'));
+    // The payment_info of the row never reached a fingerprint before K45, so the pinned one still stands for it.
+    DB::table('afina_source_state')->where('local_id', '21')->update(['last_fingerprint' => AFINA_PRE_K44_COMPANY_FINGERPRINT]);
+
+    expect($ingest->ingest($adapter->row('21'))?->record->event->payload['payment_method'])->toMatchArray(['code' => 'cash', 'kind' => 'cash']);
 });
