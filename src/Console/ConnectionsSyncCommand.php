@@ -8,11 +8,13 @@ use Illuminate\Container\Container;
 
 /**
  * Applies `cms.settings.aFina.connections` (see ConnectionConfigSync). Not scheduled: run it by
- * hand or from the deploy script. Prints config keys and outcomes, never a secret.
+ * hand or from the deploy script. Prints config keys and outcomes, never a secret. Disables only
+ * connections of the providers listed in the entries, or of those given with --provider.
  */
 class ConnectionsSyncCommand extends Command
 {
-    protected $signature = 'afina:connections:sync';
+    protected $signature = 'afina:connections:sync
+        {--provider=* : Only these providers: entries of others are skipped, and their connections left alone}';
 
     protected $description = 'Create, update and disable the aFina connections declared in config; secrets from env.';
 
@@ -27,9 +29,10 @@ class ConnectionsSyncCommand extends Command
             return self::FAILURE;
         }
 
-        $report = $sync->sync($entries);
+        $providers = array_values(array_filter(array_map('trim', (array) $this->option('provider')), static fn (string $p) => $p !== ''));
+        $report = $sync->sync($entries, 'config', $providers === [] ? null : $providers);
 
-        foreach (['created', 'updated', 'disabled', 'unchanged'] as $outcome) {
+        foreach (['created', 'updated', 'disabled', 'unchanged', 'skipped'] as $outcome) {
             foreach ($report[$outcome] as $key) {
                 $this->line(sprintf('%-9s %s', $outcome, $key));
             }

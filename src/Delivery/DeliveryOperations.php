@@ -18,7 +18,7 @@ use Illuminate\Support\Str;
  * Redelivery reuses the same row and event id, so subscriber idempotency on the
  * event id still holds; it never creates a new event.
  *
- * retryNow(), retryCode() and wake() are idempotent: they change only deliveries that are not due
+ * retryNow(), retryCode(), wake() and wakeParked() are idempotent: they change only deliveries that are not due
  * yet (or dead), so a repeat changes nothing. Every call is recorded with the count it changed in
  * `affected`; a bulk call as one row with an empty delivery_id and its filters in `scope`.
  */
@@ -32,6 +32,13 @@ final class DeliveryOperations
     public const RETRY_NOW = 'retry_now';
     public const RETRY_CODE = 'retry_code';
     public const WAKE = 'wake';
+    public const WAKE_PARKED = 'wake_parked';
+
+    /** Most parked deliveries one wakeParked() call makes due; a repeat takes the next ones. */
+    public const WAKE_PARKED_BATCH = 500;
+
+    /** The actor recorded for the kernel's own wakeParked() calls. */
+    public const KERNEL_ACTOR = 'afina';
 
     /** Waiting deliveries retryNow(), retryCode() and wake() make due at once; dead ones are queued again. */
     private const WAITING = [DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::PARKED];
@@ -201,6 +208,92 @@ final class DeliveryOperations
         $scope = self::scope(['subject' => $subject->key(), 'consumers' => $consumerId]);
 
         return $this->bulk(self::WAKE, $actorId, $reason, $scope, $consumerId === null ? null : [$consumerId], $subject, static fn (Builder $q) => $q, false);
+    }
+
+    /**
+     * Makes the consumer's parked deliveries due now, for a change their park may wait for that is
+     * not an event: a mapping saved, a connection changed or enabled. Parked ones only: retries keep
+     * their backoff. At most WAKE_PARKED_BATCH per call, the earliest due first; a repeat takes the
+     * next ones and changes nothing once none is left, as woken ones are due.
+     *
+     * An operator call (with $actorId) needs a reason and is always recorded; the kernel's own calls
+     * (no $actorId) are recorded as KERNEL_ACTOR only when they changed something.
+     *
+     * @param ?string $connectionId only deliveries of events of this connection or of none (shop events), not of another connection
+     * @return int deliveries changed
+     */
+    public function wakeParked(string $consumerId, ?string $connectionId = null, ?string $reason = null, ?string $actorId = null): int
+    {
+        $consumerId = trim($consumerId);
+
+        if ($consumerId === '' || strlen($consumerId) > 128) {
+            throw new \InvalidArgumentException('A consumer id is 1 to 128 bytes.');
+        }
+
+        $operator = $actorId !== null;
+        [$actorId, $reason] = self::operator($actorId ?? self::KERNEL_ACTOR, $reason ?? ($operator ? '' : self::WAKE_PARKED));
+        $connectionId = $connectionId === null || trim($connectionId) === '' ? null : trim($connectionId);
+        $db = $this->db();
+
+        return $db->transaction(function () use ($db, $consumerId, $connectionId, $reason, $actorId, $operator) {
+            $now = Carbon::now();
+            $ids = $db->table('afina_deliveries')
+                ->where('consumer_id', $consumerId)
+                ->where('status', DeliveryStatus::PARKED)
+                ->where('next_at', '>', $now)
+                ->when($connectionId !== null, static fn (Builder $q) => $q->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
+                    ->where(static fn (Builder $q) => $q->whereNull('connection_id')->orWhereIn('connection_id', ['', $connectionId]))))
+                ->orderBy('next_at')->orderBy('id')
+                ->limit(self::WAKE_PARKED_BATCH)
+                ->pluck('id')->map(static fn ($id) => (string) $id)->all();
+            // Checked again by id: one that ran or was woken meanwhile is left alone.
+            $changed = $ids === [] ? 0 : $db->table('afina_deliveries')->whereIn('id', $ids)
+                ->where('status', DeliveryStatus::PARKED)->where('next_at', '>', $now)
+                ->update(['next_at' => $now, 'updated_at' => $now]);
+
+            if ($operator || $changed > 0) {
+                $this->record($db, '', $consumerId, self::WAKE_PARKED, DeliveryStatus::PARKED, $actorId, $reason, $now, $changed,
+                    self::scope(['consumers' => $consumerId, 'connection' => $connectionId]));
+            }
+
+            return $changed;
+        });
+    }
+
+    /**
+     * wakeParked() for every consumer in this process a change of a connection (or, with an empty
+     * id, of the default mapping scope of an environment) may concern: the consumers bound to it,
+     * and the consumers bound to no connection in that environment, such as a package that routes
+     * orders between its connections. The kernel's own call: not recorded unless something woke.
+     *
+     * @return int deliveries changed
+     */
+    public function wakeParkedFor(SubscriptionRegistry $subscriptions, string $connectionId, string $environment, string $reason): int
+    {
+        $woken = 0;
+
+        foreach (self::consumersOfConnection($subscriptions, $connectionId, $environment) as $consumerId) {
+            $woken += $this->wakeParked($consumerId, $connectionId === '' ? null : $connectionId, $reason);
+        }
+
+        return $woken;
+    }
+
+    /**
+     * Consumers in this process bound to the connection, plus those bound to none in its environment
+     * (a consumer of every environment counts for each). An empty connection id takes every consumer
+     * of the environment.
+     *
+     * @return list<string>
+     */
+    public static function consumersOfConnection(SubscriptionRegistry $subscriptions, string $connectionId, string $environment): array
+    {
+        return array_values(array_filter($subscriptions->consumers(), static function (string $id) use ($subscriptions, $connectionId, $environment) {
+            $bound = (string) ($subscriptions->get($id)['connection_id'] ?? '');
+            $inEnvironment = in_array($subscriptions->environment($id), [SubscriptionRegistry::ALL, $environment], true);
+
+            return $connectionId === '' ? $inEnvironment : ($bound === $connectionId || ($bound === '' && $inEnvironment));
+        }));
     }
 
     /**

@@ -325,7 +325,9 @@ final class ConnectionAdmin
             'required' => $f->required,
             'secret' => $f->secret,
             'options' => $f->options,
-        ];
+        ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
+            + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
+            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */
@@ -382,7 +384,10 @@ final class ConnectionAdmin
             return [];
         }
 
-        if (!is_array($value) || array_filter($value, static fn ($v) => !is_scalar($v) && $v !== null) !== []) {
+        // Settings may hold lists and objects (structured fields, typed by the schema); secrets are plain values.
+        $plain = static fn ($v) => is_scalar($v) || $v === null || ($key === 'config' && is_array($v));
+
+        if (!is_array($value) || array_filter($value, static fn ($v) => !$plain($v)) !== []) {
             throw AdminFailure::invalid($key, "{$key} is an object of field names and plain values.");
         }
 

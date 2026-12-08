@@ -137,6 +137,11 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    the next pass. Past `until` it goes `dead` as `PARKED_EXPIRED`. Once the cause
    is fixed, `afina.deliveries.retry` `{"code": "PARKED_EXPIRED"}` (or its park
    code) retries all of them.
+4. If the owner fixed a mapping or a connection by hand and parked deliveries of
+   one consumer should look again, `afina.deliveries.wake_parked`
+   `{"consumer": "azoho.orders"}` runs them at the next pass (500 per call; call
+   again while `more` is true). Saving a mapping or changing a connection does
+   this by itself for that connection's consumers.
 
 ### "The customer could not pay"
 
@@ -188,6 +193,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.delivery.retry_now` | write | `delivery`*, `reason`* |
 | `afina.deliveries.retry` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
 | `afina.deliveries.wake` | write | `subject`* (`source:entity_type:entity_id`), `consumer`, `reason`* |
+| `afina.deliveries.wake_parked` | write | `consumer`*, `connection`, `reason`* |
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |

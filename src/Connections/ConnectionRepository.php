@@ -358,6 +358,24 @@ final class ConnectionRepository
         return $row ? $this->hydrate($row) : null;
     }
 
+    /** The config-managed connection of a key in `cms.settings.*.connections`, or null; same as getByConfigKey(). */
+    public function findByConfigKey(string $configKey): ?Connection
+    {
+        return $this->getByConfigKey($configKey);
+    }
+
+    /** The connection of one binding (provider, account key, environment), or null; there is at most one. */
+    public function find(string $provider, string $accountKey, string $environment): ?Connection
+    {
+        $row = $this->db()->table(self::TABLE)
+            ->where('provider', $provider)
+            ->where('account_key', $accountKey)
+            ->where('environment', $environment)
+            ->first();
+
+        return $row ? $this->hydrate($row) : null;
+    }
+
     /**
      * Stores the outcome of a connection check and, while the connection is in a status a check
      * may move (not disabled or paused), the status it maps to. An observation, not a change of

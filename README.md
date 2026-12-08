@@ -293,6 +293,13 @@ return DeliveryOutcome::park(
     ones become due now, and ignored ones are left alone.
   - `wake(Subject $subject, $actorId, $reason, ?string $consumerId = null): int` makes due the deliveries parked on
     the subject and the waiting deliveries of its own events.
+  - `wakeParked(string $consumerId, ?string $connectionId = null, ?string $reason = null, ?string $actorId = null): int`
+    makes due the consumer's parked deliveries, for a change that is not an event, such as a routing mapping. With
+    `$connectionId`, only those of events of that connection or of none (the shop's). Parked ones only, at most 500
+    per call (`WAKE_PARKED_BATCH`); call again for the rest. aFina calls it itself after a mapping is saved and after
+    a connection is created, changed or enabled, for the consumers bound to that connection and those bound to none
+    in its environment; such calls, without an actor, are recorded as `afina` only when they woke something. MCP:
+    `afina.deliveries.wake_parked`.
   - The same actions are in the manager module, MCP (`afina.delivery.retry_now`, `afina.deliveries.retry`,
     `afina.deliveries.wake`) and `php artisan afina:deliveries retry-now|retry|wake` (`--delivery`, `--code`,
     `--subject=source:entity_type:entity_id`, `--consumer`, `--environment`, `--actor`, `--reason`).
@@ -805,7 +812,10 @@ schema (`ProviderManifest`, `secret` fields). Every way of creating one goes thr
 so the rules are the same everywhere:
 
 - Settings are checked against the schema: unknown fields, wrong types (`string`, `text`, `int`, `bool`, `enum` /
-  `select`) and missing required settings are refused and nothing is stored. Secret fields go to the encrypted
+  `select`, and the structured `list` and `object`) and missing required settings are refused and nothing is stored.
+  A structured setting is a JSON array or object (JSON text in forms and `--config`), typed item by item and key by key
+  by its schema, at most 16 KiB; an empty one counts as left out. A provider's package may also refuse settings
+  before they are stored (`ValidatingConnectionSource::validate()`); the answer names each field it objects to. Secret fields go to the encrypted
   credentials only; one passed as a setting is refused. A secret is never shown again, logged or answered.
 - After each change the connection is checked where its provider can (a payment provider's `health()` through
   `ConnectionTester`, a connector's `health()`; its `status` or `ok` decides) and the outcome sets the status:
@@ -813,7 +823,12 @@ so the rules are the same everywhere:
   and the check fails, it is `pending_auth` with what is missing (the check still runs: a package may take a secret
   from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
   or paused connection.
-- Settings a package stored itself outside its schema are kept as they are by every update.
+- Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
+- A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
+  package later, so it is never required up front; config sync never overwrites a stored value of it.
+- Every change, create and enable makes the parked deliveries of the connection's consumers due at once, and those of
+  consumers bound to no connection in its environment (`DeliveryOperations::wakeParked()`): a fixed connection may be
+  what they wait for.
 - Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
   and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then. An
   `expected_revision` given to disable or enable is compared under the same row lock as the status move.
@@ -847,7 +862,14 @@ disables, enables or deletes. Needs `afina_manage`.
 Secrets are named by environment variable only and read when the sync runs; an unset variable keeps the stored
 secret and is reported by name. A new key creates the connection, a changed entry or secret updates it, an entry
 that is gone disables its connection with the reason `removed_from_config` (never deletes it), and an entry that
-returns takes it back by a status move, `config_revision` unchanged. A status set meanwhile by a connector or a
+returns takes it back by a status move, `config_revision` unchanged. Only connections of the providers that have
+entries in the list are disabled, so removing the last entry of a provider needs
+`php artisan afina:connections:sync --provider=<id>`; `--provider` (repeatable) also applies only the entries of
+those providers and reports the others as `skipped`. A package that declares connections in its own config runs
+`ConnectionConfigSync::sync($entries, 'config', [$provider])` on them, and the two never disable each other's.
+An update keeps the settings the package stored outside its schema and a stored field bound after connect; a
+config value that differs from such a field is reported as a warning and not written. Settings the package refuses
+(`validate()`) fail the entry before anything is written. A status set meanwhile by a connector or a
 worker is never overwritten by a settings change. A run without changes writes nothing. A key keeps its
 binding: for another account or environment give the entry a new key.
 
@@ -932,6 +954,7 @@ and `afina_manage` checks without an explicit grant; `afina_refund` and `afina_c
 | `afina.delivery.retry_now` | write | `afina_manage` | idempotent |
 | `afina.deliveries.retry` | write | `afina_manage` | by error or park code; consumer, environment, subject |
 | `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
+| `afina.deliveries.wake_parked` | write | `afina_manage` | parked of one consumer; connection; 500 per call |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |

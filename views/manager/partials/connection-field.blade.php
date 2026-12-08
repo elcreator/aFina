@@ -5,7 +5,8 @@
 @php
     $name = ($field['secret'] ? 'credentials' : 'config') . '[' . $field['key'] . ']';
     $value = $field['value'] ?? null;
-    $required = $field['required'] && !$field['secret'];
+    // A field bound after connect is filled in by its package later, so the form never insists on it.
+    $required = $field['required'] && !$field['secret'] && !($field['bound_after_connect'] ?? false);
 @endphp
 <label>
     <span>{{ $field['label'] }}@if($field['required']) <span class="af-small">({{ $ui->t('ui_required') }})</span>@endif</span>
@@ -24,6 +25,9 @@
         </select>
     @elseif($field['type'] === 'int')
         <input type="number" step="1" name="{{ $name }}" value="{{ $value }}" @if($required) required @endif>
+    @elseif(in_array($field['type'], ['list', 'object'], true))
+        {{-- Structured: edited as JSON, checked against the field's schema on save. --}}
+        <textarea name="{{ $name }}" rows="4" class="af-wide" @if($required) required @endif>{{ $value === null ? '' : json_encode($field['type'] === 'object' ? (object) $value : $value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) }}</textarea>
     @elseif($field['type'] === 'text')
         <textarea name="{{ $name }}" rows="3" @if($required) required @endif>{{ $value }}</textarea>
     @else
