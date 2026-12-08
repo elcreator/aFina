@@ -10,7 +10,7 @@ const AFINA_KERNEL_TABLES = [
     'afina_mappings', 'afina_operations', 'afina_checkpoints', 'afina_jobs', 'afina_sequences',
     'afina_delivery_actions', 'afina_heartbeats', 'afina_source_journal', 'afina_source_state',
     'afina_facts', 'afina_event_aliases', 'afina_webhook_receipts', 'afina_erasures', 'afina_erasure_marks',
-    'afina_consumer_pauses', 'afina_delivery_wakes',
+    'afina_consumer_pauses', 'afina_delivery_wakes', 'afina_oauth_states',
 ];
 
 beforeEach(function () {

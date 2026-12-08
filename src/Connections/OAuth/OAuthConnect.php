@@ -1,0 +1,302 @@
+<?php
+
+namespace Elcreator\aFina\Connections\OAuth;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionManager;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Security\CryptException;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+
+/**
+ * Connecting a connection with the OAuth 2 authorization code flow, for every package that declares an
+ * {@see OAuthProfile}, through aFina's one callback.
+ *
+ * - `start()`: registers the client first where the profile asks for it (once per connection and redirect URI,
+ *   single-flight under the row lock), then the authorize URL with a one-time state bound to the connection, the
+ *   manager, the redirect URI and the client ({@see OAuthStates}), and the PKCE challenge.
+ * - `complete()`: consumes the state, requires the manager of the session to be the one who started and the redirect
+ *   URI and the client to be the same, exchanges the code, and stores the grant under the row lock only while that
+ *   state is still the connection's latest and the connection is not disabled. A refusal or a failure stores nothing,
+ *   so a late or denied callback never takes a working connection back. After the write is committed, the
+ *   connection is checked through ConnectionManager::test(), which moves it out of `pending_auth` or `needs_reauth`.
+ *
+ * Neither throws: every outcome is a code. Nothing from the callback's query is echoed or logged.
+ */
+final class OAuthConnect
+{
+    public const REDIRECT = 'redirect';
+    public const CONNECTED = 'connected';
+    public const NOT_FOUND = 'not_found';
+    public const DISABLED = 'disabled';
+    public const NOT_OAUTH = 'not_oauth';
+    public const NO_SITE_URL = 'no_site_url';
+    public const MISSING_CLIENT = 'missing_client';
+    public const REGISTRATION_FAILED = 'registration_failed';
+    public const UNREACHABLE = 'unreachable';
+    public const CONFIGURATION = 'configuration';
+    public const NO_SESSION = 'no_session';
+    public const USER_MISMATCH = 'user_mismatch';
+    public const REDIRECT_CHANGED = 'redirect_changed';
+    public const ACCESS_DENIED = 'access_denied';
+    public const AUTHORIZATION_FAILED = 'authorization_failed';
+    public const CODE_REFUSED = 'code_refused';
+    public const CLIENT_REFUSED = 'client_refused';
+    public const CLIENT_CHANGED = 'client_changed';
+    public const FAILED = 'failed';
+
+    /** Every outcome but the redirect, for pages that explain them. */
+    public const OUTCOMES = [
+        self::CONNECTED, self::NOT_FOUND, self::DISABLED, self::NOT_OAUTH, self::NO_SITE_URL, self::MISSING_CLIENT, self::REGISTRATION_FAILED,
+        self::UNREACHABLE, self::CONFIGURATION, self::NO_SESSION, self::USER_MISMATCH, self::REDIRECT_CHANGED, self::ACCESS_DENIED,
+        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::FAILED,
+        OAuthStates::INVALID, OAuthStates::USED, OAuthStates::EXPIRED,
+    ];
+
+    private readonly LoggerInterface $logger;
+
+    public function __construct(
+        private readonly ConnectionRepository $connections,
+        private readonly ConnectionManager $manager,
+        private readonly OAuthStates $states,
+        private readonly OAuthClient $client,
+        ?LoggerInterface $logger = null,
+    ) {
+        $this->logger = $logger ?? new NullLogger();
+    }
+
+    /** The authorize URL to send the manager's browser to (outcome `redirect`), or why not. */
+    public function start(string $connectionId, int $userId, string $redirectUri): OAuthOutcome
+    {
+        return $this->guard($connectionId, function () use ($connectionId, $userId, $redirectUri): OAuthOutcome {
+            if ($userId <= 0) {
+                return new OAuthOutcome(self::NO_SESSION, $connectionId);
+            }
+
+            $connection = $this->connection($connectionId);
+
+            if ($connection === null) {
+                return new OAuthOutcome(self::NOT_FOUND);
+            }
+
+            $fail = static fn (string $outcome) => new OAuthOutcome($outcome, $connection->id(), $connection->status());
+
+            if ($connection->status() === 'disabled') {
+                return $fail(self::DISABLED);
+            }
+
+            $profile = $this->manager->oauthProfile($connection);
+
+            if ($profile === null) {
+                return $fail(self::NOT_OAUTH);
+            }
+
+            if (!OAuthProfile::isUrl($redirectUri)) {
+                return $fail(self::NO_SITE_URL);
+            }
+
+            $pending = null;
+
+            if ($profile->registration !== null) {
+                $pending = $this->register($connection, $profile, $redirectUri);
+
+                if ($pending instanceof OAuthException) {
+                    return $fail($pending->reason === OAuthException::UNREACHABLE ? self::UNREACHABLE : self::REGISTRATION_FAILED);
+                }
+            }
+
+            [$clientId, $secret] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($connection->id()));
+
+            if ($clientId === '' || $secret === '') {
+                return $fail(self::MISSING_CLIENT);
+            }
+
+            $state = OAuthStates::generate();
+            $request = $this->client->authorizationRequest($profile, $clientId, $secret, $redirectUri, $state);
+            // Under the row lock the callback writes under: a start is ordered before or after a callback's check and write.
+            $this->connections->withLock($connection->id(), fn () => $this->states->issue(
+                $state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier'], $pending,
+            ));
+
+            return new OAuthOutcome(self::REDIRECT, $connection->id(), $connection->status(), $request['url']);
+        });
+    }
+
+    /**
+     * Finishes the connect from the provider's redirect back.
+     *
+     * @param array<string, mixed> $query the callback's query parameters
+     * @param int $sessionUser the signed-in manager of the browser session, 0 for none
+     */
+    public function complete(array $query, int $sessionUser, string $redirectUri, ?string $actorId = null): OAuthOutcome
+    {
+        return $this->guard(null, fn () => $this->finish($query, $sessionUser, $redirectUri, $actorId ?? 'manager:' . $sessionUser));
+    }
+
+    private function finish(array $query, int $sessionUser, string $redirectUri, string $actorId): OAuthOutcome
+    {
+        $bound = $this->states->consume(self::param($query, 'state'));
+
+        if (is_string($bound)) {
+            return new OAuthOutcome($bound);
+        }
+
+        $id = $bound['connection_id'];
+        $fail = static fn (string $outcome) => new OAuthOutcome($outcome, $id);
+
+        if ($sessionUser <= 0) {
+            return $fail(self::NO_SESSION);
+        }
+
+        if ($sessionUser !== $bound['user_id']) {
+            return $fail(self::USER_MISMATCH);
+        }
+
+        if (!hash_equals($bound['redirect_hash'], OAuthCredentials::redirectHash($redirectUri))) {
+            return $fail(self::REDIRECT_CHANGED);
+        }
+
+        if (self::param($query, 'error') !== '') {
+            return $fail(self::param($query, 'error') === 'access_denied' ? self::ACCESS_DENIED : self::AUTHORIZATION_FAILED);
+        }
+
+        $connection = $this->connection($id);
+
+        if ($connection === null) {
+            return $fail(self::NOT_FOUND);
+        }
+
+        if ($connection->status() === 'disabled') {
+            return $fail(self::DISABLED);
+        }
+
+        $code = self::param($query, 'code');
+        $profile = $this->manager->oauthProfile($connection);
+
+        if ($code === '') {
+            return $fail(self::CODE_REFUSED);
+        }
+
+        if ($profile === null) {
+            return $fail(self::NOT_OAUTH);
+        }
+
+        $pending = $bound['pending_client'];
+        [$clientId, $secret] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($id));
+
+        if ($clientId === '' || $secret === '') {
+            return $fail(self::MISSING_CLIENT);
+        }
+
+        if (!hash_equals($bound['client_hash'], OAuthCredentials::clientHash($clientId))) {
+            return $fail(self::CLIENT_CHANGED);
+        }
+
+        try {
+            $grant = $this->client->exchangeCode($profile, $clientId, $secret, $redirectUri, $code, $bound['verifier']);
+        } catch (OAuthException $e) {
+            return $fail(match (true) {
+                $e->reason === OAuthException::UNREACHABLE => self::UNREACHABLE,
+                $e->reason === OAuthException::REFUSED && in_array($e->oauthError, ['invalid_client', 'unauthorized_client'], true) => self::CLIENT_REFUSED,
+                $e->reason === OAuthException::INVALID_RESPONSE, $e->reason === OAuthException::CONFIGURATION => self::FAILED,
+                default => self::CODE_REFUSED,
+            });
+        }
+
+        $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;
+
+        // Checked again under the lock: a newer connect, a disable or another client wins over this callback.
+        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $profile, $grant, $expiresAt, $pending, $redirectUri): ?string {
+            if (!$this->states->latest($bound['id'], $current->id())) {
+                return OAuthStates::USED;
+            }
+
+            if ($current->status() === 'disabled') {
+                return self::DISABLED;
+            }
+
+            [$clientId] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($current->id()));
+
+            if (!hash_equals($bound['client_hash'], OAuthCredentials::clientHash($clientId))) {
+                return self::CLIENT_CHANGED;
+            }
+
+            // A client registered for this connect replaces the stored one together with the grant, never before.
+            $client = $pending === null ? [] : [
+                OAuthCredentials::CLIENT_ID => $pending[0],
+                OAuthCredentials::CLIENT_SECRET => $pending[1],
+                OAuthCredentials::CLIENT_REDIRECT => OAuthCredentials::redirectHash($redirectUri),
+            ];
+            $this->connections->replaceOAuthCredentials($current->id(), $client + OAuthCredentials::grantUpdate($grant, $clientId, $expiresAt, false));
+
+            return null;
+        });
+
+        if ($refused !== null) {
+            return $fail($refused);
+        }
+
+        $tested = $this->manager->test($id, $actorId);
+        $this->manager->wakeParked($tested->connection, 'connection_authorized');
+
+        return new OAuthOutcome(self::CONNECTED, $id, $tested->connection->status());
+    }
+
+    /**
+     * The client for a connect under client registration: null for the stored one when it was registered for this
+     * redirect URI, otherwise one registered for this connect (or the one an unfinished connect registered), which
+     * stays pending on the state until its callback succeeds, so the working client and grant are kept meanwhile.
+     *
+     * @return array{0: string, 1: string}|OAuthException|null
+     */
+    private function register(Connection $connection, OAuthProfile $profile, string $redirectUri): array|OAuthException|null
+    {
+        return $this->connections->withLock($connection->id(), function (Connection $current) use ($profile, $redirectUri): array|OAuthException|null {
+            $credentials = $this->connections->credentials($current->id());
+
+            if (($credentials[OAuthCredentials::CLIENT_ID] ?? '') !== ''
+                && hash_equals((string) ($credentials[OAuthCredentials::CLIENT_REDIRECT] ?? ''), OAuthCredentials::redirectHash($redirectUri))) {
+                return null;
+            }
+
+            try {
+                return $this->states->pendingClient($current->id(), $redirectUri) ?? $this->client->register($profile, $redirectUri);
+            } catch (OAuthException $e) {
+                return $e;
+            }
+        });
+    }
+
+    /** @param \Closure(): OAuthOutcome $step */
+    private function guard(?string $connectionId, \Closure $step): OAuthOutcome
+    {
+        try {
+            return $step();
+        } catch (CryptException) {
+            return new OAuthOutcome(self::CONFIGURATION, $connectionId);
+        } catch (OAuthException $e) {
+            return new OAuthOutcome($e->reason === OAuthException::UNREACHABLE ? self::UNREACHABLE : self::CONFIGURATION, $connectionId);
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina OAuth connect failed', ['connection_id' => $connectionId, 'exception' => (new \ReflectionClass($e))->getShortName()]);
+
+            return new OAuthOutcome($e instanceof ConnectionException ? self::CONFIGURATION : self::FAILED, $connectionId);
+        }
+    }
+
+    private function connection(string $id): ?Connection
+    {
+        try {
+            return $this->connections->get($id);
+        } catch (ConnectionException) {
+            return null;
+        }
+    }
+
+    private static function param(array $query, string $key): string
+    {
+        return is_string($query[$key] ?? null) ? trim($query[$key]) : '';
+    }
+}

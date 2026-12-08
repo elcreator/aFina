@@ -313,6 +313,34 @@ final class ConnectionRepository
     }
 
     /**
+     * Merges the OAuth keys aFina itself writes (OAuth\OAuthCredentials::KEYS: tokens, the registered client) into
+     * the stored credentials, a null value removing one, without raising `credentials_revision`: a token refresh never
+     * makes a manager's open form conflict. Under the row lock, so a secret saved meanwhile is kept, and vice versa.
+     *
+     * @param array<string, ?string> $update
+     * @throws \InvalidArgumentException for any other key
+     */
+    public function replaceOAuthCredentials(string $id, array $update): Connection
+    {
+        foreach ($update as $key => $value) {
+            if (!in_array($key, OAuth\OAuthCredentials::KEYS, true) || ($value !== null && !is_string($value))) {
+                throw new \InvalidArgumentException('Only the OAuth keys aFina manages are written here, as strings.');
+            }
+        }
+
+        return $this->withLock($id, function () use ($id, $update) {
+            $values = array_filter(array_merge($this->readCredentials($id), $update), static fn ($value) => $value !== null);
+
+            $this->db()->table(self::TABLE)->where('id', $id)->update([
+                'credentials' => $values === [] ? null : $this->crypt->encrypt(json_encode($values, JSON_THROW_ON_ERROR), $this->context($id)),
+                'updated_at' => Carbon::now(),
+            ]);
+
+            return $this->get($id);
+        });
+    }
+
+    /**
      * Decrypted credentials, for the active connector only. A value stored under
      * an old key is rewritten under the current one.
      *

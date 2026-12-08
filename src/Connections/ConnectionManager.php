@@ -159,12 +159,37 @@ final class ConnectionManager
         return $this->test($id, $actorId);
     }
 
-    /** @return list<string> keys of the secrets stored for the connection, never their values */
+    /**
+     * Keys of the secrets stored for the connection, never their values. The tokens and the registered client aFina
+     * keeps for an OAuth connection are not among them.
+     *
+     * @return list<string>
+     */
     public function storedSecretKeys(string $id): array
     {
         $connection = $this->get($id);
+        $keys = $connection->hasCredentials() ? array_keys($this->connections->credentials($id)) : [];
 
-        return $connection->hasCredentials() ? array_keys($this->connections->credentials($id)) : [];
+        return $this->oauthProfile($connection) === null ? $keys : array_values(array_diff($keys, OAuth\OAuthCredentials::KEYS));
+    }
+
+    /** The connection's OAuth profile when its provider's package declares one (OAuth\OAuthConnectionSource), else null. */
+    public function oauthProfile(Connection $connection): ?OAuth\OAuthProfile
+    {
+        return $this->sources->oauthProfile($connection);
+    }
+
+    /** Whether an OAuth connection holds a grant of its current client; null when it is not authorized with OAuth. */
+    public function oauthConnected(string $id): ?bool
+    {
+        $connection = $this->get($id);
+        $profile = $this->oauthProfile($connection);
+
+        if ($profile === null) {
+            return null;
+        }
+
+        return $connection->hasCredentials() && OAuth\OAuthCredentials::connected($profile, $this->connections->credentials($id));
     }
 
     /**

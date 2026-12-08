@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRefused;
 use Elcreator\aFina\Connections\ConnectionSaved;
 use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -33,6 +34,9 @@ final class ConnectionAdmin
     public const SECRETS_SETTING = 'cms.settings.aFina.mcp.connection_secrets';
 
     public const ACTIONS = ['create', 'update', 'credentials', 'disable', 'enable', 'delete'];
+
+    /** Outcomes of the OAuth connect a page may explain: OAuthConnect's, and `forbidden`. */
+    public const OAUTH_OUTCOMES = [...OAuthConnect::OUTCOMES, 'forbidden'];
 
     public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
     {
@@ -78,7 +82,65 @@ final class ConnectionAdmin
             ];
         }
 
-        return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields];
+        $oauth = $this->call(fn (ConnectionManager $m) => $m->oauthConnected($connection->id()));
+
+        return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields]
+            + ['oauth' => $oauth === null ? null : ['connected' => $oauth]];
+    }
+
+    /**
+     * Starts connecting a connection with OAuth: the authorize URL to send the manager's browser to, or the outcome
+     * code why not. Manager pages only (the URL carries the one-time state); needs afina_manage.
+     *
+     * @param array<string, mixed> $a `connection`
+     * @return array{outcome: string, connection: ?string, url?: string}
+     */
+    public function oauthStart(array $a, string $redirectUri): array
+    {
+        $this->oauthAllowed();
+        $id = $this->required($a, 'connection', 64);
+        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri);
+        $this->oauthAudit('oauth_connect', $started->connectionId ?? $id, $started->outcome);
+
+        return ['outcome' => $started->outcome, 'connection' => $started->connectionId] + ($started->url === null ? [] : ['url' => $started->url]);
+    }
+
+    /**
+     * Finishes connecting from the provider's redirect back; the session's manager must be the one who started.
+     * Never echoes the query. Needs afina_manage.
+     *
+     * @param array<string, mixed> $query
+     * @return array{outcome: string, connection: ?string, status: ?string}
+     */
+    public function oauthCallback(array $query, string $redirectUri): array
+    {
+        $this->oauthAllowed();
+        $done = $this->app->make(OAuthConnect::class)->complete($query, $this->access->userId, $redirectUri, $this->access->actorId());
+        $this->oauthAudit('oauth_callback', $done->connectionId, $done->outcome);
+
+        return ['outcome' => $done->outcome, 'connection' => $done->connectionId, 'status' => $done->status];
+    }
+
+    private function oauthAllowed(): void
+    {
+        if ($this->access->channel !== Access::MANAGER) {
+            throw AdminFailure::refused('Connecting with OAuth needs the owner\'s browser: use Connect on the connection in the manager (Modules > aFina > Connections).');
+        }
+
+        $this->gate?->check(false);
+        $this->access->require(Permissions::MANAGE);
+    }
+
+    private function oauthAudit(string $action, ?string $connectionId, string $outcome): void
+    {
+        $this->logger()->info('aFina connection change', [
+            'actor_id' => $this->access->actorId(),
+            'action' => $action,
+            'connection_id' => $connectionId,
+            'secrets' => [],
+            'reason' => null,
+            'outcome' => $outcome,
+        ]);
     }
 
     /**

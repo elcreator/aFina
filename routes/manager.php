@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Route;
  * The manager module's routes, included by `registerRoutingModule()` inside a group that already
  * carries the `modules/{md5 of the module name}` prefix, the `mgr` middleware (manager session and
  * VerifyCsrfToken, which fails closed: every POST needs `_token`) and the module ACL. Reads are GET,
- * every change is a POST.
+ * every change is a POST, except the OAuth callback (at the end).
  */
 
 Route::get('/', [ModuleController::class, 'index'])->name('afina.manager.index');
@@ -28,3 +28,7 @@ Route::post('/scommerce/backfill/cancel', [ModuleController::class, 'backfillCan
 Route::post('/connections/save', [ModuleController::class, 'connectionSave'])->name('afina.manager.connection_save');
 Route::post('/connections/test', [ModuleController::class, 'connectionTest'])->name('afina.manager.connection_test');
 Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');
+Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
+// The one GET that changes something: the provider sends the manager's browser back here with the session cookie
+// (SameSite=Lax), so it runs as the manager who started, and the one-time state must belong to that manager.
+Route::get('/oauth/callback', [ModuleController::class, 'oauthCallback'])->name('afina.manager.oauth_callback');

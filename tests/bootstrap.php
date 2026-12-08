@@ -9,6 +9,7 @@
  */
 
 require __DIR__ . '/autoload.php';
+require __DIR__ . '/Support/hybridauth.php';
 
 $root = str_replace('\\', '/', sys_get_temp_dir()) . '/afina-tests-' . getmypid();
 @mkdir($root . '/core/custom', 0775, true);

@@ -3,8 +3,13 @@
 namespace Elcreator\aFina;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Connections\OAuth\Hybrid\HybridOAuthClient;
+use Elcreator\aFina\Connections\OAuth\OAuthClient;
+use Elcreator\aFina\Connections\OAuth\OAuthConnect;
+use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Connections\ConnectorConnectionSource;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Console\ConnectionCommand;
@@ -69,6 +74,7 @@ use Elcreator\aFina\Webhooks\WebhookJobHandler;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
+use Illuminate\Http\Client\Factory as HttpFactory;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -103,6 +109,20 @@ class aFinaServiceProvider extends ServiceProvider
 
             return $sources;
         });
+        // OAuth connect (OAuthConnectionSource): hybridauth is loaded only when a connection is actually connected or refreshed.
+        $this->app->singleton(OAuthStates::class);
+        // Not a singleton: the HTTP factory is resolved per use, so a test fake swapped in later reaches it.
+        $this->app->bind(OAuthClient::class, static fn ($app) => new HybridOAuthClient(
+            $app->make(HttpFactory::class),
+            max(1, (int) $app['config']->get('cms.settings.' . self::NAME . '.oauth.timeout_seconds', 20)),
+        ));
+        $this->app->bind(OAuthConnect::class, static fn ($app) => new OAuthConnect(
+            $app->make(ConnectionRepository::class),
+            $app->make(ConnectionManager::class),
+            $app->make(OAuthStates::class),
+            $app->make(OAuthClient::class),
+            self::logger($app),
+        ));
         $this->app->singleton(ExternalReferenceRepository::class);
         $this->app->singleton(MappingRepository::class);
         // A saved mapping may be what a parked delivery waits for: wake the consumers it may concern.

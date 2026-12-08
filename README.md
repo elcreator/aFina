@@ -884,6 +884,36 @@ reads an environment variable (`printf 'api_key=%s' "$KEY" | php artisan afina:c
 **AI agents.** `afina.connections` lists the providers with their fields; `afina.connection.save` creates, updates,
 disables, enables or deletes, `afina.connection.test` checks (see **AI agents (MCP)**).
 
+### Connecting with OAuth
+
+A connection kind whose package declares an OAuth profile (see
+[OAuth connections](docs/integration.md#oauth-connections) in the integration guide) is connected in the manager:
+
+1. Create the connection. For a provider without client registration, first create an app in the provider's
+   developer console with the **redirect URI** shown on the connection's card (*Copy* puts it on the clipboard), and
+   enter its client id and client secret in the connection's form. A provider with dynamic client registration
+   (RFC 7591) needs nothing: aFina registers itself on the first connect.
+2. *Connect* sends the browser to the provider, where the owner approves access. The provider sends the browser
+   back to the redirect URI; aFina exchanges the code for tokens, checks the connection and shows the outcome on the
+   card. The connection moves from `pending_auth` to `active` (or what the check says).
+3. *Connect again* repeats it at any time, such as after the owner revoked access at the provider and the connection
+   went to `needs_reauth`. A denied or failed approval changes nothing: a working connection keeps its tokens.
+
+The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
+request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
+`localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
+to `127.0.0.1`, and set `oauth.callback_url` when the manager is behind a proxy. Changing the redirect URI needs the
+provider's app changed too; with client registration, aFina registers again on the next connect and keeps the old
+client and grant until that connect succeeds.
+
+Only a manager with `afina_manage` starts a connect, and the provider's answer is accepted only in the same
+manager's session, within 10 minutes and once (`afina_oauth_states` keeps a hash of each state, never the state).
+A new start supersedes an older one of the same connection. The agent tools never connect, since the authorize URL
+carries the state. Tokens are kept with the connection's encrypted credentials and are never shown, logged or
+listed as stored secrets; refreshing them does not raise `credentials_revision`, so a form open meanwhile still
+saves. aFina refreshes an access token 5 minutes before it expires (`oauth.refresh_before_seconds`), once for every
+process; a refused refresh moves the connection to `needs_reauth`, and paused or disabled connections send nothing.
+
 ## Legal documents
 
 Packages that issue legal documents (an efaktura.sk invoice sent through Peppol, a KSeF invoice, a fiscal receipt,
@@ -973,7 +1003,8 @@ that knows them, and so does the responsibility for the date. aFina keeps it, wa
 
 **Modules → aFina** in the EVO manager lets the shop owner see and fix the integrations without a console. It is a
 routing module: its routes sit behind the manager's `mgr` middleware, so the identity is the signed-in manager and
-every change is a POST that carries the session's CSRF token. `manager.enabled = false` removes it. Tabs:
+every change is a POST that carries the session's CSRF token (the OAuth callback, a GET from the provider, is
+checked by its one-time state instead). `manager.enabled = false` removes it. Tabs:
 
 - **Overview**: delivery and job workers (with the cron line to add while one is not running: `afina:deliver` needs
   its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
@@ -981,7 +1012,8 @@ every change is a POST that carries the session's CSRF token. `manager.enabled =
 - **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
   change by the connector and the end of a rate-limit window still in the future), sync mode and whether
   credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
-  connections**); connections managed in config are read-only. With the sCommerce payment bridge active, the aFina
+  connections**); connections managed in config are read-only. An OAuth connection's card has *Connect* and the
+  redirect URI (see **Connecting with OAuth**). With the sCommerce payment bridge active, the aFina
   payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.
 - **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
