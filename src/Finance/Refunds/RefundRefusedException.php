@@ -21,6 +21,8 @@ final class RefundRefusedException extends FinanceException
     public const CAPTURE_REQUIRED = 'capture_required';
     public const EXCEEDS_REFUNDABLE = 'exceeds_refundable';
     public const CONFLICT = 'idempotency_conflict';
+    /** The payment pays a subscription invoice that is not allocated to an order yet (Subscriptions\SubscriptionInvoices). */
+    public const ALLOCATION_PENDING = 'allocation_pending';
 
     public function __construct(public readonly string $reason, string $detail = '')
     {

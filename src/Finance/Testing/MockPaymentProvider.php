@@ -9,20 +9,29 @@ use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
+use Elcreator\aFina\Finance\Contracts\RecurringProvider;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\PendingChange;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ProviderFacts;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Data\RefundRequest;
 use Elcreator\aFina\Finance\Data\RefundResult;
+use Elcreator\aFina\Finance\Data\SubscriptionCheckout;
+use Elcreator\aFina\Finance\Data\SubscriptionCheckoutRequest;
+use Elcreator\aFina\Finance\Data\SubscriptionInvoice;
+use Elcreator\aFina\Finance\Data\SubscriptionRequest;
+use Elcreator\aFina\Finance\Data\SubscriptionResult;
+use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
+use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\Webhooks\WebhookVerificationException;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\Recovery;
@@ -45,8 +54,15 @@ use Elcreator\aFina\Operations\Recovery;
  * deliver its webhook first. findRefund() answers a refund it does not hold as a real provider
  * must: unknown while a request sent at the operation's last dispatch (else its creation) may
  * still be in flight ($refundWindowSeconds), not received (null) only after that.
+ *
+ * Subscriptions live in $subscriptions, keyed by subscription id; seed one to change it. checkout() opens a
+ * simulated page only. Notifications `subscription.updated` (data: subscription_id, status, plan, price,
+ * period_start, period_end, cancel_at_period_end, canceled_at, pending_price, pending_at, customer, local_ref,
+ * occurred_at), `invoice.paid` (the payment members plus invoice_id, subscription_id, billing_reason, period_start,
+ * period_end, plan, price, local_ref) and `invoice.payment_failed` (payment_id, invoice_id, subscription_id,
+ * attempt, next_attempt_at, failure_code, occurred_at) report subscription state and invoices.
  */
-final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable
+final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable, RecurringProvider
 {
     public const ID = 'mock';
     public const SIGNATURE_HEADER = 'x-mock-signature';
@@ -91,6 +107,15 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     /** @var list<PaymentFee> fees the simulated provider reports with a confirmed refund */
     public array $refundFees = [];
 
+    /** @var array<string, SubscriptionState> simulated remote subscriptions by subscription id */
+    public array $subscriptions = [];
+
+    /** Status the next subscription change answers with; REJECTED answers `card_declined` without effect. */
+    public OutcomeStatus $nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+
+    /** @var list<array{method: string, request: array<string, mixed>}> subscription calls received */
+    public array $subscriptionCalls = [];
+
     public static function manifestDefinition(): ProviderManifest
     {
         return new ProviderManifest(
@@ -102,7 +127,8 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             configSchema: [['key' => 'webhook_secret', 'type' => 'secret', 'label' => 'webhook_secret', 'required' => true]],
             currencies: ['EUR', 'USD', 'CZK'],
             paymentMethods: ['card'],
-            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS, ProviderManifest::CAPABILITY_REFUND],
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS, ProviderManifest::CAPABILITY_REFUND,
+                ProviderManifest::CAPABILITY_RECURRING],
             limits: ['idempotent_mutations' => true, ProviderManifest::LIMIT_PARTIAL_REFUND => true],
             sandbox: true,
             webhookAuth: 'signature',
@@ -190,6 +216,76 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         return $sent !== null && Carbon::now()->getTimestamp() > $sent->getTimestamp() + $this->refundWindowSeconds ? null : RefundResult::unknown();
     }
 
+    public function checkout(SubscriptionCheckoutRequest $request): SubscriptionCheckout
+    {
+        $this->subscriptionCalls[] = ['method' => 'checkout', 'request' => $request->toArray()];
+        $ref = 'mock_cs_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
+
+        return new SubscriptionCheckout(OutcomeStatus::PENDING, $ref, 'https://mock.invalid/checkout/' . $ref, evidence: ['simulated' => true]);
+    }
+
+    public function changePriceNow(SubscriptionRequest $request): SubscriptionResult
+    {
+        return $this->change('changePriceNow', $request, static fn (SubscriptionState $s) => self::with($s, priceRef: (string) $request->priceRef, pending: false));
+    }
+
+    public function schedulePriceChange(SubscriptionRequest $request): SubscriptionResult
+    {
+        return $this->change('schedulePriceChange', $request, static fn (SubscriptionState $s) => self::with($s,
+            pending: new PendingChange((string) $request->priceRef, $s->currentPeriodEnd ?? Timestamp::format(Carbon::now()))));
+    }
+
+    public function cancel(SubscriptionRequest $request): SubscriptionResult
+    {
+        return $this->change('cancel', $request, static fn (SubscriptionState $s) => $request->atPeriodEnd
+            ? self::with($s, cancelAtPeriodEnd: true)
+            : self::with($s, status: 'canceled', canceledAt: Timestamp::format(Carbon::now()), pending: false));
+    }
+
+    public function resume(SubscriptionRequest $request): SubscriptionResult
+    {
+        return $this->change('resume', $request, static fn (SubscriptionState $s) => self::with($s, cancelAtPeriodEnd: false));
+    }
+
+    public function subscription(SubscriptionRequest $request): SubscriptionState
+    {
+        $this->subscriptionCalls[] = ['method' => 'subscription', 'request' => $request->toArray()];
+
+        return $this->subscriptions[$request->subscriptionRef] ?? throw new ProviderException('No such simulated subscription.');
+    }
+
+    /** @param \Closure(SubscriptionState): SubscriptionState $change */
+    private function change(string $method, SubscriptionRequest $request, \Closure $change): SubscriptionResult
+    {
+        $this->subscriptionCalls[] = ['method' => $method, 'request' => $request->toArray()];
+        $current = $this->subscriptions[$request->subscriptionRef] ?? null;
+
+        if ($current === null) {
+            return SubscriptionResult::rejected('resource_missing');
+        }
+
+        if ($this->nextSubscriptionOutcome === OutcomeStatus::REJECTED) {
+            return SubscriptionResult::rejected('card_declined');
+        }
+
+        $this->subscriptions[$request->subscriptionRef] = $next = $change($current);
+
+        return match ($this->nextSubscriptionOutcome) {
+            OutcomeStatus::UNKNOWN => SubscriptionResult::unknown(),
+            OutcomeStatus::PENDING => SubscriptionResult::pending(),
+            default => SubscriptionResult::confirmed($next),
+        };
+    }
+
+    /** The state with the given members changed and observed now; `pending: false` drops a scheduled change. */
+    private static function with(SubscriptionState $s, ?string $status = null, ?string $priceRef = null, ?bool $cancelAtPeriodEnd = null,
+        ?string $canceledAt = null, PendingChange|false|null $pending = null): SubscriptionState
+    {
+        return new SubscriptionState($s->subscriptionRef, $status ?? $s->status, Timestamp::format(Carbon::now()), $s->planRef, $priceRef ?? $s->priceRef,
+            $s->currentPeriodStart, $s->currentPeriodEnd, $cancelAtPeriodEnd ?? $s->cancelAtPeriodEnd, $canceledAt ?? $s->canceledAt,
+            $pending === false ? null : ($pending ?? $s->pendingChange), $s->customerRef, $s->localRef);
+    }
+
     public function verify(WebhookRequest $request): VerifiedNotification
     {
         $secret = $request->credentials->get('webhook_secret');
@@ -226,10 +322,42 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public function normalize(VerifiedNotification $notification): ProviderFacts
     {
         $data = $notification->data;
+        $text = static fn (string $key): ?string => isset($data[$key]) && $data[$key] !== '' ? (string) $data[$key] : null;
+
+        if (in_array($notification->eventType, ['subscription.created', 'subscription.updated', 'subscription.deleted'], true)) {
+            return new ProviderFacts(new SubscriptionState(
+                (string) $data['subscription_id'],
+                (string) $data['status'],
+                (string) $data['occurred_at'],
+                (string) ($data['plan'] ?? ''),
+                (string) ($data['price'] ?? ''),
+                $text('period_start'),
+                $text('period_end'),
+                ($data['cancel_at_period_end'] ?? false) === true,
+                $text('canceled_at'),
+                isset($data['pending_price']) ? new PendingChange((string) $data['pending_price'], (string) $data['pending_at']) : null,
+                $text('customer'),
+                $text('local_ref'),
+            ));
+        }
+
+        $invoice = isset($data['invoice_id']) ? new SubscriptionInvoice(
+            (string) $data['invoice_id'],
+            (string) $data['subscription_id'],
+            (string) ($data['billing_reason'] ?? 'cycle'),
+            $text('period_start'),
+            $text('period_end'),
+            (string) ($data['plan'] ?? ''),
+            (string) ($data['price'] ?? ''),
+            $text('local_ref'),
+            (int) ($data['attempt'] ?? 1),
+            $text('next_attempt_at'),
+        ) : null;
+
         $kind = match ($notification->eventType) {
             'payment.pending' => FactKind::PENDING,
-            'payment.captured', 'charge.succeeded' => FactKind::CAPTURE,
-            'payment.failed' => FactKind::FAILURE,
+            'payment.captured', 'charge.succeeded', 'invoice.paid' => FactKind::CAPTURE,
+            'payment.failed', 'invoice.payment_failed' => FactKind::FAILURE,
             'payment.expired' => FactKind::EXPIRED,
             'payment.canceled' => FactKind::CANCELED,
             'refund.succeeded' => FactKind::REFUND,
@@ -248,11 +376,13 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             match (true) {
                 $kind === FactKind::CAPTURE => (string) $data['capture_id'],
                 $refund => (string) $data['refund_id'],
+                $invoice !== null => $kind->value . ':' . $invoice->invoiceRef . ':' . $invoice->attempt,
                 default => $kind->value . ':' . $data['payment_id'],
             },
             (string) $data['payment_id'],
             isset($data['payment_ref']) ? (string) $data['payment_ref'] : null,
-            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
+            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND], true) || isset($data['amount_minor'])
+                ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
             (string) $data['occurred_at'],
             (string) ($data['method'] ?? ''),
             ['event_id' => $notification->providerEventId, 'type' => $notification->eventType],
@@ -260,6 +390,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             $refund && isset($data['refund_ref']) ? (string) $data['refund_ref'] : null,
             $refund && isset($data['capture_id']) ? (string) $data['capture_id'] : null,
             array_map(static fn ($fee) => PaymentFee::fromArray($fee), array_values(is_array($data['fees'] ?? null) ? $data['fees'] : [])),
+            $invoice,
         ));
     }
 

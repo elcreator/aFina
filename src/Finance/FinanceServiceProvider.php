@@ -15,6 +15,9 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -32,6 +35,9 @@ class FinanceServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(ProviderRegistry::class);
+        $this->app->singleton(SubscriptionInvoices::class);
+        $this->app->singleton(SubscriptionStates::class);
+        $this->app->singleton(RecurringPayments::class);
         $this->app->singleton(PaymentJournal::class);
         $this->app->singleton(PaymentQueries::class);
         $this->app->singleton(ReceiptProcessor::class);
