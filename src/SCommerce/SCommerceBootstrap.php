@@ -48,11 +48,18 @@ final class SCommerceBootstrap
             return;
         }
 
-        $app->singleton(OrderIngest::class, static fn ($app) => new OrderIngest($app->make(EventPublisher::class)));
+        // One mapper for ingest and reads, so both fingerprint alike.
+        if (!$app->bound(OrderMapper::class)) {
+            $app->singleton(OrderMapper::class, static fn ($app) => OrderMapper::fromSettings(
+                $app->bound('config') ? (array) $app['config']->get('cms.settings.aFina', []) : [],
+            ));
+        }
+
+        $app->singleton(OrderIngest::class, static fn ($app) => new OrderIngest($app->make(EventPublisher::class), $app->make(OrderMapper::class)));
         $app->singleton(SCommerceAdapter::class, static function ($app) use ($orderModel) {
             $facade = self::FACADE;
 
-            return new SCommerceAdapter($orderModel, new OrderMapper(), $app->make(OrderIngest::class),
+            return new SCommerceAdapter($orderModel, $app->make(OrderMapper::class), $app->make(OrderIngest::class),
                 static fn (string $key): bool => class_exists($facade) && method_exists($facade, 'supportsIntegration') && $facade::supportsIntegration($key));
         });
         $app->bindIf(OrderProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));

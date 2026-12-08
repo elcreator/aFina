@@ -1126,10 +1126,12 @@ checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null`
 
 | Field | sCommerce source |
 |---|---|
-| `customer.type` | `company` when `company` or `vat_id` is present, else `person` |
+| `customer.type` | `company` when `company`, `company_id` or `vat_id` is present, else `person`. A hint only (see below) |
 | `customer.name` | `user_info.first_name`, `middle_name`, `last_name` (or a legacy `user_info.name`) |
 | `customer.company` | `user_info.company`. Core does not store it, so it is `null` unless the checkout adds it |
-| `customer.vat_id` | `user_info.vat` (checkout field `user.vat`), trimmed |
+| `customer.company_id` | The registration number (IČO, NIP or REGON, ЄДРПОУ, SIREN): the first non-empty of `user_info.company_id`, `ico`, `company_code`, `registration_number` |
+| `customer.tax_id` | The tax number that is not the VAT id (Slovak DIČ): the first non-empty of `user_info.tax_id`, `dic` |
+| `customer.vat_id` | The VAT id (IČ DPH, NIP-VAT, EU VAT): the first non-empty of `user_info.vat` (checkout field `user.vat`), `vat_id`, `ic_dph`, `vat_number` |
 | `customer.vat_validated` | `user_info.vat_validated`, only a stored boolean. Core never writes it, and aFina validates nothing. Trust it only if the site sets it on the server, not from customer input |
 | `customer.email`, `customer.phone` | `user_info.email` (lowercased), `user_info.phone` |
 | `billing_address.name`, `.company` | the customer's name and company |
@@ -1144,6 +1146,21 @@ checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null`
 | line `variant_sku` | the effective `sku` when it differs from `product_sku` |
 | line `unit_price_net`, `unit_price_gross` | the line's `unit_price_net` and `unit_price_gross` (`line-tax-data`) |
 | line `tax_net`, `tax_gross` | `null`: sCommerce stores unit prices, not line amounts, and aFina computes none |
+
+**Company ids.** sCommerce core stores only `user.vat`; the other ids are read when a site's checkout adds them.
+`commerce.customer_fields` in `config/aFina.php` names the `user_info` keys per id, tried in order, and the first
+non-empty one wins. An id the setting leaves out keeps its default list, and without the setting the defaults above
+apply. All three are written alike in the snapshot: trimmed, without whitespace inside, and the VAT id with its
+two-letter country prefix in upper case (`sk 2020 123 456` becomes `SK2020123456`). aFina validates none of them,
+as with `vat_validated`. `OrderCustomer::identifier()` and `vatIdentifier()` apply the same rules for other shop
+adapters.
+
+- `type` = `company` is a hint, not proof of VAT status, of a business purchase or of a legal person: a sole trader
+  is a natural person with a company id. Never decide e-invoice duty on it alone, and never treat one national id
+  as another: the Slovak DIČ, the routing identifier of eFaktúra, is not the IČO.
+- An order stored before these fields whose content is otherwise unchanged takes the new fingerprint on its next
+  ingest without an event. A VAT id with spaces or a lowercase prefix is now written differently, so such an order
+  gets one `OrderUpdated` on its next ingest, as does an order whose checkout stored a company id.
 
 `customer` and `billing_address` are personal data, like `contact`. An observe-only consumer never gets them. An
 allowlist consumer gets only the JSON Pointers it lists, such as `/customer/vat_id`. Erasure and subject export

@@ -125,6 +125,17 @@ return [
         'site_url' => '',
     ],
 
+    // Order snapshots of any shop adapter.
+    'commerce' => [
+        // `user_info` keys the sCommerce adapter reads the customer's ids from, tried in order (the first non-empty
+        // one wins). An id left out keeps its default list; e.g. 'company_id' => ['ico'] for a Slovak checkout field.
+        'customer_fields' => [
+            'company_id' => ['company_id', 'ico', 'company_code', 'registration_number'],
+            'tax_id' => ['tax_id', 'dic'],
+            'vat_id' => ['vat', 'vat_id', 'ic_dph', 'vat_number'],
+        ],
+    ],
+
     // The aFina module under Modules in the manager (afina_view to read, afina_manage to act).
     'manager' => [
         'enabled' => true,

@@ -112,15 +112,22 @@ final readonly class OrderSnapshot
     }
 
     /**
-     * Fingerprints earlier versions stored for this content, newest first: before K40 (without the K40
-     * keys), then before K22. OrderIngest matches them once to move a stored order to fingerprint()
-     * without a revision or an event, so a deploy that adds fields publishes nothing for unchanged orders.
+     * Fingerprints earlier versions stored for this content: before K40 (without the K40 keys), before K22,
+     * then before K44 (a customer without `company_id` and `tax_id`). OrderIngest matches them once to move a
+     * stored order to fingerprint() without a revision or an event, so a deploy that adds fields publishes
+     * nothing for unchanged orders.
      *
      * @return list<string>
      */
     public function priorFingerprints(): array
     {
-        return [Jcs::hash($this->withoutKeys(self::K40_KEYS, OrderLine::K40_KEYS)), $this->legacyFingerprint()];
+        $beforeK44 = $this->withoutKeys([], []);
+
+        if (is_array($beforeK44['customer'] ?? null)) {
+            $beforeK44['customer'] = array_diff_key($beforeK44['customer'], array_flip(OrderCustomer::K44_KEYS));
+        }
+
+        return [Jcs::hash($this->withoutKeys(self::K40_KEYS, OrderLine::K40_KEYS)), $this->legacyFingerprint(), Jcs::hash($beforeK44)];
     }
 
     /** The fingerprint as stored before K22, without the reference, totals, line tax keys and the K40 keys. */
