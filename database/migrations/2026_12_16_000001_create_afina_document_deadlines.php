@@ -2,21 +2,15 @@
 
 use Carbon\Carbon;
 use Elcreator\aFina\Documents\DeadlineStore;
-use Elcreator\aFina\Documents\DocumentDeadline;
-use Elcreator\aFina\Documents\WatchedDeadline;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * The watch state of document deadlines (Documents\DeadlineWatcher): one row per document and kind, with
  * the end of the last day in UTC, the state and the events published for it. Re-runnable, no foreign keys
- * and a no-op down(), as the documents tables.
- *
- * Deadlines recorded before this table existed are copied from `afina_documents.deadlines`. One whose
- * last day already ended starts as overdue (as of the migration) without an event: nobody reported it met, and announcing
- * every old deadline at once on the first run would flood the subscribers.
+ * and a no-op down(), as the documents tables. Deadlines recorded before it are copied in
+ * (DeadlineStore::adopt()).
  */
 return new class extends Migration {
     public function up(): void
@@ -50,38 +44,9 @@ return new class extends Migration {
             });
         }
 
-        if (!Schema::hasTable('afina_documents')) {
-            return;
+        if (Schema::hasTable('afina_documents')) {
+            DeadlineStore::adopt(Schema::getConnection(), Carbon::now());
         }
-
-        $now = Carbon::now();
-
-        DB::table('afina_documents')->whereNotNull('deadlines')->select(['id', 'deadlines'])->chunkById(200, function ($documents) use ($now) {
-            foreach ($documents as $document) {
-                foreach ((array) json_decode((string) $document->deadlines, true) as $data) {
-                    try {
-                        $deadline = DocumentDeadline::fromArray($data);
-                    } catch (\Throwable) {
-                        continue;
-                    }
-
-                    $past = $deadline->dueAt()->lessThanOrEqualTo($now);
-                    DB::table('afina_document_deadlines')->insertOrIgnore([
-                        'document_id' => $document->id,
-                        'kind' => $deadline->kind,
-                        'due' => $deadline->due,
-                        'time_zone' => $deadline->timeZone,
-                        'basis' => $deadline->basis,
-                        'fulfilled_by' => $deadline->fulfilledBy === [] ? null : json_encode($deadline->fulfilledBy),
-                        'due_at' => DeadlineStore::column($deadline->dueAt()),
-                        'state' => $past ? WatchedDeadline::OVERDUE : WatchedDeadline::OPEN,
-                        'overdue_at' => $past ? DeadlineStore::column($now) : null,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ]);
-                }
-            }
-        });
     }
 
     public function down(): void
