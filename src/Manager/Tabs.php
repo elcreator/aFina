@@ -78,7 +78,9 @@ final class Tabs
             throw $failure;
         }
 
-        return ['finance' => $failure === null, 'list' => $list];
+        $receipts = $failure === null ? $this->operations->financeReceipts(['limit' => self::PAGE_SIZE]) : null;
+
+        return ['finance' => $failure === null, 'list' => $list, 'receipts' => $receipts];
     }
 
     /** @param array<string, string> $filters */

@@ -1,0 +1,173 @@
+<?php
+
+namespace Elcreator\aFina\Finance\Webhooks;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\FinanceException;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * What an operator does with quarantined webhook receipts (`afina:finance-receipts --list|--replay|--dismiss`):
+ *
+ * - list them with metadata only: never the notification, the payment or the customer;
+ * - replay one: it is processed again at once, as a provider retry would be. Facts are deduplicated by the journal,
+ *   so a replay never records money twice; a receipt for another environment or account (`binding_mismatch`) is
+ *   never replayed;
+ * - dismiss one: closed without processing, with who, when and why. The receipt and its payload are kept.
+ *
+ * Both act only on a receipt that is quarantined when the change is written, so a repeated or concurrent call
+ * changes nothing and is refused.
+ */
+final class ReceiptQuarantine
+{
+    /** Codes that are never processed: the notification is verified, but not for this connection. */
+    public const NOT_REPLAYABLE = ['binding_mismatch'];
+
+    private const TABLE = ReceiptProcessor::TABLE;
+
+    public function __construct(private ReceiptProcessor $processor)
+    {
+    }
+
+    /**
+     * Quarantined receipts, newest first; with $withDismissed, dismissed ones too.
+     *
+     * @return list<array{id: int, connection_id: string, provider: string, environment: string, event_type: string,
+     *     provider_event_id: string, status: string, code: ?string, attempts: int, replays: int, received_at: ?string,
+     *     quarantined_at: ?string, dismissed_at: ?string, dismissed_by: ?string, dismiss_reason: ?string}> times in UTC
+     */
+    public function list(int $limit = 50, int $offset = 0, bool $withDismissed = false): array
+    {
+        return DB::table(self::TABLE)
+            ->whereIn('status', $withDismissed ? [ReceiptProcessor::QUARANTINED, ReceiptProcessor::DISMISSED] : [ReceiptProcessor::QUARANTINED])
+            ->orderByDesc('id')->limit(max(1, min(500, $limit)))->offset(max(0, $offset))
+            ->get(['id', 'connection_id', 'provider', 'environment', 'event_type', 'provider_event_id', 'status', 'last_error_code', 'attempts', 'replays',
+                'received_at', 'quarantined_at', 'updated_at', 'dismissed_at', 'dismissed_by', 'dismiss_reason'])
+            ->map(static fn (object $r) => [
+                'id' => (int) $r->id,
+                'connection_id' => (string) $r->connection_id,
+                'provider' => (string) $r->provider,
+                'environment' => (string) $r->environment,
+                'event_type' => (string) $r->event_type,
+                'provider_event_id' => (string) $r->provider_event_id,
+                'status' => (string) $r->status,
+                'code' => $r->last_error_code === null ? null : (string) $r->last_error_code,
+                'attempts' => (int) $r->attempts,
+                'replays' => (int) $r->replays,
+                'received_at' => self::time($r->received_at),
+                // Receipts quarantined before the time was kept show their last change.
+                'quarantined_at' => self::time($r->quarantined_at ?? $r->updated_at),
+                'dismissed_at' => self::time($r->dismissed_at),
+                'dismissed_by' => $r->dismissed_by === null ? null : (string) $r->dismissed_by,
+                'dismiss_reason' => $r->dismiss_reason === null ? null : (string) $r->dismiss_reason,
+            ])->values()->all();
+    }
+
+    /**
+     * Processes a quarantined receipt again now, with a fresh set of attempts.
+     *
+     * @param string $actor who asks, at most 64 bytes, kept on the receipt
+     * @return array{status: string, code: ?string} where the receipt is after this run: done, quarantined again with
+     *         its code, retry (e.g. its provider package is not installed), or still processing in another worker
+     * @throws FinanceException when the receipt does not exist, is not quarantined or is never replayed
+     */
+    public function replay(int $id, string $actor): array
+    {
+        $receipt = $this->quarantinedReceipt($id);
+
+        if (in_array($receipt->last_error_code, self::NOT_REPLAYABLE, true)) {
+            throw new FinanceException("Receipt {$id} is for another environment or account ({$receipt->last_error_code}): it is never processed, only dismissed.");
+        }
+
+        $now = Carbon::now();
+        $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)
+            ->where(static fn ($q) => $receipt->last_error_code === null ? $q->whereNull('last_error_code') : $q->where('last_error_code', $receipt->last_error_code))
+            ->update([
+                'status' => ReceiptProcessor::RETRY,
+                'attempts' => 0,
+                'next_at' => $now,
+                'lease_token' => null,
+                'lease_until' => null,
+                'replays' => DB::raw('replays + 1'),
+                'replayed_at' => $now,
+                'replayed_by' => self::actor($actor),
+                'updated_at' => $now,
+            ]);
+
+        if ($moved !== 1) {
+            throw new FinanceException("Receipt {$id} changed meanwhile; nothing was replayed.");
+        }
+
+        try {
+            $this->processor->process($id);
+        } catch (\Throwable) {
+            // Due for retry already: the scheduled run picks it up.
+        }
+
+        // Read back: the scheduled run may have claimed it first.
+        $after = DB::table(self::TABLE)->where('id', $id)->first(['status', 'last_error_code']);
+
+        return ['status' => (string) $after->status, 'code' => $after->last_error_code === null ? null : (string) $after->last_error_code];
+    }
+
+    /**
+     * Closes a quarantined receipt without processing it. Nothing is deleted.
+     *
+     * @param string $actor who decides, at most 64 bytes
+     * @param string $reason why, 1 to 500 characters
+     * @throws FinanceException when the receipt does not exist or is not quarantined, or the reason is missing
+     */
+    public function dismiss(int $id, string $actor, string $reason): void
+    {
+        $reason = trim($reason);
+
+        if ($reason === '' || mb_strlen($reason) > 500) {
+            throw new FinanceException('A reason of 1 to 500 characters is required to dismiss a receipt.');
+        }
+
+        $this->quarantinedReceipt($id);
+        $now = Carbon::now();
+        $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)->update([
+            'status' => ReceiptProcessor::DISMISSED,
+            'lease_token' => null,
+            'lease_until' => null,
+            'next_at' => null,
+            'dismissed_at' => $now,
+            'dismissed_by' => self::actor($actor),
+            'dismiss_reason' => $reason,
+            'updated_at' => $now,
+        ]);
+
+        if ($moved !== 1) {
+            throw new FinanceException("Receipt {$id} changed meanwhile; nothing was dismissed.");
+        }
+    }
+
+    private function quarantinedReceipt(int $id): object
+    {
+        $receipt = DB::table(self::TABLE)->where('id', $id)->first(['id', 'status', 'last_error_code']);
+
+        if ($receipt === null) {
+            throw new FinanceException("No webhook receipt {$id}.");
+        }
+
+        if ($receipt->status !== ReceiptProcessor::QUARANTINED) {
+            throw new FinanceException("Receipt {$id} is {$receipt->status}, not quarantined; nothing changed.");
+        }
+
+        return $receipt;
+    }
+
+    private static function actor(string $actor): string
+    {
+        $actor = trim($actor);
+
+        return $actor === '' ? 'console' : mb_strcut($actor, 0, 64, 'UTF-8');
+    }
+
+    private static function time(mixed $value): ?string
+    {
+        return $value === null || $value === '' ? null : Timestamp::format(Carbon::parse((string) $value));
+    }
+}

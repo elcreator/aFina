@@ -358,7 +358,16 @@ final class PaymentRefunder
             new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
             $createdAt,
             $lastDispatchedAt,
+            self::recordedRefundRefs($row),
         );
+    }
+
+    /** @return list<string> provider ids of the payment's other refunds that hold their amount */
+    private static function recordedRefundRefs(object $row): array
+    {
+        return DB::table('afina_refunds')->where('payment_id', $row->payment_id)->where('id', '!=', $row->id)
+            ->whereIn('status', RefundStatus::RESERVING)->whereNotNull('provider_refund_id')
+            ->orderBy('id')->pluck('provider_refund_id')->map(static fn ($ref) => (string) $ref)->values()->all();
     }
 
     /** What the runner stores for a refund() answer; a rejection fails the operation, ambiguity keeps it unknown. */

@@ -15,10 +15,12 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
+use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
 use EvolutionCMS\ServiceProvider;
@@ -40,7 +42,9 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(RecurringPayments::class);
         $this->app->singleton(PaymentJournal::class);
         $this->app->singleton(PaymentQueries::class);
+        $this->app->singleton(RefundQueries::class);
         $this->app->singleton(ReceiptProcessor::class);
+        $this->app->singleton(ReceiptQuarantine::class);
         $this->app->singleton(WebhookReceiver::class);
         $this->app->singleton(PaymentInitiator::class, static fn ($app) => new PaymentInitiator(
             $app->make(ConnectionRepository::class),

@@ -19,6 +19,30 @@
     </form>
     <p class="af-note">{{ $ui->t('ui_payments_intro') }}</p>
 
+    @if(($data['receipts']['receipts'] ?? []) !== [])
+        <section class="af-card" style="margin-bottom:.75rem">
+            <h3>{{ $ui->t('ui_receipts_quarantine') }} <span class="af-badge is-bad">{{ $data['receipts']['total'] }}</span></h3>
+            <p class="af-small af-muted">{{ $ui->t('ui_receipts_quarantine_intro') }}</p>
+            <table class="af-table">
+                <thead><tr><th>#</th><th>{{ $ui->t('ui_time') }}</th><th>{{ $ui->t('ui_provider') }}</th><th>{{ $ui->t('ui_event') }}</th><th>{{ $ui->t('ui_receipt_code') }}</th><th>{{ $ui->t('ui_connection') }}</th><th>{{ $ui->t('ui_receipt_replays') }}</th></tr></thead>
+                <tbody>
+                @foreach($data['receipts']['receipts'] as $r)
+                    <tr>
+                        <td class="num">{{ $r['id'] }}</td>
+                        <td class="af-small">{{ $ui->time($r['quarantined_at']) }}</td>
+                        <td>{{ $r['provider'] }} · <span class="af-badge {{ $r['environment'] === 'live' ? 'is-ok' : '' }}">{{ $r['environment'] }}</span></td>
+                        <td>{{ $r['event_type'] }}<br><code class="af-small" title="{{ $ui->t('ui_receipt_event_id') }}">{{ $r['provider_event_id'] }}</code></td>
+                        <td>@if($r['code'])<code>{{ $r['code'] }}</code>@endif</td>
+                        <td><code class="af-small">{{ $r['connection_id'] }}</code></td>
+                        <td class="num">{{ $r['replays'] }}</td>
+                    </tr>
+                @endforeach
+                </tbody>
+            </table>
+            <p class="af-small">{{ $ui->t('ui_receipts_quarantine_how', ['replay' => 'php artisan afina:finance-receipts --replay=<id>', 'dismiss' => 'php artisan afina:finance-receipts --dismiss=<id> --reason="..."']) }}</p>
+        </section>
+    @endif
+
     @if($list !== null)
         <p class="af-muted">{{ $ui->t('ui_found', ['n' => $list['total']]) }}</p>
         @foreach($list['payments'] as $p)

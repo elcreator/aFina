@@ -25,6 +25,9 @@ final readonly class SubscriptionState
      * @param PendingChange|null $pendingChange a price change the provider will apply on its own
      * @param string|null $customerRef the provider's customer id, an opaque reference (never a name or address)
      * @param string|null $localRef the subscriber reference the site passed at checkout, echoed back from metadata
+     * @param int|null $sequence a counter the provider raises with every change of the subscription (e.g. an object
+     *        version), when it has one: it orders two states observed at the same instant. Null when the provider has
+     *        none; then the stored state wins such a tie at the same status.
      */
     public function __construct(
         public string $subscriptionRef,
@@ -39,6 +42,7 @@ final readonly class SubscriptionState
         public ?PendingChange $pendingChange = null,
         public ?string $customerRef = null,
         public ?string $localRef = null,
+        public ?int $sequence = null,
     ) {
         if ($subscriptionRef === '' || strlen($subscriptionRef) > SubscriptionContract::MAX_REF) {
             throw new FinanceException('A subscription id is 1 to ' . SubscriptionContract::MAX_REF . ' bytes.');
@@ -63,13 +67,17 @@ final readonly class SubscriptionState
                 throw new FinanceException('Customer and local references are 1 to 191 bytes.');
             }
         }
+
+        if ($sequence !== null && $sequence < 0) {
+            throw new FinanceException('A subscription sequence is not negative.');
+        }
     }
 
-    /** What decides whether a newer state is a change: everything but the observation time. */
+    /** What decides whether a newer state is a change: everything but the observation time and sequence. */
     public function content(): array
     {
         $data = $this->toArray();
-        unset($data['observed_at']);
+        unset($data['observed_at'], $data['sequence']);
 
         return $data;
     }
@@ -89,7 +97,7 @@ final readonly class SubscriptionState
             'pending_change' => $this->pendingChange?->toArray(),
             'customer_ref' => $this->customerRef,
             'local_ref' => $this->localRef,
-        ];
+        ] + ($this->sequence === null ? [] : ['sequence' => $this->sequence]);
     }
 
     /** @param array<string, mixed> $data the toArray() form */
@@ -110,6 +118,7 @@ final readonly class SubscriptionState
             is_array($data['pending_change'] ?? null) ? PendingChange::fromArray($data['pending_change']) : null,
             $text('customer_ref'),
             $text('local_ref'),
+            isset($data['sequence']) ? (int) $data['sequence'] : null,
         );
     }
 }

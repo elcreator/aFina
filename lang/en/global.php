@@ -291,6 +291,13 @@ return [
     // Payments.
     'ui_payments_no_finance' => 'aFina Finance is not installed on this site, so there are no payments to show.',
     'ui_payments_intro' => 'Payments as aFina recorded them, with the provider facts behind each one. Customer data is not shown.',
+    'ui_receipts_quarantine' => 'Payment notifications in quarantine',
+    'ui_receipts_quarantine_intro' => 'Verified notifications from payment providers that aFina could not apply safely, for example a refund of a payment it does not know. Nothing was recorded from them. Only their metadata is shown.',
+    'ui_receipts_quarantine_how' => 'After fixing the cause, process one again with :replay, or close it with :dismiss. Closing keeps the notification.',
+    'ui_receipt_code' => 'Reason',
+    'ui_receipt_event_id' => 'Provider event id',
+    'ui_receipt_replays' => 'Replays',
+    'ui_tab_badge_payments' => 'Payment notifications in quarantine: :n',
     'ui_order_deliveries' => 'Deliveries of this order',
     'ui_order_documents' => 'Documents of this order',
     'ui_documents_none' => 'No package has recorded legal documents on this site yet (the documents migration has not run).',

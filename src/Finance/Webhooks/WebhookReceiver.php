@@ -142,11 +142,17 @@ final class WebhookReceiver
                 'last_error_code' => $mismatch ? 'binding_mismatch' : null,
                 'attempts' => 0,
                 'next_at' => $now,
+                'quarantined_at' => $mismatch ? $now : null,
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
 
-            return [(int) $id, $mismatch ? ReceiptProcessor::QUARANTINED : ReceiptProcessor::RECEIVED];
+            if ($mismatch) {
+                return [(int) $id, ReceiptProcessor::quarantined((object) (['id' => $id, 'connection_id' => $connection->id(),
+                    'event_type' => mb_strcut($notification->eventType, 0, 128, 'UTF-8')] + $key), 'binding_mismatch')];
+            }
+
+            return [(int) $id, ReceiptProcessor::RECEIVED];
         } catch (UniqueConstraintViolationException) {
             return $this->repeated($key, $notification->bodyHash);
         }
@@ -154,25 +160,32 @@ final class WebhookReceiver
 
     /**
      * A provider retry of a stored event: no new work. The same event id with a
-     * different body is quarantined; a settled receipt keeps its status and is flagged.
+     * different body is quarantined; a settled receipt keeps its status and is flagged,
+     * and one an operator dismissed stays as it is.
      *
      * @return array{int, string}
      */
     private function repeated(array $key, string $bodyHash): array
     {
-        $existing = DB::table('afina_finance_webhook_receipts')->where($key)->first();
+        $table = static fn () => DB::table('afina_finance_webhook_receipts');
+        $existing = $table()->where($key)->first();
 
         if (hash_equals($existing->body_hash, $bodyHash)) {
             return [(int) $existing->id, 'duplicate'];
         }
 
-        $update = ['last_error_code' => 'body_hash_mismatch', 'updated_at' => Carbon::now()];
+        $now = Carbon::now();
+        $flag = ['last_error_code' => 'body_hash_mismatch', 'updated_at' => $now];
+        $settled = [ReceiptProcessor::DONE, ReceiptProcessor::DISMISSED, ReceiptProcessor::QUARANTINED];
+        // Only a receipt still waiting moves into quarantine, and only that move tells listeners.
+        $moved = $table()->where('id', $existing->id)->whereNotIn('status', $settled)
+            ->update($flag + ['status' => ReceiptProcessor::QUARANTINED, 'lease_token' => null, 'lease_until' => null, 'quarantined_at' => $now]);
 
-        if ($existing->status !== ReceiptProcessor::DONE) {
-            $update += ['status' => ReceiptProcessor::QUARANTINED, 'lease_token' => null, 'lease_until' => null];
+        if ($moved === 1) {
+            ReceiptProcessor::quarantined($existing, 'body_hash_mismatch');
+        } else {
+            $table()->where('id', $existing->id)->whereIn('status', [ReceiptProcessor::DONE, ReceiptProcessor::QUARANTINED])->update($flag);
         }
-
-        DB::table('afina_finance_webhook_receipts')->where('id', $existing->id)->update($update);
 
         return [(int) $existing->id, ReceiptProcessor::QUARANTINED];
     }

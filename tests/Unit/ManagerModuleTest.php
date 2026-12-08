@@ -433,3 +433,41 @@ it('registers the module under Modules where the core offers routing modules, un
 
     expect($app->modules)->toBe([]);
 });
+
+it('shows payment notifications in quarantine by their metadata, with a badge, to a viewer', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $receipt = static fn (string $event, string $status, ?string $code, array $extra = []) => (int) DB::table('afina_finance_webhook_receipts')->insertGetId($extra + [
+        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e55', 'provider' => 'stripe', 'account_key' => 'acct_1', 'environment' => 'live',
+        'provider_event_id' => $event, 'event_type' => 'charge.refunded', 'body_hash' => 'sha256:' . str_repeat('0', 64),
+        'payload' => 'encrypted-' . AFINA_MCP_MARKER, 'status' => $status, 'last_error_code' => $code, 'attempts' => 1,
+        'created_at' => '2026-12-06 09:00:00.000', 'updated_at' => '2026-12-06 09:30:00.000', 'received_at' => '2026-12-06 09:00:00.000',
+    ]);
+    $none = (string) afinaManagerGet(['tab' => 'payments'])->getContent();
+    $held = $receipt('evt_held', 'quarantined', 'dashboard_refund_held', ['quarantined_at' => '2026-12-06 09:10:00.000']);
+    $old = $receipt('evt_old', 'quarantined', 'unknown_payment'); // quarantined before the time was kept
+    $receipt('evt_done', 'done', null);
+    $dismissed = $receipt('evt_gone', 'dismissed', 'unknown_payment', ['dismissed_at' => '2026-12-06 09:40:00.000', 'dismissed_by' => 'console', 'dismiss_reason' => 'not ours']);
+
+    $list = afinaMcpOps()->financeReceipts([]);
+    $html = (string) afinaManagerGet(['tab' => 'payments'])->getContent();
+    $overview = (string) afinaManagerGet(['tab' => 'overview'])->getContent();
+
+    expect($none)->not->toContain('Payment notifications in quarantine')
+        ->and($list['total'])->toBe(2)
+        ->and(array_column($list['receipts'], 'id'))->toBe([$old, $held])
+        ->and($list['receipts'][1])->toBe([
+            'id' => $held, 'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e55', 'provider' => 'stripe', 'environment' => 'live',
+            'event_type' => 'charge.refunded', 'provider_event_id' => 'evt_held', 'status' => 'quarantined', 'code' => 'dashboard_refund_held',
+            'attempts' => 1, 'replays' => 0, 'received_at' => '2026-12-06T09:00:00.000Z', 'quarantined_at' => '2026-12-06T09:10:00.000Z',
+            'replayed' => null, 'dismissed' => null,
+        ])
+        ->and($list['receipts'][0]['quarantined_at'])->toBe('2026-12-06T09:30:00.000Z')
+        ->and(afinaMcpOps()->financeReceipts(['status' => 'dismissed'])['receipts'][0])->toMatchArray(['id' => $dismissed,
+            'dismissed' => ['at' => '2026-12-06T09:40:00.000Z', 'by' => 'console', 'reason' => 'not ours']])
+        ->and(fn () => afinaMcpOps()->financeReceipts(['status' => 'done']))->toThrow(\Elcreator\aFina\Admin\AdminFailure::class)
+        ->and(afinaMcpOps()->financeReceiptCount())->toBe(2)
+        ->and($html)->toContain('Payment notifications in quarantine')->toContain('dashboard_refund_held')->toContain('evt_held')
+        ->toContain('afina:finance-receipts --replay=&lt;id&gt;')->not->toContain('evt_done')->not->toContain('evt_gone')
+        ->and($html . $overview . json_encode($list))->not->toContain(AFINA_MCP_MARKER)
+        ->and($overview)->toContain('title="Payment notifications in quarantine: 2"');
+});

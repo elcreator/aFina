@@ -38,7 +38,7 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | --- | --- | --- |
 | `afina:jobs:drain` | always | runs queued background jobs (see "Background jobs") |
 | `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see "sCommerce adapter") |
-| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due |
+| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see "Finance") |
 | `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
 
 They run only if the server's cron calls the CMS scheduler every minute, for example:
@@ -547,6 +547,7 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
 | `aCloudflare.CollectBypass` | aFina answers | `{paths: ["/afina/finance/webhooks/*", "/afina/webhooks/*"], cookies: [], query_params: [], waf_skip: true}`: the public webhook routes, under the site's base URL (`EVO_BASE_URL`), never cached, challenged or put behind the WAF |
 | `afina.WebhookRejected` | aFina fires | `{route, provider, connection_public_id, reason, ip, at}` |
 | `afina.PaymentAttemptRefused` | aFina fires | `{reason, order_local_id, method_code, ip, at}` |
+| `afina.FinanceReceiptQuarantined` | aFina fires | `{receipt_id, connection_id, provider, environment, event_type, code, at}` |
 | `evo.SubjectData` | aFina fires, packages answer | see **Data minimisation and data subjects** |
 
 - **`afina.WebhookRejected`** comes from both webhook routes. `route` is the URI template
@@ -560,6 +561,11 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
   often, whoever called it; from the sCommerce checkout, `method_unavailable` (method switched off or unusable,
   currency not supported, no live connection) and `nothing_due`. `order_local_id` is null when the order was not read
   yet, and listing or rendering payment methods never fires it.
+- **`afina.FinanceReceiptQuarantined`**: a verified payment notification went into quarantine (see **Webhooks** under
+  "Finance"), so a mailer or chat package can tell the operator. Fired once when a receipt moves into quarantine, after
+  that is stored, from the webhook route or a receipts worker; it carries no IP. `code` is the reason,
+  such as `unknown_payment`, `binding_mismatch`, `body_hash_mismatch`, `processing_failed` or a provider's own code;
+  no notification content, payment or customer.
 - **IP rule.** The IP comes from `request()->ip()` and nothing else: never from `ClientIp::fromServer()`, `REMOTE_ADDR`
   or forwarded headers read directly. Behind a proxy or CDN, the trusted proxy setup (aCloudflare does it for
   Cloudflare) makes `request()->ip()` correct. Outside a request, such as a console worker, `ip` is null. Code
@@ -601,6 +607,16 @@ operations come later.
   retries. A fact links to its payment by remote payment id, or by its own payment reference when the remote id is
   another object of that payment. The same event id with a different body, a notification for another environment
   or account, and an unknown payment are quarantined, never matched by amount.
+- **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing
+  after ten attempts goes there too (`processing_failed`). Each move into quarantine stamps `quarantined_at` and fires
+  `afina.FinanceReceiptQuarantined`. The Payments tab lists them by metadata only (provider, environment, connection,
+  event type and id, code, time). `php artisan afina:finance-receipts --list` (with `--all`, dismissed ones too)
+  shows the same. `--replay=<id>` processes one again at once with fresh attempts, after the cause is fixed: facts
+  are deduplicated, so a replay never records money twice, and a receipt that still cannot be applied returns to
+  quarantine with its replay counted. A notification for another environment or account (`binding_mismatch`) is never
+  replayed. `--dismiss=<id> --reason="..."` closes one without processing (status `dismissed`) and keeps who
+  (`--actor`, default `console`), when and why; no receipt or payload is ever deleted. Both act only on a receipt
+  that is quarantined at that moment, so a repeat changes nothing.
 - **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
   provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
@@ -668,6 +684,14 @@ money went back: only a provider fact records a refund.
   notification that arrives before the answer confirms the same refund; a dashboard refund gets its own confirmed
   row without an operation. A refund over the captured amount is quarantined (`over_refund`), never applied.
   `FactKind::REFUND_FAILED` releases a pending refund. The payment status stays `captured`.
+- **Reading refunds.** `Finance\Refunds\RefundQueries::forPayment($paymentUuid)` lists every refund of a payment,
+  oldest first, as `RefundRecord`s: `uuid`, `providerRefundId`, `status` (`requested`, `pending`, `unknown`,
+  `confirmed` or `failed`), `amountMinor`, `currency`, `origin` (`afina`, or `provider` for a refund recorded from a
+  fact alone, such as one made in the dashboard) and `createdAt`. A provider also gets
+  `RefundRequest::$recordedRefundRefs` with `refund()` and `findRefund()`: the provider refund ids aFina already holds
+  for the payment's other refunds that keep their amount. A dashboard refund missing from it is not recorded yet, so
+  the provider may answer a site refund of the same money with it instead of refunding again; one listed there is
+  never such an answer.
 - **Event.** `PaymentRefunded` carries `refund_id`, `payment_id`, `fact_id`, `parent_fact_id`, `provider`,
   `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
   `refund_of` (`fact_id` and `provider_ref` of the capture), `refunded_at`, `reason`, `ledger_kind`, `method_code`,
@@ -752,8 +776,11 @@ belong to a subscriptions package.
   never by a timer of the site, so the renewal is always billed at the right price. Until then the state carries it
   as `pending_change` (`price_ref`, `effective_at`).
 - **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
-  (`afina_subscriptions`) and ordered by its provider time. At the same instant the status further in the lifecycle
-  wins (`incomplete`, `active`, `past_due`, `canceled`). Each change publishes `SubscriptionChanged` with a `revision`
+  (`afina_subscriptions`) and ordered by its provider time. At the same instant a higher `SubscriptionState::$sequence`
+  wins when both states carry one (a counter the provider raises with every change, such as an object version);
+  otherwise the status further in the lifecycle wins (`incomplete`, `active`, `past_due`, `canceled`), and with the
+  same status the stored state stays, so two reads of one second never flip by arrival order. The sequence is not
+  published. Each change publishes `SubscriptionChanged` with a `revision`
   one higher; a late notification changes nothing, except that it fills a `local_ref` or customer the stored state
   lacks (a `local_ref` is published as a new revision). A state observed more than the five-minute event clock skew ahead
   of now is rejected (`invalid_event`), so it never outranks later reports.
@@ -1081,7 +1108,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   `permission_denied` or `failed`, which picks the message), and a normalized value is stored instead of the typed one.
 - **Payments**: by order and status, with amounts, the pending stage, provider facts, refunds with their status
   (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
-  customer data.
+  customer data. Above them, payment notifications in quarantine by their metadata, with how to replay or dismiss
+  them from the console; the tab shows how many wait.
 - **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
   dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
   tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With

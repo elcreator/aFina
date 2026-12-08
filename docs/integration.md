@@ -1077,6 +1077,7 @@ constructor; they return read-only objects and change nothing.
 | The local side of many remote ids | `References\ExternalReferenceRepository::reverseMany(...)` |
 | Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)` |
 | The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`, optionally with `commerceSource`, `orderLocalType` and `offset` for paging: none without Finance |
+| The refunds of a payment (Finance) | `Finance\Refunds\RefundQueries::forPayment($paymentUuid)`: `RefundRecord`s oldest first, whatever their status; none without Finance |
 | Whether the kernel tables exist yet | `Connections\ConnectionRepository::installed()` |
 | The connection of a binding, or of a config key | `ConnectionRepository::find($provider, $accountKey, $environment)`, `findByConfigKey($configKey)`: a `Connection` or null |
 | All live mappings of a connection, by domain | `Mappings\MappingRepository::page($connectionId, $environment, $limit, $domains, $cursor)`: a `MappingPage` (`items`, `nextCursor`) |
@@ -1157,7 +1158,11 @@ $inUse = $references->existsForConnection($connection->id());
 `FactQueries` answers accepted facts only, never a quarantined record. `findByAlias()` takes the alias type and value
 a candidate declared (`receipt` for the receipt id). `reverseMany()` is `reverse()` for many remote ids of one scope
 in one call, oldest binding first. `PaymentQueries` lives in Finance, so only packages that require Finance use it;
-`PaymentRecord::$id` is the payment uuid that its `PaymentCaptured` events name as `source_entity_id`.
+`PaymentRecord::$id` is the payment uuid that its `PaymentCaptured` events name as `source_entity_id`. `RefundQueries`
+too: `RefundRecord::$uuid` is the `refund_id` of the refund's `PaymentRefunded`, `RefundRecord::$status` one of
+`requested`, `pending`, `unknown`, `confirmed` and `failed` (every one but `failed` holds its amount), and
+`RefundRecord::$origin` is `afina` for a refund requested through `PaymentRefunder` or `provider` for one recorded from
+a provider fact alone, such as a refund made in the provider's dashboard.
 
 ### Connector webhooks
 
@@ -1317,11 +1322,28 @@ The registry checks that the class implements the contract of every declared cap
 | `PaymentProviderInterface` (always) | `manifest()`, `health(ConnectionInterface)`, `create(PaymentRequest): PaymentResult` | `create()` is called only through the `OperationRunner`. Read secrets with `$request->credentials->get('secret_key')` and pass `$request->idempotencyKey` on as the provider's idempotency key. Providers return data and never store or publish anything. |
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
-| `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. |
+| `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. |
 | `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. See [Recurring payments and one order per period](#recurring-payments-and-one-order-per-period). |
 
 Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
 `PaymentFee`, which reach the event's `fees`.
+
+**Refunds made in the provider's dashboard.** Someone with access to the provider may refund there, before or instead
+of the site. Its notification is a `FactKind::REFUND` fact without `refundRef`; aFina records it as a refund of its
+own (origin `provider`) and counts it against the capture, so a later site refund of the same money is refused. A
+provider that holds such notifications for the operator, or misses them, can answer a site refund with a dashboard
+refund it finds for the payment instead of refunding again, but only one whose id is not in
+`RefundRequest::$recordedRefundRefs`: those are recorded already. `RefundQueries::forPayment()` gives the same
+picture outside a refund call.
+
+**Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
+an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
+`invalid_event` or a code of your own like `dashboard_refund_held`; never a message with personal data. The receipt is
+quarantined with that code, `afina.FinanceReceiptQuarantined` tells the operator, and after the cause is fixed
+`afina:finance-receipts --replay=<id>` runs `normalize()` again on the stored notification. `normalize()` therefore
+has to give the same facts for the same notification whenever it runs; for a provider fact, take times from the
+provider, never from the site's clock. Any other exception retries the receipt and quarantines it after ten
+attempts (`processing_failed`).
 
 The most important rule: **answer `unknown` when you do not know.** A timeout after sending is
 `OutcomeStatus::UNKNOWN` (or `RefundResult::unknown()`), never a guess and never `REJECTED`. aFina then recovers through
@@ -1347,7 +1369,10 @@ A provider that bills subscriptions declares `ProviderManifest::CAPABILITY_RECUR
 `subscription()`. Its `normalize()` returns `SubscriptionState`s next to money facts in `ProviderFacts`, and marks
 invoice facts with `ProviderFact::$invoice` (a `SubscriptionInvoice`): a paid invoice is a `FactKind::CAPTURE`, a
 failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `active`, `past_due` and `canceled`, and
-let the provider apply a price change at the period end itself, never a timer of the site.
+let the provider apply a price change at the period end itself, never a timer of the site. When the provider has a
+counter it raises with every change of the subscription (an object version), pass it as `SubscriptionState::$sequence`:
+two states observed at the same instant are ordered by it. Without it the status further in the lifecycle wins such a
+tie, and with the same status the state stored first stays.
 
 A subscriptions package calls the provider through `RecurringPayments` and never directly. It consumes
 `SubscriptionChanged` by `revision`, and turns each `SubscriptionInvoicePaid` into an order of its own, so a refund

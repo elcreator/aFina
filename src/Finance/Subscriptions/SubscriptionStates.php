@@ -24,9 +24,11 @@ use Illuminate\Support\Str;
  * change with go through here alike, ordered by their provider time:
  *
  * - a later observation wins; an earlier one is stale and changes nothing;
- * - at the same instant the status further in the lifecycle (incomplete, active, past_due, canceled) wins, as
- *   in the Buy Me a Coffee subscription state; with the same status a different content is taken;
- * - a newer observation with the same content moves the observation time only, without an event.
+ * - at the same instant a higher provider sequence wins, when both states carry one (SubscriptionState::$sequence);
+ * - otherwise the status further in the lifecycle (incomplete, active, past_due, canceled) wins, as in the Buy Me a
+ *   Coffee subscription state; with the same status the stored state stays, without a change or an event, so two
+ *   reads of one second never flip back and forth by the order they arrive in;
+ * - a newer observation with the same content moves the observation time (and sequence) only, without an event.
  *
  * Each change raises `revision` by one, so a consumer applies events by revision and ignores late ones.
  * A reference the newer state lacks (customer, local) keeps its stored value, and an older state still fills a
@@ -108,17 +110,23 @@ final class SubscriptionStates
         $incoming = $state;
         $state = new SubscriptionState($state->subscriptionRef, $state->status, $state->observedAt, $state->planRef, $state->priceRef,
             $state->currentPeriodStart, $state->currentPeriodEnd, $state->cancelAtPeriodEnd, $state->canceledAt, $state->pendingChange,
-            $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef);
+            $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef, $state->sequence);
         $changed = $state->content() !== $stored->content();
         $order = strcmp($state->observedAt, $stored->observedAt);
+
+        if ($order === 0 && $state->sequence !== null && $stored->sequence !== null) {
+            $order = $state->sequence <=> $stored->sequence;
+        }
+
         $rank = SubscriptionContract::rank($state->status) <=> SubscriptionContract::rank($stored->status);
 
-        if ($order < 0 || ($order === 0 && ($rank < 0 || ($rank === 0 && !$changed)))) {
+        if ($order < 0 || ($order === 0 && $rank <= 0)) {
             return $this->fillRefs($connection, $row, $stored, $incoming, $causationId);
         }
 
         if (!$changed) {
-            DB::table(self::TABLE)->where('id', $row->id)->update(['observed_at' => self::column($state->observedAt), 'updated_at' => $now]);
+            DB::table(self::TABLE)->where('id', $row->id)
+                ->update(['observed_at' => self::column($state->observedAt), 'sequence' => $state->sequence, 'updated_at' => $now]);
 
             return self::UNCHANGED;
         }
@@ -151,7 +159,8 @@ final class SubscriptionStates
         }
 
         $merged = new SubscriptionState($stored->subscriptionRef, $stored->status, $stored->observedAt, $stored->planRef, $stored->priceRef,
-            $stored->currentPeriodStart, $stored->currentPeriodEnd, $stored->cancelAtPeriodEnd, $stored->canceledAt, $stored->pendingChange, $customer, $local);
+            $stored->currentPeriodStart, $stored->currentPeriodEnd, $stored->cancelAtPeriodEnd, $stored->canceledAt, $stored->pendingChange, $customer, $local,
+            $stored->sequence);
         $revision = (int) $row->revision + 1;
         $event = $this->event($connection, $merged, $stored->status, $revision, $causationId);
         DB::table(self::TABLE)->where('id', $row->id)->update($refs + ['revision' => $revision]);
@@ -203,6 +212,7 @@ final class SubscriptionStates
             'pending_price_ref' => $state->pendingChange?->priceRef,
             'pending_effective_at' => self::column($state->pendingChange?->effectiveAt),
             'observed_at' => self::column($state->observedAt),
+            'sequence' => $state->sequence,
         ];
     }
 
@@ -231,6 +241,7 @@ final class SubscriptionStates
             $row->pending_price_ref === null ? null : new PendingChange((string) $row->pending_price_ref, (string) self::time($row->pending_effective_at)),
             $row->customer_ref === null ? null : (string) $row->customer_ref,
             $row->local_ref === null ? null : (string) $row->local_ref,
+            isset($row->sequence) ? (int) $row->sequence : null,
         );
     }
 }
