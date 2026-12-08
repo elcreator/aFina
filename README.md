@@ -758,12 +758,14 @@ belong to a subscriptions package.
 - **Invoices.** A paid invoice arrives as a `FactKind::CAPTURE` fact carrying `ProviderFact::$invoice`. It needs no
   payment opened at checkout: the journal opens one payment per invoice, records the capture and publishes
   `SubscriptionInvoicePaid`. A failed attempt (`FactKind::FAILURE` with the invoice) publishes
-  `SubscriptionInvoiceFailed` once per attempt number and touches no payment.
+  `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
 - **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of
   its period: `SubscriptionInvoices::allocate($connectionId, $invoiceRef, 'scommerce', 'order', $orderId)` writes the
   order onto the payment and publishes it. The call is idempotent by the provider invoice id: the same order again is
   a duplicate, another order throws `AllocationConflictException`. An allocation made before the invoice is paid is
-  reserved, and the capture then publishes at once. Without a shop, `allocateToSubscriptions()` allocates to
+  reserved, and the capture then publishes at once. The allocation and the paid notification lock the invoice row
+  before the payment, so neither misses the other; a retried `allocate()` applies a reserved order its payment lacks.
+  Without a shop, `allocateToSubscriptions()` allocates to
   `commerce_source = subscriptions`. `SubscriptionInvoices::held()` lists paid invoices still waiting.
 - **Refunds.** A period is refunded as its order through `PaymentRefunder`, like any payment; the other periods stay
   untouched. Before the allocation it refuses with `allocation_pending`. A refund made in the provider's dashboard

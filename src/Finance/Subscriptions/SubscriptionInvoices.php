@@ -41,8 +41,11 @@ use Illuminate\Support\Str;
  *   `subscriptions` / `subscription_invoice` / the invoice id, so PaymentCaptured always precedes PaymentRefunded.
  * - held() lists paid invoices that wait for an allocation; nothing allocates them by a timer.
  *
+ * Every path locks the invoice row before its payment, so an allocation and the first paid notification serialize
+ * on that row: either the capture sees the reserved order or the allocation sees the payment.
+ *
  * A failed attempt (a FAILURE fact carrying the invoice) publishes SubscriptionInvoiceFailed once per attempt
- * number and touches no payment; after the invoice is paid, late failures are ignored.
+ * number, in any order, and touches no payment; after the invoice is paid, late failures are ignored.
  */
 final class SubscriptionInvoices
 {
@@ -56,6 +59,7 @@ final class SubscriptionInvoices
     public const KEY = 'afina.subscription.invoice:';
 
     private const TABLE = 'afina_subscription_invoices';
+    private const FAILURES = 'afina_subscription_invoice_failures';
 
     public function __construct(private EventPublisher $publisher)
     {
@@ -85,16 +89,18 @@ final class SubscriptionInvoices
         }
 
         return DB::transaction(function () use ($connectionId, $invoiceRef, $commerceSource, $orderLocalType, $orderLocalId) {
-            // Payment before invoice row, as the journal locks them.
-            $payment = DB::table('afina_payments')->where('create_operation_key', self::key($connectionId, $invoiceRef))->lockForUpdate()->first();
             $row = $this->row($connectionId, $invoiceRef);
+            $payment = $this->lockedPayment($connectionId, $invoiceRef);
 
             if ($row->allocated_at !== null) {
                 if ([$row->commerce_source, $row->order_local_type, $row->order_local_id] !== [$commerceSource, $orderLocalType, $orderLocalId]) {
                     throw new AllocationConflictException($invoiceRef, $row->commerce_source, $row->order_local_type, $row->order_local_id);
                 }
 
-                return new InvoiceAllocation(InvoiceAllocation::DUPLICATE, $invoiceRef, $payment?->uuid);
+                // A paid invoice whose payment never got the reserved order still holds PaymentCaptured: applied now.
+                if ($payment === null || !self::waits($payment)) {
+                    return new InvoiceAllocation(InvoiceAllocation::DUPLICATE, $invoiceRef, $payment?->uuid);
+                }
             }
 
             $events = $this->link($row, $payment, $commerceSource, $orderLocalType, $orderLocalId);
@@ -124,7 +130,7 @@ final class SubscriptionInvoices
     {
         return DB::table(self::TABLE . ' as i')
             ->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
-            ->whereNull('i.allocated_at')
+            ->where('p.commerce_source', '')
             ->orderBy('i.id')
             ->limit(max(1, min(500, $limit)))
             ->get(['i.connection_id', 'i.invoice_ref', 'i.subscription_ref', 'p.uuid', 'p.environment', 'p.captured_minor', 'p.currency', 'p.created_at'])
@@ -140,10 +146,11 @@ final class SubscriptionInvoices
             ])->values()->all();
     }
 
-    /** Whether the payment pays a subscription invoice that is not allocated to an order yet. */
+    /** Whether the payment pays a subscription invoice and has no order yet, so its PaymentCaptured is held. */
     public static function isHeld(int $paymentId): bool
     {
-        return DB::table(self::TABLE)->where('payment_id', $paymentId)->whereNull('allocated_at')->exists();
+        return DB::table(self::TABLE . ' as i')->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
+            ->where('i.payment_id', $paymentId)->where('p.commerce_source', '')->exists();
     }
 
     /** afina_payments.create_operation_key of the payment of an invoice. */
@@ -160,13 +167,15 @@ final class SubscriptionInvoices
     {
         $invoice = $fact->invoice ?? throw new FinanceException('The fact settles no subscription invoice.');
         $key = self::key($connection->id(), $invoice->invoiceRef);
-        $payment = DB::table('afina_payments')->where('create_operation_key', $key)->lockForUpdate()->first();
+        $capture = $fact->kind === FactKind::CAPTURE;
+        $row = $capture ? $this->row($connection->id(), $invoice->invoiceRef, $invoice->subscriptionRef)
+            : $this->lockedRow($connection->id(), $invoice->invoiceRef);
+        $payment = $this->lockedPayment($connection->id(), $invoice->invoiceRef);
 
-        if ($payment !== null || $fact->kind !== FactKind::CAPTURE) {
+        if ($payment !== null || !$capture) {
             return $payment;
         }
 
-        $row = $this->row($connection->id(), $invoice->invoiceRef, $invoice->subscriptionRef);
         $allocated = $row->allocated_at !== null;
         $now = Carbon::now();
         $context = new ExecutionContext($connection->environment(), $connection->id(), $connection->accountKey(), IntegrationEvent::newId());
@@ -199,10 +208,21 @@ final class SubscriptionInvoices
         return $payment;
     }
 
-    /** @internal Whether PaymentJournal holds the payment's PaymentCaptured: it pays an invoice not allocated yet. */
+    /** @internal Whether PaymentJournal holds the payment's PaymentCaptured: it pays an invoice and has no order yet. */
     public function holds(object $payment): bool
     {
-        return self::isHeld((int) $payment->id);
+        return self::waits($payment) && DB::table(self::TABLE)->where('payment_id', $payment->id)->exists();
+    }
+
+    /**
+     * @internal For PaymentJournal, before it locks a payment it found by a provider reference: locks the
+     * invoice row of an invoice payment first, in the order allocate() locks them.
+     */
+    public function lockFor(object $payment): void
+    {
+        if (str_starts_with((string) $payment->create_operation_key, self::KEY)) {
+            DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
+        }
     }
 
     /**
@@ -253,7 +273,9 @@ final class SubscriptionInvoices
             return PaymentJournal::UNCHANGED;
         }
 
-        if ($invoice->attempt <= (int) $row->failed_attempts) {
+        $attempt = DB::table(self::FAILURES)->where('invoice_id', $row->id)->where('attempt', $invoice->attempt);
+
+        if ($attempt->exists()) {
             return PaymentJournal::DUPLICATE;
         }
 
@@ -283,36 +305,60 @@ final class SubscriptionInvoices
             throw new QuarantineException('invalid_event');
         }
 
-        DB::table(self::TABLE)->where('id', $row->id)->update([
-            'failed_attempts' => $invoice->attempt,
-            'subscription_ref' => $invoice->subscriptionRef,
-            'updated_at' => Carbon::now(),
-        ]);
+        $now = Carbon::now();
+        DB::table(self::FAILURES)->insert(['invoice_id' => $row->id, 'attempt' => $invoice->attempt, 'created_at' => $now]);
+        DB::table(self::TABLE)->where('id', $row->id)->update(['subscription_ref' => $invoice->subscriptionRef, 'updated_at' => $now]);
         $this->publisher->publish($event);
 
         return PaymentJournal::APPLIED;
     }
 
     /**
-     * @internal For PaymentJournal, before a refund of a held payment: allocates it to the invoice under
-     * `subscriptions` and publishes its PaymentCaptured. Returns the payment row as it is now, locked.
+     * @internal For PaymentJournal, before a refund of a held payment: applies the order reserved for the invoice
+     * or, without one, allocates it to the invoice under `subscriptions`, and publishes its PaymentCaptured.
+     * Returns the payment row as it is now, locked.
      */
     public function releaseHeld(object $payment): object
     {
         $row = DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
 
-        if ($row === null || $row->allocated_at !== null) {
+        if ($row === null || !self::waits($payment)) {
             return $payment;
         }
 
-        $this->link($row, $payment, self::COMMERCE_SOURCE, self::INVOICE_TYPE, self::invoiceOrderId((string) $row->invoice_ref));
+        $row->allocated_at !== null
+            ? $this->link($row, $payment, (string) $row->commerce_source, (string) $row->order_local_type, (string) $row->order_local_id)
+            : $this->link($row, $payment, self::COMMERCE_SOURCE, self::INVOICE_TYPE, self::invoiceOrderId((string) $row->invoice_ref));
 
         return DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
+    }
+
+    /** The invoice row, locked, or null. */
+    private function lockedRow(string $connectionId, string $invoiceRef): ?object
+    {
+        return DB::table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_ref', $invoiceRef)->lockForUpdate()->first();
+    }
+
+    /** The invoice's payment, locked, or null; lock its invoice row first. */
+    private function lockedPayment(string $connectionId, string $invoiceRef): ?object
+    {
+        return DB::table('afina_payments')->where('create_operation_key', self::key($connectionId, $invoiceRef))->lockForUpdate()->first();
+    }
+
+    /** Whether an invoice payment has no order yet. */
+    private static function waits(object $payment): bool
+    {
+        return (string) $payment->commerce_source === '';
     }
 
     /** The invoice row, created when missing, locked. */
     private function row(string $connectionId, string $invoiceRef, string $subscriptionRef = ''): object
     {
+        // Insert only when missing: an ignored duplicate insert may leave a shared lock (InnoDB) that deadlocks two lockers.
+        if (($row = $this->lockedRow($connectionId, $invoiceRef)) !== null) {
+            return $row;
+        }
+
         $now = Carbon::now();
         DB::table(self::TABLE)->insertOrIgnore(['connection_id' => $connectionId, 'invoice_ref' => $invoiceRef, 'subscription_ref' => $subscriptionRef,
             'created_at' => $now, 'updated_at' => $now]);
@@ -328,7 +374,7 @@ final class SubscriptionInvoices
     {
         $now = Carbon::now();
         $order = ['commerce_source' => $commerceSource, 'order_local_type' => $orderLocalType, 'order_local_id' => $orderLocalId];
-        DB::table(self::TABLE)->where('id', $row->id)->update($order + ['allocated_at' => $now, 'updated_at' => $now]);
+        DB::table(self::TABLE)->where('id', $row->id)->update($order + ['allocated_at' => $row->allocated_at ?? $now, 'updated_at' => $now]);
 
         if ($payment === null) {
             return [];

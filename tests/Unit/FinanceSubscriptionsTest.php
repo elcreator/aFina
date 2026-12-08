@@ -354,6 +354,85 @@ it('allocates to subscriptions on a site without a shop', function () {
         ->and(afinaSubsEvents('PaymentCaptured')[0]->payload['allocations'][0])->toMatchArray(['commerce_source' => 'subscriptions', 'order_local_id' => 'period-7']);
 });
 
+it('serializes an allocation with a paid notification that lands before its lock', function () {
+    $fired = false;
+    // The notification commits after allocate() starts but before it locks the invoice row.
+    DB::listen(function ($query) use (&$fired) {
+        if (!$fired && str_contains($query->sql, 'afina_subscription_invoices') && str_starts_with(strtolower(ltrim($query->sql)), 'insert')) {
+            $fired = true;
+            afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+        }
+    });
+
+    $allocation = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $payment = afinaSubsPayment();
+    $captured = afinaSubsEvents('PaymentCaptured');
+
+    expect($fired)->toBeTrue()
+        ->and($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and($allocation->paymentId)->toBe($payment->uuid)
+        ->and([$payment->commerce_source, $payment->order_local_type, $payment->order_local_id])->toBe(['scommerce', 'order', '501'])
+        ->and($captured)->toHaveCount(1)
+        ->and($captured[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(afinaSubsInvoices()->held())->toBe([]);
+});
+
+it('repairs a reservation whose payment never got the order on the next allocate()', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    // What the race left before: the invoice reserved for the order, its payment without it and PaymentCaptured unpublished.
+    DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_1')->update(['commerce_source' => 'scommerce', 'order_local_type' => 'order',
+        'order_local_id' => '501', 'allocated_at' => Carbon::now()]);
+
+    try {
+        afinaSubsRefund(afinaSubsPayment()->uuid, 1490);
+        $reason = null;
+    } catch (RefundRefusedException $e) {
+        $reason = $e->reason;
+    }
+
+    $held = afinaSubsInvoices()->held();
+    $repaired = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $again = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $payment = afinaSubsPayment();
+    $captured = afinaSubsEvents('PaymentCaptured');
+
+    expect($reason)->toBe(RefundRefusedException::ALLOCATION_PENDING)
+        ->and($held)->toHaveCount(1)
+        ->and($repaired->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and($repaired->eventIds)->toHaveCount(1)
+        ->and($again->status)->toBe(InvoiceAllocation::DUPLICATE)
+        ->and([$payment->commerce_source, $payment->order_local_type, $payment->order_local_id])->toBe(['scommerce', 'order', '501'])
+        ->and($captured)->toHaveCount(1)
+        ->and($captured[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(fn () => afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '502'))->toThrow(AllocationConflictException::class);
+});
+
+it('announces a reserved order of a stuck payment before a refund made in the provider dashboard', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_1')->update(['commerce_source' => 'scommerce', 'order_local_type' => 'order',
+        'order_local_id' => '501', 'allocated_at' => Carbon::now()]);
+
+    afinaSubsDeliver('evt_re_1', 'refund.succeeded', ['payment_id' => 'pi_in_1', 'refund_id' => 're_dash_1', 'capture_id' => 'ch_1',
+        'amount_minor' => 1490, 'currency' => 'EUR', 'occurred_at' => '2026-12-06T09:59:40.000Z']);
+
+    expect(afinaSubsTypes())->toBe([SubscriptionContract::INVOICE_PAID, 'PaymentCaptured', 'PaymentRefunded'])
+        ->and(afinaSubsEvents('PaymentCaptured')[0]->payload['allocations'][0]['order_local_id'])->toBe('501')
+        ->and(afinaSubsEvents('PaymentRefunded')[0]->payload['allocations'][0]['order_local_id'])->toBe('501');
+});
+
+it('publishes each failed attempt once, in any order', function () {
+    $failed = static fn (int $attempt, string $id) => afinaSubsDeliver($id, 'invoice.payment_failed', ['payment_id' => 'pi_in_1', 'invoice_id' => 'in_1',
+        'subscription_id' => 'sub_1', 'attempt' => $attempt, 'failure_code' => 'card_declined', 'amount_minor' => 1490, 'currency' => 'EUR',
+        'occurred_at' => '2026-12-06T09:5' . $attempt . ':00.000Z']);
+
+    $failed(2, 'evt_f_2');
+    $failed(1, 'evt_f_1');
+    $failed(2, 'evt_f_2_again');
+    $failed(1, 'evt_f_1_again');
+
+    expect(array_map(static fn ($e) => $e->payload['attempt'], afinaSubsEvents(SubscriptionContract::INVOICE_FAILED)))->toBe([2, 1]);
+});
+
 it('publishes one SubscriptionInvoiceFailed per attempt and none once the invoice is paid', function () {
     $failed = static fn (int $attempt, string $id) => afinaSubsDeliver($id, 'invoice.payment_failed', ['payment_id' => 'pi_in_1', 'invoice_id' => 'in_1',
         'subscription_id' => 'sub_1', 'attempt' => $attempt, 'failure_code' => 'card_declined', 'next_attempt_at' => '2026-12-09T10:00:00.000Z',
@@ -571,5 +650,6 @@ it('creates the subscription tables idempotently next to the 0.1.7 Finance table
     (require afinaPath('database/migrations/2026_12_18_000001_create_afina_finance_subscriptions.php'))->up();
 
     expect(DB::getSchemaBuilder()->hasColumns('afina_subscriptions', ['connection_id', 'subscription_ref', 'status', 'pending_price_ref', 'observed_at', 'revision']))->toBeTrue()
-        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoices', ['connection_id', 'invoice_ref', 'payment_id', 'allocated_at', 'failed_attempts']))->toBeTrue();
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoices', ['connection_id', 'invoice_ref', 'payment_id', 'allocated_at']))->toBeTrue()
+        ->and(DB::getSchemaBuilder()->hasColumns('afina_subscription_invoice_failures', ['invoice_id', 'attempt']))->toBeTrue();
 });

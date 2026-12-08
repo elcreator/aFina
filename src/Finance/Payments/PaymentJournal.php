@@ -101,6 +101,13 @@ final class PaymentJournal
 
         if ($payment === null) {
             $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());
+            $peek = $query()->where('remote_payment_id', $fact->remotePaymentId)->first()
+                ?? ($fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->first());
+
+            if ($peek !== null) {
+                $this->invoices->lockFor($peek);
+            }
+
             $byRef = $fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->lockForUpdate()->first();
 
             if ($fact->paymentRef !== null && $byRef === null) {

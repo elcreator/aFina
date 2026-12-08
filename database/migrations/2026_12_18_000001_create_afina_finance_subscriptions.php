@@ -7,8 +7,8 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * Recurring payments (K48): the newest known state of each provider subscription, which orders late
- * notifications and numbers SubscriptionChanged revisions, and the subscription invoices with the order each
- * paid period is allocated to. A paid invoice's money stays in afina_payments and afina_transactions.
+ * notifications and numbers SubscriptionChanged revisions, the subscription invoices with the order each
+ * paid period is allocated to, and the failed attempts of each invoice. A paid invoice's money stays in afina_payments and afina_transactions.
  *
  * Created only where afina_payments exists. Same conventions as the Finance tables migration: idempotent,
  * no foreign keys, case-sensitive provider identities and a no-op down(). New tables only: data of earlier
@@ -63,11 +63,22 @@ return new class extends Migration {
                 $table->string('order_local_type', 64)->default('');
                 $table->string('order_local_id', 64)->default('');
                 $table->dateTime('allocated_at', 3)->nullable();
-                $table->unsignedInteger('failed_attempts')->default(0);
                 $table->timestamps(3);
 
                 $table->unique(['connection_id', 'invoice_ref'], 'afina_subscription_invoices_ref');
                 $table->index(['payment_id'], 'afina_subscription_invoices_payment');
+            });
+        }
+
+        // Each failed attempt of an invoice, published once whatever order the notifications arrive in.
+        if (!Schema::hasTable('afina_subscription_invoice_failures')) {
+            Schema::create('afina_subscription_invoice_failures', function (Blueprint $table) {
+                $table->bigIncrements('id');
+                $table->unsignedBigInteger('invoice_id'); // afina_subscription_invoices.id
+                $table->unsignedInteger('attempt');
+                $table->dateTime('created_at', 3);
+
+                $table->unique(['invoice_id', 'attempt'], 'afina_subscription_invoice_failures_attempt');
             });
         }
     }
