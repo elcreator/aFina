@@ -85,6 +85,11 @@ final class PaymentInitiator
             throw new FinanceException("Connection {$connection->id()} is not active.");
         }
 
+        if ($connection->accountKeyProvisional()) {
+            // Payments copy the account into their frozen context: none before the package bound the real one.
+            throw new FinanceException("Connection {$connection->id()} has no bound account yet.");
+        }
+
         // The context is frozen on the order; it must name this exact binding.
         if ($context->environment !== $connection->environment() || $context->accountKey !== $connection->accountKey()) {
             throw new FinanceException('The execution context does not match the connection environment or account.');
