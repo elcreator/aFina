@@ -2,7 +2,7 @@
 
 This guide is for developers who build an Evolution CMS 3.5 package on top of aFina: an ERP connector, a payment
 provider, a gift card module or anything else that reacts to what happens in the shop. It walks through the decisions
-in the order you meet them and points to the [README](../README.md) for the full rules of each subsystem.
+in the order you meet them and points to the reference pages listed in the [README](../README.md#documentation) for the full rules of each subsystem.
 
 Everything named here exists in this version of aFina. The example packages mentioned by name (aDolibarr,
 aFinaStripe, aFinaBuymeacoffee, aVoucher) are real integrations; read their source when you want to see a pattern in
@@ -19,7 +19,7 @@ Most packages play one or two of these roles. Pick yours first: it decides which
 | Connector with webhooks | Receives signed notifications from a service (no checkout) and records them as facts and events | `ConnectorManifest`, `WebhookRegistry`, `ConnectorWebhookVerifierInterface`, `ConnectorWebhookProcessorInterface`, `CanonicalFactRegistry`, `EventPublisher`, `PaymentEvents` | aFinaBuymeacoffee |
 | Internal payment source | Takes money without a gateway (gift card, store credit) and records it as a capture | Finance: `ProviderRegistry::registerInternalSource()`, `InternalPayments` | aVoucher |
 | Event consumer without an external service | Reacts to events inside the site, for example issues a gift card when an order is paid | `EventSubscriberInterface`, `SubscriptionRegistry`, `OrderProviderInterface` | aVoucher |
-| Transport | Carries events to a hosted service | `Transport\RemoteTransportInterface` (see [Optional transport](../README.md#optional-transport)) | aSync |
+| Transport | Carries events to a hosted service | `Transport\RemoteTransportInterface` (see [Optional transport](transport.md#optional-transport)) | aSync |
 
 aVoucher shows that roles combine: it is an internal payment source (gift card payments) and an event consumer (it
 issues cards when a `PaymentCaptured` arrives).
@@ -124,7 +124,7 @@ ask `ConnectionRepository::installed()` first: on a fresh install the migrations
   `afina_capture` (`Elcreator\aFina\Security\Permissions`). The example packages add no permissions of their own:
   their manager and MCP features check `Permissions::VIEW` for reading and `Permissions::MANAGE` for changes. Money
   moves need the explicit `afina_refund` or `afina_capture`; document files and recipients need
-  `Permissions::DOCUMENTS`. See [Permissions](../README.md#permissions).
+  `Permissions::DOCUMENTS`. See [Permissions](permissions.md#permissions).
 - **Translations.** Ship `lang/en/global.php` and load it under your package name. Messages the operator sees, such
   as remedies and mapping errors, are passed to aFina as full keys like `aExample::global.error_unmapped_product` and
   translated only when shown.
@@ -195,7 +195,7 @@ to read and change them.
   configuration-managed connection (`managed_by = config`) that only the same key may change later.
 - `credentials($id)` decrypts the secret settings. Call it only where you are about to use them, and never log or
   return them. `replaceCredentials($id, $expectedRevision, $update)` merges new secret values; a `null` value removes
-  a key. Credentials are encrypted with the site key (see [Secrets](../README.md#secrets)); never put them into config
+  a key. Credentials are encrypted with the site key (see [Secrets](connections.md#secrets)); never put them into config
   files. aDolibarr also accepts the name of an environment variable that holds the key.
 - `withLock($id, $effect)` runs `$effect` in a transaction holding the connection's row lock. `credentials()` and
   `replaceCredentials()` use it too, so never call a remote service inside it.
@@ -204,7 +204,7 @@ to read and change them.
 
 You rarely call `upsert()` yourself. Owners create and change connections in the manager, in config
 (`afina:connections:sync`), with the `afina:connection:*` commands or through the `afina.connection.save` agent tool
-(see [Creating connections](../README.md#creating-connections)). All four go through
+(see [Creating connections](connections.md#creating-connections)). All four go through
 `Connections\ConnectionManager`, which builds its form and checks from the fields your package declares: a
 connector's `publicSettings` and `secretSettings`, a payment provider's config schema, or a `ConnectionSource` (next
 section). Secret fields only ever reach the encrypted credentials. After each change the manager runs your check and
@@ -291,7 +291,7 @@ A deferred wait counts towards the delivery's wait limit (`delivery.wait_limit`:
 for a window longer than that, answer `wait(DeliveryOutcome::INACTIVE, ...)`, which never costs an attempt and pauses
 the consumer, with one probe delivery every `delivery.pause.probe_minutes`. The status does matter elsewhere: Finance
 refuses new payments and refunds on a connection that is not `active`, and connector webhooks reach only `active`
-and `degraded` connections. See [Connection status and throttling](../README.md#connection-status-and-throttling).
+and `degraded` connections. See [Connection status and throttling](connections.md#connection-status-and-throttling).
 
 ### Connection kinds of other packages
 
@@ -571,7 +571,7 @@ If your connector class also implements `Connectors\MappingValueValidator`, the 
 write to it, and answers `MappingCheck::valid()`, `MappingCheck::normalized($value)` (store this value instead) or
 `MappingCheck::invalid($message, $messageKey, $replace, $suggestion)`. When it cannot check, it throws
 `MappingCheckFailed` with the reason `unavailable`, `permission_denied` or `failed`, and nothing is saved. aDolibarr
-looks values up in Dolibarr this way. See [Manager module](../README.md#manager-module).
+looks values up in Dolibarr this way. See [Manager module](manager.md#manager-module).
 
 ## 4. Event subscribers
 
@@ -672,7 +672,7 @@ Start the message with a short code (`UNMAPPED_PRODUCT: ...`): aFina stores it a
 filters by. Give every permanent failure a remedy, a full translation key of your package
 (`aExample::global.remedy_permission`) or plain text, telling the operator what to change before redelivering
 (`Delivery\Remedy`). The details, including retries, waits and the wait limit, are in
-[Delivery](../README.md#delivery).
+[Delivery](delivery.md#delivery).
 
 ### Waiting for a business condition
 
@@ -732,7 +732,7 @@ if ($ledger !== null && !in_array($ledger, DeliveryStatus::SETTLED, true)) {
   `DeliveryOperations::retryNow()`, `retryCode()` and `wake()`, with an actor and a reason, for example after it fixed
   the cause itself.
 
-See [Parked deliveries](../README.md#parked-deliveries).
+See [Parked deliveries](delivery.md#parked-deliveries).
 
 ### Idempotency and order
 
@@ -803,13 +803,13 @@ if (!isset($recipients[$subscriber->id()])) {
 
 Ask for the smallest set of fields that works. Card data is refused before it is stored, whatever the policy. When a
 field you need is missing, fail with a clear permanent error (aDolibarr: `MINIMISATION_POLICY_MISSING`) instead of
-guessing. See [Data minimisation and data subjects](../README.md#data-minimisation-and-data-subjects).
+guessing. See [Data minimisation and data subjects](privacy.md#data-minimisation-and-data-subjects).
 
 A statistics consumer needs no list of paths: the preset `Minimiser::ANALYTICS` (`'mode' => 'analytics'`) is the
 observe view plus `method_code` and the order link of each allocation (`commerce_source`, `order_local_id`). That is
 enough to count conversions with their value, and says nothing about the payer or the provider account. It is meant
 for a statistics consumer such as aAnalytics; see
-[Consuming payment facts for analytics](../README.md#consuming-payment-facts-for-analytics).
+[Consuming payment facts for analytics](payment-events.md#consuming-payment-facts-for-analytics).
 
 The observe and analytics views keep the `backfill: true` marker of orders loaded from the shop's history (see
 [Orders from before aFina](#orders-from-before-afina)). An allowlist policy needs `/backfill` in its list to see it.
@@ -872,7 +872,7 @@ $this->app->make('events')->listen(SoftEvents::SUBJECT_DATA, static function (ar
   with its exception class, never its message, and the other listeners still run.
 - The `afina.subject.*` MCP tools cover aFina's own data and do not fire the event.
 
-See [Data minimisation and data subjects](../README.md#data-minimisation-and-data-subjects).
+See [Data minimisation and data subjects](privacy.md#data-minimisation-and-data-subjects).
 
 ## 6. Operations with an external service
 
@@ -982,8 +982,8 @@ if ($result->succeeded()) {
 To let an operator start one of your operations through the `afina.operation.run` MCP tool, register an
 `OperationDescriptor` with `OperationRegistry::register()` (or declare it in your connector manifest's `operations`)
 and a handler implementing `OperationHandlerInterface` with `OperationHandlers::register($connector, $operation,
-$handler)`. Operations without a handler are listed but cannot be run. See [Operations](../README.md#operations) and
-[AI agents (MCP)](../README.md#ai-agents-mcp).
+$handler)`. Operations without a handler are listed but cannot be run. See [Operations](operations.md#operations) and
+[AI agents (MCP)](mcp.md#ai-agents-mcp).
 
 ## 7. Mappings, external references, facts and connector webhooks
 
@@ -1057,7 +1057,7 @@ DB::transaction(function () use ($connection, $receiptId, $occurredAt) {
 `EventPublisher::publish()` is a transactional outbox: inside an open transaction it joins it, so a rollback leaves
 nothing behind. When consumers should treat the money as a payment, publish a `PaymentCaptured` built with
 `PaymentEvents` instead of your own type (see [Publishing payment events](#publishing-payment-events)). See
-[Events](../README.md#events) and [Facts and connector webhooks](../README.md#facts-and-connector-webhooks). To find a recorded fact later, such as the capture a refund
+[Events](events.md#events) and [Facts and connector webhooks](payment-events.md#facts-and-connector-webhooks). To find a recorded fact later, such as the capture a refund
 belongs to, use `FactQueries` ([Reading kernel state](#reading-kernel-state)).
 
 ### Reading kernel state
@@ -1223,7 +1223,7 @@ $this->whenResolved(WebhookRegistry::class, fn (WebhookRegistry $registry) => $r
   ]);
   ```
 
-  See [Events for external listeners](../README.md#events-for-external-listeners).
+  See [Events for external listeners](events.md#events-for-external-listeners).
 
 This is the connector route. Payment providers use Finance's own webhook route and contract (section 9).
 
@@ -1277,7 +1277,7 @@ app(TaskQueue::class)->enqueue(new JobRequest(
 
 `php artisan afina:jobs:drain` runs the jobs and is already on the CMS scheduler. A job can run again after a lost
 lease, so its effects must be idempotent. The handler honours `RetryableIntegrationException` and
-`PermanentIntegrationException` like a subscriber does. See [Background jobs](../README.md#background-jobs).
+`PermanentIntegrationException` like a subscriber does. See [Background jobs](operations.md#background-jobs).
 
 ## 9. Finance
 
@@ -1395,7 +1395,7 @@ from verified provider facts, never from the answer to `create()` alone.
 
 aFinaStripe is the reference for `create()`, webhooks and `RecoversCreate`. `Finance\Testing\MockPaymentProvider`
 implements all five contracts, including refunds and subscriptions, and is the shortest complete example. See
-[Finance](../README.md#finance) and [Refunds](../README.md#refunds).
+[Finance](finance.md#finance) and [Refunds](finance.md#refunds).
 
 ### An internal payment source
 
@@ -1403,7 +1403,7 @@ A gift card or store credit needs no manifest, connection or webhook. Register t
 `ProviderRegistry::registerInternalSource('giftcard')` (through `whenResolved()`, as aVoucher does) and record each
 capture with `InternalPayments::capture(new InternalCapture(...))` **inside** the database transaction that takes the
 money; without an open transaction the call is refused. One capture per source and reference, so a repeat returns the
-first one. The full example is in [Internal payment sources](../README.md#internal-payment-sources).
+first one. The full example is in [Internal payment sources](finance.md#internal-payment-sources).
 
 ### Recurring payments and one order per period
 
@@ -1463,13 +1463,13 @@ For the shop ledger to record the payment and for the order screen to refund it,
 
 Refunding that order then refunds that period only. Without sCommerce, call
 `allocateToSubscriptions($connectionId, $invoiceRef, $periodId)` instead. See
-[Recurring payments](../README.md#recurring-payments).
+[Recurring payments](finance.md#recurring-payments).
 
 ### Publishing payment events
 
 A package that learns about money itself, without Finance, such as a donation platform connector, publishes
 `PaymentCaptured`, `PaymentRefunded` and `PaymentFailed` in the shared contract (see
-[Payment events](../README.md#payment-events)). The outbox refuses anything else, so build them with
+[Payment events](payment-events.md#payment-events)). The outbox refuses anything else, so build them with
 `Events\Payments\PaymentEvents`, which throws at once, before your transaction writes anything, and names every
 offending member:
 
@@ -1537,7 +1537,7 @@ on a missing member. Test payments reach only consumers that declared the test e
 ### Recording legal documents
 
 A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the
-shop and other packages see one history per document (see [Legal documents](../README.md#legal-documents)). aFina
+shop and other packages see one history per document (see [Legal documents](legal-documents.md#legal-documents)). aFina
 builds, numbers and validates nothing: your package does, and reports what happened. An efaktura.sk package
 sending a Peppol BIS 3 invoice does this:
 
@@ -1659,7 +1659,7 @@ $same = $documents->findByNumber('live', 'SK', '2020123456', 'FA-2027-0001', ser
 ### Document deadlines
 
 Your package computes the deadlines of its documents from the law it knows; aFina stores them, watches them and
-publishes events (see [Deadlines](../README.md#deadlines)). aFina never computes a deadline and does not claim one is
+publishes events (see [Deadlines](legal-documents.md#deadlines)). aFina never computes a deadline and does not claim one is
 legally right, so give the rule as `basis`: the manager shows it next to the date.
 
 ```php
@@ -1732,8 +1732,8 @@ $order = $shop->get($orderId);
 ```
 
 Name the adapter as a string: it is never loaded on a site without sCommerce. Order changes reach consumers as
-`OrderCreated` and `OrderUpdated` events. See [sCommerce adapter](../README.md#scommerce-adapter) and [Order snapshot
-fields](../README.md#order-snapshot-fields).
+`OrderCreated` and `OrderUpdated` events. See [sCommerce adapter](scommerce-adapter.md#scommerce-adapter) and [Order snapshot
+fields](scommerce-adapter.md#order-snapshot-fields).
 
 ### Orders from before aFina
 
@@ -1759,7 +1759,7 @@ if ($history) {
 ```
 
 Later changes of such an order are ordinary `OrderUpdated` events without the marker. Ask for `/backfill` in an
-allowlist policy; the observe and analytics views keep it. See [Existing orders](../README.md#existing-orders).
+allowlist policy; the observe and analytics views keep it. See [Existing orders](scommerce-adapter.md#existing-orders).
 
 ### Reading orders
 
@@ -1837,7 +1837,7 @@ never guessed:
   `taxNet` and `taxGross`.
 
 Where each field comes from in sCommerce, and which ones it never stores, is in [Order snapshot
-fields](../README.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
+fields](scommerce-adapter.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
 otherwise unchanged publishes no `OrderUpdated` after aFina is updated. The payment method is the exception: an
 order stored before it that has one gets one `OrderUpdated` on its next save, carrying the method.
 
@@ -1917,8 +1917,8 @@ To give AI agents tools of your own next to `afina.*`, follow aDolibarr and aVou
   `skills/afina/`.
 
 aDolibarr's `Mcp\Operations` keeps the logic free of eMCP and Laravel MCP, so permissions and answer shapes are
-tested in the ordinary suite. See [Manager module](../README.md#manager-module) and
-[AI agents (MCP)](../README.md#ai-agents-mcp).
+tested in the ordinary suite. See [Manager module](manager.md#manager-module) and
+[AI agents (MCP)](mcp.md#ai-agents-mcp).
 
 ## 12. Tests
 
@@ -1948,7 +1948,7 @@ The example packages test against aFina's source, without a vendor directory of 
   recovery settles it), a service outage (the consumer waits instead of spending attempts), a missing mapping, and the
   test environment never touching live data.
 
-See [Development](../README.md#development).
+See [Development](development.md#development).
 
 ## 13. Checklist before a release
 

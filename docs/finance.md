@@ -1,0 +1,274 @@
+# Finance
+
+`Elcreator\aFina\Finance` is an optional layer for payment providers, with its own service provider. The kernel
+never references it. It covers opening payments, recording verified captures and refunds. Capture and deposit
+operations come later.
+
+- **Providers.** A provider implements `Finance\Contracts\PaymentProviderInterface`. For notifications it also
+  implements `WebhookPaymentProvider`: `verify()` turns the raw request into a `VerifiedNotification`, and
+  `normalize()` accepts only that type. Register a provider with
+  `app(ProviderRegistry::class)->registerProvider($manifest, $class)`. Registration checks the id, the SDK major
+  version, the declared capabilities and the configuration schema. It makes no network call and enables no
+  connection. `Finance\Testing\MockPaymentProvider` is a simulated provider for tests. It is never registered
+  automatically. A manifest may restrict currencies per method with `methodCurrencies`, e.g.
+  `['sepa_debit' => ['EUR']]`; a method it does not list takes the manifest's `currencies` (empty: any).
+  `PaymentInitiator` refuses a currency the method does not take before anything is stored.
+- **Payments.** `PaymentInitiator::initiate()` stores the payment and its immutable test/live context, then calls the
+  provider through the `OperationRunner`. The idempotency key comes from the order and the business intent, so a
+  retry never opens a second payment. A provider that also implements `RecoversCreate` gives a recovery callback, so
+  a create that timed out is looked up on the next attempt instead of staying `unknown`. Money is recorded only from
+  verified provider facts. Once the intent's payment has `failed` (its create was refused, or the provider failed
+  it), the same intent opens a new payment under the key `<intent key>:attempt-<n>`; an `unknown` or `pending` one is
+  never replaced. A refused create stores the provider's error code as the payment's `failure_code` and publishes
+  one `PaymentFailed` with `outcome` `rejected` (see **Failure facts**; `provider_ref` is null). After
+  `finance.max_failed_attempts` declined or refused attempts (5 by default; 0: no limit) within the last
+  `finance.failed_attempts_window_minutes` (1440) the intent opens no more: `initiate()` throws
+  `TooManyAttemptsException` (`AFINA_TOO_MANY_ATTEMPTS`) before storing anything or calling the provider, so a
+  checkout cannot be used to try card after card. Only outcomes `failure` and `rejected` count (kept in
+  `afina_payments.failure_outcome`); an expired or canceled checkout never locks an order.
+- **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
+  session and CSRF middleware, and its token only selects the connection. The provider verifies the raw body. A
+  request that fails verification is rejected and nothing is stored. A verified one is stored, encrypted, as a
+  receipt before the 200 response. If the secret cannot be read or storage fails, the answer is 503 so the provider
+  retries. A fact links to its payment by remote payment id, or by its own payment reference when the remote id is
+  another object of that payment. The same event id with a different body, a notification for another environment
+  or account, and an unknown payment are quarantined, never matched by amount.
+- **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing
+  after ten attempts goes there too (`processing_failed`). Each move into quarantine stamps `quarantined_at` and fires
+  `afina.FinanceReceiptQuarantined`. The Payments tab lists them by metadata only (provider, environment, connection,
+  event type and id, code, time), the newest 50 with the total. `php artisan afina:finance-receipts --list` (with
+  `--all`, dismissed ones too) lists them all, oldest first, 100 per page (`--limit`, at most 500); while more follow
+  it prints the cursor of the next page, `--after=<id>`. `--replay=<id>` processes one again at once with fresh attempts, after the cause is fixed: facts
+  are deduplicated, so a replay never records money twice, and a receipt that still cannot be applied returns to
+  quarantine with its replay counted. A notification for another environment or account (`binding_mismatch`) is never
+  replayed. `--dismiss=<id> --reason="..."` closes one without processing (status `dismissed`) and keeps who
+  (`--actor`, default `console`), when and why; no receipt or payload is ever deleted. Both act only on a receipt
+  that is quarantined at that moment, so a repeat changes nothing.
+- **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
+  `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
+  provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
+  confirmed refund answer (`RefundResult::confirmed()` argument `fees`) go into the event's `fees` and the journal
+  row's metadata. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
+  deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
+  event. Payment status never moves back, except that a provider failure fails a `pending` payment.
+  `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.
+- **Pending stage.** A `pending` payment also has `pending_stage` (`afina_payments.pending_stage`, in
+  `afina.payments` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
+  customer may only have seen the payment page. A provider fact of kind `FactKind::PENDING` moves it to `processing`:
+  the customer finished on the provider's side and the money is on its way, such as a submitted SEPA mandate. A
+  provider sends that fact only then, never for a page that was merely opened. The stage never goes back, a replayed
+  fact changes nothing, and it is shown only while the status is `pending` (null for payments stored before it).
+  No event is published for it.
+- **Failure facts.** A provider reports that an opened payment failed for good with a `ProviderFact` of kind
+  `FactKind::FAILURE` (e.g. a declined or returned debit), `EXPIRED` (e.g. an expired checkout session) or
+  `CANCELED`. It gives a stable `providerFactId` (one per failure, e.g. `<event kind>:<session id>`), the remote
+  payment id and/or the payment reference, the provider time and, as `reason`, a lowercase code of at most 64 bytes
+  such as `insufficient_funds`, never message text (empty: `payment_failed`, `expired` or `canceled`). Money is not
+  needed. Only a `pending` payment fails: a captured one, or one whose create is still `unknown` or `created`, stays
+  as it is. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
+  revive it, and money that arrives after all is still captured. Each failure publishes one `PaymentFailed`
+  through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused
+  create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
+  `failed_at`, `ledger_kind`, `method_code`, `environment`, `allocations` (`commerce_source`, `order_local_id`) and
+  `fees`; no execution context, provider account or customer data.
+  No journal row is written, because no money moved.
+- **Refunds.** A provider that refunds declares the capability `refund` and implements
+  `Finance\Contracts\Refundable`: `refund(RefundRequest): RefundResult` and `findRefund(RefundRequest): ?RefundResult`.
+  `findRefund()` takes the operation's times from the request (`operationCreatedAt`, `operationLastDispatchedAt`),
+  not from a second argument (see **Refund recovery** below).
+  A provider that can return part of a capture also sets the manifest limit `partial_refund` to `true`; without it
+  only the whole capture is refunded. `PaymentRefunder::refund(RefundInstruction)` refunds one capture of a payment
+  (see **Refunds** below).
+- **Test payments.** Fan-out follows `payload.environment`. A consumer that declares no environment counts as live,
+  so test payments reach only consumers subscribed with `environment: 'test'`, or with
+  `environment: SubscriptionRegistry::ALL`, which explicitly takes every environment.
+- **Test connection.** `ConnectionTester::test()` runs a read-only health check, recorded as a READ operation. It
+  changes no connection, credential or payment and does not switch the site to that connection.
+
+## Refunds
+
+`Finance\Refunds\PaymentRefunder` returns money of a captured payment to the payer. It never decides alone that
+money went back: only a provider fact records a refund.
+
+- **Checks.** It refuses before anything is stored, with a `RefundRefusedException` and a reason code: the manager
+  needs `afina_refund` (an explicit grant, see **Permissions**); the payment must come from a provider connection,
+  not an internal source; the connection must be active with the payment's environment and account; the provider
+  must declare `refund` (and `partial_refund` for less than the whole capture); the currency and the requested
+  environment must match the payment.
+- **Reservation.** The amount is reserved in `afina_refunds` under a lock on the payment, and committed before the
+  provider is called. Requested, pending, unknown and confirmed refunds all count, so the sum never exceeds the
+  capture, even while an outcome is unclear. The caller's idempotency key becomes the provider's key: the same key
+  returns the stored refund and never calls the provider twice; the same key with another amount is refused.
+- **Unknown outcome.** A timeout or an unclear answer leaves the refund `unknown` and the amount reserved. A repeat
+  with the same key, or `php artisan afina:finance:recover` (every minute from the CMS scheduler), asks the provider
+  with `findRefund()` and never sends again. Found gives the refund; certainly not received fails it and releases the
+  amount; still unclear keeps it reserved. A `pending` refund is resolved by the provider's notification or by the
+  same command. A refund only reserved for more than 15 minutes and never sent is failed (`not_dispatched`) so its
+  key can no longer send.
+- **Facts.** A refund is recorded from a `ProviderFact` of kind `FactKind::REFUND`, from the provider answer, a
+  notification, the recovery or a refund made in the provider dashboard: one `refund` row in `afina_transactions`
+  naming the capture as parent, `refunded_minor` on the payment and one `PaymentRefunded` through the outbox. A
+  notification that arrives before the answer and echoes the refund confirms the same refund; a dashboard refund gets
+  its own confirmed row without an operation. A refund over the captured amount is quarantined (`over_refund`), never
+  applied.
+  `FactKind::REFUND_FAILED` releases a pending refund. The payment status stays `captured`.
+- **Pending at the provider.** `FactKind::REFUND_PENDING` is a refund the provider holds as pending, such as a SEPA
+  refund started in its dashboard: it reserves the amount on a `pending` refund (origin `provider`) without a journal
+  row, `refunded_minor` or an event. Its later `REFUND` fact confirms that refund and publishes the one
+  `PaymentRefunded`; `REFUND_FAILED` releases it. A pending refund that would hold back more than is left is
+  quarantined (`over_refund`). `afina:finance:recover` never looks such a refund up, since aFina did not send it;
+  one still pending after `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired`
+  for the operator, keeps its amount, and its later `REFUND` or `REFUND_FAILED` fact still settles it. A replayed
+  pending notice does not revive it. Those it looks at count against the run's `--limit`.
+- **Failure before pending.** A `REFUND_FAILED` fact for a provider refund aFina has no refund for yet is kept as a
+  tombstone on its claim (`afina_refund_claims.failed_at` and `error_code`). A later `REFUND_PENDING` of that id
+  reserves nothing, and one echoing a site refund of the same payment fails that refund with the stored code; a
+  refund of another payment never takes the tombstone over (`refund_mismatch`). A later `REFUND` of that id
+  is still recorded, since money the provider reports returned wins; the claim keeps when it failed. A failure that
+  echoes a refund but names another provider refund id than that refund's, or one another refund holds, changes
+  nothing and is quarantined (`refund_mismatch`).
+- **One provider refund, one refund.** A provider refund id belongs to one refund of the payment
+  (`afina_refund_claims`, claimed under the payment lock before an id is stored or money is journaled). A
+  notification that names one refund for a provider refund another refund holds is quarantined (`refund_mismatch`)
+  and nothing is relinked. A provider answer to `refund()` or `findRefund()` that names such a provider refund records
+  nothing: the refund becomes `unknown` with the code `refund_recorded_elsewhere` and keeps its amount; the order
+  screen and the Payments tab say so. A lookup releases it (`failed`, same code) only when `findRefund()` answers
+  `RefundResult::recordedElsewhere($id)` and aFina holds that id under another refund of the payment; from
+  `refund()` that answer is a rejection like any other and releases at once, since nothing was refunded.
+- **Reading refunds.** `Finance\Refunds\RefundQueries::forPayment($paymentUuid)` lists every refund of a payment,
+  oldest first, as `RefundRecord`s: `uuid`, `providerRefundId`, `status` (`requested`, `pending`, `unknown`,
+  `confirmed` or `failed`), `amountMinor`, `currency`, `origin` (`afina`, or `provider` for a refund recorded from a
+  fact alone, such as one made in the dashboard), `createdAt` and `errorCode` (such as `refund_recorded_elsewhere`). A provider also gets
+  `RefundRequest::$recordedRefundRefs` with `refund()` and `findRefund()`: the provider refund ids aFina already holds
+  for the payment's other refunds that keep their amount. A dashboard refund missing from it is not recorded yet, so
+  the provider may answer a site refund of the same money with it instead of refunding again; one listed there is
+  never such an answer.
+- **Event.** `PaymentRefunded` carries `refund_id`, `payment_id`, `fact_id`, `parent_fact_id`, `provider`,
+  `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
+  `refund_of` (`fact_id` and `provider_ref` of the capture), `refunded_at`, `reason`, `ledger_kind`, `method_code`,
+  `environment`, `allocations`, `lines` (empty) and `fees`; no customer data. An
+  observer sees only id, status, amount, currency and time.
+
+## Refund recovery
+
+What happens to a refund whose outcome is `unknown` (or `pending`) until the provider settles it:
+
+- **What the provider sees.** `RefundRequest` carries `operationCreatedAt`, when the refund operation was first
+  recorded, and `operationLastDispatchedAt`, when `refund()` was last called for it (in `refund()` itself: now). Both
+  come from the operation (`OperationContext`, or the `afina_operations` row for a `pending` refund). Read back from
+  the database they may be up to a second earlier than in `refund()`, so a provider keeps a clock margin. Both are
+  null for a request built by older code. A refund operation left unfinished by the upgrade that added
+  `last_dispatched_at` gets the upgrade time as its last dispatch, so its window is never counted from creation.
+- **When `unknown` becomes `not_received`.** Only when `findRefund()` returns null, which a provider does only once
+  it is certain the request never arrived: its search found nothing, and a request sent at `operationLastDispatchedAt`
+  (else `operationCreatedAt`) can no longer be in flight, that is the provider's own timeout and lease plus a clock
+  margin have passed. Before that, or with both times null, it answers `UNKNOWN`. Then the refund is `failed` with
+  `not_received`, its amount is released, and its key can never send again; a new request with a new key may refund.
+  `MockPaymentProvider` behaves this way with `$refundWindowSeconds` (360).
+- **Recorded elsewhere.** A refund left `unknown` with `refund_recorded_elsewhere` already has its provider answer, so
+  `afina:finance:recover` asks `findRefund()` directly, as for a `pending` one. The answer
+  `RefundResult::recordedElsewhere($providerRefundId)` releases it once `$providerRefundId` is held by another refund
+  of the payment that keeps its amount; any other answer leaves it as it is.
+- **How often.** `afina:finance:recover` runs every minute and looks at no more than `--limit` refunds (50). A refund
+  whose lookup changed nothing is looked at again after 1 minute, then 2, 4 and so on up to
+  `finance.recover_max_minutes` (360); any change of status starts over (`afina_refunds.recover_attempts` and
+  `recover_next_at`). Refunds never looked at come first, then those due longest, so refunds that stay unclear for
+  days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
+  whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
+- **Payments.** `afina:finance:recover` handles refunds only. An `unknown` payment create is looked up on the
+  checkout's next attempt with the same intent (see **Payments** above).
+
+## Internal payment sources
+
+Some money is taken without a gateway: a gift card, later store credit or cash at pickup. Such a source has no
+manifest, connection, credentials or webhook, and it never appears among the providers or the sCommerce payment
+methods. Its package registers it with `app(ProviderRegistry::class)->registerInternalSource('giftcard')`. The id has
+2 to 27 lowercase letters, digits or underscores and must not be a provider id.
+
+The source records a capture inside the same database transaction that takes the money, e.g. the card debit:
+
+```php
+DB::transaction(function () use ($redemption, $order) {
+    // ... debit the card ...
+    app(InternalPayments::class)->capture(new InternalCapture(
+        source: 'giftcard',
+        reference: $redemption->uuid,          // the source's id of this money movement
+        money: new Money(2500, 'EUR'),         // minor units
+        environment: 'live',                   // or 'test'
+        ledgerKind: 'final',                   // deposit, final or manual
+        commerceSource: 'scommerce',
+        orderLocalId: (string) $order->getKey(),
+        methodCode: 'giftcard',                // defaults to the source id
+    ));
+});
+```
+
+- The capture is a captured payment, a journal row and a `PaymentCaptured`, written through the outbox in the
+  caller's transaction. A rollback leaves none of them. Without an open transaction, or with an outbox on another
+  database connection, the call is refused.
+- One capture per source and reference. A repeat with the same arguments returns the first capture
+  (`duplicate`). A repeat with another amount, currency, environment, kind, order or method throws.
+- The event has the gateway shape: `provider` is the source id, `provider_ref` the reference, `provider_account` is
+  empty and the envelope has no `connection_id`. Consumers only need a mapping for the method code, e.g.
+  `giftcard`.
+- The sCommerce ledger consumer writes the row as provider `<source>-<environment>` (e.g. `giftcard-live`) with the
+  reference as `providerRef`. A source that already wrote that row in its own transaction gets no second row.
+- Refunds back to a source are not recorded through Finance: `PaymentRefunder` refuses internal payments, and the
+  source refunds through its own package.
+
+## Recurring payments
+
+A provider that bills subscriptions itself declares the capability `recurring` (it needs `webhooks`) and implements
+`Finance\Contracts\RecurringProvider`. aFina adds the mechanics only: plans, grace periods, access levels and e-mails
+belong to a subscriptions package.
+
+- **Calls.** `Finance\Subscriptions\RecurringPayments` opens a hosted checkout (`checkout()`), changes the price now
+  with a prorated invoice (`changePriceNow()`), schedules a price change at the period end (`schedulePriceChange()`),
+  cancels at the period end or now (`cancel()`), takes a cancel back (`resume()`) and reads the subscription
+  (`subscription()`). Each call checks that the connection is active and that the caller's `ExecutionContext` names
+  its environment and account. Mutations run through the `OperationRunner` as financial writes, once per caller key.
+- **Downgrades.** A price change at the period end is applied by the provider (e.g. a Stripe Subscription Schedule),
+  never by a timer of the site, so the renewal is always billed at the right price. Until then the state carries it
+  as `pending_change` (`price_ref`, `effective_at`).
+- **State.** Every state a notification reports, or a call answers with, is kept per connection and subscription
+  (`afina_subscriptions`) and ordered by its provider time. At the same instant a higher `SubscriptionState::$sequence`
+  wins when both states carry one (a counter the provider raises with every change, such as an object version), and
+  the same sequence keeps the stored state.
+  Otherwise a fresh answer to a call of this site (`SubscriptionState::ORIGIN_CALL`, set by `RecurringPayments`) wins,
+  so the site's own changes of one second follow each other, such as a cancel and a resume. A notification wins such
+  a tie only with a status further in the lifecycle (`incomplete`, `active`, `past_due`, `canceled`); with the same
+  status the stored state stays, so a late notification of one second never undoes a change. An answer replayed for a
+  repeated key counts as a notification. Neither the sequence nor the origin is published. Each change publishes `SubscriptionChanged` with a `revision`
+  one higher; a late notification changes nothing, except that it fills a `local_ref` or customer the stored state
+  lacks (a `local_ref` is published as a new revision). A state observed more than the five-minute event clock skew ahead
+  of now is rejected (`invalid_event`), so it never outranks later reports.
+- **Invoices.** A paid invoice arrives as a `FactKind::CAPTURE` fact carrying `ProviderFact::$invoice`. It needs no
+  payment opened at checkout: the journal opens one payment per invoice, records the capture and publishes
+  `SubscriptionInvoicePaid`. The invoice decides the payment; a payment reference the fact echoes that names another
+  payment quarantines it (`invoice_payment_mismatch`). A capture already journaled, or whose remote payment id an
+  existing payment has, uses that payment when it carries no order and pays no other invoice, and is quarantined the
+  same way otherwise; when that payment's captures are announced already, the invoice takes no order. An invoice
+  payment reported under another remote id is quarantined (`remote_payment_mismatch`). `SubscriptionInvoicePaid`
+  is published once per invoice.
+  A failed attempt (`FactKind::FAILURE` with the invoice) publishes
+  `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
+- **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of
+  its period: `SubscriptionInvoices::allocate($connectionId, $invoiceRef, 'scommerce', 'order', $orderId)` writes the
+  order onto the payment and publishes it. The call is idempotent by the provider invoice id: the same order again is
+  a duplicate, another order throws `AllocationConflictException`. An allocation made before the invoice is paid is
+  reserved, and the capture then publishes at once. The allocation and the paid notification lock the invoice row
+  before the payment, so neither misses the other; a retried `allocate()` applies a reserved order its payment lacks.
+  Without a shop, `allocateToSubscriptions()` allocates to
+  `commerce_source = subscriptions`. `SubscriptionInvoices::held()` lists paid invoices still waiting.
+- **Refunds.** A period is refunded as its order through `PaymentRefunder`, like any payment; the other periods stay
+  untouched. Before the allocation it refuses with `allocation_pending`. A refund made in the provider's dashboard
+  for a held payment first allocates it to `subscriptions` / `subscription_invoice` / the invoice id, so
+  `PaymentCaptured` always comes before `PaymentRefunded`.
+- **Events.** `SubscriptionChanged`, `SubscriptionInvoicePaid` and `SubscriptionInvoiceFailed` follow contract v1
+  (`resources/schemas/subscription-events.v1.json`), checked by the outbox. Their subject is the subscription
+  (entity type `subscription`, id `<connection id>:<subscription_id>`). They carry provider references, `provider`,
+  `provider_account` and `environment`, and the subscriber only as the opaque `local_ref` passed at checkout. An
+  observer sees id, status, time and environment; a subscriptions package installs `SubscriptionContract::MINIMISATION`
+  for its consumer id to see every member.
+- **Orders of a period.** For the shop ledger and the Refund button, the order carries the invoice currency, the
+  connection's environment in `meta.integration` and the connection's aFina payment method.

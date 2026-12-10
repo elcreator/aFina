@@ -1,0 +1,82 @@
+# Operations and background jobs
+
+## Operations
+
+`Elcreator\aFina\Operations\OperationRunner::run($request, $effect, $recover)` runs a remote call, such as creating
+an invoice or capturing a payment, at most once per idempotency key, and keeps track of it when the outcome is
+unknown.
+
+- **Request.** An `OperationRequest` carries the idempotency key, the class (`READ`, `NORMAL_WRITE`,
+  `FINANCIAL_WRITE`, `IRREVERSIBLE`), scope, connection, environment, account, target, the canonical body, actor,
+  correlation and causation ids, and the declared recovery strategy. Its hash covers class, scope, connection,
+  environment, account, target and body. It does not cover actor, correlation or timestamps. Calling again with
+  the same key and hash returns the recorded outcome, or the current state while it is still open, even from
+  another worker or user. The same key with another hash throws `OperationConflictException`, so a caller cannot
+  reuse a key with a lower class. Keys are case-sensitive. The body is stored with secrets masked; the hash is
+  taken from the unmasked body.
+- **States.** `pending`, `running`, then `succeeded`, `failed`, `unknown` or `cancelled`. The request is recorded
+  as `pending` and committed before anything is sent, so a crash at that point only leaves work that is safe to
+  run. A claim moves the row to `running` under a lease. The effect runs outside any transaction, and `run()`
+  refuses to start inside one. Its outcome is written with a match on the lease token, so a worker whose lease
+  was taken over cannot record anything.
+- **Effect outcomes.** A return value is stored as the result. `OperationRejectedException` means a definite
+  rejection and leads to `failed`. `OperationNotSentException` means the request provably never reached the
+  remote, and the operation goes back to `pending`. Any other throwable, such as a timeout, leads to `unknown`.
+- **Unknown outcomes.** A `running` operation whose lease runs out is never claimed again, because the remote may
+  have applied it, so it becomes `unknown`. An unknown operation is never retried blindly. With
+  `RecoveryStrategy::QUERY` the recovery callback asks the remote by natural key or provider idempotency key and
+  returns a `Recovery`:
+  - `found` settles the operation as succeeded without calling the effect;
+  - `failed` settles it as failed;
+  - `absent` proves the effect never happened and lets it run again;
+  - `inconclusive`, or an exception, leaves it `unknown`.
+
+  With `RecoveryStrategy::NONE`, an unknown operation waits for manual resolution.
+- **Irreversible operations** run only with an explicit `LocalAuthorization` (an actor and a reason), which is
+  stored with the request. They are refused before anything is recorded.
+- **Provider idempotency.** The effect and the recovery callback get an `OperationContext` with the operation id,
+  idempotency key, attempt number and `createdAt`, when the operation was first recorded (the same in every attempt;
+  null only from a runner that does not know it). Pass the key on as the provider's idempotency key wherever the
+  remote supports one, and let a recovery search the remote from `createdAt`, not from now.
+- **Last dispatch.** Each time the runner hands an operation to the effect, it first stores the time as
+  `afina_operations.last_dispatched_at`, in the same write that claims the row. `OperationContext::$lastDispatchedAt`
+  carries it: the current dispatch in the effect, the latest one in a recovery. A request sent then may still be in
+  flight for a while, so a provider that concludes "the remote never got it" from an empty search counts that window
+  from `lastDispatchedAt`, or from `createdAt` when it is null (never dispatched), never from now. The migration
+  that adds the column stamps every unfinished operation (`pending`, `running`, `unknown`) with the migration time:
+  such a row may have been sent shortly before the upgrade, long after it was recorded, so its window starts at the
+  upgrade, not at `createdAt`.
+
+The lease length is `operations.lease_seconds` in `config/aFina.php` (default 300). Keep it longer than the
+slowest remote call: a lease that runs out mid-call turns the operation `unknown` until recovery settles it.
+
+## Background jobs
+
+`Elcreator\aFina\Jobs\TaskQueue` runs background work: `enqueue(JobRequest)`, `requestCancel(JobId)` and
+`status(JobId)`. A `JobRequest` names a job type registered in `JobHandlerRegistry`, with a schema version, a JSON
+payload of at most 64 KiB, an `ExecutionContext` (source, connection, environment), a deduplication key, a start time,
+a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInterface::execute()` and returns a
+`JobOutcome`. Effects must be idempotent, because a job can run again after a lost lease.
+
+- **Backend.** Evolution CMS 3.5 has no public API to enqueue a generic core task, so every job uses the fallback
+  backend: rows in `afina_jobs`, run by `php artisan afina:jobs:drain` (`--limit`, `--max-seconds`). The command is
+  registered with the CMS scheduler to run every minute without overlapping, so the CMS cron line is enough.
+- **Deduplication.** While a job is queued, running or waiting for a retry, it holds the hash of type, source,
+  connection, environment, principal and deduplication key. Enqueueing the same scope and key again returns the same
+  job. A job that has not started takes the newer payload. A running or retrying job records it as the pending
+  generation, which runs once after the current one settles. A handler that implements `MergesPendingPayload`
+  decides how hints merge; otherwise the newest wins. A request with another schema version is refused while the
+  job is unfinished. An empty key disables deduplication. Once a job settles, the same key starts a new job.
+- **Leases and fencing.** Claims, retries and the burial of a lost final attempt work as for deliveries. A job whose
+  lease ran out is claimed again, and every write matches the lease token, so a superseded worker can neither finish
+  the job nor extend its lease. Handlers call `JobRuntime::heartbeat()` or `progress()` to extend the lease and
+  check `cancellationRequested()`.
+- **Cancellation.** A job that has not started is cancelled at once. A running job is asked to stop: any outcome
+  other than success then ends as `cancelled`, and so does an expired lease. Hints known at the time of the request
+  are dropped; a hint that arrives afterwards still runs.
+- **Retries.** Transient failures retry with the job's backoff. A permanent failure, or the last attempt, goes `dead`.
+  The remedy of a permanent failure is kept apart in `afina_jobs.remedy` and translated when shown, as for
+  deliveries: `JobStatus::$remedy` holds it as stored, `remedyText()` translates it, and `afina:jobs:drain` lists the
+  jobs it buried with their remedy.
+
+The lease length and batch size are in the `jobs` section of `config/aFina.php`.

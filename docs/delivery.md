@@ -1,0 +1,190 @@
+# Delivery
+
+`php artisan afina:deliver` hands queued deliveries to the subscribers registered in that process. A subscriber
+implements `Elcreator\aFina\Delivery\EventSubscriberInterface` and is added with `SubscriptionRegistry::register()`.
+Its `handle()` returns a `DeliveryOutcome`. It throws `RetryableIntegrationException` for transient failures and
+`PermanentIntegrationException`, with a remedy, for failures a retry cannot fix. When its service is down (cannot be
+reached, timed out, answers that it is unavailable) it throws `ServiceUnavailableException`, a retryable exception
+that waits and pauses the consumer instead (see **Service outages**). Any other throwable counts as transient. A
+delivery can run more than once, so subscriber effects must be idempotent on the event id.
+
+- **Bounded runs.** Each run attempts every due delivery at most once, up to `--limit` (default 100). With
+  `--max-seconds=N` it keeps polling for N seconds. The CMS scheduler does not run it: give it its own cron line
+  or keep it running under a supervisor.
+- **Leases and fencing.** A claim moves the row to `running` with a random lease token and `lease_until`. The
+  outcome write matches that token, so after a lease runs out and another worker reclaims the row, the first worker
+  cannot complete, retry or bury it.
+- **Retries.** A transient failure retries after `base * 2^(attempt-1)` seconds, capped and with jitter down to half
+  of that. A permanent failure goes `dead` at once, and so does a delivery that runs out of `max_attempts`. If the
+  final attempt loses its lease, for example because the subscriber crashed the worker, the row also goes `dead`
+  instead of running again. The last error keeps the exception class and message only, with credentials masked,
+  and is capped at 1000 bytes. The remedy of a permanent failure is kept apart in `afina_deliveries.remedy`: a
+  translation key such as `aDolibarr::global.error_order_source_missing` as it is, or plain text. It is translated
+  only when shown (`Delivery\Remedy::text()`, in the current language with English as the fallback; an unknown key
+  is shown as it is), and `afina:deliver` lists the deliveries it buried with their remedy. The code at the head of
+  the error (`UNMAPPED_PRODUCT` in `PermanentIntegrationException: UNMAPPED_PRODUCT: ...`) is stored in the indexed
+  `afina_deliveries.error_code`; rows from before that column have it null and are parsed when shown.
+- **Order.** A consumer receives event n+1 of an aggregate only after its delivery of event n is `succeeded` or
+  `ignored`. A failing or dead delivery holds back later events of that aggregate for that consumer only. Other
+  consumers and other aggregates carry on. This applies to the `live` lane; see **Lanes**.
+- **Lanes.** Each delivery is `live` (fan-out when the event is published) or `history` (older events created by a
+  catch-up, see **History** under Optional transport). A claim round takes live deliveries first. History deliveries
+  go only with what is left of the round, one batch per consumer at a time, at most `transport.history.max_per_minute`
+  rows a minute across all workers, with a pause between batches. History keeps stream order but not aggregate order:
+  a live delivery never waits for a history one, and a history delivery never waits for a live one. The service drops
+  duplicates by event id. A consumer pause (see **Service outages**) stops both lanes.
+  `DeliveryOperations::pauseHistory($consumerId, $actorId, $reason)` stops only the history lane until
+  `resumeHistory()`, and both actions are recorded in `afina_delivery_actions`.
+- **Operators.** `DeliveryOperations::redeliver()` queues a `dead` or `ignored` delivery again, on the same row and
+  event id, with a fresh attempt budget and wait limit. `ignore()` settles a `queued`, `retry`, `parked` or `dead` delivery
+  without running it. Both require an operator id and a reason, which are recorded in `afina_delivery_actions`.
+- **Sends and answers.** Each claim counts one send in `afina_deliveries.sends`; unlike `attempts`, a wait gives
+  none back, so `sends > 0` means the event was handed out at least once. `answer` (`DeliveryAnswer`) says what the
+  last send got: `held` (succeeded), `not_held` (rejected, deferred, or nothing sent because the service was
+  inactive) or `unknown` (being sent, a push that threw, no receipt, or a worker that died); null means never sent.
+- **Health.** Each run writes a heartbeat with its counters to `afina_heartbeats` (`Heartbeat::isFresh()`), including
+  `waiting` (deliveries that waited for free in this run), `probes`, `history` (history deliveries claimed), `paused`
+  (paused consumers handled by the process) and `paused_pending` (their queued, retrying or parked deliveries), and
+  `parked` (deliveries parked or parked again in this run).
+- **Service outages.** A subscriber can return `DeliveryOutcome::wait()` (`inactive`, `deferred` or `no_receipt`) when
+  its service is not taking events. Throwing `ServiceUnavailableException` (with an optional Retry-After) is the same
+  as returning an `inactive` wait: connectors throw it for connection failures, timeouts and 503 answers of their
+  service, and keep plain `RetryableIntegrationException` for errors of one event, which must never stop the whole
+  consumer. The delivery stays `retry` without using up an attempt (see **Wait limit** below), and is due again
+  after the service's Retry-After or one probe interval. Only real errors (exceptions, invalid answers) use up
+  attempts, and only a permanent failure or running out of attempts makes a delivery `dead`, so a consumer that only
+  throws retryable errors during an outage keeps running and spends its attempts. An `inactive` answer pauses the
+  consumer at once, and so do `delivery.pause.after_waits` waits in a row without a success. No worker claims a paused
+  consumer's deliveries, except one probe delivery every `delivery.pause.probe_minutes` (5 by default), taken by
+  exactly one worker. Any answer to the probe other than a wait lifts the pause: a success, but also an error of that
+  one event, such as an unmapped product. The probe delivery then retries or goes dead as usual, and the other
+  deliveries go on. The pause state lives in `afina_consumer_pauses` and is shared by every worker.
+  `ConsumerPauses::all()` shows it. `DeliveryOperations::resume($consumerId, $actorId, $reason)` lifts a pause at once
+  and records it in `afina_delivery_actions` with an empty `delivery_id` and the `consumer_id`. A delivery still waits
+  for its own due time. With batches, waits are counted per push: a push of ten deferred deliveries is one wait. When
+  the service takes part of a push and defers the rest, the consumer is not paused. Instead, none of its deliveries
+  are claimed until the longest Retry-After has passed. After a history push, only the history lane waits.
+- **Wait limit.** An `inactive` wait (the service is down, `ServiceUnavailableException`) never costs an attempt and
+  never counts for the limit, however long the outage lasts, also as the answer to a probe. Waits of one delivery
+  while the service is up (`deferred`, `no_receipt`) are free only up to `delivery.wait_limit.waits` of them (50 by
+  default) and `delivery.wait_limit.hours` after the first of them (24 by default), both counted since the delivery
+  was last queued (0 turns a limit off). Past either, such a wait is a plain retry: it uses up an attempt, retries
+  with the backoff (or the Retry-After), does not count for the consumer's pause, and as the answer to a probe it
+  lifts the pause. A delivery that runs out of attempts this way goes `dead` with the log code `waits_exhausted`; its
+  error ends with "Gave up after N attempts and M waits". `afina_deliveries.waits` and `first_wait_at` keep the count
+  and the time.
+- **Logs.** Delivery logs go to the site's PSR-3 logger, the `log` service in EVO, or to the channel named in
+  `delivery.log_channel`. Without a logger nothing is logged. Each record is a fixed message with a context of
+  ids, codes, counts and durations only. Service texts, errors and payloads are never logged:
+  - warning `aFina delivery consumer paused`: `consumer_id`, `reason`, `waits`, `probe_seconds`, `event_id`;
+  - info `aFina delivery consumer resumed`: `consumer_id`, `reason`, `paused_seconds`, `via` (`probe`, `delivery`
+    or `operator`);
+  - debug `aFina delivery probe`: `consumer_id`, `delivery_id`, `event_id`, `result`, `code`;
+  - info `aFina delivery deferred by the service`: at most every `delivery.pause.log_minutes` per consumer, with
+    `deferred` (the count since the last summary), `since_seconds` and `retry_after_seconds`;
+  - warning `aFina delivery dead`: `consumer_id`, `delivery_id`, `event_id`, `code` (`rejected`, `permanent`,
+    `attempts_exhausted`, `waits_exhausted`, `parked_expired`, `lease_expired`, `event_missing`, `event_unreadable` or
+    `card_data`) and
+    `attempts`;
+  - info `aFina delivery history lane paused`: `consumer_id`; info `aFina delivery history lane resumed`:
+    `consumer_id`, `paused_seconds`;
+  - info `aFina history decided`: `consumer_id`, `decision` (`none` or `days`), `days`, `from_seq`, `to_seq`,
+    `events` (in the shared range) and `cancelled` (unsent history deliveries a `none` decision cancelled);
+  - info `aFina history catch-up started`: `consumer_id`, `kind` (`history` or `reconnect`), `from_seq`, `to_seq`,
+    `events`, and `since` and `until`, the oldest and newest event times in the range;
+  - info `aFina history catch-up progress`: at most every `transport.history.log_minutes`, with `kind`, `created`,
+    `pending`, `remaining` (stream positions still to scan) and `seconds`;
+  - info `aFina history catch-up finished`: `kind`, `from_seq`, `to_seq`, `created`, `seconds` and `stopped`.
+- **Views.** `DeliveryWorker::view($eventId, $consumerId)` returns the record exactly as that consumer gets it,
+  after its minimisation policy, for example to send the same bytes again.
+- **Batches.** A subscriber implementing `BatchRecordSubscriberInterface` gets its claimed deliveries of one claim
+  round in a single `handleBatch()` call, up to its `maxBatchSize()`. A live batch never holds two events of one
+  aggregate, and each delivery keeps its own lease and outcome. A claim round reads at least the largest batch size
+  of the consumers it serves. A `LaneSubscriberInterface` subscriber gets its history deliveries in separate
+  `handleHistoryBatch()` calls. `afina:deliver` also holds a partial live batch of such a subscriber until it is full
+  or its oldest ready delivery has waited `lingerSeconds()`. A plain `DeliveryWorker::run()` sends whatever is due,
+  unless its third argument asks it to linger.
+- **Checkpoints.** `Checkpoints\CheckpointRepository` reads and moves `afina_checkpoints` cursors per
+  `CheckpointScope`. `advanceWatermark()` and `locked()` hold the scope's row lock, and a watermark never moves back.
+
+The defaults live in the `delivery` section of `config/aFina.php`.
+
+## Parked deliveries
+
+A subscriber that has to wait for a known business condition returns
+`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null)`:
+
+```php
+return DeliveryOutcome::park(
+    'AWAITING_PAYMENT_RECORD',
+    "The shop has not recorded payment {$paymentId} of order {$orderId} yet.",
+    ['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId], // or a list of subjects
+    remedy: 'aExample::global.remedy_resend_ledger', // optional: what the operator can do meanwhile
+);
+```
+
+- **Costs nothing.** A park gives the attempt back, never counts for `delivery.wait_limit` and never pauses the
+  consumer. The delivery is `parked`, an unsettled status, so later events of the same aggregate still wait for this
+  consumer (**Order**). Other aggregates and other consumers carry on.
+- **Wakes on events.** `$wakeOn` names the subjects (event `source`, `entity_type`, `entity_id`) whose news may
+  change the answer. When any event of such a subject is published, from any source, the outbox makes the delivery
+  due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
+  the delivery is being handled makes the park due at once. To see such an event, the worker waits after the park
+  for publishers still in their transaction. On MySQL and MariaDB it waits at most 3 seconds, its session's
+  `innodb_lock_wait_timeout` for that step only, and a park whose wait gives up is made due at once. So while a shop
+  transaction that has published runs long, parks on any subject run again every few seconds, and a batch of parks
+  waits up to 3 seconds for each. A package whose condition is not an event, such as an
+  invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery
+  that is being handled at that moment, and the recheck then picks it up. An empty `$wakeOn` relies on the recheck
+  alone.
+- **Safety recheck.** A parked delivery is also tried again after 1 minute, then 2, 4 and so on, up to
+  `delivery.park.recheck_max_minutes` (360). A wake does not reset that interval.
+- **Deadline.** The deadline is `$until`, but never later than `delivery.park.max_days` (90) after the delivery was
+  first parked. `delivery.park.max_days_by_consumer` overrides this per consumer id, where a key ending in `*`
+  matches a prefix. A later park can bring the deadline forward, never push it back. The last check runs at the
+  deadline. If the subscriber parks again then, the delivery goes `dead` with the error code `PARKED_EXPIRED`
+  (logged as `parked_expired`) and a remedy. It keeps its park code, reason and subjects, so it does not disappear
+  quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
+- **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
+  `park_checks`, and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
+  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
+  translation key of the package or plain text) is kept in `remedy` while the delivery stays parked and shown as
+  "what to do"; a park without one, or any other outcome, clears it. An expired park gets the kernel's remedy.
+- **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones. Each
+  is recorded in `afina_delivery_actions` with the operator, the reason and the number changed (`affected`), and a
+  bulk action also records its filters (`scope`). An action that changes a delivery and its wake rows locks the wake
+  rows first, in the publisher's order, so the two cannot deadlock on InnoDB. A bulk action picks its deliveries
+  with a plain read and changes them by id, with status, code and due time checked again; a delivery that only
+  starts to match during the call is left to the next call.
+  - `DeliveryOperations::retryNow($deliveryId, $actorId, $reason): bool` runs a `queued`, `retry` or `parked` delivery
+    now and queues a `dead` one again.
+  - `retryCode($code, $actorId, $reason, ?array $consumers = null, ?Subject $subject = null): int` retries every
+    delivery whose `error_code` or `park_code` is `$code`. Dead ones are queued again with a fresh budget, waiting
+    ones become due now, and ignored ones are left alone.
+  - `wake(Subject $subject, $actorId, $reason, ?string $consumerId = null): int` makes due the deliveries parked on
+    the subject and the waiting deliveries of its own events.
+  - `wakeParked(string $consumerId, ?string $connectionId = null, ?string $reason = null, ?string $actorId = null): int`
+    makes due the consumer's parked deliveries, for a change that is not an event, such as a routing mapping. With
+    `$connectionId`, only those of events of that connection or of none (the shop's). Parked ones only, at most 500
+    per call (`WAKE_PARKED_BATCH`); call again for the rest. aFina calls it itself after a mapping is saved and after
+    a connection is created, changed or enabled, for the consumers bound to that connection and those bound to none
+    in its environment; such calls, without an actor, are recorded as `afina` only when they woke something. MCP:
+    `afina.deliveries.wake_parked`.
+  - The same actions are in the manager module, MCP (`afina.delivery.retry_now`, `afina.deliveries.retry`,
+    `afina.deliveries.wake`) and `php artisan afina:deliveries retry-now|retry|wake` (`--delivery`, `--code`,
+    `--subject=source:entity_type:entity_id`, `--consumer`, `--environment`, `--actor`, `--reason`).
+  - An environment filter is resolved to the consumers registered for it in that process.
+
+**Which outcome to return:**
+
+- `park`: you wait for a known event of a known record. For example, another consumer records the payment, the
+  invoice does not exist yet, or the order is not fully paid yet. It may take days, and nothing is wrong.
+- `wait(DEFERRED)`: the service holds this delivery back for a short while and you cannot say why, such as a rate
+  limit or a lock. This is capped by the wait limit, so a wait that never ends is caught.
+- `retry` (or a retryable exception): something failed. It costs an attempt and goes dead when the attempts run out.
+
+Consumers to move to `park` in their own repositories:
+
+- aDolibarr: `AWAITING_PAYMENT_RECORD`, which is now a retryable error that spends attempts, parked with a wake on
+  the order.
+- aZoho: the payment defer of up to 60 days while the invoice does not exist yet (§16).

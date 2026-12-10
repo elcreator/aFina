@@ -1,0 +1,53 @@
+# Events
+
+## Events
+
+`Elcreator\aFina\Events` holds the protocol v1 envelope (`IntegrationEvent`), the stored form with transport
+metadata (`EventRecord`), RFC 8785 canonical JSON (`Jcs`) and `Money` in minor units. Optional envelope members are
+present with a value or omitted, never null. The canonical payload is limited to 256 KiB. The protocol vectors used by
+the tests live in `tests/fixtures/protocol`.
+
+`EventPublisher::publish()` is a transactional outbox. It writes the event and one queued delivery per subscribed
+consumer (`SubscriptionRegistry`) on the kernel database connection. Called inside an open transaction on that same
+connection, it joins it, so a rollback leaves nothing behind. `stream_seq` is taken from a locked counter row, so
+positions follow commit order without gaps. The cost is that concurrent publishers wait for each other's commit, so
+publish late in the source transaction. `aggregate_seq` counts per `(source, source_entity_type, source_entity_id)`.
+Each record carries the residency label from the `residency` setting.
+
+## Events for external listeners
+
+aFina fires and answers a few string events with array payloads for packages it does not depend on, such as an edge
+cache (aCloudflare) or an analytics and security package (aAnalytics). They go through the site's event dispatcher
+(`app('events')->listen('afina.WebhookRejected', fn (array $payload) => ...)`). Without listeners they cost nothing.
+Each listener is called on its own: one that throws is skipped and changes neither the answer to the request nor the
+other listeners. Payloads never carry request bodies, headers, secrets, card data or customer names and emails.
+
+| Event | Direction | Payload or answer |
+|---|---|---|
+| `aCloudflare.CollectBypass` | aFina answers | `{paths: ["/afina/finance/webhooks/*", "/afina/webhooks/*"], cookies: [], query_params: [], waf_skip: true}`: the public webhook routes, under the site's base URL (`EVO_BASE_URL`), never cached, challenged or put behind the WAF |
+| `afina.WebhookRejected` | aFina fires | `{route, provider, connection_public_id, reason, ip, at}` |
+| `afina.PaymentAttemptRefused` | aFina fires | `{reason, order_local_id, method_code, ip, at}` |
+| `afina.FinanceReceiptQuarantined` | aFina fires | `{receipt_id, connection_id, provider, environment, event_type, code, at}` |
+| `evo.SubjectData` | aFina fires, packages answer | see **Data minimisation and data subjects** |
+
+- **`afina.WebhookRejected`** comes from both webhook routes. `route` is the URI template
+  (`afina/finance/webhooks/{connection}` or `afina/webhooks/{publicId}`); `provider` is null when no connection was
+  found. Reasons: `too_large` (413, also for a declared length), `unknown_connection` (404: unknown, disabled or
+  unusable connection, or no provider for it), `signature` (401: bad signature or wrong environment) and `replay`
+  (connector webhooks whose signed time is outside `webhooks.replay_tolerance_seconds`). Finance providers report a
+  stale signature as a failed verification, so those count as `signature`. Requests answered 400 `bad_request`, 409
+  or 503 fire nothing.
+- **`afina.PaymentAttemptRefused`**: `too_many_attempts` when `PaymentInitiator` refuses an intent that failed too
+  often, whoever called it; from the sCommerce checkout, `method_unavailable` (method switched off or unusable,
+  currency not supported, no live connection) and `nothing_due`. `order_local_id` is null when the order was not read
+  yet, and listing or rendering payment methods never fires it.
+- **`afina.FinanceReceiptQuarantined`**: a verified payment notification went into quarantine (see **Webhooks** under
+  "Finance"), so a mailer or chat package can tell the operator. Fired once when a receipt moves into quarantine, after
+  that is stored, from the webhook route or a receipts worker; it carries no IP. `code` is the reason,
+  such as `unknown_payment`, `binding_mismatch`, `body_hash_mismatch`, `processing_failed` or a provider's own code;
+  no notification content, payment or customer.
+- **IP rule.** The IP comes from `request()->ip()` and nothing else: never from `ClientIp::fromServer()`, `REMOTE_ADDR`
+  or forwarded headers read directly. Behind a proxy or CDN, the trusted proxy setup (aCloudflare does it for
+  Cloudflare) makes `request()->ip()` correct. Outside a request, such as a console worker, `ip` is null. Code
+  contributed to aFina follows the same rule.
+- `at` is the UTC time of the refusal in the protocol format (`2026-12-07T10:00:00.000Z`).

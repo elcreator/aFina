@@ -1,0 +1,122 @@
+# Payment events and facts
+
+## Payment events
+
+`PaymentCaptured`, `PaymentRefunded` and `PaymentFailed` share one payload contract, version 1, whatever their
+`source`: Finance, a donation connector or any other package. The JSON Schema is
+[resources/schemas/payment-events.v1.json](../resources/schemas/payment-events.v1.json); the PHP side is
+`Events\Payments\PaymentContract`. The outbox refuses such an event that breaks the contract before it writes
+anything, with an `InvalidEventException` that names every offending member (`/payload/fees is required`).
+
+| Member | Type | Notes |
+| --- | --- | --- |
+| `amount_minor` | integer ≥ 1 | Minor units of `currency`. Required. |
+| `currency` | ISO 4217 code | Required. |
+| `ledger_kind` | `deposit`, `final` or `manual` | Required. A refund keeps the kind of its capture. |
+| `provider` | lowercase id | Required. The provider or internal source, e.g. `stripe`, `giftcard`. |
+| `provider_ref` | string | Required. The provider's id of this money movement; null only in a `PaymentFailed` whose create the provider refused. |
+| `environment` | `live` or `test` | Required. Fan-out follows it. |
+| `allocations` | list | Required, empty when the money pays no order (a donation). Items: `commerce_source`, `order_local_id`, optional `amount_minor` and `allocation_id`; together never more than `amount_minor`. |
+| `fees` | list | Required, empty when the provider reported none. Items: `amount_minor`, `currency` (may differ from the payment's) and `kind` (`processing`, `platform` or another lowercase code). |
+| `method_code` | string | Optional. |
+| `fact_id` | string | Optional. The canonical fact of this money movement. |
+| `refund_of` | object | `PaymentRefunded` only: the capture by `fact_id`, `provider_ref` or both. |
+| `lines` | list | `PaymentRefunded` only: `line_key`, `amount_minor`, optional `quantity` (decimal string). |
+| `backfill` | `true` | Optional history marker. |
+| `extras` | object | Optional, omitted when empty: everything only one source knows. |
+
+The other members are named by the schema per type and are optional: `payment_id`, `provider_account` and, Finance's,
+`transaction_id`, `context`, `captured_at` (`PaymentCaptured`, which also keeps `parent_fact_id: null`),
+`refund_id`, `parent_fact_id`, `parent_provider_ref`, `refunded_at`, `reason` (`PaymentRefunded`), and `status`
+(`failed`), `outcome`, `reason`, `failed_at` (`PaymentFailed`). Any other member is refused: source-specific data
+goes into `extras`.
+
+- **Consumers** (aDolibarr, aZoho, aAnalytics) read the common members only, and `extras` only for a source they
+  know. Minimisation keeps `extras` away from them: observe and analytics drop it with `fees`, and an allowlist keeps
+  it only when a pointer names `/extras` (a `*` in an allowlist never matches it; masks such as `/*/email` still
+  apply inside an allowed `extras`).
+- **Orders without a commerce source.** A Finance payment stored before initiation required a commerce source
+  may name an order without one. Its money is still recorded, but the events carry no allocation for it: the order
+  id is in `extras.unallocated_order` (`order_local_id`, `reason: no_commerce_source`), so no consumer acts on an
+  order of an unknown system.
+- **Typed reading.** `PaymentFact::fromEvent()` returns the typed payload (`money()`, `allocations`, `fees`,
+  `feesIn()`, `refundOf`, `lines`, `extras`, and the type's other members in `details`) and refuses a payload that
+  breaks the contract. With `lenient: true` it never throws: use it for a minimised view and for history stored
+  before the contract. Missing members get neutral defaults (no `environment` reads as live), unreadable items are
+  skipped, unknown members land in `extras` under their own name and every problem is listed in `violations`.
+
+  ```php
+  use Elcreator\aFina\Events\Payments\PaymentFact;
+
+  $fact = PaymentFact::fromEvent($event, lenient: true);
+  $fee = $fact->feesIn($fact->currency);  // fees reported in the payment's currency
+  $orders = array_map(static fn ($a) => $a->orderLocalId, $fact->allocations);
+  ```
+
+- **Publishing.** Build the event with `PaymentEvents::captured()`, `refunded()` or `failed()`, which throw at once
+  for a payload that breaks the contract (see
+  [Publishing payment events](integration.md#publishing-payment-events)).
+
+## Facts and connector webhooks
+
+- **Facts.** `CanonicalFactRegistry::record(FactCandidate)` answers `created`, `existing` or `quarantined`. Identity is
+  provider + account + environment + kind + receipt id. The same identity with a different amount, currency or account,
+  or an alias claimed by another fact, is quarantined (stored as its own `quarantined` row), never accepted. Aliases are
+  unique per scope and are resolved under row locks. The canonical event id is allocated here; publishing it is up to
+  the caller.
+- **Webhooks.** `POST afina/webhooks/{connection public id}` is outside `mgr` and exempt from CSRF for that route only. A
+  connector registers a `ConnectorWebhookVerifierInterface` (signature over the raw body, bound to the connection's
+  environment) and a processor in `WebhookRegistry`. A bad signature answers 4xx with no receipt; a verified event gets
+  a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. Processing goes
+  through `WebhookHandoff`: inline by default, or on the task queue with `webhooks.handoff = queued`, which needs
+  `webhooks.store_body` and refuses to start without it. An authentic event that cannot be processed is answered 2xx
+  and quarantined. If inline processing crashes, the receipt stays `failed` and the answer is 503, so the sender
+  delivers again; a redelivery processes a `received` or `failed` receipt and only acknowledges a settled one. A
+  redelivery that keeps its original signed timestamp is accepted past the replay window only when its receipt already
+  exists; an unseen stale event is still refused. The queued handoff answers 2xx and leaves the retries to its job. A
+  custom handoff reports a crash by also implementing `ReportingWebhookHandoff`; a plain `WebhookHandoff` is answered 2xx.
+
+## Consuming payment facts for analytics
+
+An analytics package (aAnalytics) counts conversions with their value as an ordinary outbox consumer, not by hooking
+sCommerce. Delivery is at least once, ordered per payment, and survives outages. The contract:
+
+- **Consumer** `aanalytics/conversions.v1`, subscribed to `PaymentCaptured`, `PaymentRefunded` (lowers the value of
+  the conversion) and `PaymentFailed` (input for card-testing detection).
+- **View.** The minimisation preset `analytics`, set for that consumer id in `minimisation.recipients`. The consumer
+  gets the observe view plus the order link, with no payer, provider account or execution context:
+
+  ```json
+  {"id": "<event id>", "status": "PaymentCaptured", "amount_minor": 4990, "currency": "EUR",
+   "occurred_at": "2026-12-07T10:00:00.000Z", "environment": "live", "method_code": "card",
+   "allocations": [{"commerce_source": "scommerce", "order_local_id": "813"}]}
+  ```
+
+  `status` is the event type for captures and refunds and `failed` for failures. Every dropped path is listed in the
+  record's `redactions`. The beacon session is joined to the order by `order_local_id`.
+- **Idempotency.** The same event can arrive more than once; deduplicate by its event id (`$record->event->event_id`,
+  equal to `id` in the view).
+- **Environments.** Registered without an environment, the consumer gets live events only, so test payments stay out
+  of the statistics. `register($subscriber, '', SubscriptionRegistry::ALL)` receives both; tell them apart by
+  `environment`.
+- **Soft dependency.** Declare the subscriber only when aFina is installed, register it in every process that
+  publishes, and install the policy before aFina builds its `Minimiser` (in `register()`, or early in `boot()`). The
+  recipients map is written whole, because consumer ids contain slashes:
+
+  ```php
+  if (interface_exists(\Elcreator\aFina\Delivery\RecordSubscriberInterface::class)) {
+      $recipients = (array) config('cms.settings.aFina.minimisation.recipients', []);
+      $recipients['aanalytics/conversions.v1'] ??= ['mode' => 'analytics'];
+      config(['cms.settings.aFina.minimisation.recipients' => $recipients]);
+
+      // ConversionsSubscriber implements RecordSubscriberInterface; its file is loaded only here.
+      $class = \Elcreator\aFina\Events\SubscriptionRegistry::class;
+      $subscribe = static fn ($registry) => $registry->register(new ConversionsSubscriber());
+
+      if ($this->app->resolved($class)) {
+          $subscribe($this->app->make($class));
+      }
+
+      $this->app->afterResolving($class, $subscribe);
+  }
+  ```

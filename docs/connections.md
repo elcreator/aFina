@@ -1,0 +1,151 @@
+# Connections and secrets
+
+## Creating connections
+
+A connection is one account at one service (provider, environment, account key). Its fields come from the
+provider's manifest: a connector's public and secret settings (`ConnectorManifest`), a payment provider's config
+schema (`ProviderManifest`, `secret` fields). Every way of creating one goes through `Connections\ConnectionManager`,
+so the rules are the same everywhere:
+
+- Settings are checked against the schema: unknown fields, wrong types (`string`, `text`, `int`, `bool`, `enum` /
+  `select`, and the structured `list` and `object`) and missing required settings are refused and nothing is stored.
+  A structured setting is a JSON array or object (JSON text in forms and `--config`), typed item by item and key by key
+  by its schema, at most 16 KiB; an empty one counts as left out. A provider's package may also refuse settings
+  before they are stored (`ValidatingConnectionSource::validate()`); the answer names each field it objects to. Secret fields go to the encrypted
+  credentials only; one passed as a setting is refused. A secret is never shown again, logged or answered.
+- After each change the connection is checked where its provider can (a payment provider's `health()` through
+  `ConnectionTester`, a connector's `health()`; its `status` or `ok` decides) and the outcome sets the status:
+  `active`, `degraded`, `needs_reauth` or `error` with the reason. While a required setting or secret is not stored
+  and the check fails, it is `pending_auth` with what is missing (the check still runs: a package may take a secret
+  from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
+  or paused connection.
+- Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
+- A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
+  package later, so it is never required up front; config sync never overwrites a stored value of it.
+- Every change, create and enable makes the parked deliveries of the connection's consumers due at once, and those of
+  consumers bound to no connection in its environment (`DeliveryOperations::wakeParked()`): a fixed connection may be
+  what they wait for.
+- Disabling and enabling only move the status, like `transitionStatus()`: the reason given is kept with the status
+  and `config_revision` stays, so a form open meanwhile still saves; saving it keeps the status as it is then. An
+  `expected_revision` given to disable or enable is compared under the same row lock as the status move.
+- Deleting is refused while the connection's consumers have waiting deliveries, an operation on it is not settled,
+  payments refer to it, external references link its records to the service's, or a poller holds its checkpoint
+  lease; disable it instead. External references are never removed by a delete, so a connection that has synced
+  records cannot be deleted at all: a new connection would not find them and could create the records again. A
+  delete removes the connection's checkpoints with it. Its mappings stay (mappings are never deleted, only
+  tombstoned) and so do its webhook receipts (raw evidence under `retention`; a queued one is quarantined as
+  `no_connection`); nothing reaches either through the deleted id.
+- Connections managed in config are read-only in the manager, the console and the agent tools.
+
+Packages that are neither connectors nor payment providers declare their connection kinds with a
+`Connections\ConnectionSource` (schemas, check, delete blockers); see
+[Connection kinds of other packages](integration.md#connection-kinds-of-other-packages) in the integration guide.
+
+**Manager.** Modules > aFina > Connections > *Add connection*: pick a provider, fill in its form, *Create and check*.
+*Edit* changes settings, replaces secrets (the field only says whether one is stored; empty keeps it), checks,
+disables, enables or deletes. Needs `afina_manage`.
+
+**Config.** `cms.settings.aFina.connections` lists connections kept in the site's config, applied by
+`php artisan afina:connections:sync` (by hand or from the deploy script; it is not scheduled):
+
+```php
+'connections' => [
+    ['key' => 'erp-main', 'provider' => 'dolibarr', 'type' => 'erp', 'environment' => 'live', 'account_key' => 'acme',
+     'config' => ['base_url' => 'https://erp.example.com'], 'credentials_env' => ['api_key' => 'DOLIBARR_API_KEY']],
+],
+```
+
+Secrets are named by environment variable only and read when the sync runs; an unset variable keeps the stored
+secret and is reported by name. A new key creates the connection, a changed entry or secret updates it, an entry
+that is gone disables its connection with the reason `removed_from_config` (never deletes it), and an entry that
+returns takes it back by a status move, `config_revision` unchanged. Only connections of the providers that have
+entries in the list are disabled, so removing the last entry of a provider needs
+`php artisan afina:connections:sync --provider=<id>`; `--provider` (repeatable) also applies only the entries of
+those providers and reports the others as `skipped`. A package that declares connections in its own config runs
+`ConnectionConfigSync::sync($entries, 'config', [$provider])` on them, and the two never disable each other's.
+An update keeps the settings the package stored outside its schema and a stored field bound after connect; a
+config value that differs from such a field is reported as a warning and not written. Settings the package refuses
+(`validate()`) fail the entry before anything is written. A status set meanwhile by a connector or a
+worker is never overwritten by a settings change. A run without changes writes nothing. A key keeps its
+binding: for another account or environment give the entry a new key.
+
+**Console.** `afina:connection:create <provider> [--environment=] [--account=] [--config=key=value ...]`,
+`afina:connection:update <id> [--config=key=value ...] [--unset=key ...]`, `afina:connection:credentials <id>`,
+`afina:connection:disable|enable|test <id>` and `afina:connection:delete <id> --force`. Secrets are never arguments:
+`--stdin` reads a JSON object or `key=value` lines from standard input, `--secret-env` / `--env=field=ENV_NAME`
+reads an environment variable (`printf 'api_key=%s' "$KEY" | php artisan afina:connection:credentials <id> --stdin`).
+
+**AI agents.** `afina.connections` lists the providers with their fields; `afina.connection.save` creates, updates,
+disables, enables or deletes, `afina.connection.test` checks (see **AI agents (MCP)**).
+
+### Connecting with OAuth
+
+A connection kind whose package declares an OAuth profile (see
+[OAuth connections](integration.md#oauth-connections) in the integration guide) is connected in the manager:
+
+1. Create the connection. For a provider without client registration, first create an app in the provider's
+   developer console with the **redirect URI** shown on the connection's card (*Copy* puts it on the clipboard), and
+   enter its client id and client secret in the connection's form. A provider with dynamic client registration
+   (RFC 7591) needs nothing: aFina registers itself on the first connect.
+2. *Connect* sends the browser to the provider, where the owner approves access. The provider sends the browser
+   back to the redirect URI; aFina exchanges the code for tokens, checks the connection and shows the outcome on the
+   card. The connection moves from `pending_auth` to `active` (or what the check says).
+3. *Connect again* repeats it at any time, such as after the owner revoked access at the provider and the connection
+   went to `needs_reauth`. A denied or failed approval changes nothing: a working connection keeps its tokens.
+
+The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
+request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
+`localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
+to `127.0.0.1`, and set `oauth.callback_url` when the manager is behind a proxy. Changing the redirect URI needs the
+provider's app changed too; with client registration, aFina registers again on the next connect and keeps the old
+client and grant until that connect succeeds.
+
+Only a manager with `afina_manage` starts a connect, and the provider's answer is accepted only in the same
+manager's session, within 10 minutes and once (`afina_oauth_states` keeps a hash of each state, never the state).
+A new start supersedes an older one of the same connection. The agent tools never connect, since the authorize URL
+carries the state. Tokens are kept with the connection's encrypted credentials and are never shown, logged or
+listed as stored secrets; refreshing them does not raise `credentials_revision`, so a form open meanwhile still
+saves. aFina refreshes an access token 5 minutes before it expires (`oauth.refresh_before_seconds`), once for every
+process; a refused refresh moves the connection to `needs_reauth`, and paused or disabled connections send nothing.
+
+## Connection status and throttling
+
+For connectors that notice, while working, that their connection needs attention. Both calls take the connection
+row lock, leave config, credentials and `config_revision` as they are, and so never cause a revision conflict for an
+owner who saves the connection form at the same time.
+
+- **Status.** `ConnectionRepository::transitionStatus($id, $to, $reason = null, $expectFrom = null)` moves the
+  connection to one of `Connection::STATUSES`, for example to `needs_reauth` when the provider answers `invalid_grant`
+  or reports the token revoked, and back to `active` after a successful re-check. Pass `$expectFrom` with the statuses
+  you are allowed to move from (`['active', 'degraded']`): from any other status, such as `disabled` set by the owner,
+  it changes nothing and throws `StatusTransitionException` with `current`, `to` and `expected`. A connection already
+  in `$to` is returned unchanged, so several workers that hit the same failure change it once and keep the first
+  reason. An unknown status, also in `$expectFrom`, throws `InvalidArgumentException`.
+- **Reason.** Give a short code or a plain sentence (`invalid_grant`, `Token revoked in Zoho`), never a provider
+  response body. Every value stored in the connection's credentials is masked in it, however short, and other
+  secret-looking text is scrubbed; if the credentials cannot be decrypted, no reason is kept. It is cut to 255
+  bytes and shown to managers and AI agents as `status_reason` with `status_changed_at` (UTC). Keep codes under 32 characters: a longer run of letters, digits
+  and underscores looks like a token and is masked. An `upsert()` that changes the status clears the reason.
+- **Throttling.** `ConnectionRepository::throttle($id, $until)` records that the provider asked to wait until
+  `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier
+  `$until` than a stored one that has not passed yet changes nothing, so workers that got different Retry-After values
+  keep the longest. `throttle($id, null)` lifts it. It is stored in UTC with milliseconds and read back as
+  `Connection::throttledUntil()`; `Connection::isThrottled($now = null)` is true until that time.
+- **What the kernel does with them.** Nothing on its own: it neither sets these values nor schedules a status change
+  back. The delivery worker does not look at the connection status or the throttle window; a subscriber that finds
+  its connection in `needs_reauth` or throttled answers `DeliveryOutcome::wait()` (`inactive`, or `deferred` with the
+  seconds left as Retry-After, capped by `delivery.backoff_max_seconds`; see **Service outages** and **Wait limit**)
+  or throws `ServiceUnavailableException`. Finance refuses new payments and refunds on a connection that is not
+  `active`, the sCommerce checkout hides its payment methods, and Finance provider webhooks to a `disabled`
+  connection are not processed. Connector webhooks (`afina/webhooks/...`) are answered 404 unless the connection is
+  `active` or `degraded`, so a connection in `needs_reauth` or `paused` takes none. The status, its reason and a
+  throttle window still in the future are shown on the Connections tab and in `afina.connections`.
+
+## Secrets
+
+Connection credentials are encrypted with AES-256-GCM (`ext-openssl`). The key comes from the `AFINA_SECRET`
+environment variable, or else from `core/custom/afina.secret`: 32 random bytes encoded as base64 or hex. Keep that
+file out of version control and web-readable backups. A missing key fails closed. To rotate, set the new key in
+`AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
+under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
+restart of long-running workers.

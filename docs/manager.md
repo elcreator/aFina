@@ -1,0 +1,46 @@
+# Manager module
+
+**Modules → aFina** in the EVO manager lets the shop owner see and fix the integrations without a console. It is a
+routing module: its routes sit behind the manager's `mgr` middleware, so the identity is the signed-in manager and
+every change is a POST that carries the session's CSRF token (the OAuth callback, a GET from the provider, is
+checked by its one-time state instead). `manager.enabled = false` removes it. Tabs:
+
+- **Overview**: delivery and job workers (with the cron line to add while one is not running: `afina:deliver` needs
+  its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
+  24 hours by error code and consumer.
+- **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
+  change by the connector and the end of a rate-limit window still in the future), sync mode and whether
+  credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
+  connections**); connections managed in config are read-only. An OAuth connection's card has *Connect* and the
+  redirect URI (see **Connecting with OAuth**). With the sCommerce payment bridge active, the aFina
+  payment methods of the checkout and
+  "Add payment method to sCommerce" for each live payment connection.
+- **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
+  the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
+  irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.
+  Parked deliveries show as *Waiting for a condition* with their code, reason, what they wake on, since when and
+  when they give up. "Retry now" runs a waiting one at the next pass, "Retry all with code" (with an error code
+  filter) retries every failed or waiting delivery with that code, and "Wake by order or payment" wakes a subject.
+- **Mappings**: per connection, the keys failed deliveries wait for, the mappings with their revision; save (a
+  replacement needs the revision shown) and delete (confirmed). A connector class implementing
+  `Connectors\MappingValueValidator` checks a value before it is saved here or by `afina.mapping.save`: an invalid
+  value is refused with the connector's translated reason (and a suggested value where it found one), a value it
+  cannot check is not saved (the validator throws `MappingCheckFailed` with the reason `unavailable`,
+  `permission_denied` or `failed`, which picks the message), and a normalized value is stored instead of the typed one.
+- **Payments**: by order and status, with amounts, the pending stage, provider facts, refunds with their status
+  (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
+  customer data. Above them, payment notifications in quarantine by their metadata, with how to replay or dismiss
+  them from the console; the tab shows how many wait.
+- **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
+  dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
+  tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
+  `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
+  its hash).
+- **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
+  paused) and the history lane (pause, resume), with their history.
+- **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),
+  progress and cancel (see "Existing orders").
+
+`afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refunds are shown, not
+started: they start from the sCommerce order screen. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
+checks, field allowlist, reasons and audit trail, recorded as `manager:<user id>` (pages) or `mcp:<user id>` (tools).
