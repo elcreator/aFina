@@ -7,9 +7,54 @@ recoverable operations. It is not a general-purpose integration bus: everything 
 
 > **Status: early releases (0.1.x).** APIs can still change between minor versions; pin a version.
 
-Integrating a package: [docs/integration.md](docs/integration.md). The `afina_` table prefix belongs to the kernel:
-packages name their tables with their own prefix (`bmc_`, `avoucher_`, `adolibarr_`) and never read or write
-`afina_*` tables, only through the kernel's services and [read APIs](docs/integration.md#reading-kernel-state).
+[![Card payment on a demo shop](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/03-card-payment.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/03-card-payment.mp4)
+
+A card payment on the demo shop: the signed webhook reaches aFina and the order turns paid. More clips: [docs/videos.md](docs/videos.md).
+
+## Features
+
+### Payments
+- [Payment providers](docs/finance.md): plug in a provider, open payments, record verified captures.
+- [Webhook receipts](docs/finance.md): signed notifications stored first, settled by a worker, never recorded twice.
+- [Quarantine of unmatched receipts](docs/finance.md): unknown payments and accounts wait for an operator, never matched by amount.
+- [Internal payment sources](docs/finance.md#internal-payment-sources): gift cards and other non-provider payments.
+- [Payment events and facts](docs/payment-events.md#payment-events): one event stream for every payment, for listeners and analytics.
+
+### Refunds
+- [Refunds](docs/finance.md#refunds): recorded once, with their own permission.
+- [Refund recovery](docs/finance.md#refund-recovery): refunds with an unknown or pending outcome are resolved automatically.
+
+### Subscriptions
+- [Recurring payments](docs/finance.md#recurring-payments): one order per period, tied to the subscription.
+
+### Deliveries and integrations
+- [Durable events](docs/events.md#events): every change is stored before anyone is told.
+- [Delivery to consumers](docs/delivery.md): retries, ordering and per-service lanes.
+- [Parked deliveries](docs/delivery.md#parked-deliveries): wait for a business condition, wake up on change.
+- [Operations with an external service](docs/operations.md#operations): at most once per idempotency key, recoverable when the outcome is unknown.
+- [Background jobs](docs/operations.md#background-jobs): a queue drained from the CMS scheduler.
+- [sCommerce adapter](docs/scommerce-adapter.md): orders of an existing shop, optional.
+- [Integrating a package](docs/integration.md): the guide for provider and consumer packages.
+
+### Legal documents
+- [Document register](docs/legal-documents.md): one history per invoice, receipt or fiscal document; issued evidence never changes.
+- [Document deadlines](docs/legal-documents.md#deadlines): what is due, and when.
+
+### Connections and OAuth
+- [Connections](docs/connections.md#creating-connections): created in the manager, per environment and account.
+- [Connecting with OAuth](docs/connections.md#connecting-with-oauth): the provider's consent flow, no secrets typed by hand.
+- [Status and throttling](docs/connections.md#connection-status-and-throttling): a failing service pauses itself.
+- [Secrets](docs/connections.md#secrets): stored encrypted, never shown again.
+
+### Operator
+- [Manager module](docs/manager.md): overview, deliveries, mappings, payments and retries without a console.
+- [AI agents (MCP)](docs/mcp.md): the same actions as tools for an agent, with scoped tokens.
+- [Permissions](docs/permissions.md): view, manage, refund and capture are separate.
+- [Optional transport](docs/transport.md): a signed hosted transport; local direct mode needs none.
+
+### Privacy
+- [Data minimisation](docs/privacy.md): a consumer sees only the fields it needs.
+- [Data subjects](docs/integration.md#data-subjects): export and erasure requests.
 
 ## Requirements
 
@@ -18,10 +63,10 @@ packages name their tables with their own prefix (`bmc_`, `avoucher_`, `adolibar
 
 Optional, never required:
 
-- `ext-sodium`: signing for the optional hosted transport. Without it, that capability stays disabled and local
+- `ext-sodium`: signing for the optional [hosted transport](docs/transport.md). Without it, that capability stays disabled and local
   direct mode keeps working.
 - sCommerce (needs PHP 8.4): an optional read adapter loads only when the sCommerce order model exists; see
-  "sCommerce adapter". The kernel does not require sCommerce.
+  [sCommerce adapter](docs/scommerce-adapter.md). The kernel does not require sCommerce.
 - Finance providers: the kernel installs and runs without any of them.
 
 ## Installation
@@ -30,15 +75,28 @@ aFina is a Composer package that you install into an Evolution CMS core. Its ser
 through Laravel package discovery. Public defaults live in `config/aFina.php`
 and are merged under `cms.settings.aFina`. Credentials never go into configuration files.
 
+```
+cd /path/to/site/core
+composer require elcreator/afina
+php artisan migrate
+```
+
+## Quick start
+
+1. Add the scheduler cron line below, and give `afina:deliver` its own cron line or a supervisor.
+2. Open **Modules → aFina** in the manager: the Overview tab shows whether the workers run.
+3. Install a provider or consumer package and create its connection under [Connections](docs/connections.md#creating-connections).
+4. Package authors start with [Integrating a package](docs/integration.md).
+
 ### Scheduled tasks
 
 aFina adds these commands to the CMS scheduler, each every minute without overlapping:
 
 | Command | Registered | What it does |
 | --- | --- | --- |
-| `afina:jobs:drain` | always | runs queued background jobs (see "Background jobs") |
-| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see "sCommerce adapter") |
-| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see "Finance") |
+| `afina:jobs:drain` | always | runs queued background jobs (see [Background jobs](docs/operations.md#background-jobs)) |
+| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see [sCommerce adapter](docs/scommerce-adapter.md)) |
+| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see [Finance](docs/finance.md)) |
 | `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
 
 They run only if the server's cron calls the CMS scheduler every minute, for example:
@@ -47,25 +105,23 @@ They run only if the server's cron calls the CMS scheduler every minute, for exa
 * * * * * cd /path/to/site/core && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-`afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see "Delivery").
+`afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](docs/delivery.md)).
 
 ## Documentation
 
-- [Integrating a package](docs/integration.md)
-- [Events](docs/events.md): Events and external listeners
-- [Payment events and facts](docs/payment-events.md): Payment events, facts and connector webhooks, analytics
-- [Delivery](docs/delivery.md): Delivery and parked deliveries
-- [Operations and background jobs](docs/operations.md): Operations and background jobs
-- [Connections and secrets](docs/connections.md): Creating connections, OAuth, status and throttling, secrets
-- [Finance](docs/finance.md): Refunds, recurring payments, receipts quarantine
-- [Legal documents](docs/legal-documents.md): Legal documents and deadlines
-- [Manager module](docs/manager.md): The manager module
-- [AI agents (MCP)](docs/mcp.md): AI agents (MCP)
-- [Permissions](docs/permissions.md): Permissions
-- [Data minimisation and data subjects](docs/privacy.md): Data minimisation and data subjects
-- [sCommerce adapter](docs/scommerce-adapter.md): The sCommerce adapter
-- [Optional transport](docs/transport.md): Optional transport
-- [Development](docs/development.md): Running the tests
+- [Integrating a package](docs/integration.md) (a series under `docs/integration/` is planned)
+- [Events](docs/events.md), [Payment events and facts](docs/payment-events.md)
+- [Delivery](docs/delivery.md), [Operations and background jobs](docs/operations.md)
+- [Connections and secrets](docs/connections.md)
+- [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md)
+- [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
+- [Data minimisation and data subjects](docs/privacy.md)
+- [sCommerce adapter](docs/scommerce-adapter.md), [Optional transport](docs/transport.md)
+- [Development](docs/development.md): running the tests
+
+## Videos
+
+Clips of the demo shop are collected in [docs/videos.md](docs/videos.md).
 
 ## No guarantees
 
@@ -74,6 +130,8 @@ standard, including tax, accounting, payment-services, data-protection or card-i
 meets the obligations that apply to you is for you and your advisers to decide.
 
 The software is provided without warranty. See [LICENSE](LICENSE) for details.
+
+See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## License
 

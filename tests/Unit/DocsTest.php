@@ -195,7 +195,17 @@ it('links every docs page from the README, which keeps no reference sections', f
         }
     }
 
-    expect(substr_count($readme, "\n## "))->toBeLessThan(8);
+    expect(substr_count($readme, "\n## "))->toBeLessThan(10);
+});
+
+it('keeps the README a short feature list linking the docs pages and the videos', function () {
+    $readme = (string) file_get_contents(afinaPath('README.md'));
+    $lines = substr_count($readme, "\n");
+
+    expect($lines)->toBeGreaterThanOrEqual(120)->toBeLessThanOrEqual(250);
+    expect($readme)->toContain("\n## Features\n")->toContain('](docs/videos.md)');
+    expect(substr_count($readme, "\n- [", (int) strpos($readme, "\n## Features")))->toBeGreaterThan(15);
+    expect(substr_count($readme, 'videoassets/main/evo-shop-demo/'))->toBe(2);
 });
 
 it('names only aFina classes that exist in its code blocks', function () {
