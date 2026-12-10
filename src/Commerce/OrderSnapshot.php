@@ -135,12 +135,24 @@ final readonly class OrderSnapshot
      * next ingest. Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
      *
      * K51 added line `gtin`, `totals.discount_net` and `shipping_method`: every earlier fingerprint is computed
-     * without them, and the current content without them is the newest prior. They are read from data the order
-     * already held, so they are not news: like the K40 fields, they reach consumers with the order's next change.
+     * without them. They are offered only while the snapshot carries none of them: an order whose source fills
+     * any of them gets one OrderUpdated after the upgrade (like `payment_method` in K45), so a first change to
+     * only a new field is never taken for "unchanged".
      *
      * @return list<string>
      */
     public function priorFingerprints(): array
+    {
+        return $this->hasK51Fields() ? [] : $this->olderFingerprints();
+    }
+
+    /**
+     * Every fingerprint of an earlier version for this content, whether or not the snapshot carries K51 fields.
+     * Not for ingest: it exists to pin the stored formats.
+     *
+     * @return list<string>
+     */
+    public function olderFingerprints(): array
     {
         $beforeK51 = Jcs::hash($this->withoutKeys([], []));
 
@@ -161,6 +173,17 @@ final readonly class OrderSnapshot
         $prior[] = $beforeK51;
 
         return $prior;
+    }
+
+    private function hasK51Fields(): bool
+    {
+        foreach ($this->lines as $line) {
+            if ($line->gtin !== null) {
+                return true;
+            }
+        }
+
+        return $this->shippingMethod !== null || $this->totals?->discountNet !== null;
     }
 
     /** The fingerprint as stored before K22, without the reference, totals, line tax keys, the K40 and K45 keys. */

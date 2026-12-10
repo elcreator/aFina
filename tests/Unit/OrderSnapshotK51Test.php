@@ -78,11 +78,8 @@ it('keeps the fingerprints stored before K51 matchable for an order without the 
         ->and(in_array(AFINA_PRE_K51_FINGERPRINT, $snapshot->priorFingerprints(), true))->toBeTrue();
 });
 
-it('still matches the pre-K51 fingerprint of an order that carries the new fields', function (array $line, array $delivery, array $totals) {
-    $snapshot = afinaK51Snapshot($line, $delivery, $totals);
-
-    expect($snapshot->priorFingerprints())->toContain($snapshot->priorFingerprints()[array_key_last($snapshot->priorFingerprints())])
-        ->and($snapshot->priorFingerprints())->not->toContain($snapshot->fingerprint());
+it('offers no pre-K51 fingerprint for an order that carries a new field', function (array $line, array $delivery, array $totals) {
+    expect(afinaK51Snapshot($line, $delivery, $totals)->priorFingerprints())->toBe([]);
 })->with([
     'gtin' => [['gtin' => '4006381333931'], [], []],
     'shipping method' => [[], ['method' => 'courier'], []],
@@ -140,6 +137,15 @@ it('matches the pre-K51 fingerprint of every old snapshot shape, so no unchanged
     $row = array_replace(afinaK51Row($line, $delivery, $totals), ['payment_info' => json_encode($payment)]);
     $snapshot = (new OrderMapper())->snapshot($row);
     $prior = $snapshot->priorFingerprints();
+
+    $hasNew = $line !== [] || $delivery !== [] || isset($totals['discount_net']);
+
+    // An order that carries a new field is published once after the upgrade: no prior fingerprint.
+    if ($hasNew) {
+        expect($prior)->toBe([]);
+
+        return;
+    }
 
     expect($prior)->toContain(afinaPreK51Fingerprint($snapshot))
         ->and($prior)->not->toContain($snapshot->fingerprint());

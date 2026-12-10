@@ -166,9 +166,11 @@ it('publishes no OrderUpdated for an unchanged order stored before K44, and stil
     DB::table('afina_source_state')->where('local_id', '21')->update(['last_fingerprint' => AFINA_PRE_K44_COMPANY_FINGERPRINT]);
     $before = DB::table('afina_events')->count();
 
-    expect($ingest->ingest($adapter->row('21')))->toBeNull()
+    // The order carries a shipping method (K51): it is published once after the upgrade, then silent.
+    expect($ingest->ingest($adapter->row('21'))?->record->event->event_type)->toBe('OrderUpdated')
         ->and(DB::table('afina_source_state')->where('local_id', '21')->value('last_fingerprint'))->toBe((new OrderMapper())->snapshot(afinaK44CompanyRow())->fingerprint())
-        ->and(DB::table('afina_events')->count())->toBe($before);
+        ->and(DB::table('afina_events')->count())->toBe($before + 1)
+        ->and($ingest->ingest($adapter->row('21')))->toBeNull();
 
     DB::table('s_orders')->where('id', 21)->update(['user_info' => afinaK44CompanyRow(['ico' => '36123456'])['user_info']]);
 
