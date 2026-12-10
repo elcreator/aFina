@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentLine;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
@@ -305,7 +306,7 @@ final class PaymentRefunder
             if ($existing !== null) {
                 if ((int) $existing->payment_id !== $paymentId || $existing->parent_fact_id !== $capture->fact_id
                     || (int) $existing->amount_minor !== $in->money->amount_minor || $existing->currency !== $in->money->currency
-                    || $existing->reason !== $in->reason) {
+                    || $existing->reason !== $in->reason || ($existing->lines ?? null) !== self::encodeLines($in->lines)) {
                     throw new RefundRefusedException(RefundRefusedException::CONFLICT);
                 }
 
@@ -336,6 +337,8 @@ final class PaymentRefunder
                 'reason' => $in->reason,
                 'actor' => $in->actorId,
                 'idempotency_key' => $key,
+                'request_key' => $in->idempotencyKey,
+                'lines' => self::encodeLines($in->lines),
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
@@ -411,7 +414,25 @@ final class PaymentRefunder
             $createdAt,
             $lastDispatchedAt,
             self::recordedRefundRefs($row),
+            self::lines($row),
         );
+    }
+
+    /** @param list<PaymentLine> $lines */
+    private static function encodeLines(array $lines): ?string
+    {
+        return $lines === [] ? null : json_encode(array_map(static fn (PaymentLine $l) => $l->toArray(), $lines), JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @internal The order lines a refund row names (afina_refunds.lines); empty when it names none.
+     * @return list<PaymentLine>
+     */
+    public static function lines(object $row): array
+    {
+        $lines = isset($row->lines) && $row->lines !== '' ? json_decode((string) $row->lines, true, 16, JSON_THROW_ON_ERROR) : [];
+
+        return array_map(static fn (array $l) => PaymentLine::fromArray($l), $lines);
     }
 
     /** @return list<string> provider ids of the payment's other refunds that hold their amount */

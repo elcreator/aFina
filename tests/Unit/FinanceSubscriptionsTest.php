@@ -1017,3 +1017,42 @@ it('keeps the stored state for the same instant and the same provider version, w
         ->and($states->find($this->connection->id(), 'sub_1'))->toMatchObject(['status' => 'active', 'priceRef' => 'price_gold_m', 'sequence' => 4])
         ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toHaveCount(1);
 });
+
+// ---------------------------------------------------------------- K51b: refunds of periods, held() pages
+
+it('names the invoice of a refunded period in PaymentRefunded and finds its refunds by the invoice', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2', extra: ['occurred_at' => '2026-12-06T09:59:30.000Z']));
+    afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    afinaSubsInvoices()->allocate($this->connection->id(), 'in_2', 'scommerce', 'order', '502');
+
+    $outcome = afinaSubsRefund(afinaSubsPayment('in_2')->uuid, 1490, 'afsub:refund:p2');
+    $queries = $this->app->make(\Elcreator\aFina\Finance\Refunds\RefundQueries::class);
+    $records = $queries->forInvoice('in_2');
+
+    expect(afinaSubsEvents('PaymentRefunded')[0]->payload['invoice_ref'])->toBe('in_2')
+        ->and(array_map(static fn ($r) => [$r->uuid, $r->idempotencyKey, $r->invoiceRef], $records))->toBe([[$outcome->refundId, 'afsub:refund:p2', 'in_2']])
+        ->and($queries->forInvoice('in_2', $this->connection->id()))->toHaveCount(1)
+        ->and($queries->forInvoice('in_2', afinaFinanceConnectionFor('live')->id()))->toBe([])
+        ->and($queries->forInvoice('in_1'))->toBe([])
+        ->and($queries->forInvoice('in_unknown'))->toBe([])
+        ->and($queries->forInvoice(''))->toBe([])
+        ->and($queries->forPayment(afinaSubsPayment('in_2')->uuid)[0]->invoiceRef)->toBe('in_2');
+});
+
+it('pages held invoices by id and filters them by the commerce source of their allocation', function () {
+    foreach (['in_1', 'in_2', 'in_3'] as $i => $invoice) {
+        afinaSubsDeliver("evt_$invoice", 'invoice.paid', afinaSubsInvoice($invoice, "ch_$i", extra: ['occurred_at' => "2026-12-06T09:59:0$i.000Z"]));
+    }
+
+    $all = afinaSubsInvoices()->held();
+    $first = afinaSubsInvoices()->held(2);
+    $next = afinaSubsInvoices()->held(2, end($first)['id']);
+
+    expect(array_column($all, 'invoice_ref'))->toBe(['in_1', 'in_2', 'in_3'])
+        ->and(array_column($first, 'invoice_ref'))->toBe(['in_1', 'in_2'])
+        ->and(array_column($next, 'invoice_ref'))->toBe(['in_3'])
+        ->and(afinaSubsInvoices()->held(2, end($next)['id']))->toBe([])
+        ->and(array_column(afinaSubsInvoices()->held(10, null, ''), 'invoice_ref'))->toBe(['in_1', 'in_2', 'in_3'])
+        ->and(afinaSubsInvoices()->held(10, null, 'subscriptions'))->toBe([]);
+});
