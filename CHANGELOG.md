@@ -15,4 +15,12 @@
 - Order snapshot: optional line `gtin`, `totals.discount_net` and `shipping_method` `{code, name, tax_code}`; the
   discount semantics are part of the contract. Orders without the new fields stay unchanged for consumers; an order
   whose source fills any of them publishes one `OrderUpdated` after upgrading.
+
+### Upgrade notes
+
+- `OrderUpdated` wave: after upgrading, every existing order whose snapshot now carries one of the new fields (line
+  `gtin`, `totals.discount_net`, `shipping_method`) publishes exactly one `OrderUpdated` the next time it is mapped
+  (its next save or re-ingest). In practice that is nearly every sCommerce order, since `shipping_method` is filled
+  from the delivery method. The upgrade itself publishes nothing. Subscribers must already treat `OrderUpdated`
+  idempotently; make sure yours do before upgrading.
 - `Commerce\OrderSources`: the order sources of the site; mapping save refuses an unknown `source`.
