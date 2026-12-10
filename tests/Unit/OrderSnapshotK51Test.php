@@ -45,6 +45,8 @@ it('reads the gtin of a line, digits only, and nothing else', function () {
 
     expect($gtin('8 590-1234 56789'))->toBe('8590123456789')
         ->and(afinaK51Snapshot(['ean' => '4006381333931'])->lines[0]->gtin)->toBe('4006381333931')
+        ->and(afinaK51Snapshot(['gtin' => '', 'ean' => '4006381333931'])->lines[0]->gtin)->toBe('4006381333931')
+        ->and(afinaK51Snapshot(['gtin' => 'n/a', 'ean' => '4006381333931'])->lines[0]->gtin)->toBe('4006381333931')
         ->and($gtin('ABC-1'))->toBeNull()
         ->and($gtin(''))->toBeNull()
         ->and($gtin(null))->toBeNull()
