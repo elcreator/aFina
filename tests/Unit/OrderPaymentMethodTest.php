@@ -236,7 +236,7 @@ it('publishes the method of an order stored before K45 once, as OrderUpdated', f
 
     $event = $ingest->ingest($adapter->row('31'))?->record->event;
 
-    expect((new OrderMapper())->snapshot(afinaK45Row())->priorFingerprints())->toBe([])
+    expect((new OrderMapper())->snapshot(afinaK45Row())->priorFingerprints())->toHaveCount(1)
         ->and($event?->event_type)->toBe('OrderUpdated')
         ->and($event->payload['payment_method'])->toMatchArray(['code' => 'bank_invoice', 'kind' => 'bank_transfer'])
         ->and($ingest->ingest($adapter->row('31')))->toBeNull();

@@ -130,9 +130,9 @@ final readonly class OrderSnapshot
      * deploy that adds fields publishes nothing for unchanged orders. The one before K44 only while both ids are
      * null: ids an order already held are news for consumers and come as OrderUpdated.
      *
-     * None at all for an order with a payment method: no earlier version had it, and consumers act on it (a
-     * proforma for a bank transfer), so the method comes once as OrderUpdated on the order's next ingest.
-     * Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
+     * For an order with a payment method only the version before K51: no older one had the method, and consumers
+     * act on it (a proforma for a bank transfer), so an order stored before K45 gets it once as OrderUpdated on its
+     * next ingest. Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
      *
      * K51 added line `gtin`, `totals.discount_net` and `shipping_method`: every earlier fingerprint is computed
      * without them, and the current content without them is the newest prior. They are read from data the order
@@ -142,8 +142,11 @@ final readonly class OrderSnapshot
      */
     public function priorFingerprints(): array
     {
+        $beforeK51 = Jcs::hash($this->withoutKeys([], []));
+
+        // Versions before K45 had no payment_method: an order with one matches only the version just before K51.
         if ($this->paymentMethod !== null) {
-            return [];
+            return [$beforeK51];
         }
 
         $prior = [Jcs::hash($this->withoutKeys([...self::K40_KEYS, ...self::K45_KEYS], OrderLine::K40_KEYS)), $this->legacyFingerprint(),
@@ -155,7 +158,7 @@ final readonly class OrderSnapshot
             $prior[] = Jcs::hash($beforeK44);
         }
 
-        $prior[] = Jcs::hash($this->withoutKeys([], []));
+        $prior[] = $beforeK51;
 
         return $prior;
     }
@@ -178,6 +181,11 @@ final readonly class OrderSnapshot
 
         if (is_array($data['totals'] ?? null)) {
             $data['totals'] = array_diff_key($data['totals'], array_flip(OrderTotals::K51_KEYS));
+
+            // The mapper before K51 gave null totals when nothing but the new keys was set.
+            if (array_filter($data['totals'], static fn ($v) => $v !== null) === []) {
+                $data['totals'] = null;
+            }
         }
 
         $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip([...OrderLine::K51_KEYS, ...$lineKeys])), $data['lines']);
