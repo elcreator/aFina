@@ -91,7 +91,7 @@ final class ConnectionRepository
                 $now = Carbon::now();
                 $db->table(self::TABLE)->insert([
                     // Unique per connection: the binding index allows many waiting for their account.
-                    'account_key' => $change->provisionalAccount ? Connection::PROVISIONAL_ACCOUNT_PREFIX . $id : $change->accountKey,
+                    'account_key' => $change->provisionalAccount ? Connection::provisionalAccountKey($id) : $change->accountKey,
                     'account_key_bound_at' => $change->provisionalAccount ? null : self::utc($now),
                     'id' => $id,
                     'public_id' => (string) Str::uuid(),

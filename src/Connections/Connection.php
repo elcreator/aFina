@@ -12,6 +12,12 @@ final class Connection implements ConnectionInterface
     public const MANAGED_BY = ['ui', 'config'];
     /** Prefix of the account key a connection holds until its package binds the real one (accountKeyProvisional()). */
     public const PROVISIONAL_ACCOUNT_PREFIX = 'afina-provisional:';
+
+    /** The provisional account key a connection holds until its real one is bound. */
+    public static function provisionalAccountKey(string $connectionId): string
+    {
+        return self::PROVISIONAL_ACCOUNT_PREFIX . $connectionId;
+    }
     public const SYNC_DIRECT = 'direct';
     public const SYNC_HOSTED = 'hosted';
     public const POLL_INSTANCE = 'instance';

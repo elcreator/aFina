@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Operations;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -123,11 +124,22 @@ final class DatabaseOperationRunner implements OperationRunner
         }
 
         // Strict comparison as well: MySQL collations pad trailing spaces.
-        if ((string) $row->idempotency_key !== $request->idempotencyKey || !hash_equals((string) $row->request_hash, $request->hash)) {
+        if ((string) $row->idempotency_key !== $request->idempotencyKey
+            || (!hash_equals((string) $row->request_hash, $request->hash) && !self::recordedBeforeBinding($row, $request))) {
             throw new OperationConflictException("Idempotency key {$request->idempotencyKey} is already used by a different request.");
         }
 
         return $row;
+    }
+
+    /**
+     * The same request recorded while its connection still held the provisional account key: binding the real key
+     * moves the row (ConnectionRepository::bindAccountKey()) but cannot rehash it, so a retry hashes differently.
+     */
+    private static function recordedBeforeBinding(object $row, OperationRequest $request): bool
+    {
+        return $request->connectionId !== '' && (string) $row->connection_id === $request->connectionId
+            && hash_equals((string) $row->request_hash, $request->hashWith(Connection::provisionalAccountKey($request->connectionId)));
     }
 
     /** A running row whose lease ran out may have reached the remote: it becomes unknown, never claimable. */
