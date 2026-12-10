@@ -333,6 +333,20 @@ it('quarantines verified notifications it cannot bind or link', function (string
         ->and(afinaFinancePayment($payment)->status)->toBe('pending');
 })->with(['live notification on the test connection', 'unknown payment', 'currency mismatch', 'over capture']);
 
+it('quarantines every notification while the connection\'s account key is provisional', function () {
+    $payment = afinaFinancePay();
+    DB::table('afina_connections')->where('id', afinaFinanceConnectionFor('test')->id())->update(['account_key_bound_at' => null]);
+    $body = json_decode(afinaFinanceBody('evt_x', 'payment.captured', $payment), true);
+    $body['account'] = '';
+
+    $response = afinaFinanceDeliver(json_encode($body));
+
+    expect($response->status)->toBe(200)
+        ->and(DB::table('afina_finance_webhook_receipts')->value('last_error_code'))->toBe('binding_mismatch')
+        ->and(DB::table('afina_transactions')->count())->toBe(0)
+        ->and(afinaFinancePayment($payment)->status)->toBe('pending');
+});
+
 it('acknowledges verified event types Finance does not handle without facts', function () {
     $payment = afinaFinancePay();
 

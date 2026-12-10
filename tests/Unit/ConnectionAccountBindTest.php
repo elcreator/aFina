@@ -174,14 +174,19 @@ it('moves rows recorded under the provisional key with the binding, and only tho
         'money' => '{"amount_minor":100,"currency":"EUR"}', 'occurred_at' => $now, 'state' => 'verified', 'created_at' => $now, 'updated_at' => $now]) ? $id : '';
     $alias = fn (Connection $c, string $factId) => DB::table('afina_event_aliases')->insert(['id' => (string) Str::uuid(), 'fact_id' => $factId, 'provider' => 'fakedeferred',
         'account_key' => $c->accountKey(), 'environment' => 'live', 'kind' => 'payment.captured', 'alias_type' => 'charge', 'alias_value' => 'ch_1', 'created_at' => $now, 'updated_at' => $now]);
+    $receipt = fn (Connection $c) => DB::table('afina_finance_webhook_receipts')->insert(['connection_id' => $c->id(), 'provider' => 'fakedeferred',
+        'account_key' => $c->accountKey(), 'environment' => 'live', 'provider_event_id' => 'evt_1', 'body_hash' => 'sha256:' . str_repeat('0', 64),
+        'status' => 'quarantined', 'created_at' => $now, 'updated_at' => $now]);
     $operation($connection);
     $operation($other);
+    $receipt($connection);
+    $receipt($other);
     $alias($connection, $fact($connection, 'r1'));
     $alias($other, $fact($other, 'r1'));
 
     $this->manager->bindAccountKey($connection->id(), 'acct_1', $this->source);
 
-    foreach (['afina_operations', 'afina_facts', 'afina_event_aliases'] as $table) {
+    foreach (['afina_operations', 'afina_finance_webhook_receipts', 'afina_facts', 'afina_event_aliases'] as $table) {
         expect(DB::table($table)->where('account_key', 'acct_1')->count())->toBe(1, $table)
             ->and(DB::table($table)->where('account_key', $provisional)->count())->toBe(0, $table)
             ->and(DB::table($table)->where('account_key', $other->accountKey())->count())->toBe(1, $table);

@@ -849,8 +849,9 @@ final class ConnectionManager
             'connection_id' => $connection->id(), 'other_connection_id' => $otherId, 'provider' => $connection->provider(), 'environment' => $connection->environment(),
         ]);
 
-        return new ConnectionRefused(ConnectionRefused::ACCOUNT_TAKEN, 'Another connection of this provider and environment has this account'
-            . ($otherId === null ? '' : " ({$otherId})") . '; use that one and delete this one.', 'account', $otherId === null ? [] : [$otherId]);
+        return new ConnectionRefused(ConnectionRefused::ACCOUNT_TAKEN, $otherId === null
+            ? 'Another connection of this provider and environment, or records one left, has this account; nothing was merged.'
+            : "Another connection of this provider and environment has this account ({$otherId}); use that one and delete this one.", 'account', $otherId === null ? [] : [$otherId]);
     }
 
     private function conflict(Connection $connection): ConnectionRefused

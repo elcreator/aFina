@@ -119,8 +119,10 @@ final class WebhookReceiver
             throw new FinanceException('The verified notification is too large to retain.');
         }
 
-        // Verified, but not for this binding: kept for inspection, never applied.
-        $mismatch = $notification->environment !== $connection->environment()
+        // Verified, but not for this binding: kept for inspection, never applied. Nor before the account is bound,
+        // so no payment, transaction or subscription is recorded under a provisional key.
+        $mismatch = $connection->accountKeyProvisional()
+            || $notification->environment !== $connection->environment()
             || ($notification->accountKey !== '' && $notification->accountKey !== $connection->accountKey());
         $now = Carbon::now();
         $key = [
