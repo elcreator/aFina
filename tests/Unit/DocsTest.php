@@ -7,10 +7,10 @@
  * `Class::member()` spans, string events, MCP tool names and artisan commands exist too.
  */
 
-/** Markdown files whose links and code blocks are checked: the README and every page of docs/. */
+/** Markdown files whose links and code blocks are checked: the README and every page of docs/ and docs/integration/. */
 define('AFINA_DOCS', array_merge(['README.md'], array_map(
-    static fn (string $f): string => 'docs/' . basename($f),
-    glob(dirname(__DIR__, 2) . '/docs/*.md') ?: [],
+    static fn (string $f): string => substr(str_replace('\\', '/', $f), strlen(str_replace('\\', '/', dirname(__DIR__, 2))) + 1),
+    [...(glob(dirname(__DIR__, 2) . '/docs/*.md') ?: []), ...(glob(dirname(__DIR__, 2) . '/docs/integration/*.md') ?: [])],
 )));
 
 /** Namespaces whose classes extend optional libraries (eMCP, sCommerce): checked as files, never autoloaded. */
@@ -190,7 +190,8 @@ it('links every docs page from the README, which keeps no reference sections', f
     $readme = (string) file_get_contents(afinaPath('README.md'));
 
     foreach (AFINA_DOCS as $doc) {
-        if ($doc !== 'README.md') {
+        // The pages of the integration series are linked from its own contents page.
+        if ($doc !== 'README.md' && !preg_match('#^docs/integration/(?!README)#', $doc)) {
             expect($readme)->toContain("]({$doc})");
         }
     }
@@ -206,6 +207,22 @@ it('keeps the README a short feature list linking the docs pages and the videos'
     expect($readme)->toContain("\n## Features\n")->toContain('](docs/videos.md)');
     expect(substr_count($readme, "\n- [", (int) strpos($readme, "\n## Features")))->toBeGreaterThan(15);
     expect(substr_count($readme, 'videoassets/main/evo-shop-demo/'))->toBe(2);
+});
+
+it('lists every page of the integration series on its contents page, each with steps and a video section', function () {
+    $contents = (string) file_get_contents(afinaPath('docs/integration/README.md'));
+    $pages = array_filter(AFINA_DOCS, static fn (string $d) => (bool) preg_match('#^docs/integration/(?!README)#', $d));
+
+    expect(count($pages))->toBe(6);
+
+    foreach ($pages as $page) {
+        $text = (string) file_get_contents(afinaPath($page));
+        expect($contents)->toContain('](' . basename($page) . ')')
+            ->and($text)->toContain("\n## Steps\n")->toContain("\n## Video\n")->toContain("\n## Who this is for\n");
+    }
+
+    expect((string) file_get_contents(afinaPath('docs/integration.md')))->toContain('](integration/README.md)')
+        ->and(substr_count((string) file_get_contents(afinaPath('docs/integration.md')), "\n"))->toBeLessThan(450);
 });
 
 it('names only aFina classes that exist in its code blocks', function () {

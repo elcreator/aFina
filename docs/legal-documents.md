@@ -4,7 +4,7 @@ Packages that issue legal documents (an efaktura.sk invoice sent through Peppol,
 an ERP invoice) record them in aFina with `Documents\DocumentRegistry`, so the shop, the manager and other
 packages see one history per document. aFina builds, numbers and validates nothing itself: it keeps what the
 issuing package reports and refuses to let issued evidence change. See
-[Recording legal documents](integration.md#recording-legal-documents) for the calls.
+[Recording legal documents](integration/accounting-erp.md#recording-legal-documents) for the calls.
 
 - **Issued evidence is frozen.** A document is found again by provider, connection, environment and the issuing
   system's id, so recording the same report twice changes nothing. Once issued, its content (issuer, jurisdiction,

@@ -39,7 +39,7 @@ so the rules are the same everywhere:
 
 Packages that are neither connectors nor payment providers declare their connection kinds with a
 `Connections\ConnectionSource` (schemas, check, delete blockers); see
-[Connection kinds of other packages](integration.md#connection-kinds-of-other-packages) in the integration guide.
+[Connection kinds of other packages](integration/accounting-erp.md#connection-kinds-of-other-packages) in the integration guide.
 
 **Manager.** Modules > aFina > Connections > *Add connection*: pick a provider, fill in its form, *Create and check*.
 *Edit* changes settings, replaces secrets (the field only says whether one is stored; empty keeps it), checks,
@@ -81,7 +81,7 @@ disables, enables or deletes, `afina.connection.test` checks (see **AI agents (M
 ### Connecting with OAuth
 
 A connection kind whose package declares an OAuth profile (see
-[OAuth connections](integration.md#oauth-connections) in the integration guide) is connected in the manager:
+[OAuth connections](integration/payment-provider.md#oauth-connections) in the integration guide) is connected in the manager:
 
 1. Create the connection. For a provider without client registration, first create an app in the provider's
    developer console with the **redirect URI** shown on the connection's card (*Copy* puts it on the clipboard), and

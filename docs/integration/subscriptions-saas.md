@@ -1,0 +1,80 @@
+# Subscriptions and SaaS
+
+## Who this is for
+
+Developers of packages that sell subscriptions (for example aFinaSubscriptions and aPaywall) on top of a provider that bills by period.
+
+## Steps
+
+1. Build the provider first: [Payment provider](payment-provider.md).
+2. Add the recurring capability and open one order per period: [Recurring payments and one order per period](#recurring-payments-and-one-order-per-period).
+3. Refund a period as its order: [Refunds](../finance.md#refunds).
+
+## Recurring payments and one order per period
+
+A provider that bills subscriptions declares `ProviderManifest::CAPABILITY_RECURRING` (with `webhooks`) and implements
+`RecurringProvider`: `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()` and
+`subscription()`. Its `normalize()` returns `SubscriptionState`s next to money facts in `ProviderFacts`, and marks
+invoice facts with `ProviderFact::$invoice` (a `SubscriptionInvoice`): a paid invoice is a `FactKind::CAPTURE`, a
+failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `active`, `past_due` and `canceled`, and
+let the provider apply a price change at the period end itself, never a timer of the site. When the provider has a
+counter it raises with every change of the subscription (an object version), pass it as `SubscriptionState::$sequence`:
+two states observed at the same instant are ordered by it, and with the same sequence the stored state stays. Without it, a fresh answer to a call through
+`RecurringPayments` wins such a tie; a notification wins it only with a status further in the lifecycle, and with the
+same status the stored state stays. Leave `SubscriptionState::$origin` at its default: Finance sets it, to
+`SubscriptionState::ORIGIN_CALL` for answers and reads it receives and to `SubscriptionState::ORIGIN_WEBHOOK` for
+`normalize()` and replayed answers.
+
+A subscriptions package calls the provider through `RecurringPayments` and never directly. It consumes
+`SubscriptionChanged` by `revision`, and turns each `SubscriptionInvoicePaid` into an order of its own, so a refund
+covers one period only:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+
+public function eventTypes(): array
+{
+    return [SubscriptionContract::INVOICE_PAID];
+}
+
+public function handle(IntegrationEvent $event): DeliveryOutcome
+{
+    $invoice = $event->payload;
+    $orderId = $this->periods->orderFor($invoice['invoice_id'], $invoice['local_ref'] ?? null);   // your package: idempotent
+
+    // Publishes the held PaymentCaptured of this invoice with an allocation to the order; a repeat is a duplicate.
+    app(SubscriptionInvoices::class)->allocate($event->connection_id, $invoice['invoice_id'], 'scommerce', 'order', $orderId);
+
+    return DeliveryOutcome::succeeded();
+}
+```
+
+The default observe view lacks `invoice_id`, `local_ref` and `revision`: install `SubscriptionContract::MINIMISATION`
+for your consumer id, as in [Minimisation](analytics-edge.md#minimisation-what-your-consumer-sees). Register the consumer for every
+environment you handle; a test connection's events reach only consumers that declared `test`.
+
+For the shop ledger to record the payment and for the order screen to refund it, the order of the period carries:
+
+- the invoice currency;
+- the checkout context `meta.integration.environment` of the connection (`test` for a test connection; an order
+  without it counts as live);
+- as its payment method the aFina method of that connection (`payment_info.method`), so the Refund button reaches
+  `PaymentRefunder`.
+
+Refunding that order then refunds that period only. Without sCommerce, call
+`allocateToSubscriptions($connectionId, $invoiceRef, $periodId)` instead. See
+[Recurring payments](../finance.md#recurring-payments).
+
+## Reference
+
+- [Recurring payments](../finance.md#recurring-payments)
+- [Payment events and facts](../payment-events.md#payment-events)
+
+## Video
+
+Coming soon: Upgrade to Silver by card; Renewal webhook, new credit; Failed renewal and grace period; Cancel and scheduled downgrade; Paywall: ads, course lock, article tease; Refund of the last invoice.
