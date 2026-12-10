@@ -1124,6 +1124,78 @@ it('does not release when the order was reopened after a final status', function
     expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2);
 });
 
+/** Publishes the event once, right after the first release check reads the order's latest event. */
+function afinaReopenAfterReleaseCheck(Closure $publish): Closure
+{
+    $armed = true;
+    DB::listen(function ($query) use (&$armed, $publish) {
+        if ($armed && str_contains($query->sql, '"afina_events"') && str_contains($query->sql, '"source_entity_type"') && str_contains($query->sql, '"stream_seq" desc')) {
+            $armed = false;
+            $publish();
+        }
+    });
+
+    return static function () use (&$armed): bool {
+        return !$armed;
+    };
+}
+
+it('does not release a parked delivery when the order is reopened between the release check and the release', function () {
+    $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+    $worker->run();
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+    $fired = afinaReopenAfterReleaseCheck(fn () => $this->publisher->publish(afinaOrderStatusEvent('o-1', 2)));
+
+    $worker->run();
+
+    expect($fired())->toBeTrue()
+        ->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2);
+});
+
+it('runs the subscriber instead of releasing at the claim when the release recheck gives up on a lock wait', function () {
+    $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+    $worker->run();
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+    $thrown = false;
+    $reads = 0;
+    DB::listen(function ($query) use (&$thrown, &$reads) {
+        // The claim reads the stream counter first; the second read is the release's lock.
+        if (!$thrown && str_contains($query->sql, '"afina_sequences"') && ++$reads === 2) {
+            $thrown = true;
+
+            throw new Illuminate\Database\QueryException('sqlite', $query->sql, $query->bindings,
+                new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'));
+        }
+    });
+
+    $worker->run();
+
+    expect($thrown)->toBeTrue()
+        // The subscriber ran again; its park then released at once, the lock being free by then.
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2)
+        ->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::SUCCEEDED);
+});
+
+it('does not release at the park when the order is reopened between the release check and the release', function () {
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 6));
+    $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $fired = afinaReopenAfterReleaseCheck(fn () => $this->publisher->publish(afinaOrderStatusEvent('o-1', 2)));
+
+    ($this->worker)()->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect($fired())->toBeTrue()
+        ->and($row->status)->toBe(DeliveryStatus::PARKED)
+        ->and($row->remote_receipt)->toBeNull()
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(1);
+});
+
 it('releases at the first park when the order was final before the delivery\'s own event', function () {
     $this->publisher->publish(afinaOrderStatusEvent('o-1', 6));
     $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease()));

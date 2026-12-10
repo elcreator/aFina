@@ -403,8 +403,9 @@ final class DeliveryWorker
             return $this->complete($lease, DeliveryOutcome::permanent("Event {$lease->eventId} is missing.", 'Restore the event or ignore the delivery.', 'event_missing'));
         }
 
-        if ($lease->parkRelease !== null && ($event = $this->releasedBy($lease->parkRelease)) !== null) {
-            return $this->release($lease, $lease->parkRelease, $event);
+        if ($lease->parkRelease !== null && $this->releasedBy($lease->parkRelease) !== null
+            && ($released = $this->release($lease, $lease->parkRelease)) !== null) {
+            return $released;
         }
 
         try {
@@ -648,13 +649,14 @@ final class DeliveryWorker
 
         // A condition that already holds at the park, such as an order closed while the subscriber ran.
         if ($outcome->kind === DeliveryOutcome::PARKED && $outcome->release !== null
-            && ($event = $this->releasedBy($outcome->release)) !== null) {
-            return $this->release($lease, $outcome->release, $event, [
+            && $this->releasedBy($outcome->release) !== null
+            && ($released = $this->release($lease, $outcome->release, [
                 'park_code' => $outcome->code,
                 'park_reason' => SecretMask::redact($outcome->error, 500),
                 'wake_on' => self::wakeOnJson($outcome),
                 'parked_at' => $lease->parkedAt === null ? $now : Carbon::instance($lease->parkedAt),
-            ]);
+            ])) !== null) {
+            return $released;
         }
 
         $free ??= $this->freeWait($lease, $outcome, $now);
@@ -863,12 +865,65 @@ final class DeliveryWorker
      * (DeliveryAnswer::NOT_HELD), with the release and its event in remote_receipt. The park code and
      * reason stay to show what it waited for; its wake rows go. No pause bookkeeping: the service was not called.
      *
+     * The condition is checked again while holding the stream counter row, which a publisher holds from its
+     * first statement to its commit: an event of the subject (such as a reopened order) cannot commit between
+     * the check and the update, so a release never rests on a state that is no longer the latest. Null when the
+     * condition no longer holds or that lock wait gave up; the caller then goes on as if there were no release.
+     *
      * @param array<string, mixed> $park park columns of a first park that is released at once
      */
-    private function release(Lease $lease, ParkRelease $release, object $event, array $park = []): string
+    private function release(Lease $lease, ParkRelease $release, array $park = []): ?string
     {
         $now = Carbon::now();
-        $values = [
+        $db = $this->db();
+        $values = [];
+
+        try {
+            $updated = Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, fn () => $db->transaction(function () use ($db, $lease, $release, $park, $now, &$values) {
+                $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value');
+
+                if (($event = $this->releasedBy($release)) === null) {
+                    return null;
+                }
+
+                $values = $this->releaseValues($lease, $release, $event, $park, $now);
+
+                return $db->table('afina_deliveries')
+                    ->where('id', $lease->deliveryId)
+                    ->where('lease_token', $lease->token)
+                    ->where('status', DeliveryStatus::RUNNING)
+                    ->update(['status' => DeliveryStatus::SUCCEEDED] + $values);
+            }));
+        } catch (QueryException $e) {
+            if (!$this->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
+            return null;
+        }
+
+        if ($updated === null) {
+            return null;
+        }
+
+        if ($updated !== 1) {
+            $this->settleCancelled($lease, DeliveryStatus::SUCCEEDED, $values);
+
+            return self::FENCED;
+        }
+
+        $this->boundedWakeSync($db, $lease->deliveryId, DeliveryStatus::SUCCEEDED, $now, fn () => Parking::forget($db, $lease->deliveryId));
+
+        return DeliveryStatus::SUCCEEDED;
+    }
+
+    /**
+     * @param array<string, mixed> $park
+     * @return array<string, mixed>
+     */
+    private function releaseValues(Lease $lease, ParkRelease $release, object $event, array $park, Carbon $now): array
+    {
+        return [
             'lease_token' => null,
             'lease_until' => null,
             'updated_at' => $now,
@@ -882,22 +937,6 @@ final class DeliveryWorker
                 'event_type' => (string) $event->event_type]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'park_release' => json_encode($release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
         ] + $park;
-        $updated = $this->db()->table('afina_deliveries')
-            ->where('id', $lease->deliveryId)
-            ->where('lease_token', $lease->token)
-            ->where('status', DeliveryStatus::RUNNING)
-            ->update(['status' => DeliveryStatus::SUCCEEDED] + $values);
-
-        if ($updated !== 1) {
-            $this->settleCancelled($lease, DeliveryStatus::SUCCEEDED, $values);
-
-            return self::FENCED;
-        }
-
-        $db = $this->db();
-        $this->boundedWakeSync($db, $lease->deliveryId, DeliveryStatus::SUCCEEDED, $now, fn () => Parking::forget($db, $lease->deliveryId));
-
-        return DeliveryStatus::SUCCEEDED;
     }
 
     /**
