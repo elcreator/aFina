@@ -46,13 +46,14 @@ final class OAuthConnect
     public const CODE_REFUSED = 'code_refused';
     public const CLIENT_REFUSED = 'client_refused';
     public const CLIENT_CHANGED = 'client_changed';
+    public const GRANT_REFUSED = 'grant_refused';
     public const FAILED = 'failed';
 
     /** Every outcome but the redirect, for pages that explain them. */
     public const OUTCOMES = [
         self::CONNECTED, self::NOT_FOUND, self::DISABLED, self::NOT_OAUTH, self::NO_SITE_URL, self::MISSING_CLIENT, self::REGISTRATION_FAILED,
         self::UNREACHABLE, self::CONFIGURATION, self::NO_SESSION, self::USER_MISMATCH, self::REDIRECT_CHANGED, self::ACCESS_DENIED,
-        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::FAILED,
+        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::GRANT_REFUSED, self::FAILED,
         OAuthStates::INVALID, OAuthStates::USED, OAuthStates::EXPIRED,
     ];
 
@@ -204,6 +205,15 @@ final class OAuthConnect
                 $e->reason === OAuthException::INVALID_RESPONSE, $e->reason === OAuthException::CONFIGURATION => self::FAILED,
                 default => self::CODE_REFUSED,
             });
+        }
+
+        // Before anything is written: a refused grant leaves the stored one working.
+        $veto = $this->manager->acceptGrant($connection, $grant->claims);
+
+        if ($veto !== null) {
+            $this->logger->warning('aFina OAuth grant refused', ['connection_id' => $id, 'reason' => mb_substr($veto, 0, 200)]);
+
+            return new OAuthOutcome(self::GRANT_REFUSED, $id, $connection->status(), detail: $veto);
         }
 
         $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;

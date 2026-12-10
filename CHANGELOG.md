@@ -8,6 +8,8 @@
   safety recheck.
 - Delivery: `DeliveryOutcome::park(..., release: ParkRelease::when(...))` ends a park as done once the awaited
   subject reaches a final state, such as an order status; new column `afina_deliveries.park_release`.
+- OAuth: `GrantVetoingConnectionSource::acceptGrant()` lets a package refuse a new grant before it is stored; the
+  old grant stays and the connect ends with `grant_refused`.
 - Order snapshot: optional line `gtin`, `totals.discount_net` and `shipping_method` `{code, name, tax_code}`; the
   discount semantics are part of the contract. Fingerprints stored before are still matched.
 - `Commerce\OrderSources`: the order sources of the site; mapping save refuses an unknown `source`.
