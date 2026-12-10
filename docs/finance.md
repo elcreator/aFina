@@ -166,6 +166,46 @@ money went back: only a provider fact records a refund.
   subscription invoice) and `fees`; no customer data. An
   observer sees only id, status, amount, currency and time.
 
+## Refund requests
+
+A refund the customer asks for (a withdrawal, a trial that did not suit), or one the system or a package proposes, is a
+request that a manager decides; nothing is approved automatically. `Finance\Refunds\RefundRequests` keeps them in
+`afina_refund_requests`.
+
+- **Create.** `RefundRequests::create($paymentId, $amountMinor, $reasonCode, $requestedBy, $source, $requestKey, $note, $evidence)`:
+  the payment uuid, an amount (null: everything left to refund now, refunds in progress counted as gone), a reason code
+  (`withdrawal`, `trial`, `goodwill`, `other`), who asks (`customer`, `system`, `package`), the requesting package id, the
+  requester's stable key, a short note for the manager and evidence (a small map of names to scalars, such as
+  `waiver_acknowledged` or the time the customer withdrew). The same key of the same package returns the stored request;
+  the same key with another payment, amount, reason or requester is refused (`RefundRequestException` `conflict`). An
+  amount over what is left is `invalid`. Note and evidence are shown to managers: keep customer data out of them and
+  refer to the package's own records instead. `RefundRequests::cancel($source, $requestKey)` withdraws a waiting request.
+- **Decide.** Only a manager with `afina_refund` (the module or MCP; `RefundRequestException` `permission_denied`
+  otherwise). `RefundRequests::approve($requestId, $actorId, $amountMinor, $reason)` may lower the requested amount,
+  never raise it. The approval is stored first, then `PaymentRefunder` refunds with the key
+  `afina.refund_request:<request uuid>`, so approving again (or after a crash) repeats the same refund and never
+  returns money twice; a later call's amount and reason are ignored. A refusal of `PaymentRefunder` (nothing reserved,
+  such as `exceeds_refundable` after a direct refund) puts the request back to `requested` with the refusal as its error
+  code (`RefundRequestException` `refused`). `RefundRequests::reject($requestId, $actorId, $reason)` needs a reason and
+  refunds nothing. A rejected or cancelled request takes no other decision; an approved one cannot be rejected.
+- **Statuses.** `requested` → `approved` → `refunded` or `failed`, or `requested` → `rejected` or `cancelled`. An
+  approval whose refund is pending or unknown stays `approved`; `afina:finance:recover` moves it on with
+  `RefundRequests::sync()` once its refund is confirmed or failed (the refund's error code is kept).
+- **Audit.** The request row keeps who decided, when, the approved amount and the reason; the refund row names the same
+  actor. The module and MCP also log `aFina refund request decision` (request, decision, actor, amount, reason, outcome).
+- **Events.** `RefundRequested` (on create) and `RefundRequestDecided` (on a rejection, and on an approval once its
+  refund was sent) through the outbox, entity `refund_request`: `request_id`, `payment_id`, `currency`, `reason_code`,
+  `source`, `environment`; `RefundRequested` adds `amount_minor`, `full` and `requested_by`; `RefundRequestDecided` adds
+  `decision` (`approved` or `rejected`), `amount_minor` (the approved amount, or the requested one for a rejection),
+  `reason` (the manager's, for the customer), `decided_by` and, for an approval, `refund_id` and `bank_days`
+  (`finance.refund_bank_days`, 10: business days a refund usually takes to reach the buyer, a bank and card practice,
+  not a legal term; `aFina::global.refund_bank_delay` words it). Packages send the buyer's emails from them; neither
+  carries the note or the evidence. The money itself is the refund's own `PaymentRefunded`.
+- **Without a request.** A manager's direct refund (the sCommerce order screen) and a refund made in the provider's
+  dashboard work as before and create no request.
+- **Kernel contract.** The manager module and MCP reach approve and reject through `Payments\RefundRequestDecisions`,
+  which Finance binds, so the kernel never imports Finance.
+
 ## Refund recovery
 
 What happens to a refund whose outcome is `unknown` (or `pending`) until the provider settles it:
