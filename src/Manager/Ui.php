@@ -47,6 +47,24 @@ final class Ui
         return null;
     }
 
+    /** A package's label: its translation key (`aExample::global.tab_plans`) in the manager's language, else the text as given. */
+    public function label(string $label): string
+    {
+        if ($this->translator === null || !str_contains($label, '::')) {
+            return $label;
+        }
+
+        foreach ([null, 'en'] as $locale) {
+            $text = $this->translator->get($label, [], $locale);
+
+            if (is_string($text) && $text !== $label) {
+                return $text;
+            }
+        }
+
+        return $label;
+    }
+
     public function locale(): string
     {
         $locale = $this->translator !== null && method_exists($this->translator, 'getLocale') ? (string) $this->translator->getLocale() : '';

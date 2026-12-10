@@ -110,14 +110,21 @@ or `"8.5"`.
   the name; `tax_code`), or `null` without a method. `shipping` keeps the flat fields as before.
 - Order sources: `Commerce\OrderSources::names()` lists the sources installed on the site; the sCommerce adapter
   registers `scommerce`. The manager and `afina.mapping.save` refuse a mapping `source` outside a non-empty list.
-  New fields are read from data an order already held, so they never publish an event by themselves: an order
-  takes the new fingerprint on its next ingest (`priorFingerprints()`) and consumers get the fields with its next change.
+  An order whose snapshot carries none of line `gtin`, `totals.discount_net` and `shipping_method` takes the new
+  fingerprint on its next ingest (`priorFingerprints()`) without an event. An order that carries any of them publishes
+  exactly one `OrderUpdated` the next time it is mapped (see **Upgrading** below).
   `requires_shipping` and `tracks_inventory` are `true` on lines of orders created before sCommerce 1.5.0.
 
 None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
 fingerprint on its next ingest without a revision or an event, unless it has a payment method (see **Payment
-method** below).
+method** below) or carries line `gtin`, `totals.discount_net` or `shipping_method`.
+
+**Upgrading to the release with `gtin`, `discount_net` and `shipping_method`:** every existing order whose snapshot
+now carries one of them emits exactly one `OrderUpdated` the next time it is mapped (its next save or re-ingest). In
+practice that is nearly every sCommerce order, because `shipping_method` is filled from the delivery method. The
+upgrade itself publishes nothing; the events follow order activity. Subscribers must already treat `OrderUpdated`
+idempotently.
 
 These fields are read from what sCommerce stores. A key sCommerce core never writes is read only when a site's
 checkout adds it (through `sCommerce.CheckoutValidationRules`), and stays `null` otherwise.

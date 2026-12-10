@@ -101,6 +101,7 @@ class aFinaServiceProvider extends ServiceProvider
         // Lazy: a missing key fails closed on first use, not while the site boots.
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
+        $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(ConnectionRepository::class);
         // Other packages add their kinds with afterResolving (Finance: payment providers).
         $this->app->singleton(ConnectionSources::class, static function ($app) {

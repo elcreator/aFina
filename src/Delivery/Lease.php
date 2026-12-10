@@ -22,6 +22,8 @@ final readonly class Lease
         public int $parkChecks = 0,
         /** The last committed stream position when claimed: a later event of a wake subject wakes a new park at once. */
         public ?int $streamSeq = null,
+        /** The condition that ends the current park as done, checked before the subscriber runs. */
+        public ?ParkRelease $parkRelease = null,
     ) {
     }
 }

@@ -6,7 +6,8 @@
     session's CSRF token.
 
     View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $failure (?AdminFailure),
-    $theme (?array), $oauth (connections tab: the OAuth callback URL, whether it is local, the outcome to explain).
+    $theme (?array), $oauth (connections tab: the OAuth callback URL, whether it is local, the outcome to explain),
+    $packageTabs (PackageTab list this manager may see), $package (?PackageTab shown) and $packageHtml (its HTML, escaped by its package).
 --}}
 <!DOCTYPE html>
 @if($theme)
@@ -18,7 +19,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="same-origin">
-    <title>{{ $ui->t('module_name') }} · {{ $ui->t('tab_' . $tab) }}</title>
+    <title>{{ $ui->t('module_name') }} · {{ $package ? $ui->label($package->label) : $ui->t('tab_' . $tab) }}</title>
     @if($theme)
         @include('evo::partials.assets')
     @endif
@@ -41,6 +42,9 @@
         @foreach(\Elcreator\aFina\Manager\ModuleController::TABS as $name)
             <a class="af-tab" href="{{ $ui->url(['tab' => $name]) }}" @if($name === $tab) aria-current="page" @endif>{{ $ui->t('tab_' . $name) }}@if($badges[$name] ?? 0) <span class="af-badge is-bad" title="{{ $ui->t('ui_tab_badge_' . $name, ['n' => $badges[$name]]) }}">{{ $badges[$name] }}</span>@endif</a>
         @endforeach
+        @foreach($packageTabs ?? [] as $extra)
+            <a class="af-tab" href="{{ $ui->url(['tab' => $extra->key]) }}" @if($extra->key === $tab) aria-current="page" @endif>{{ $ui->label($extra->label) }}</a>
+        @endforeach
     </nav>
 
     @if($notice)
@@ -55,7 +59,11 @@
     @endif
 
     <main>
-        @include('aFina::manager.tabs.' . $tab)
+        @if($package ?? null)
+            {!! $packageHtml ?? '' !!}
+        @else
+            @include('aFina::manager.tabs.' . $tab)
+        @endif
     </main>
 </div>
 </div>
