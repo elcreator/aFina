@@ -112,7 +112,9 @@ package binds the real key once, typically in its check after the connect:
   changes, nothing is merged, and a warning with both connection ids is logged for the operator.
 - Operations, payments, transactions, payment webhook receipts, subscriptions, facts and event aliases recorded
   under the provisional key move to the real key in the same transaction. Events published before the binding keep
-  the provisional key in their payload, since events never change.
+  the provisional key in their payload, since events never change. No payment or recurring charge starts while the
+  key is provisional (payments freeze it in their context), and a payment provider's check does not compare a
+  provisional key with the account the provider reports.
 - A reconnect with a grant of another account is refused by the package's `acceptGrant()` against the bound key,
   as above. `afina:connections:sync` treats an entry without `account_key` as matching the bound key; an entry
   with another key fails as any changed binding.

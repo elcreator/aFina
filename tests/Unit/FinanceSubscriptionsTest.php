@@ -778,7 +778,7 @@ it('opens a hosted checkout and reads a subscription into the kept state', funct
         ->toThrow(FinanceException::class);
 });
 
-it('refuses calls for another environment, an inactive connection or a provider without recurring', function () {
+it('refuses calls for another environment, an inactive or provisional connection or a provider without recurring', function () {
     $repo = $this->app->make(ConnectionRepository::class);
     $live = afinaFinanceConnectionFor('live');
     $wrong = new ExecutionContext('test', $live->id(), $live->accountKey(), AFINA_FINANCE_CORRELATION);
@@ -786,8 +786,12 @@ it('refuses calls for another environment, an inactive connection or a provider 
     $plain = $repo->upsert(new ConnectionChange('plain', 'payment', 'test', 'acct_plain', 'active'));
     $plainContext = new ExecutionContext('test', $plain->id(), 'acct_plain', AFINA_FINANCE_CORRELATION);
 
+    $waiting = $repo->upsert(new ConnectionChange('mock', 'payment', 'test', '', 'active', provisionalAccount: true));
+    $waitingContext = new ExecutionContext('test', $waiting->id(), $waiting->accountKey(), AFINA_FINANCE_CORRELATION);
+
     expect(fn () => afinaSubsRecurring()->cancel($wrong, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'environment')
-        ->and(fn () => afinaSubsRecurring()->cancel($plainContext, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'does not bill subscriptions');
+        ->and(fn () => afinaSubsRecurring()->cancel($plainContext, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'does not bill subscriptions')
+        ->and(fn () => afinaSubsRecurring()->cancel($waitingContext, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'no bound account');
 
     $repo->transitionStatus($this->connection->id(), 'disabled');
 
