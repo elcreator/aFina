@@ -45,6 +45,18 @@
             "effective_at": {"$ref": "#/$defs/time"}
           }
         },
+        "pending_update": {
+          "description": "A price change made now that waits for its unpaid update invoice (the prorated top-up): price_ref still bills until that invoice is paid.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["invoice_id", "price_ref"],
+          "properties": {
+            "invoice_id": {"$ref": "#/$defs/ref"},
+            "price_ref": {"type": "string", "minLength": 1, "maxLength": 191}
+          }
+        },
+        "trial": {"type": "boolean", "description": "Whether the subscription is in its trial now, also while status shows it as active."},
+        "trial_ends_at": {"$ref": "#/$defs/time"},
         "local_ref": {"$ref": "#/$defs/local_ref"},
         "revision": {"type": "integer", "minimum": 1},
         "observed_at": {"$ref": "#/$defs/time"}
@@ -103,7 +115,7 @@
     "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
     "account": {"type": "string", "maxLength": 191, "description": "The provider account (payee) of the connection; empty when the provider names none."},
     "environment": {"enum": ["live", "test"]},
-    "status": {"enum": ["incomplete", "active", "past_due", "canceled"]},
+    "status": {"enum": ["incomplete", "trialing", "active", "past_due", "canceled"]},
     "billing_reason": {"enum": ["create", "cycle", "update", "other"]},
     "provider_ref": {"type": "string", "maxLength": 191},
     "local_ref": {"type": "string", "minLength": 1, "maxLength": 191, "description": "The opaque subscriber reference the site passed at checkout, echoed by the provider."},

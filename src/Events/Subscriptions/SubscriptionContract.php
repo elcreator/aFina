@@ -31,11 +31,13 @@ final class SubscriptionContract
     public const ENTITY = 'subscription';
 
     public const INCOMPLETE = 'incomplete';
+    /** In a free trial; consumers see it as active while `subscriptions.trialing_as_active` is on, with `trial` true. */
+    public const TRIALING = 'trialing';
     public const ACTIVE = 'active';
     public const PAST_DUE = 'past_due';
     public const CANCELED = 'canceled';
     /** In lifecycle order: of two states observed at the same instant, the later one in this list wins. */
-    public const STATUSES = [self::INCOMPLETE, self::ACTIVE, self::PAST_DUE, self::CANCELED];
+    public const STATUSES = [self::INCOMPLETE, self::TRIALING, self::ACTIVE, self::PAST_DUE, self::CANCELED];
 
     /** Why an invoice was raised: the first period, a renewal, a price change (proration top-up), anything else. */
     public const BILLING_REASONS = ['create', 'cycle', 'update', 'other'];
@@ -51,7 +53,8 @@ final class SubscriptionContract
     /** Members per type, in payload order. */
     public const MEMBERS = [
         self::CHANGED => ['subscription_id', 'provider', 'provider_account', 'environment', 'status', 'previous_status', 'plan_ref', 'price_ref',
-            'current_period_start', 'current_period_end', 'cancel_at_period_end', 'canceled_at', 'pending_change', 'local_ref', 'revision', 'observed_at'],
+            'current_period_start', 'current_period_end', 'cancel_at_period_end', 'canceled_at', 'pending_change', 'pending_update', 'trial',
+            'trial_ends_at', 'local_ref', 'revision', 'observed_at'],
         self::INVOICE_PAID => ['invoice_id', 'subscription_id', 'provider', 'provider_account', 'environment', 'payment_id', 'fact_id', 'amount_minor',
             'currency', 'paid_at', 'billing_reason', 'period_start', 'period_end', 'plan_ref', 'price_ref', 'local_ref'],
         self::INVOICE_FAILED => ['invoice_id', 'subscription_id', 'provider', 'provider_account', 'environment', 'amount_minor', 'currency', 'failed_at',
@@ -68,6 +71,8 @@ final class SubscriptionContract
     ];
 
     public const PENDING_CHANGE_MEMBERS = ['price_ref', 'effective_at'];
+    /** A price change waiting for its unpaid update invoice: that invoice and the price it moves to (in JCS order). */
+    public const PENDING_UPDATE_MEMBERS = ['invoice_id', 'price_ref'];
 
     /**
      * Minimisation policy for a consumer of these events, e.g. a subscriptions package: every member of the three
@@ -77,7 +82,8 @@ final class SubscriptionContract
     public const MINIMISATION = [
         'mode' => Minimiser::ALLOWLIST,
         'allow' => ['/subscription_id', '/invoice_id', '/provider', '/provider_account', '/environment', '/status', '/previous_status', '/plan_ref',
-            '/price_ref', '/current_period_start', '/current_period_end', '/cancel_at_period_end', '/canceled_at', '/pending_change', '/local_ref',
+            '/price_ref', '/current_period_start', '/current_period_end', '/cancel_at_period_end', '/canceled_at', '/pending_change', '/pending_update',
+            '/trial', '/trial_ends_at', '/local_ref',
             '/revision', '/observed_at', '/payment_id', '/fact_id', '/amount_minor', '/currency', '/paid_at', '/failed_at', '/attempt',
             '/next_attempt_at', '/reason', '/billing_reason', '/period_start', '/period_end'],
         'mask' => [],
@@ -184,14 +190,15 @@ final class SubscriptionContract
             'plan_ref', 'price_ref' => EventValidator::boundedString($v, 0, 191) ? null : 'must be a string of at most 191 characters',
             'local_ref', 'payment_id', 'fact_id' => EventValidator::boundedString($v, 1, 191) ? null : 'must be a string of 1 to 191 characters',
             'current_period_start', 'current_period_end', 'canceled_at', 'observed_at', 'paid_at', 'failed_at', 'next_attempt_at',
-            'period_start', 'period_end' => is_string($v) && Timestamp::parse($v) !== null ? null : 'must be an RFC 3339 UTC time with milliseconds',
-            'cancel_at_period_end' => is_bool($v) ? null : 'must be a boolean',
+            'period_start', 'period_end', 'trial_ends_at' => is_string($v) && Timestamp::parse($v) !== null ? null : 'must be an RFC 3339 UTC time with milliseconds',
+            'cancel_at_period_end', 'trial' => is_bool($v) ? null : 'must be a boolean',
             'revision', 'attempt' => is_int($v) && $v >= 1 && $v <= Jcs::MAX_SAFE_INT ? null : 'must be a positive integer',
             'amount_minor' => is_int($v) && $v >= 0 && $v <= Jcs::MAX_SAFE_INT ? null : 'must be a non-negative integer of minor units',
             'currency' => is_string($v) && CurrencyTable::exponent($v) !== null ? null : 'must be an ISO 4217 code',
             'billing_reason' => in_array($v, self::BILLING_REASONS, true) ? null : 'must be one of ' . implode(', ', self::BILLING_REASONS),
             'reason' => is_string($v) && preg_match(self::REASON, $v) ? null : 'must be a lowercase code of at most 64 characters',
             'pending_change' => self::pendingChange($v),
+            'pending_update' => self::pendingUpdate($v),
             default => null,
         };
     }
@@ -206,6 +213,15 @@ final class SubscriptionContract
 
         return EventValidator::boundedString($object['price_ref'], 1, 191) && is_string($object['effective_at']) && Timestamp::parse($object['effective_at']) !== null
             ? null : 'must name a price_ref of 1 to 191 characters and an RFC 3339 UTC effective_at';
+    }
+
+    private static function pendingUpdate(mixed $v): ?string
+    {
+        $object = self::object($v);
+
+        return $object !== null && array_keys($object) === self::PENDING_UPDATE_MEMBERS && EventValidator::boundedString($object['price_ref'], 1, 191)
+            && EventValidator::boundedString($object['invoice_id'], 1, self::MAX_REF)
+            ? null : 'must be an object of an invoice_id of 1 to ' . self::MAX_REF . ' and a price_ref of 1 to 191 characters';
     }
 
     /** @return array<string, mixed>|null */

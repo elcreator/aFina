@@ -5,7 +5,10 @@ namespace Elcreator\aFina\Finance\Subscriptions;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Finance\Contracts\ChangesPriceWhenPaid;
+use Elcreator\aFina\Finance\Contracts\ExpiresCheckout;
 use Elcreator\aFina\Finance\Contracts\RecurringProvider;
+use Elcreator\aFina\Finance\Data\CheckoutExpiryRequest;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\ProviderFact;
@@ -99,9 +102,73 @@ final class RecurringPayments
         };
     }
 
-    /** Moves the subscription to $priceRef now, invoicing the prorated difference at once (e.g. an upgrade). */
-    public function changePriceNow(ExecutionContext $context, string $subscriptionRef, string $priceRef, string $idempotencyKey): SubscriptionResult
+    /**
+     * Closes a hosted checkout before its own expiry, e.g. to open a new one at once. Only for a provider with the
+     * ExpiresCheckout capability (canExpireCheckout()); for any other the caller waits for SubscriptionCheckout::$expiresAt.
+     * CONFIRMED when closed, REJECTED (e.g. `checkout_completed`) without effect, UNKNOWN when unclear.
+     *
+     * @throws FinanceException when the provider cannot expire a checkout
+     */
+    public function expireCheckout(ExecutionContext $context, string $checkoutRef, string $idempotencyKey): SubscriptionCheckout
     {
+        [$connection, $provider] = $this->bind($context);
+
+        if (!$provider instanceof ExpiresCheckout) {
+            throw new FinanceException("Payment provider {$connection->provider()} cannot expire a checkout.");
+        }
+
+        if ($checkoutRef === '' || strlen($checkoutRef) > 191) {
+            throw new FinanceException('A checkout to expire is named by 1 to 191 bytes.');
+        }
+
+        $operation = $this->runner->run(
+            $this->operation($connection, $context, 'expire_checkout', $checkoutRef, $idempotencyKey, ['checkout_ref' => $checkoutRef]),
+            fn (OperationContext $op) => self::expired($provider->expireCheckout(new CheckoutExpiryRequest($connection, $context, $op->operationId,
+                $op->idempotencyKey, $this->credentials($connection), $checkoutRef))),
+        );
+
+        return match ($operation->state) {
+            OperationState::SUCCEEDED => SubscriptionCheckout::fromArray((array) $operation->result),
+            OperationState::FAILED => new SubscriptionCheckout(OutcomeStatus::REJECTED, $checkoutRef, errorCode: self::errorCode($operation->error)),
+            default => new SubscriptionCheckout(OutcomeStatus::UNKNOWN, $checkoutRef),
+        };
+    }
+
+    /** Whether the connection's provider can close a checkout early (expireCheckout()). */
+    public function canExpireCheckout(ExecutionContext $context): bool
+    {
+        return $this->bind($context)[1] instanceof ExpiresCheckout;
+    }
+
+    /** Whether the connection's provider can change a price only once its top-up is paid (changePriceNow(whenPaid: true)). */
+    public function canChangePriceWhenPaid(ExecutionContext $context): bool
+    {
+        return $this->bind($context)[1] instanceof ChangesPriceWhenPaid;
+    }
+
+    /**
+     * Moves the subscription to $priceRef now, invoicing the prorated difference at once (e.g. an upgrade).
+     *
+     * With $whenPaid the price moves only once that invoice is paid (ChangesPriceWhenPaid, e.g. Stripe
+     * `pending_if_incomplete`): the result is PENDING with a state that still bills the old price and names the unpaid
+     * invoice as its pendingUpdate, and SubscriptionChanged carries it as `pending_update`; the new price follows by
+     * notification once paid. A provider without that capability is refused, never asked for an unpaid upgrade.
+     *
+     * @throws FinanceException with $whenPaid for a provider without ChangesPriceWhenPaid
+     */
+    public function changePriceNow(ExecutionContext $context, string $subscriptionRef, string $priceRef, string $idempotencyKey, bool $whenPaid = false): SubscriptionResult
+    {
+        if ($whenPaid) {
+            $provider = $this->bind($context)[1];
+
+            if (!$provider instanceof ChangesPriceWhenPaid) {
+                throw new FinanceException('The payment provider cannot change a price only once its top-up is paid.');
+            }
+
+            return $this->mutate('change_now_when_paid', $context, $subscriptionRef, $idempotencyKey, $priceRef, false,
+                static fn (RecurringProvider $p, SubscriptionRequest $r) => $provider->changePriceWhenPaid($r));
+        }
+
         return $this->mutate('change_now', $context, $subscriptionRef, $idempotencyKey, $priceRef, false,
             static fn (RecurringProvider $p, SubscriptionRequest $r) => $p->changePriceNow($r));
     }
@@ -139,7 +206,7 @@ final class RecurringPayments
 
         $this->record($connection, $state->withOrigin(SubscriptionState::ORIGIN_CALL), 'subscription-read');
 
-        return $state;
+        return $this->states->visible($state);
     }
 
     /** @param \Closure(RecurringProvider, SubscriptionRequest): SubscriptionResult $call */
@@ -166,6 +233,7 @@ final class RecurringPayments
             $fresh = $operation->executed && !$operation->fenced;
             $this->record($connection, $result->state->withOrigin($fresh ? SubscriptionState::ORIGIN_CALL : SubscriptionState::ORIGIN_WEBHOOK),
                 'operation:' . $operation->operationId);
+            $result = new SubscriptionResult($result->status, $this->states->visible($result->state), $result->errorCode);
         }
 
         return $result;
@@ -234,6 +302,16 @@ final class RecurringPayments
             OutcomeStatus::REJECTED => throw new OperationRejectedException($checkout->errorCode ?? 'rejected'),
             OutcomeStatus::UNKNOWN => throw new \RuntimeException('Provider outcome unknown.'),
             default => $checkout->toArray(),
+        };
+    }
+
+    /** What the runner stores for an expiry answer: only a closed checkout counts as done. */
+    private static function expired(SubscriptionCheckout $checkout): array
+    {
+        return match ($checkout->status) {
+            OutcomeStatus::CONFIRMED => $checkout->toArray(),
+            OutcomeStatus::REJECTED => throw new OperationRejectedException($checkout->errorCode ?? 'rejected'),
+            default => throw new \RuntimeException('Provider outcome unknown.'),
         };
     }
 
