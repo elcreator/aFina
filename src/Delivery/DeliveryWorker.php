@@ -403,7 +403,7 @@ final class DeliveryWorker
             return $this->complete($lease, DeliveryOutcome::permanent("Event {$lease->eventId} is missing.", 'Restore the event or ignore the delivery.', 'event_missing'));
         }
 
-        if ($lease->parkRelease !== null && ($event = $this->releasedBy($lease->parkRelease, $lease->eventId)) !== null) {
+        if ($lease->parkRelease !== null && ($event = $this->releasedBy($lease->parkRelease)) !== null) {
             return $this->release($lease, $lease->parkRelease, $event);
         }
 
@@ -648,7 +648,7 @@ final class DeliveryWorker
 
         // A condition that already holds at the park, such as an order closed while the subscriber ran.
         if ($outcome->kind === DeliveryOutcome::PARKED && $outcome->release !== null
-            && ($event = $this->releasedBy($outcome->release, $lease->eventId)) !== null) {
+            && ($event = $this->releasedBy($outcome->release)) !== null) {
             return $this->release($lease, $outcome->release, $event, [
                 'park_code' => $outcome->code,
                 'park_reason' => SecretMask::redact($outcome->error, 500),
@@ -857,25 +857,14 @@ final class DeliveryWorker
         return (string) json_encode(array_map(static fn (Subject $s) => $s->toArray(), $outcome->wakeOn), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
-    /**
-     * The latest event of the release's subject and types after the delivery's own event, when its
-     * payload meets the release condition.
-     */
-    private function releasedBy(ParkRelease $release, string $eventId): ?object
+    /** The latest event of the release's subject and types, when its payload meets the release condition. */
+    private function releasedBy(ParkRelease $release): ?object
     {
-        $db = $this->db();
-        $after = $db->table('afina_events')->where('event_id', $eventId)->value('stream_seq');
-
-        if ($after === null) {
-            return null;
-        }
-
-        $event = $db->table('afina_events')
+        $event = $this->db()->table('afina_events')
             ->where('source', $release->subject->source)
             ->where('source_entity_type', $release->subject->entityType)
             ->where('source_entity_id', $release->subject->entityId)
             ->whereIn('event_type', $release->eventTypes)
-            ->where('stream_seq', '>', (int) $after)
             ->orderByDesc('stream_seq')
             ->first(['event_id', 'event_type', 'payload']);
 
@@ -884,9 +873,8 @@ final class DeliveryWorker
 
     /**
      * Ends a park as done without running the subscriber: succeeded, but not held by the consumer
-     * (DeliveryAnswer::NOT_HELD), with the release and its event in remote_receipt. The park columns
-     * stay, like those of a dead `parked_expired`, to show what it waited for. No pause bookkeeping:
-     * the service was not called.
+     * (DeliveryAnswer::NOT_HELD), with the release and its event in remote_receipt. The park code and
+     * reason stay to show what it waited for; its wake rows go. No pause bookkeeping: the service was not called.
      *
      * @param array<string, mixed> $park park columns of a first park that is released at once
      */
@@ -918,6 +906,8 @@ final class DeliveryWorker
 
             return self::FENCED;
         }
+
+        Parking::forget($this->db(), $lease->deliveryId);
 
         return DeliveryStatus::SUCCEEDED;
     }

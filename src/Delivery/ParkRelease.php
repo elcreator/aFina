@@ -3,10 +3,10 @@
 namespace Elcreator\aFina\Delivery;
 
 /**
- * A condition that ends a park as done (DeliveryOutcome::park(release: ...)): an event of $eventTypes
- * of the subject, published after the delivery's own event, whose payload $field holds one of $values,
- * such as an order reaching a final status. Only the latest such event counts, so an order reopened
- * since does not release. The subject also wakes the park.
+ * A condition that ends a park as done (DeliveryOutcome::park(release: ...)): the latest event of
+ * $eventTypes of the subject, also one published before the delivery's own event, holds one of
+ * $values at the payload $field, such as an order in a final status. An order reopened since does not
+ * release. The subject also wakes the park.
  */
 final readonly class ParkRelease
 {

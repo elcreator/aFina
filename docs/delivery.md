@@ -149,10 +149,10 @@ return DeliveryOutcome::park(
   wait limit, unlike a deferred wait. A past `$wakeAt` is ignored and the recheck applies.
 - **Release as done.** `$release` names a condition that ends the park as `succeeded` without calling the
   subscriber: `ParkRelease::when($subject, ['OrderUpdated'], 'status', $finalStatusIds, 'ORDER_CLOSED')` releases it
-  when the latest event of those types of the subject, published after the delivery's own event, has one of the
-  values at that payload field (dots reach nested fields). An order reopened since does not release it. The subject
-  also wakes the park. The worker checks the condition at each claim and when the subscriber parks. A released
-  delivery keeps its park columns, `park_release` holds the condition, `answer` is `not_held`, and `remote_receipt`
+  when the latest event of those types of the subject, also one from before the delivery's own event, has one of
+  the values at that payload field (dots reach nested fields). An order reopened since does not release it. The
+  subject also wakes the park. The worker checks the condition at each claim and when the subscriber parks. A released
+  delivery keeps its park code and reason (its wake rows go), `park_release` holds the condition, `answer` is `not_held`, and `remote_receipt`
   is `{"released": {"code", "event_id", "event_type"}}`. The service is not called, so the consumer's pause state
   does not change.
 - **Deadline.** The deadline is `$until`, but never later than `delivery.park.max_days` (90) after the delivery was

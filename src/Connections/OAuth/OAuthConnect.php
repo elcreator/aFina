@@ -211,7 +211,7 @@ final class OAuthConnect
         $veto = $this->manager->acceptGrant($connection, $grant->claims);
 
         if ($veto !== null) {
-            $this->logger->warning('aFina OAuth grant refused', ['connection_id' => $id, 'reason' => mb_substr($veto, 0, 200)]);
+            $this->logger->warning('aFina OAuth grant refused', ['connection_id' => $id, 'reason' => \Elcreator\aFina\Security\SecretMask::redact($veto, 200)]);
 
             return new OAuthOutcome(self::GRANT_REFUSED, $id, $connection->status(), detail: $veto);
         }

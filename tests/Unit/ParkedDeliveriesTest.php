@@ -1057,12 +1057,11 @@ it('releases a parked delivery as done without calling the subscriber once its o
             'last_error' => null, 'error_code' => null, 'park_code' => 'AWAITING_INVOICE'])
         ->and(json_decode($row->remote_receipt, true))->toBe(['released' => ['code' => 'ORDER_CLOSED', 'event_id' => $closing, 'event_type' => 'OrderUpdated']])
         ->and(json_decode($row->park_release, true)['code'])->toBe('ORDER_CLOSED')
-        ->and($row->completed_at)->not->toBeNull();
+        ->and($row->completed_at)->not->toBeNull()
+        ->and(DB::table('afina_delivery_wakes')->where('delivery_id', $row->id)->count())->toBe(0);
 });
 
-it('releases at the park itself when the order became final while the subscriber ran, and not for a status before the event', function () {
-    // Final before the delivery's own event: that does not count.
-    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+it('releases at the park itself when the order became final while the subscriber ran', function () {
     $calls = 0;
     ($this->subscribe)('erp', function (IntegrationEvent $event) use (&$calls) {
         if ($event->event_type !== 'RefundCreated') {
@@ -1101,4 +1100,70 @@ it('does not release when the order was reopened after a final status', function
     $worker->run();
 
     expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2);
+});
+
+it('releases at the first park when the order was final before the delivery\'s own event', function () {
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 6));
+    $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+
+    ($this->worker)()->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect($row->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($row->park_code)->toBe('AWAITING_INVOICE')
+        ->and($row->answer)->toBe(DeliveryAnswer::NOT_HELD)
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(1);
+});
+
+it('releases parked deliveries of a batch subscriber at the claim without calling it', function () {
+    $sub = new class () implements BatchRecordSubscriberInterface {
+        public int $batches = 0;
+
+        public function id(): string
+        {
+            return 'erp-batch-release';
+        }
+
+        public function eventTypes(): array
+        {
+            return ['RefundCreated'];
+        }
+
+        public function handle(IntegrationEvent $event): DeliveryOutcome
+        {
+            return self::outcome();
+        }
+
+        public function handleRecord(EventRecord $record): DeliveryOutcome
+        {
+            return self::outcome();
+        }
+
+        public function maxBatchSize(): int
+        {
+            return 10;
+        }
+
+        public function handleBatch(array $records): array
+        {
+            $this->batches++;
+
+            return array_combine(array_map(static fn (EventRecord $r) => $r->event->event_id, $records), array_map(static fn () => self::outcome(), $records));
+        }
+
+        private static function outcome(): DeliveryOutcome
+        {
+            return DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease());
+        }
+    };
+    $this->subscriptions->register($sub);
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+    $worker->run();
+
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+    $worker->run();
+
+    expect(afinaParkRow('erp-batch-release', $eventId)->status)->toBe(DeliveryStatus::SUCCEEDED)->and($sub->batches)->toBe(1);
 });
