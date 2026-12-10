@@ -794,8 +794,10 @@ it('refuses calls for another environment, an inactive or provisional connection
         ->and(fn () => afinaSubsRecurring()->cancel($waitingContext, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'no bound account');
 
     $repo->transitionStatus($this->connection->id(), 'disabled');
+    $repo->transitionStatus($waiting->id(), 'disabled');
 
     expect(fn () => afinaSubsRecurring()->cancel(afinaSubsContext(), 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'not active')
+        ->and(fn () => afinaSubsRecurring()->cancel($waitingContext, 'sub_1', true, 'k'))->toThrow(FinanceException::class, 'not active')
         ->and($this->mock->subscriptionCalls)->toBe([]);
 });
 

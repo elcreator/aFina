@@ -60,7 +60,8 @@ function afinaFinanceConnectionFor(string $environment): Connection
 {
     $list = Container::getInstance()->make(ConnectionRepository::class)->list(MockPaymentProvider::ID);
 
-    return array_values(array_filter($list, static fn (Connection $c) => $c->environment() === $environment))[0];
+    // Bound ones only: a provisional connection created in the same second may sort first (ties break on a random id).
+    return array_values(array_filter($list, static fn (Connection $c) => $c->environment() === $environment && !$c->accountKeyProvisional()))[0];
 }
 
 function afinaFinanceMock(): MockPaymentProvider
