@@ -1152,7 +1152,9 @@ it('does not release a parked delivery when the order is reopened between the re
 
     expect($fired())->toBeTrue()
         ->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)
-        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2);
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2)
+        // The reopening event found the delivery running, so the park is due at once.
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->lessThanOrEqualTo(Carbon::now()))->toBeTrue();
 });
 
 it('runs the subscriber instead of releasing at the claim when the release recheck gives up on a lock wait', function () {
@@ -1193,7 +1195,8 @@ it('does not release at the park when the order is reopened between the release 
     expect($fired())->toBeTrue()
         ->and($row->status)->toBe(DeliveryStatus::PARKED)
         ->and($row->remote_receipt)->toBeNull()
-        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(1);
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(1)
+        ->and(Carbon::parse($row->next_at)->lessThanOrEqualTo(Carbon::now()))->toBeTrue();
 });
 
 it('releases at the first park when the order was final before the delivery\'s own event', function () {
