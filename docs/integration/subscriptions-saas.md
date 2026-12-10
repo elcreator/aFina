@@ -16,8 +16,9 @@ A provider that bills subscriptions declares `ProviderManifest::CAPABILITY_RECUR
 `RecurringProvider`: `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()` and
 `subscription()`. Its `normalize()` returns `SubscriptionState`s next to money facts in `ProviderFacts`, and marks
 invoice facts with `ProviderFact::$invoice` (a `SubscriptionInvoice`): a paid invoice is a `FactKind::CAPTURE`, a
-failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `active`, `past_due` and `canceled`, and
-let the provider apply a price change at the period end itself, never a timer of the site. When the provider has a
+failed attempt a `FactKind::FAILURE`. Map provider statuses onto `incomplete`, `trialing`, `active`, `past_due` and
+`canceled` (Stripe `unpaid` to past_due, `incomplete_expired` to canceled), and report a trial as `trialing` with
+`SubscriptionState::$trialEndsAt`, never as `active` yourself: Finance decides what consumers see. Let the provider apply a price change at the period end itself, never a timer of the site. When the provider has a
 counter it raises with every change of the subscription (an object version), pass it as `SubscriptionState::$sequence`:
 two states observed at the same instant are ordered by it, and with the same sequence the stored state stays. Without it, a fresh answer to a call through
 `RecurringPayments` wins such a tie; a notification wins it only with a status further in the lifecycle, and with the
@@ -69,6 +70,51 @@ For the shop ledger to record the payment and for the order screen to refund it,
 Refunding that order then refunds that period only. Without sCommerce, call
 `allocateToSubscriptions($connectionId, $invoiceRef, $periodId)` instead. See
 [Recurring payments](../finance.md#recurring-payments).
+
+`PaymentRefunded` of such a payment carries `invoice_ref`, and `RefundQueries::forInvoice($invoiceRef)` lists its
+refunds, a dashboard refund included. `RefundRecord::$idempotencyKey` is the key you gave `PaymentRefunder`, so after a
+crash you find your own refund in aFina instead of keeping the intent in a table of your own.
+`SubscriptionInvoices::held($limit, $afterId)` pages the paid invoices still waiting for an order; pass the last `id`
+as `$afterId`, so invoices you cannot place never fill the page for good.
+
+### Optional provider capabilities
+
+A provider adds them by implementing an interface; `RecurringPayments` asks before it calls, so a provider built
+without them keeps working.
+
+- `ExpiresCheckout::expireCheckout(CheckoutExpiryRequest)` closes a hosted checkout early (Stripe
+  `checkout.sessions.expire`): CONFIRMED when closed, REJECTED `checkout_completed` when the customer finished it.
+  Packages check `RecurringPayments::canExpireCheckout()`; without it, keep one open checkout per subscriber until
+  `SubscriptionCheckout::$expiresAt` (report it whenever the provider names one).
+- `ChangesPriceWhenPaid::changePriceWhenPaid(SubscriptionRequest)` invoices the prorated top-up and moves the price
+  only once it is paid (Stripe `payment_behavior=pending_if_incomplete`): answer PENDING with a state that keeps the old
+  `priceRef` and names the unpaid invoice as `SubscriptionState::$pendingUpdate`. Report the new price by notification
+  once the invoice is paid. A package raises a level on `SubscriptionChanged` with the new `price_ref` and no
+  `pending_update`, never on the call's answer; `changePriceNow(whenPaid: true)` is refused for a provider without it.
+
+### Trials
+
+A subscription in its trial is kept as `trialing`. With `subscriptions.trialing_as_active` on (the default),
+consumers see it as `active`, as before the status existed; `SubscriptionChanged` always carries `trial` and, when
+known, `trial_ends_at`, so a package that treats trials differently reads `trial`, and the first payment (trialing to
+active) is an ordinary change with `trial` false. Turn the setting off to see `trialing` itself. A Stripe adapter maps
+Stripe `trialing` to `trialing` and leaves the rest to this setting.
+
+### Required pattern: cancel at the provider after a refund
+
+aFina has no single "cancel and refund" operation: a refund (`PaymentRefunder`) and a cancel (`RecurringPayments::cancel()`)
+are two calls, and the cancel can fail or stay unclear after the money went back. Until it succeeds the provider may
+bill the next period. A package that refunds a period and then ends the subscription must:
+
+1. **Remember** the pending cancel with the refund it follows (e.g. by the refund uuid) before calling `cancel()`, and
+   revoke access at once.
+2. **Retry with a new key** after `rejected` or `unknown`: `<package>:refund_cancel:<refund uuid>:<attempt>`; a
+   `confirmed` or `pending` attempt ends the retries. Reusing the key only replays the recorded outcome.
+3. **Never refund twice**: the retry calls `cancel()` only. The refund stays as recorded; read it back with
+   `RefundQueries::forInvoice()` or by its `idempotencyKey`, never by sending another refund.
+4. **Alert the operator** (e.g. `cancel_failed` in the package's screen or log) while the cancel is not confirmed.
+5. **Retry** on a schedule and on the operator's button until it is confirmed. A period the provider bills meanwhile
+   is still allocated (`allocate()`) so its money is booked, but it grants no access or credit; refund it the same way.
 
 ## Reference
 

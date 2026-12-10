@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Finance\Data;
 
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentLine;
 use Elcreator\aFina\Events\Timestamp;
 
 /**
@@ -29,6 +30,8 @@ final readonly class RefundRequest
      *        recorded from a notification. A refund the provider made outside aFina and that is not listed here is not
      *        recorded yet; one listed here must never be returned as this refund (aFina would record nothing for it and
      *        leave it `unknown`, see RefundResult::recordedElsewhere()).
+     * @param list<PaymentLine> $lines the order lines the refund names (RefundInstruction::$lines), for a provider that itemizes refunds;
+     *        empty when it names none
      */
     public function __construct(
         public string $refundId,
@@ -45,6 +48,7 @@ final readonly class RefundRequest
         public ?\DateTimeImmutable $operationCreatedAt = null,
         public ?\DateTimeImmutable $operationLastDispatchedAt = null,
         public array $recordedRefundRefs = [],
+        public array $lines = [],
     ) {
     }
 
@@ -65,6 +69,7 @@ final readonly class RefundRequest
             'operation_created_at' => $this->operationCreatedAt === null ? null : Timestamp::format($this->operationCreatedAt),
             'operation_last_dispatched_at' => $this->operationLastDispatchedAt === null ? null : Timestamp::format($this->operationLastDispatchedAt),
             'recorded_refund_refs' => $this->recordedRefundRefs,
+            'lines' => array_map(static fn (PaymentLine $l) => $l->toArray(), $this->lines),
         ];
     }
 }

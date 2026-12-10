@@ -130,21 +130,27 @@ final class SubscriptionInvoices
     }
 
     /**
-     * Paid invoices whose PaymentCaptured waits for an allocation, oldest first.
+     * Paid invoices whose PaymentCaptured waits for an allocation, oldest first, a page at a time: pass the last
+     * `id` of a page as $afterId for the next one.
      *
-     * @return list<array{connection_id: string, invoice_ref: string, subscription_ref: string, payment_id: string, environment: string,
+     * @param string|null $commerceSource only invoices whose allocation names this source: `''` for those not allocated
+     *        yet (nearly every held one), a source for those reserved to it whose payment still waits; null: all
+     * @return list<array{id: int, connection_id: string, invoice_ref: string, subscription_ref: string, payment_id: string, environment: string,
      *         amount_minor: int, currency: string, paid_since: string}>
      */
-    public function held(int $limit = 100): array
+    public function held(int $limit = 100, ?int $afterId = null, ?string $commerceSource = null): array
     {
         return DB::table(self::TABLE . ' as i')
             ->join('afina_payments as p', 'p.id', '=', 'i.payment_id')
             ->where('p.order_local_id', '')
             ->where(static fn ($q) => $q->whereNull('i.allocated_at')->orWhere('i.order_local_id', '<>', ''))
+            ->when($afterId !== null, static fn ($q) => $q->where('i.id', '>', $afterId))
+            ->when($commerceSource !== null, static fn ($q) => $q->where('i.commerce_source', $commerceSource))
             ->orderBy('i.id')
             ->limit(max(1, min(500, $limit)))
-            ->get(['i.connection_id', 'i.invoice_ref', 'i.subscription_ref', 'p.uuid', 'p.environment', 'p.captured_minor', 'p.currency', 'p.created_at'])
+            ->get(['i.id', 'i.connection_id', 'i.invoice_ref', 'i.subscription_ref', 'p.uuid', 'p.environment', 'p.captured_minor', 'p.currency', 'p.created_at'])
             ->map(static fn (object $r) => [
+                'id' => (int) $r->id,
                 'connection_id' => (string) $r->connection_id,
                 'invoice_ref' => (string) $r->invoice_ref,
                 'subscription_ref' => (string) $r->subscription_ref,

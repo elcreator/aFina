@@ -7,6 +7,8 @@ use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\Contracts\ChangesPriceWhenPaid;
+use Elcreator\aFina\Finance\Contracts\ExpiresCheckout;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\Contracts\RecurringProvider;
@@ -23,6 +25,8 @@ use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Data\RefundRequest;
 use Elcreator\aFina\Finance\Data\RefundResult;
+use Elcreator\aFina\Finance\Data\CheckoutExpiryRequest;
+use Elcreator\aFina\Finance\Data\PendingUpdate;
 use Elcreator\aFina\Finance\Data\SubscriptionCheckout;
 use Elcreator\aFina\Finance\Data\SubscriptionCheckoutRequest;
 use Elcreator\aFina\Finance\Data\SubscriptionInvoice;
@@ -56,13 +60,14 @@ use Elcreator\aFina\Operations\Recovery;
  * still be in flight ($refundWindowSeconds), not received (null) only after that.
  *
  * Subscriptions live in $subscriptions, keyed by subscription id; seed one to change it. checkout() opens a
- * simulated page only. Notifications `subscription.updated` (data: subscription_id, status, plan, price,
- * period_start, period_end, cancel_at_period_end, canceled_at, pending_price, pending_at, customer, local_ref,
- * occurred_at), `invoice.paid` (the payment members plus invoice_id, subscription_id, billing_reason, period_start,
+ * simulated page only, open for a day, which expireCheckout() closes unless it is in $completedCheckouts.
+ * changePriceWhenPaid() leaves the price until payUpdateInvoice(). Notifications `subscription.updated` (data:
+ * subscription_id, status, plan, price, period_start, period_end, cancel_at_period_end, canceled_at, pending_price,
+ * pending_at, update_price, update_invoice, trial_end, customer, local_ref, occurred_at), `invoice.paid` (the payment members plus invoice_id, subscription_id, billing_reason, period_start,
  * period_end, plan, price, local_ref) and `invoice.payment_failed` (payment_id, invoice_id, subscription_id,
  * attempt, next_attempt_at, failure_code, occurred_at) report subscription state and invoices.
  */
-final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable, RecurringProvider
+final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable, ExpiresCheckout, ChangesPriceWhenPaid
 {
     public const ID = 'mock';
     public const SIGNATURE_HEADER = 'x-mock-signature';
@@ -112,6 +117,12 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
 
     /** Status the next subscription change answers with; REJECTED answers `card_declined` without effect. */
     public OutcomeStatus $nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+
+    /** @var list<string> checkout ids the simulated customer finished; expireCheckout() refuses them */
+    public array $completedCheckouts = [];
+
+    /** @var list<string> checkout ids expireCheckout() closed */
+    public array $expiredCheckouts = [];
 
     /** @var list<array{method: string, request: array<string, mixed>}> subscription calls received */
     public array $subscriptionCalls = [];
@@ -221,12 +232,48 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         $this->subscriptionCalls[] = ['method' => 'checkout', 'request' => $request->toArray()];
         $ref = 'mock_cs_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
 
-        return new SubscriptionCheckout(OutcomeStatus::PENDING, $ref, 'https://mock.invalid/checkout/' . $ref, evidence: ['simulated' => true]);
+        return new SubscriptionCheckout(OutcomeStatus::PENDING, $ref, 'https://mock.invalid/checkout/' . $ref, evidence: ['simulated' => true],
+            expiresAt: Carbon::now()->addDay()->toDateTimeImmutable());
+    }
+
+    public function expireCheckout(CheckoutExpiryRequest $request): SubscriptionCheckout
+    {
+        $this->subscriptionCalls[] = ['method' => 'expireCheckout', 'request' => $request->toArray()];
+
+        if (in_array($request->checkoutRef, $this->completedCheckouts, true)) {
+            return new SubscriptionCheckout(OutcomeStatus::REJECTED, $request->checkoutRef, errorCode: 'checkout_completed');
+        }
+
+        $this->expiredCheckouts[] = $request->checkoutRef;
+
+        return new SubscriptionCheckout(OutcomeStatus::CONFIRMED, $request->checkoutRef, evidence: ['simulated' => true]);
+    }
+
+    public function changePriceWhenPaid(SubscriptionRequest $request): SubscriptionResult
+    {
+        $invoice = 'mock_in_upd_' . substr(hash('sha256', $request->idempotencyKey), 0, 12);
+        $result = $this->change('changePriceWhenPaid', $request, static fn (SubscriptionState $s) => self::with($s,
+            update: new PendingUpdate((string) $request->priceRef, $invoice)));
+
+        return $result->status === OutcomeStatus::CONFIRMED ? SubscriptionResult::pending($result->state) : $result;
+    }
+
+    /** The simulated customer pays the update invoice of a changePriceWhenPaid(): the price moves now. */
+    public function payUpdateInvoice(string $subscriptionRef): SubscriptionState
+    {
+        $current = $this->subscriptions[$subscriptionRef] ?? throw new ProviderException('No such simulated subscription.');
+
+        if ($current->pendingUpdate === null) {
+            throw new ProviderException('The simulated subscription has no update invoice to pay.');
+        }
+
+        return $this->subscriptions[$subscriptionRef] = self::with($current, priceRef: $current->pendingUpdate->priceRef, update: false, pending: false);
     }
 
     public function changePriceNow(SubscriptionRequest $request): SubscriptionResult
     {
-        return $this->change('changePriceNow', $request, static fn (SubscriptionState $s) => self::with($s, priceRef: (string) $request->priceRef, pending: false));
+        return $this->change('changePriceNow', $request, static fn (SubscriptionState $s) => self::with($s, priceRef: (string) $request->priceRef, pending: false,
+            update: false));
     }
 
     public function schedulePriceChange(SubscriptionRequest $request): SubscriptionResult
@@ -278,16 +325,18 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     }
 
     /**
-     * The state with the given members changed and observed now; `pending: false` drops a scheduled change. A state
+     * The state with the given members changed and observed now; `pending: false` drops a scheduled change, `update: false`
+     * an unpaid update. A state
      * seeded with a version counts it up with every change, as a provider with object versions does; one seeded
      * without stays without, as Stripe does.
      */
     private static function with(SubscriptionState $s, ?string $status = null, ?string $priceRef = null, ?bool $cancelAtPeriodEnd = null,
-        ?string $canceledAt = null, PendingChange|false|null $pending = null): SubscriptionState
+        ?string $canceledAt = null, PendingChange|false|null $pending = null, PendingUpdate|false|null $update = null): SubscriptionState
     {
-        return new SubscriptionState($s->subscriptionRef, $status ?? $s->status, Timestamp::format(Carbon::now()), $s->planRef, $priceRef ?? $s->priceRef,
-            $s->currentPeriodStart, $s->currentPeriodEnd, $cancelAtPeriodEnd ?? $s->cancelAtPeriodEnd, $canceledAt ?? $s->canceledAt,
-            $pending === false ? null : ($pending ?? $s->pendingChange), $s->customerRef, $s->localRef, $s->sequence === null ? null : $s->sequence + 1);
+        return $s->with(status: $status ?? $s->status, observedAt: Timestamp::format(Carbon::now()), priceRef: $priceRef ?? $s->priceRef,
+            cancelAtPeriodEnd: $cancelAtPeriodEnd ?? $s->cancelAtPeriodEnd, canceledAt: $canceledAt ?? $s->canceledAt,
+            pendingChange: $pending === false ? null : ($pending ?? $s->pendingChange), sequence: $s->sequence === null ? null : $s->sequence + 1,
+            pendingUpdate: $update === false ? null : ($update ?? $s->pendingUpdate), origin: SubscriptionState::ORIGIN_WEBHOOK);
     }
 
     public function verify(WebhookRequest $request): VerifiedNotification
@@ -343,6 +392,9 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
                 $text('customer'),
                 $text('local_ref'),
                 isset($data['sequence']) ? (int) $data['sequence'] : null,
+                trialEndsAt: $text('trial_end'),
+                pendingUpdate: isset($data['update_price'], $data['update_invoice'])
+                    ? new PendingUpdate((string) $data['update_price'], (string) $data['update_invoice']) : null,
             ));
         }
 

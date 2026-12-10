@@ -11,8 +11,9 @@ use Elcreator\aFina\Finance\FinanceException;
  * reports it (a webhook carries it in ProviderFacts). Finance keeps the newest one per subscription and
  * publishes SubscriptionChanged when it differs; an older state never overwrites a newer one.
  *
- * Map provider statuses onto the four of SubscriptionContract::STATUSES, e.g. Stripe `trialing` to active,
- * `unpaid` to past_due and `incomplete_expired` to canceled.
+ * Map provider statuses onto the five of SubscriptionContract::STATUSES, e.g. Stripe `unpaid` to past_due and
+ * `incomplete_expired` to canceled. Report a trial as `trialing` with $trialEndsAt, never as active yourself: Finance
+ * keeps it and shows it as active to consumers while `subscriptions.trialing_as_active` is on (SubscriptionStates::visible()).
  */
 final readonly class SubscriptionState
 {
@@ -35,6 +36,11 @@ final readonly class SubscriptionState
      *        none; then $origin decides such a tie.
      * @param string $origin ORIGIN_WEBHOOK or ORIGIN_CALL. Finance sets it itself: ORIGIN_CALL for a fresh answer to a call
      *        through RecurringPayments, ORIGIN_WEBHOOK for a state from normalize() or a replayed answer.
+     * @param string|null $trialEndsAt when the trial ends or ended (e.g. Stripe `trial_end`), RFC 3339 UTC; null without a trial
+     * @param PendingUpdate|null $pendingUpdate a price change that waits for its update invoice to be paid (ChangesPriceWhenPaid);
+     *        $priceRef is still the old price meanwhile
+     * @param bool $trialAsActive set only by SubscriptionStates::visible(): the status `active` stands for `trialing`, so trial()
+     *        stays true. A provider never sets it.
      */
     public function __construct(
         public string $subscriptionRef,
@@ -51,6 +57,9 @@ final readonly class SubscriptionState
         public ?string $localRef = null,
         public ?int $sequence = null,
         public string $origin = self::ORIGIN_WEBHOOK,
+        public ?string $trialEndsAt = null,
+        public ?PendingUpdate $pendingUpdate = null,
+        public bool $trialAsActive = false,
     ) {
         if ($subscriptionRef === '' || strlen($subscriptionRef) > SubscriptionContract::MAX_REF) {
             throw new FinanceException('A subscription id is 1 to ' . SubscriptionContract::MAX_REF . ' bytes.');
@@ -60,7 +69,7 @@ final readonly class SubscriptionState
             throw new FinanceException('A subscription status is one of ' . implode(', ', SubscriptionContract::STATUSES) . '.');
         }
 
-        foreach ([$observedAt, $currentPeriodStart, $currentPeriodEnd, $canceledAt] as $time) {
+        foreach ([$observedAt, $currentPeriodStart, $currentPeriodEnd, $canceledAt, $trialEndsAt] as $time) {
             if ($time !== null && Timestamp::parse($time) === null) {
                 throw new FinanceException('Subscription times are RFC 3339 UTC with milliseconds.');
             }
@@ -80,6 +89,10 @@ final readonly class SubscriptionState
             throw new FinanceException('A subscription sequence is not negative.');
         }
 
+        if ($trialAsActive && $status !== SubscriptionContract::ACTIVE) {
+            throw new FinanceException('Only an active status stands for a trial.');
+        }
+
         if ($origin !== self::ORIGIN_WEBHOOK && $origin !== self::ORIGIN_CALL) {
             throw new FinanceException('A subscription state comes from a webhook or a call.');
         }
@@ -88,9 +101,23 @@ final readonly class SubscriptionState
     /** The same state, as reported by $origin. */
     public function withOrigin(string $origin): self
     {
-        return $origin === $this->origin ? $this : new self($this->subscriptionRef, $this->status, $this->observedAt, $this->planRef, $this->priceRef,
-            $this->currentPeriodStart, $this->currentPeriodEnd, $this->cancelAtPeriodEnd, $this->canceledAt, $this->pendingChange, $this->customerRef,
-            $this->localRef, $this->sequence, $origin);
+        return $origin === $this->origin ? $this : $this->with(origin: $origin);
+    }
+
+    /**
+     * A copy with the named constructor arguments replaced, e.g. `$state->with(status: 'active')`.
+     *
+     * @param mixed ...$changes constructor arguments by name
+     */
+    public function with(mixed ...$changes): self
+    {
+        return new self(...array_merge(get_object_vars($this), $changes));
+    }
+
+    /** Whether the subscription is in its trial now: status `trialing`, also when it is shown as active. */
+    public function trial(): bool
+    {
+        return $this->status === SubscriptionContract::TRIALING || $this->trialAsActive;
     }
 
     /** What decides whether a newer state is a change: everything but the observation time, sequence and origin. */
@@ -117,7 +144,10 @@ final readonly class SubscriptionState
             'pending_change' => $this->pendingChange?->toArray(),
             'customer_ref' => $this->customerRef,
             'local_ref' => $this->localRef,
-        ] + ($this->sequence === null ? [] : ['sequence' => $this->sequence])
+        ] + ($this->trialEndsAt === null ? [] : ['trial_ends_at' => $this->trialEndsAt])
+            + ($this->pendingUpdate === null ? [] : ['pending_update' => $this->pendingUpdate->toArray()])
+            + ($this->trialAsActive ? ['trial_as_active' => true] : [])
+            + ($this->sequence === null ? [] : ['sequence' => $this->sequence])
             + ($this->origin === self::ORIGIN_WEBHOOK ? [] : ['origin' => $this->origin]);
     }
 
@@ -141,6 +171,9 @@ final readonly class SubscriptionState
             $text('local_ref'),
             isset($data['sequence']) ? (int) $data['sequence'] : null,
             ($data['origin'] ?? null) === self::ORIGIN_CALL ? self::ORIGIN_CALL : self::ORIGIN_WEBHOOK,
+            $text('trial_ends_at'),
+            is_array($data['pending_update'] ?? null) ? PendingUpdate::fromArray($data['pending_update']) : null,
+            ($data['trial_as_active'] ?? false) === true,
         );
     }
 }

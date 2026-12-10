@@ -661,8 +661,8 @@ it('orders subscription states by provider time and numbers each change', functi
         ->and($events[0]->payload)->toEqual([
             'subscription_id' => 'sub_1', 'provider' => 'mock', 'provider_account' => 'acct_demo', 'environment' => 'test', 'status' => 'active',
             'plan_ref' => 'prod_gold', 'price_ref' => 'price_gold_m', 'current_period_start' => '2026-12-06T00:00:00.000Z',
-            'current_period_end' => '2027-01-06T00:00:00.000Z', 'cancel_at_period_end' => false, 'local_ref' => 'member-42', 'revision' => 1,
-            'observed_at' => '2026-12-06T09:59:00.000Z'])
+            'current_period_end' => '2027-01-06T00:00:00.000Z', 'cancel_at_period_end' => false, 'trial' => false, 'local_ref' => 'member-42',
+            'revision' => 1, 'observed_at' => '2026-12-06T09:59:00.000Z'])
         ->and($events[1]->payload)->toMatchArray(['revision' => 2, 'previous_status' => 'active',
             'pending_change' => ['price_ref' => 'price_silver_m', 'effective_at' => '2027-01-06T00:00:00.000Z']])
         ->and($events[1]->source_entity_id)->toBe($events[0]->source_entity_id)
@@ -829,7 +829,8 @@ it('keeps the subscription JSON Schema and the PHP contract in step', function (
         ->and($defs['billing_reason']['enum'])->toBe(SubscriptionContract::BILLING_REASONS)
         ->and($defs['ref']['maxLength'])->toBe(SubscriptionContract::MAX_REF)
         ->and('/' . $defs['provider']['pattern'] . '/D')->toBe(SubscriptionContract::PROVIDER)
-        ->and(array_keys($defs[SubscriptionContract::CHANGED]['properties']['pending_change']['properties']))->toBe(SubscriptionContract::PENDING_CHANGE_MEMBERS);
+        ->and(array_keys($defs[SubscriptionContract::CHANGED]['properties']['pending_change']['properties']))->toBe(SubscriptionContract::PENDING_CHANGE_MEMBERS)
+        ->and(array_keys($defs[SubscriptionContract::CHANGED]['properties']['pending_update']['properties']))->toBe(SubscriptionContract::PENDING_UPDATE_MEMBERS);
 
     foreach (SubscriptionContract::TYPES as $type) {
         expect($defs[$type]['required'])->toBe(SubscriptionContract::REQUIRED[$type])
@@ -1022,4 +1023,305 @@ it('keeps the stored state for the same instant and the same provider version, w
     expect([$first, $further, $call])->toBe([SubscriptionStates::APPLIED, SubscriptionStates::STALE, SubscriptionStates::STALE])
         ->and($states->find($this->connection->id(), 'sub_1'))->toMatchObject(['status' => 'active', 'priceRef' => 'price_gold_m', 'sequence' => 4])
         ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toHaveCount(1);
+});
+
+// ---------------------------------------------------------------- K51b: refunds of periods, held() pages
+
+it('names the invoice of a refunded period in PaymentRefunded and finds its refunds by the invoice', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2', extra: ['occurred_at' => '2026-12-06T09:59:30.000Z']));
+    afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    afinaSubsInvoices()->allocate($this->connection->id(), 'in_2', 'scommerce', 'order', '502');
+
+    $outcome = afinaSubsRefund(afinaSubsPayment('in_2')->uuid, 1490, 'afsub:refund:p2');
+    $queries = $this->app->make(\Elcreator\aFina\Finance\Refunds\RefundQueries::class);
+    $records = $queries->forInvoice('in_2');
+
+    expect(afinaSubsEvents('PaymentRefunded')[0]->payload['invoice_ref'])->toBe('in_2')
+        ->and(array_map(static fn ($r) => [$r->uuid, $r->idempotencyKey, $r->invoiceRef], $records))->toBe([[$outcome->refundId, 'afsub:refund:p2', 'in_2']])
+        ->and($queries->forInvoice('in_2', $this->connection->id()))->toHaveCount(1)
+        ->and($queries->forInvoice('in_2', afinaFinanceConnectionFor('live')->id()))->toBe([])
+        ->and($queries->forInvoice('in_1'))->toBe([])
+        ->and($queries->forInvoice('in_unknown'))->toBe([])
+        ->and($queries->forInvoice(''))->toBe([])
+        ->and($queries->forPayment(afinaSubsPayment('in_2')->uuid)[0]->invoiceRef)->toBe('in_2');
+});
+
+it('pages held invoices by id and filters them by the commerce source of their allocation', function () {
+    foreach (['in_1', 'in_2', 'in_3'] as $i => $invoice) {
+        afinaSubsDeliver("evt_$invoice", 'invoice.paid', afinaSubsInvoice($invoice, "ch_$i", extra: ['occurred_at' => "2026-12-06T09:59:0$i.000Z"]));
+    }
+
+    $all = afinaSubsInvoices()->held();
+    $first = afinaSubsInvoices()->held(2);
+    $next = afinaSubsInvoices()->held(2, end($first)['id']);
+
+    expect(array_column($all, 'invoice_ref'))->toBe(['in_1', 'in_2', 'in_3'])
+        ->and(array_column($first, 'invoice_ref'))->toBe(['in_1', 'in_2'])
+        ->and(array_column($next, 'invoice_ref'))->toBe(['in_3'])
+        ->and(afinaSubsInvoices()->held(2, end($next)['id']))->toBe([])
+        ->and(array_column(afinaSubsInvoices()->held(10, null, ''), 'invoice_ref'))->toBe(['in_1', 'in_2', 'in_3'])
+        ->and(afinaSubsInvoices()->held(10, null, 'subscriptions'))->toBe([]);
+});
+
+// ---------------------------------------------------------------- K51b: checkout expiry, paid upgrades, trials
+
+/** A recurring provider built before the optional capabilities: no checkout expiry, no price change only once paid. */
+final class AfinaSubsBasicRecurringProvider implements PaymentProviderInterface, WebhookPaymentProvider, \Elcreator\aFina\Finance\Contracts\RecurringProvider
+{
+    public static int $calls = 0;
+
+    public function manifest(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'basicrec', name: 'Basic', sdkVersion: '1.0', package: 'tests', version: '0.0.0', webhookAuth: 'signature',
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS, ProviderManifest::CAPABILITY_RECURRING]);
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true);
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::PENDING, 'basic_1');
+    }
+
+    public function verify(WebhookRequest $request): VerifiedNotification
+    {
+        throw new RuntimeException('not used');
+    }
+
+    public function normalize(VerifiedNotification $notification): ProviderFacts
+    {
+        return ProviderFacts::none();
+    }
+
+    public function checkout(\Elcreator\aFina\Finance\Data\SubscriptionCheckoutRequest $request): \Elcreator\aFina\Finance\Data\SubscriptionCheckout
+    {
+        self::$calls++;
+
+        return new \Elcreator\aFina\Finance\Data\SubscriptionCheckout(OutcomeStatus::PENDING, 'cs_basic', 'https://basic.invalid/cs');
+    }
+
+    public function changePriceNow(\Elcreator\aFina\Finance\Data\SubscriptionRequest $request): \Elcreator\aFina\Finance\Data\SubscriptionResult
+    {
+        self::$calls++;
+
+        return \Elcreator\aFina\Finance\Data\SubscriptionResult::unknown();
+    }
+
+    public function schedulePriceChange(\Elcreator\aFina\Finance\Data\SubscriptionRequest $request): \Elcreator\aFina\Finance\Data\SubscriptionResult
+    {
+        return $this->changePriceNow($request);
+    }
+
+    public function cancel(\Elcreator\aFina\Finance\Data\SubscriptionRequest $request): \Elcreator\aFina\Finance\Data\SubscriptionResult
+    {
+        return $this->changePriceNow($request);
+    }
+
+    public function resume(\Elcreator\aFina\Finance\Data\SubscriptionRequest $request): \Elcreator\aFina\Finance\Data\SubscriptionResult
+    {
+        return $this->changePriceNow($request);
+    }
+
+    public function subscription(\Elcreator\aFina\Finance\Data\SubscriptionRequest $request): SubscriptionState
+    {
+        throw new RuntimeException('not used');
+    }
+}
+
+function afinaSubsBasicContext(): ExecutionContext
+{
+    Container::getInstance()->make(ProviderRegistry::class)
+        ->registerProvider((new AfinaSubsBasicRecurringProvider())->manifest(), AfinaSubsBasicRecurringProvider::class);
+    $basic = Container::getInstance()->make(ConnectionRepository::class)->upsert(new ConnectionChange('basicrec', 'payment', 'test', 'acct_basic', 'active'));
+    AfinaSubsBasicRecurringProvider::$calls = 0;
+
+    return new ExecutionContext('test', $basic->id(), 'acct_basic', AFINA_FINANCE_CORRELATION);
+}
+
+/** Rebinds SubscriptionStates (and RecurringPayments on it) with `subscriptions.trialing_as_active` set to $on. */
+function afinaSubsTrialingAsActive(bool $on): void
+{
+    $app = Container::getInstance();
+    $app->singleton(SubscriptionStates::class, static fn ($app) => new SubscriptionStates($app->make(\Elcreator\aFina\Events\EventPublisher::class), $on));
+    $app->singleton(RecurringPayments::class);
+}
+
+it('tells when a checkout expires, keeps it for a repeated key and reads an answer stored before the field', function () {
+    $open = static fn () => afinaSubsRecurring()->checkout(afinaSubsContext(), 'member-42', 'price_gold_m', 'https://shop.example/thanks',
+        'https://shop.example/plans', 'join:42');
+
+    $checkout = $open();
+    afinaAdvance(60);
+    $again = $open();
+    $old = \Elcreator\aFina\Finance\Data\SubscriptionCheckout::fromArray(['status' => 'pending', 'checkout_ref' => 'cs_1', 'redirect_url' => 'https://x.invalid']);
+
+    expect($checkout->expiresAt?->format(DATE_ATOM))->toBe('2026-12-07T10:00:00+00:00')
+        ->and($checkout->toArray()['expires_at'])->toBe('2026-12-07T10:00:00.000Z')
+        ->and($again->expiresAt)->toEqual($checkout->expiresAt)
+        ->and($old->expiresAt)->toBeNull()
+        ->and($old->toArray()['expires_at'])->toBeNull();
+});
+
+it('expires a checkout once per key through a provider that can, and reports one the customer finished', function () {
+    $recurring = afinaSubsRecurring();
+    $this->mock->completedCheckouts = ['cs_done'];
+
+    $expired = $recurring->expireCheckout(afinaSubsContext(), 'cs_open', 'expire:1');
+    $again = $recurring->expireCheckout(afinaSubsContext(), 'cs_open', 'expire:1');
+    $finished = $recurring->expireCheckout(afinaSubsContext(), 'cs_done', 'expire:2');
+
+    expect($recurring->canExpireCheckout(afinaSubsContext()))->toBeTrue()
+        ->and([$expired->status, $expired->checkoutRef])->toBe([OutcomeStatus::CONFIRMED, 'cs_open'])
+        ->and($again->status)->toBe(OutcomeStatus::CONFIRMED)
+        ->and([$finished->status, $finished->errorCode, $finished->checkoutRef])->toBe([OutcomeStatus::REJECTED, 'checkout_completed', 'cs_done'])
+        ->and($this->mock->expiredCheckouts)->toBe(['cs_open'])
+        ->and(array_column($this->mock->subscriptionCalls, 'method'))->toBe(['expireCheckout', 'expireCheckout'])
+        ->and($this->mock->subscriptionCalls[0]['request'])->toMatchArray(['checkout_ref' => 'cs_open']);
+});
+
+it('keeps a recurring provider without the optional capabilities working and refuses only what it cannot do', function () {
+    $context = afinaSubsBasicContext();
+    $recurring = afinaSubsRecurring();
+
+    $checkout = $recurring->checkout($context, 'member-42', 'price_gold_m', 'https://shop.example/thanks', 'https://shop.example/plans', 'join:1');
+
+    expect($checkout->status)->toBe(OutcomeStatus::PENDING)
+        ->and($checkout->expiresAt)->toBeNull()
+        ->and($recurring->canExpireCheckout($context))->toBeFalse()
+        ->and($recurring->canChangePriceWhenPaid($context))->toBeFalse()
+        ->and(fn () => $recurring->expireCheckout($context, 'cs_basic', 'expire:1'))->toThrow(FinanceException::class, 'cannot expire')
+        ->and(fn () => $recurring->changePriceNow($context, 'sub_1', 'price_gold_m', 'upgrade:1', whenPaid: true))->toThrow(FinanceException::class)
+        ->and(AfinaSubsBasicRecurringProvider::$calls)->toBe(1);
+});
+
+it('raises the price only once the top-up is paid, publishing the unpaid update invoice meanwhile', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m',
+        '2026-12-06T00:00:00.000Z', '2027-01-06T00:00:00.000Z', localRef: 'member-42');
+    $recurring = afinaSubsRecurring();
+
+    $up = $recurring->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1', whenPaid: true);
+    $again = $recurring->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1', whenPaid: true);
+    $invoice = $up->state->pendingUpdate->invoiceRef;
+    $kept = afinaSubsStates()->find($this->connection->id(), 'sub_1');
+    afinaAdvance(5);
+    $this->mock->payUpdateInvoice('sub_1');
+    afinaSubsDeliver('evt_s_paid', 'subscription.updated', afinaSubsState(['price' => 'price_gold_m', 'occurred_at' => '2026-12-06T10:00:05.000Z']));
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect($recurring->canChangePriceWhenPaid(afinaSubsContext()))->toBeTrue()
+        ->and($up->status)->toBe(OutcomeStatus::PENDING)
+        ->and($up->state->priceRef)->toBe('price_silver_m')
+        ->and($up->state->pendingUpdate)->toEqual(new \Elcreator\aFina\Finance\Data\PendingUpdate('price_gold_m', $invoice))
+        ->and($again->state->pendingUpdate?->invoiceRef)->toBe($invoice)
+        ->and(array_column($this->mock->subscriptionCalls, 'method'))->toBe(['changePriceWhenPaid'])
+        ->and($kept->pendingUpdate?->invoiceRef)->toBe($invoice)
+        ->and($kept->priceRef)->toBe('price_silver_m')
+        ->and($changed)->toHaveCount(2)
+        ->and($changed[0]->payload['price_ref'])->toBe('price_silver_m')
+        ->and($changed[0]->payload['pending_update'])->toBe(['invoice_id' => $invoice, 'price_ref' => 'price_gold_m'])
+        ->and($changed[1]->payload['price_ref'])->toBe('price_gold_m')
+        ->and($changed[1]->payload)->not->toHaveKey('pending_update')
+        ->and($this->mock->subscriptions['sub_1']->priceRef)->toBe('price_gold_m');
+});
+
+it('leaves the price as it is when the top-up charge is refused', function () {
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m');
+    $this->mock->nextSubscriptionOutcome = OutcomeStatus::REJECTED;
+
+    $up = afinaSubsRecurring()->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1', whenPaid: true);
+
+    expect([$up->status, $up->errorCode])->toBe([OutcomeStatus::REJECTED, 'card_declined'])
+        ->and($this->mock->subscriptions['sub_1']->priceRef)->toBe('price_silver_m')
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED))->toBe([]);
+});
+
+it('keeps a trial as trialing and shows it as active with trial true by default, the first payment an ordinary change', function () {
+    afinaSubsDeliver('evt_s_trial', 'subscription.updated', afinaSubsState(['status' => 'trialing', 'trial_end' => '2026-12-20T00:00:00.000Z']));
+    $during = afinaSubsStates()->find($this->connection->id(), 'sub_1');
+    afinaSubsDeliver('evt_s_paid', 'subscription.updated', afinaSubsState(['trial_end' => '2026-12-20T00:00:00.000Z', 'occurred_at' => '2026-12-06T09:59:30.000Z']));
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect(DB::table('afina_subscriptions')->value('status'))->toBe('active')
+        ->and($during->status)->toBe('active')
+        ->and($during->trial())->toBeTrue()
+        ->and($during->trialEndsAt)->toBe('2026-12-20T00:00:00.000Z')
+        ->and($changed)->toHaveCount(2)
+        ->and($changed[0]->payload)->toMatchArray(['status' => 'active', 'trial' => true, 'trial_ends_at' => '2026-12-20T00:00:00.000Z'])
+        ->and($changed[1]->payload)->toMatchArray(['status' => 'active', 'previous_status' => 'active', 'trial' => false, 'revision' => 2])
+        ->and(afinaSubsStates()->find($this->connection->id(), 'sub_1')->trial())->toBeFalse();
+});
+
+it('shows trialing itself when trialing_as_active is off, in events, reads and call answers', function () {
+    afinaSubsTrialingAsActive(false);
+    afinaSubsDeliver('evt_s_trial', 'subscription.updated', afinaSubsState(['status' => 'trialing', 'trial_end' => '2026-12-20T00:00:00.000Z']));
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'trialing', '2026-12-06T09:59:40.000Z', 'prod_gold', 'price_gold_m',
+        trialEndsAt: '2026-12-20T00:00:00.000Z');
+
+    $read = afinaSubsRecurring()->subscription(afinaSubsContext(), 'sub_1');
+
+    expect(afinaSubsEvents(SubscriptionContract::CHANGED)[0]->payload)->toMatchArray(['status' => 'trialing', 'trial' => true])
+        ->and(afinaSubsStates()->find($this->connection->id(), 'sub_1')->status)->toBe('trialing')
+        ->and($read->status)->toBe('trialing')
+        ->and($read->trial())->toBeTrue();
+});
+
+it('shows a trialing answer to a call as active by default and keeps trialing stored', function () {
+    afinaSubsTrialingAsActive(true);
+    $this->mock->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'trialing', '2026-12-06T09:00:00.000Z', 'prod_silver', 'price_silver_m',
+        trialEndsAt: '2026-12-20T00:00:00.000Z');
+
+    $up = afinaSubsRecurring()->changePriceNow(afinaSubsContext(), 'sub_1', 'price_gold_m', 'upgrade:1');
+
+    expect([$up->state->status, $up->state->trial(), $up->state->trialEndsAt])->toBe(['active', true, '2026-12-20T00:00:00.000Z'])
+        ->and(DB::table('afina_subscriptions')->value('status'))->toBe('trialing')
+        ->and(fn () => new SubscriptionState('sub_1', 'past_due', '2026-12-06T09:00:00.000Z', trialAsActive: true))->toThrow(FinanceException::class);
+});
+
+it('ranks trialing between incomplete and active in the lifecycle and keeps old states readable', function () {
+    $old = SubscriptionState::fromArray(['subscription_ref' => 'sub_1', 'status' => 'active', 'observed_at' => '2026-12-06T09:00:00.000Z']);
+
+    expect(SubscriptionContract::STATUSES)->toBe(['incomplete', 'trialing', 'active', 'past_due', 'canceled'])
+        ->and([$old->trialEndsAt, $old->pendingUpdate, $old->trial()])->toBe([null, null, false])
+        ->and($old->toArray())->not->toHaveKeys(['trial_ends_at', 'pending_update', 'trial_as_active'])
+        ->and(SubscriptionState::fromArray($old->with(trialEndsAt: '2026-12-20T00:00:00.000Z')->toArray())->trialEndsAt)->toBe('2026-12-20T00:00:00.000Z');
+});
+
+it('keeps the trial end and an unpaid update through a stale report that fills a reference', function () {
+    afinaSubsDeliver('evt_s_1', 'subscription.updated', afinaSubsState(['status' => 'trialing', 'trial_end' => '2026-12-20T00:00:00.000Z',
+        'update_price' => 'price_plat_m', 'update_invoice' => 'in_upd_1', 'local_ref' => '']));
+    afinaSubsDeliver('evt_s_old', 'subscription.updated', afinaSubsState(['occurred_at' => '2026-12-06T09:58:00.000Z']));
+    $state = afinaSubsStates()->find($this->connection->id(), 'sub_1');
+    $changed = afinaSubsEvents(SubscriptionContract::CHANGED);
+
+    expect($state->localRef)->toBe('member-42')
+        ->and($state->trialEndsAt)->toBe('2026-12-20T00:00:00.000Z')
+        ->and($state->pendingUpdate?->invoiceRef)->toBe('in_upd_1')
+        ->and($changed)->toHaveCount(2)
+        ->and($changed[1]->payload)->toMatchArray(['local_ref' => 'member-42', 'trial' => true, 'trial_ends_at' => '2026-12-20T00:00:00.000Z',
+            'pending_update' => ['invoice_id' => 'in_upd_1', 'price_ref' => 'price_plat_m']]);
+});
+
+it('accepts SubscriptionChanged without the new members and checks them when present', function () {
+    $payload = ['subscription_id' => 'sub_1', 'provider' => 'mock', 'provider_account' => 'acct_demo', 'environment' => 'test', 'status' => 'active',
+        'plan_ref' => '', 'price_ref' => 'price_1', 'cancel_at_period_end' => false, 'revision' => 1, 'observed_at' => '2026-12-06T09:59:00.000Z'];
+
+    expect(SubscriptionContract::errors(SubscriptionContract::CHANGED, $payload))->toBe([])
+        ->and(SubscriptionContract::errors(SubscriptionContract::CHANGED, array_merge($payload, ['status' => 'trialing', 'trial' => true])))->toBe([])
+        ->and(array_keys(SubscriptionContract::errors(SubscriptionContract::CHANGED, $payload + ['trial' => 'yes', 'trial_ends_at' => '2026-12-20',
+            'pending_update' => ['price_ref' => 'p', 'invoice_id' => 'in_1']])))->toBe(['/trial', '/trial_ends_at', '/pending_update']);
+});
+
+it('reads subscriptions.trialing_as_active from the configuration through the Finance service provider', function () {
+    $this->app['config']->set('cms.settings.aFina.subscriptions.trialing_as_active', false);
+    (new \Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();
+    $states = $this->app->make(SubscriptionStates::class);
+
+    $states->apply($this->connection, new SubscriptionState('sub_1', 'trialing', '2026-12-06T09:59:00.000Z', 'prod_gold', 'price_gold_m'), 'test');
+
+    expect($states->find($this->connection->id(), 'sub_1')->status)->toBe('trialing')
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED)[0]->payload['status'])->toBe('trialing');
 });
