@@ -121,9 +121,11 @@ final class ConnectionConfigSync
         $config = $this->manager->normalizeConfig($schema, is_array($entry['config'] ?? null) ? $entry['config'] : []);
         $secrets = $this->secrets($key, $schema, $entry['credentials_env'] ?? [], $warnings);
         $connection = $this->connections->getByConfigKey($key);
+        // No account in the entry of a provider that learns it from the grant: the connection's provisional or bound key stands.
+        $provisional = ConnectionManager::provisional($schema, $account);
 
         if ($connection === null) {
-            $other = $this->connections->find($schema->provider, $account, $environment);
+            $other = $provisional ? null : $this->connections->find($schema->provider, $account, $environment);
 
             if ($other !== null) {
                 throw new ConnectionRefused(ConnectionRefused::EXISTS, "Connection {$other->id()} has this provider, account and environment already"
@@ -131,7 +133,7 @@ final class ConnectionConfigSync
             }
 
             $this->manager->validateFields($schema, $config, $environment);
-            $connection = $this->connections->upsert(new ConnectionChange($schema->provider, $type, $environment, $account, 'pending_auth', $config, null, $key));
+            $connection = $this->connections->upsert(new ConnectionChange($schema->provider, $type, $environment, $account, 'pending_auth', $config, null, $key, $provisional));
 
             if ($secrets !== []) {
                 $this->connections->replaceCredentials($connection->id(), 0, $secrets);
@@ -142,7 +144,7 @@ final class ConnectionConfigSync
             return 'created';
         }
 
-        if ([$connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey()] !== [$schema->provider, $type, $environment, $account]) {
+        if ([$connection->provider(), $connection->type(), $connection->environment(), $provisional ? '' : $connection->accountKey()] !== [$schema->provider, $type, $environment, $account]) {
             throw ConnectionRefused::invalid('key', "Connection {$connection->id()} of this key has another provider, type, account or environment;"
                 . ' a binding never changes: give the new one its own key.');
         }
