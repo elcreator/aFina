@@ -1308,3 +1308,14 @@ it('accepts SubscriptionChanged without the new members and checks them when pre
         ->and(array_keys(SubscriptionContract::errors(SubscriptionContract::CHANGED, $payload + ['trial' => 'yes', 'trial_ends_at' => '2026-12-20',
             'pending_update' => ['price_ref' => 'p', 'invoice_id' => 'in_1']])))->toBe(['/trial', '/trial_ends_at', '/pending_update']);
 });
+
+it('reads subscriptions.trialing_as_active from the configuration through the Finance service provider', function () {
+    $this->app['config']->set('cms.settings.aFina.subscriptions.trialing_as_active', false);
+    (new \Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();
+    $states = $this->app->make(SubscriptionStates::class);
+
+    $states->apply($this->connection, new SubscriptionState('sub_1', 'trialing', '2026-12-06T09:59:00.000Z', 'prod_gold', 'price_gold_m'), 'test');
+
+    expect($states->find($this->connection->id(), 'sub_1')->status)->toBe('trialing')
+        ->and(afinaSubsEvents(SubscriptionContract::CHANGED)[0]->payload['status'])->toBe('trialing');
+});
