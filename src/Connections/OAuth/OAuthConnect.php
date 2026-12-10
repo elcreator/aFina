@@ -46,13 +46,14 @@ final class OAuthConnect
     public const CODE_REFUSED = 'code_refused';
     public const CLIENT_REFUSED = 'client_refused';
     public const CLIENT_CHANGED = 'client_changed';
+    public const GRANT_REFUSED = 'grant_refused';
     public const FAILED = 'failed';
 
     /** Every outcome but the redirect, for pages that explain them. */
     public const OUTCOMES = [
         self::CONNECTED, self::NOT_FOUND, self::DISABLED, self::NOT_OAUTH, self::NO_SITE_URL, self::MISSING_CLIENT, self::REGISTRATION_FAILED,
         self::UNREACHABLE, self::CONFIGURATION, self::NO_SESSION, self::USER_MISMATCH, self::REDIRECT_CHANGED, self::ACCESS_DENIED,
-        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::FAILED,
+        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::GRANT_REFUSED, self::FAILED,
         OAuthStates::INVALID, OAuthStates::USED, OAuthStates::EXPIRED,
     ];
 
@@ -208,20 +209,30 @@ final class OAuthConnect
 
         $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;
 
-        // Checked again under the lock: a newer connect, a disable or another client wins over this callback.
-        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $profile, $grant, $expiresAt, $pending, $redirectUri): ?string {
+        // Every check runs again on the connection under the lock the grant is stored under: a newer connect, a disable,
+        // another client or a changed binding while the code was exchanged wins over this callback.
+        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $profile, $grant, $expiresAt, $pending, $redirectUri, $id): ?OAuthOutcome {
             if (!$this->states->latest($bound['id'], $current->id())) {
-                return OAuthStates::USED;
+                return new OAuthOutcome(OAuthStates::USED, $id);
             }
 
             if ($current->status() === 'disabled') {
-                return self::DISABLED;
+                return new OAuthOutcome(self::DISABLED, $id);
             }
 
             [$clientId] = $pending ?? OAuthCredentials::client($profile, $this->connections->credentials($current->id()));
 
             if (!hash_equals($bound['client_hash'], OAuthCredentials::clientHash($clientId))) {
-                return self::CLIENT_CHANGED;
+                return new OAuthOutcome(self::CLIENT_CHANGED, $id);
+            }
+
+            // Before anything is written: a refused grant leaves the stored one working.
+            $veto = $this->manager->acceptGrant($current, $grant->claims);
+
+            if ($veto !== null) {
+                $this->logger->warning('aFina OAuth grant refused', ['connection_id' => $id, 'reason' => \Elcreator\aFina\Security\SecretMask::redact($veto, 200)]);
+
+                return new OAuthOutcome(self::GRANT_REFUSED, $id, $current->status(), detail: $veto);
             }
 
             // A client registered for this connect replaces the stored one together with the grant, never before.
@@ -236,7 +247,7 @@ final class OAuthConnect
         });
 
         if ($refused !== null) {
-            return $fail($refused);
+            return $refused;
         }
 
         $tested = $this->manager->test($id, $actorId);

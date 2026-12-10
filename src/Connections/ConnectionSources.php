@@ -84,6 +84,15 @@ final class ConnectionSources
         return $profile;
     }
 
+    /** Null when the answering source accepts a new grant or does not judge grants (OAuth\GrantVetoingConnectionSource), else its reason. */
+    public function acceptGrant(Connection $connection, array $claims): ?string
+    {
+        [$source] = $this->find($connection->provider());
+        $reason = $source instanceof OAuth\GrantVetoingConnectionSource ? $source->acceptGrant($connection, $claims) : null;
+
+        return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
+    }
+
     /** @return list<string> */
     public function deleteBlockers(Connection $connection): array
     {

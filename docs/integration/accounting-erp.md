@@ -706,9 +706,11 @@ Line `gtin` is the item's EAN/GTIN (digits), `shippingMethod` is `{code, name, t
 not give it. `Commerce\OrderSources::names()` lists the order sources of the site, for validating a mapping `source`.
 
 Where each field comes from in sCommerce, and which ones it never stores, is in [Order snapshot
-fields](../scommerce-adapter.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
-otherwise unchanged publishes no `OrderUpdated` after aFina is updated. The payment method is the exception: an
-order stored before it that has one gets one `OrderUpdated` on its next save, carrying the method.
+fields](../scommerce-adapter.md#order-snapshot-fields). After upgrading to the release that added `gtin`,
+`discount_net` and `shippingMethod`, every existing order whose snapshot carries one of them emits exactly one
+`OrderUpdated` the next time it is mapped; in practice nearly every sCommerce order, because the shipping method is
+filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the payment method that has one gets one
+`OrderUpdated` on its next save, carrying the method. Other orders whose content is otherwise unchanged publish none.
 
 ## Reference
 

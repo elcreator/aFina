@@ -179,6 +179,16 @@ final class ConnectionManager
         return $this->sources->oauthProfile($connection);
     }
 
+    /**
+     * Null when the connection's source accepts a new grant, else its reason (OAuth\GrantVetoingConnectionSource).
+     *
+     * @param array<string, string> $claims
+     */
+    public function acceptGrant(Connection $connection, array $claims): ?string
+    {
+        return $this->sources->acceptGrant($connection, $claims);
+    }
+
     /** Whether an OAuth connection holds a grant of its current client; null when it is not authorized with OAuth. */
     public function oauthConnected(string $id): ?bool
     {

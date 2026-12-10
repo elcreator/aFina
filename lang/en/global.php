@@ -202,6 +202,7 @@ return [
     'oauth_outcome_code_refused' => 'The provider refused the authorization code; it may have expired. Connect again.',
     'oauth_outcome_client_refused' => 'The provider refused the OAuth app: check its client id and secret.',
     'oauth_outcome_client_changed' => 'The OAuth app of the connection changed while you were at the provider. Connect again.',
+    'oauth_outcome_grant_refused' => 'The provider authorized something this connection does not accept, such as another company. The previous authorization is kept.',
     'oauth_outcome_failed' => 'Connecting failed. Nothing changed; try again.',
     'oauth_outcome_state_invalid' => 'This authorization link is not valid. Connect again from the connection.',
     'oauth_outcome_state_used' => 'This authorization link was used already or replaced by a newer one. Connect again if needed.',

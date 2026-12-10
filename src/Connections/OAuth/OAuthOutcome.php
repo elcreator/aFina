@@ -14,6 +14,8 @@ final readonly class OAuthOutcome
         public ?string $connectionId = null,
         public ?string $status = null,
         public ?string $url = null,
+        /** The package's reason for a refused grant (GrantVetoingConnectionSource), a translation key or plain text. */
+        public ?string $detail = null,
     ) {
     }
 }

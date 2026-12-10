@@ -44,3 +44,23 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
 `afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refunds are shown, not
 started: they start from the sCommerce order screen. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
 checks, field allowlist, reasons and audit trail, recorded as `manager:<user id>` (pages) or `mcp:<user id>` (tools).
+
+## Package tabs
+
+Another package can add a tab to the module, after the built-in ones, instead of a module of its own. It registers
+the tab in its service provider's `boot()`:
+
+```php
+$this->app->make(\Elcreator\aFina\Manager\PackageTabs::class)->register(
+    'plans',                          // key: lower-case, not a built-in tab
+    'aExample::global.tab_plans',     // label: a translation key of the package or plain text
+    'aexample_view',                  // permission: the tab is listed and rendered only with it
+    fn (array $filters, \Elcreator\aFina\Manager\Ui $ui): string => view('aExample::plans', compact('filters', 'ui'))->render(),
+    ['plan', 'page'],                 // query parameters the tab gets and keeps in its links
+);
+```
+
+The callback returns the tab's HTML, which the package escapes itself; `$ui->url()` builds links that keep the
+tab. The module has no routes for a package's changes: a package that posts forms registers its own routes and
+can use `$ui->csrf` as their token. A built-in key or one taken already is refused. A tab that
+throws shows as an error inside the module (an `AdminFailure` with its message), never breaking the other tabs.

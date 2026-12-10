@@ -28,6 +28,7 @@ final class Parking
         'parked_at' => null,
         'parked_until' => null,
         'park_checks' => 0,
+        'park_release' => null,
     ];
 
     private const FIRST_RECHECK_SECONDS = 60;

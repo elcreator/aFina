@@ -33,6 +33,8 @@ final readonly class DeliveryOutcome
         public bool $waits = false,
         public array $wakeOn = [],
         public ?\DateTimeImmutable $until = null,
+        public ?\DateTimeImmutable $wakeAt = null,
+        public ?ParkRelease $release = null,
     ) {
     }
 
@@ -79,14 +81,20 @@ final readonly class DeliveryOutcome
      * `parked_expired` at $until, or `delivery.park.max_days` after it was first parked if that is
      * sooner. Parking again can bring that deadline forward, never move it later.
      *
+     * With $wakeAt it runs again at that time instead of the safety rechecks (a wake still runs it
+     * sooner; never after the deadline). With $release it ends as done, without calling the
+     * subscriber, once the release condition holds (ParkRelease); its subject also wakes it.
+     *
      * @param string $code machine code such as `AWAITING_PAYMENT_RECORD` (ErrorCode syntax), filterable like an error code
      * @param string $reason what it waits for, for the operator; no secrets
      * @param array<mixed> $wakeOn one subject or a list of them: `['source' => 'scommerce', 'entity_type' => 'order',
      *                             'entity_id' => '42']`; an empty list wakes only on the recheck
      * @param string|null $remedy what the operator can do meanwhile, as for permanent(): a translation key of your
      *                            package or plain text; kept while the delivery stays parked
+     * @param \DateTimeInterface|null $wakeAt when to run it again; null or a past time uses the safety recheck
      */
-    public static function park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null): self
+    public static function park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null,
+        ?\DateTimeInterface $wakeAt = null, ?ParkRelease $release = null): self
     {
         if (preg_match('/^[A-Z][A-Z0-9_]{2,63}$/D', $code) !== 1) {
             throw new \InvalidArgumentException('A park code is 3 to 64 upper-case letters, digits and underscores, such as AWAITING_PAYMENT_RECORD.');
@@ -96,8 +104,12 @@ final readonly class DeliveryOutcome
             throw new \InvalidArgumentException('A park reason is required.');
         }
 
-        return new self(self::PARKED, trim($reason), remedy: trim((string) $remedy), code: $code, wakeOn: Subject::list($wakeOn),
-            until: $until === null ? null : \DateTimeImmutable::createFromInterface($until));
+        $subjects = Subject::list($wakeOn);
+        $subjects = $release === null ? $subjects : Subject::list(array_merge(array_map(static fn (Subject $s) => $s->toArray(), $subjects), [$release->subject->toArray()]));
+
+        return new self(self::PARKED, trim($reason), remedy: trim((string) $remedy), code: $code, wakeOn: $subjects,
+            until: $until === null ? null : \DateTimeImmutable::createFromInterface($until),
+            wakeAt: $wakeAt === null ? null : \DateTimeImmutable::createFromInterface($wakeAt), release: $release);
     }
 
     /** @param string $code short machine code for logs, such as `rejected` */

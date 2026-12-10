@@ -92,6 +92,10 @@ A connection kind whose package declares an OAuth profile (see
    card. The connection moves from `pending_auth` to `active` (or what the check says).
 3. *Connect again* repeats it at any time, such as after the owner revoked access at the provider and the connection
    went to `needs_reauth`. A denied or failed approval changes nothing: a working connection keeps its tokens.
+4. A package can refuse a new grant before it is stored by implementing
+   `GrantVetoingConnectionSource::acceptGrant(Connection $connection, array $claims): ?string`, for example when
+   the owner approved another company than the connection is bound to. The card shows `grant_refused`, the stored
+   grant keeps working, and `OAuthOutcome::$detail` carries the package's reason.
 
 The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
 request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse

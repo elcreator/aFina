@@ -104,6 +104,11 @@ delivery can run more than once, so subscriber effects must be idempotent on the
   `handleHistoryBatch()` calls. `afina:deliver` also holds a partial live batch of such a subscriber until it is full
   or its oldest ready delivery has waited `lingerSeconds()`. A plain `DeliveryWorker::run()` sends whatever is due,
   unless its third argument asks it to linger.
+- **Delivery context.** A subscriber implementing `ContextAwareSubscriberInterface` gets
+  `handleInContext(EventRecord $record, DeliveryContext $context)` instead of `handle()` or `handleRecord()` for
+  single deliveries. `DeliveryContext` carries `deliveryId`, `attempts` (this send, counted from 1), `waits` (counted
+  waits before this send), `firstWaitAt`, `parkedAt`, `parkChecks` and `lane`, so a package can keep its own window,
+  such as a lookup retry period, shorter than `delivery.wait_limit`. Batch calls carry no context.
 - **Checkpoints.** `Checkpoints\CheckpointRepository` reads and moves `afina_checkpoints` cursors per
   `CheckpointScope`. `advanceWatermark()` and `locked()` hold the scope's row lock, and a watermark never moves back.
 
@@ -112,7 +117,7 @@ The defaults live in the `delivery` section of `config/aFina.php`.
 ## Parked deliveries
 
 A subscriber that has to wait for a known business condition returns
-`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null)`:
+`DeliveryOutcome::park(string $code, string $reason, array $wakeOn, ?\DateTimeInterface $until = null, ?string $remedy = null, ?\DateTimeInterface $wakeAt = null, ?ParkRelease $release = null)`:
 
 ```php
 return DeliveryOutcome::park(
@@ -139,6 +144,17 @@ return DeliveryOutcome::park(
   alone.
 - **Safety recheck.** A parked delivery is also tried again after 1 minute, then 2, 4 and so on, up to
   `delivery.park.recheck_max_minutes` (360). A wake does not reset that interval.
+- **Wake time.** A future `$wakeAt` replaces the safety recheck: the delivery runs again at that time, such as after
+  a daily cut-off, sooner on a wake, and never after the deadline. It costs no attempt and does not count for the
+  wait limit, unlike a deferred wait. A past `$wakeAt` is ignored and the recheck applies.
+- **Release as done.** `$release` names a condition that ends the park as `succeeded` without calling the
+  subscriber: `ParkRelease::when($subject, ['OrderUpdated'], 'status', $finalStatusIds, 'ORDER_CLOSED')` releases it
+  when the latest event of those types of the subject, also one from before the delivery's own event, has one of
+  the values at that payload field (dots reach nested fields). An order reopened since does not release it. The
+  subject also wakes the park. The worker checks the condition at each claim and when the subscriber parks. A released
+  delivery keeps its park code and reason (its wake rows go), `park_release` holds the condition, `answer` is `not_held`, and `remote_receipt`
+  is `{"released": {"code", "event_id", "event_type"}}`. The service is not called, so the consumer's pause state
+  does not change.
 - **Deadline.** The deadline is `$until`, but never later than `delivery.park.max_days` (90) after the delivery was
   first parked. `delivery.park.max_days_by_consumer` overrides this per consumer id, where a key ending in `*`
   matches a prefix. A later park can bring the deadline forward, never push it back. The last check runs at the

@@ -287,16 +287,30 @@ final class ModuleController
             return $this->html('aFina::manager.denied', ['ui' => $this->ui($request, 'overview', [])], 403);
         }
 
-        $tab = in_array($query['tab'] ?? null, self::TABS, true) ? (string) $query['tab'] : 'overview';
+        $packageTabs = self::packageTabs($access);
+        $package = is_string($query['tab'] ?? null) ? $packageTabs[$query['tab']] ?? null : null;
+        $tab = $package?->key ?? (in_array($query['tab'] ?? null, self::TABS, true) ? (string) $query['tab'] : 'overview');
         $filters = self::filters($tab, $query);
         $operations = new Operations(Container::getInstance(), $access);
         $data = [];
+        $packageHtml = null;
 
         try {
-            $data = (new Tabs($operations))->{$tab}($filters);
+            if ($package !== null) {
+                $packageHtml = ($package->render)($filters, $this->ui($request, $tab, $filters));
+            } else {
+                $data = (new Tabs($operations))->{$tab}($filters);
+            }
         } catch (AdminFailure $e) {
             // A filter the shared reads refuse (an unknown status, say) is shown, not thrown.
             $failure ??= $e;
+        } catch (\Throwable $e) {
+            if ($package === null) {
+                throw $e;
+            }
+
+            // Another package's tab never breaks the module.
+            $failure ??= new AdminFailure('failed', 'The tab could not be shown.', 500);
         }
 
         $notice = in_array($query['notice'] ?? null, self::NOTICES, true) && $failure === null ? (string) $query['notice'] : null;
@@ -324,6 +338,9 @@ final class ModuleController
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,
             'oauth' => $oauth,
+            'packageTabs' => array_values($packageTabs),
+            'package' => $package,
+            'packageHtml' => $packageHtml,
         ], $failure?->status ?? 200);
     }
 
@@ -373,14 +390,35 @@ final class ModuleController
     }
 
     /**
+     * The package tabs this manager may see, by key.
+     *
+     * @return array<string, PackageTab>
+     */
+    private static function packageTabs(Access $access): array
+    {
+        $app = Container::getInstance();
+        $out = [];
+
+        foreach ($app->bound(PackageTabs::class) ? $app->make(PackageTabs::class)->all() : [] as $tab) {
+            if ($access->can($tab->permission)) {
+                $out[$tab->key] = $tab;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * @param array<string, mixed> $query
      * @return array<string, string>
      */
     public static function filters(string $tab, array $query): array
     {
         $out = [];
+        $app = Container::getInstance();
+        $package = !isset(self::FILTERS[$tab]) && $app->bound(PackageTabs::class) ? $app->make(PackageTabs::class)->get($tab) : null;
 
-        foreach (self::FILTERS[$tab] ?? [] as $key) {
+        foreach (self::FILTERS[$tab] ?? $package?->filters ?? [] as $key) {
             $value = trim((string) self::scalar($query[$key] ?? ''));
 
             if ($value !== '') {
