@@ -211,7 +211,7 @@ it('validates the payment method and keeps snapshots built without it valid', fu
         ->and(fn () => new PaymentMethod('x', 'transfer'))->toThrow(InvalidArgumentException::class);
 });
 
-it('publishes no OrderUpdated for an unchanged order stored before K45 without a method', function () {
+it('moves an order stored before K45 without a method once, as OrderUpdated for its shipping method', function () {
     $adapter = afinaK45Register();
     DB::table('s_orders')->insert(afinaK45Row([]));
     $ingest = Container::getInstance()->make(OrderIngest::class);
@@ -219,11 +219,31 @@ it('publishes no OrderUpdated for an unchanged order stored before K45 without a
     DB::table('afina_source_state')->where('local_id', '31')->update(['last_fingerprint' => AFINA_PRE_K45_FINGERPRINT]);
     $before = DB::table('afina_events')->count();
 
-    expect((new OrderMapper())->snapshot(afinaK45Row([]))->priorFingerprints())->toContain(AFINA_PRE_K45_FINGERPRINT)
-        ->and($ingest->ingest($adapter->row('31')))->toBeNull()
+    // The order carries a K51 field (the shipping method): no prior fingerprint, one OrderUpdated, then silence.
+    expect((new OrderMapper())->snapshot(afinaK45Row([]))->olderFingerprints())->toContain(AFINA_PRE_K45_FINGERPRINT)
+        ->and($ingest->ingest($adapter->row('31'))?->record->event->event_type)->toBe('OrderUpdated')
         ->and(DB::table('afina_source_state')->where('local_id', '31')->value('last_fingerprint'))->toBe((new OrderMapper())->snapshot(afinaK45Row([]))->fingerprint())
-        ->and((int) DB::table('afina_source_state')->where('local_id', '31')->value('revision'))->toBe(1)
-        ->and(DB::table('afina_events')->count())->toBe($before);
+        ->and(DB::table('afina_events')->count())->toBe($before + 1)
+        ->and($ingest->ingest($adapter->row('31')))->toBeNull();
+});
+
+it('publishes one OrderUpdated when the first change after the K51 upgrade only adds a gtin', function () {
+    $adapter = afinaK45Register();
+    $row = afinaK45Row([], ['delivery_info' => json_encode(['cost' => 3.9])]);
+    DB::table('s_orders')->insert($row);
+    $ingest = Container::getInstance()->make(OrderIngest::class);
+    $ingest->ingest($adapter->row('31'));
+    $plain = (new OrderMapper())->snapshot($row)->priorFingerprints();
+    // The fingerprint stored before K51 is the newest prior of the order without the new fields.
+    DB::table('afina_source_state')->where('local_id', '31')->update(['last_fingerprint' => end($plain)]);
+
+    $products = json_decode($row['products'], true);
+    $products[0]['gtin'] = '4006381333931';
+    DB::table('s_orders')->where('id', 31)->update(['products' => json_encode($products)]);
+    $event = $ingest->ingest($adapter->row('31'))?->record->event;
+
+    expect($event?->event_type)->toBe('OrderUpdated')
+        ->and($ingest->ingest($adapter->row('31')))->toBeNull();
 });
 
 it('publishes the method of an order stored before K45 once, as OrderUpdated', function () {
@@ -236,7 +256,7 @@ it('publishes the method of an order stored before K45 once, as OrderUpdated', f
 
     $event = $ingest->ingest($adapter->row('31'))?->record->event;
 
-    expect((new OrderMapper())->snapshot(afinaK45Row())->priorFingerprints())->toBe([])
+    expect((new OrderMapper())->snapshot(afinaK45Row())->olderFingerprints())->toHaveCount(1)
         ->and($event?->event_type)->toBe('OrderUpdated')
         ->and($event->payload['payment_method'])->toMatchArray(['code' => 'bank_invoice', 'kind' => 'bank_transfer'])
         ->and($ingest->ingest($adapter->row('31')))->toBeNull();

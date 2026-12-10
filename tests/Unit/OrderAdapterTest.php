@@ -245,7 +245,7 @@ it('lifts a nested address object and recipient fields, and lets flat fields win
 
 it('keeps the fingerprint of orders whose delivery fields are flat', function () {
     $row = afinaOrderRow(['products' => json_encode([])]);
-    $fingerprint = static fn (array $delivery) => (new OrderMapper())->snapshot(['delivery_info' => json_encode($delivery)] + $row)->priorFingerprints()[0];
+    $fingerprint = static fn (array $delivery) => (new OrderMapper())->snapshot(['delivery_info' => json_encode($delivery)] + $row)->olderFingerprints()[0];
 
     // Pinned before nested addresses were lifted; K40 fields are outside the fingerprint stored then.
     expect($fingerprint(['method' => 'courier', 'address' => 'Obchodna 12', 'city' => 'Bratislava', 'zip' => '81106', 'country' => 'SK', 'cost' => 3.9]))
@@ -270,16 +270,17 @@ it('moves orders stored before K22 to the new fingerprint without events, and st
     DB::table('afina_source_state')->update(['last_fingerprint' => AFINA_PRE_K22_FINGERPRINT]);
     $state = static fn (string $id) => DB::table('afina_source_state')->where('local_id', $id)->first();
 
-    expect($ingest->ingest(afinaTaxedOrderRow()))->toBeNull()
+    // These orders carry a shipping method (K51): the first ingest after the upgrade publishes once.
+    expect($ingest->ingest(afinaTaxedOrderRow())?->record->event->event_type)->toBe('OrderUpdated')
         ->and($ingest->ingest(afinaOrderRow(['id' => 16, 'status' => 5]))?->record->event->event_type)->toBe('OrderUpdated')
         ->and($state('15')->last_fingerprint)->toBe((new OrderMapper())->snapshot(afinaTaxedOrderRow())->fingerprint())
-        ->and((int) $state('15')->revision)->toBe(1)
+        ->and((int) $state('15')->revision)->toBe(2)
         ->and(json_decode($state('15')->last_snapshot, true)['reference'])->toBe('DEMO-1001')
         ->and($ingest->ingest(afinaTaxedOrderRow()))->toBeNull()
         ->and((int) $state('16')->revision)->toBe(2)
-        ->and(afinaEventTypes())->toBe(['OrderCreated', 'OrderCreated', 'OrderUpdated']);
+        ->and(afinaEventTypes())->toBe(['OrderCreated', 'OrderCreated', 'OrderUpdated', 'OrderUpdated']);
 
-    expect($ingest->ingest(array_replace(afinaTaxedOrderRow(), ['status' => 4]))?->record->event->payload['revision'])->toBe(2);
+    expect($ingest->ingest(array_replace(afinaTaxedOrderRow(), ['status' => 4]))?->record->event->payload['revision'])->toBe(3);
 });
 
 it('marks test-context orders and registered customers', function () {
