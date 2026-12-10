@@ -1,0 +1,35 @@
+# Data minimisation and data subjects
+
+Each consumer sees only what its policy allows (`minimisation` in `config/aFina.php`). The default is
+observe-only: an opaque id, status, amount, currency and time (plus the environment, a `backfill: true` marker and an order's
+`payment_method`). `allowlist` keeps listed JSON Pointers
+(optionally masked); `full` must be chosen per consumer. `analytics` is the observe view plus `method_code` and the
+order link of each allocation (see **Consuming payment facts for analytics**). Removed paths are listed in the record's
+`redactions`, and the view's `payload_hash` covers the filtered payload only. Payloads holding a card
+number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
+
+`afina:subject:find|export|erase --local=customer:42 --external=cus_123` locate a subject through
+external refs, webhook receipts, deliveries, facts, events and source copies. `erase` needs `--force`,
+`--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
+redelivery or re-import cannot restore it.
+
+`--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
+an external id and the user as the local identity `evo_user:42`; `--local=evo_user:42` names the user to them too.
+The event carries one user: while other packages would be asked, two different users in one run are refused before
+anything changes. The commands also fire the string event
+`evo.SubjectData {action: find|export|erase, subject: {email, user_id, external_ids[]}, dry_run}`. Each listening
+package answers for its own data with `{package, locations[], found, exported?, erased?}`, or with null when it
+holds nothing:
+
+- **find** asks them every time and prints one line per package.
+- **export** adds their answers to the archive under `packages`.
+- **erase** without `--force` is a dry run (`dry_run: true`) that reports what they would erase. With `--force`,
+  aFina erases first, then the packages get `dry_run: false` plus `actor`, `reason` and the aFina `erasure_id`.
+
+Export and erase are shared only when the owner sets `privacy.shared_subject` to `true` (off by default). While it
+is off, the commands say that other packages were not asked. A listener that throws is listed as `listener_failed`
+with its exception class, never its message, and the other listeners still run. The MCP subject tools
+(`afina.subject.*`) cover aFina's own data only and do not fire `evo.SubjectData`.
+
+`retention` lists a period per data category. The values are proposals, not legal advice; nothing is
+deleted automatically without an approval recorded in config.

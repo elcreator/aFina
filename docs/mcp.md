@@ -1,0 +1,74 @@
+# AI agents (MCP)
+
+With [eMCP](https://github.com/evolution-cms/evo-mcp) (`evolution-cms/emcp` 0.4, EVO 3.5.2+) installed, an AI agent
+can look after the shop's integrations through `afina.*` tools on eMCP's `content` server (`mcp.server` in
+`config/aFina.php`), acting as the manager whose token it holds: the identity is that manager, never an argument.
+Without eMCP nothing of `src/Mcp` is loaded; `mcp.enabled = false` switches the tools off. The `afina` skill in
+`skills/afina/` teaches the agent the diagnosis order and what it must not do.
+
+Every tool checks the manager's permission itself, on top of eMCP's gate. Answers never contain credentials, webhook
+secrets, connection settings, raw payloads, receipts, payment context or customer data; events are shown in the
+observe view of the minimisation policy only. Refusals are eMCP `ToolError` results (`forbidden`, `not_found`,
+`invalid`, `refused`, `ambiguous`, `afina.conflict`, `afina.operation_failed`, `afina.requeue_failed`, `afina.listener_failed`). Every change
+needs a `reason`, recorded with the manager (`mcp:<user id>`) in `afina_delivery_actions`, the mapping metadata or,
+for a deleted mapping, `afina_mapping_actions`. Like eMCP's gate, the Administrator role (1) passes the `afina_view`,
+`afina_manage` and `afina_documents_view` checks without an explicit grant; `afina_refund` and `afina_capture` stay
+explicit even for it.
+
+| Tool | Kind | Permission | Gate |
+|---|---|---|---|
+| `afina.health` | read | `afina_view` | |
+| `afina.connections` | read | `afina_view` | credentials only as yes/no |
+| `afina.deliveries` | read | `afina_view` | filters: order, status, consumer, code, event, lane; 50 per page |
+| `afina.delivery.show` | read | `afina_view` | observe view of the event only |
+| `afina.consumers` | read | `afina_view` | |
+| `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
+| `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
+| `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
+| `afina.operations` | read | `afina_view` | |
+| `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
+| `afina.consumer.pause` | write | `afina_manage` | history lane only |
+| `afina.consumer.resume` | write | `afina_manage` | |
+| `afina.delivery.redeliver` | write | `afina_manage` | |
+| `afina.delivery.retry_now` | write | `afina_manage` | idempotent |
+| `afina.deliveries.retry` | write | `afina_manage` | by error or park code; consumer, environment, subject |
+| `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
+| `afina.deliveries.wake_parked` | write | `afina_manage` | parked of one consumer; connection; 500 per call |
+| `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
+| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
+| `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
+| `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
+| `afina.connection.test` | write (status) | `afina_manage` | |
+| `afina.scommerce.backfill_status` | read | `afina_view` | sCommerce order adapter active |
+| `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
+| `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
+| `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
+| `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
+| `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
+| `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
+
+Write tools need eMCP's write tools enabled and the `mcp:write` scope; destructive ones also the destructive switch
+and `mcp:destructive`. On an eMCP too old to gate writes they are refused.
+
+`afina.connection.save` is a write tool whose `delete` (and any call carrying secrets) is destructive: such a call
+also needs eMCP's per-call permission (`CallPermissions::destructiveAllowed()`: destructive tools enabled and
+`mcp:destructive`) and `confirm=true`. **Agents enter no secrets by default:** a call with `credentials` is refused,
+nothing is saved, and the answer says where the owner enters them (manager, `afina:connection:credentials --stdin`,
+or `credentials_env` in config). Setting `cms.settings.aFina.mcp.connection_secrets` to `true` lets agents send
+them; they then pass through the AI provider. Every change is logged as `aFina connection change` (actor, action,
+connection, secret field names, reason, outcome), never a value.
+
+`afina.operation.run` starts a registered connector operation only if its package registered a runner for it in
+`Operations\OperationHandlers` (an `OperationHandlerInterface`); listed operations without one are refused. Read and
+normal-write operations need `afina_manage`; financial operations need `afina_refund` (refunds) or `afina_capture`
+(captures), other money moves and irreversible operations are refused, and so are checkout-only scopes. The handler
+gets a `LocalAuthorization` with the manager and the reason.
+
+**Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
+`core/custom/config/cms/settings/aFina.php`; there is no settings screen) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on
+sends customers' personal data to the AI provider behind the agent; the shop owner decides whether that is lawful
+and is responsible for it (GDPR). While it is off the tools are not listed and a direct call is refused. Every
+call is logged (`aFina MCP subject tool`: tool, actor, a hash of the subject reference, reason, outcome), never the
+data itself. The hash is an HMAC keyed with the aFina secret (`AFINA_SECRET` or `core/custom/afina.secret`), so small
+customer ids cannot be found by hashing guesses; it changes when the secret is rotated, and without a secret the
+tools refuse.

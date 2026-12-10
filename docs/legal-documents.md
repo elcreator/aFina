@@ -1,0 +1,84 @@
+# Legal documents
+
+Packages that issue legal documents (an efaktura.sk invoice sent through Peppol, a KSeF invoice, a fiscal receipt,
+an ERP invoice) record them in aFina with `Documents\DocumentRegistry`, so the shop, the manager and other
+packages see one history per document. aFina builds, numbers and validates nothing itself: it keeps what the
+issuing package reports and refuses to let issued evidence change. See
+[Recording legal documents](integration.md#recording-legal-documents) for the calls.
+
+- **Issued evidence is frozen.** A document is found again by provider, connection, environment and the issuing
+  system's id, so recording the same report twice changes nothing. Once issued, its content (issuer, jurisdiction,
+  series and number, kind, format, legal dates, totals, recipient) is hashed and a report with other content is
+  refused with `DocumentConflictException`; so is a second original file or another value of a provider identifier.
+  A correction or cancellation is a new document linked to the original (`corrects`, `cancels`); only a draft may
+  change.
+- **Numbering belongs to the issuer.** The legal number is stored with the issuer id, jurisdiction and series, unique
+  per environment, issuer and series, apart from the order number, the issuing system's id and the ids other systems
+  give it (`ksef_number`, `peppol_message_id`, `payment_reference`), which are set once per key.
+- **Status has dimensions.** `lifecycle` (draft, issued, cancelled; never back to draft), `submission` to the
+  provider, `delivery` to the recipient, `response` of the buyer and `reporting` to the tax authority, each with its
+  own history (time, source, actor, reason, evidence). Outside the lifecycle any status may follow any other, so a
+  failed delivery can be retried; delivered is not accepted. A report older than the current one of its dimension
+  is kept in the history only.
+- **Files** are stored on aFina's own private disk (`documents.disk`, `storage` by default; a disk with a URL or
+  public visibility is refused), named by SHA-256, at most `documents.max_bytes`, and checked against the hash on
+  every read. Roles: `original` (with its schema or profile), `visual`, `receipt`, `acknowledgement`,
+  `delivery_evidence`, `other`. A URL at the package's service may be recorded beside a stored copy, without
+  credentials or secret parameters.
+- **Links, dates, money, recipient.** A document links any number of orders, payments (`payment`, `advance`,
+  `refund`) and documents. Legal dates (issue, supply, tax point, payment) are calendar dates in the issuer's time
+  zone, never cut from a UTC time. Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
+  and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
+  method). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
+  (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
+  falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,
+  `report_by`, `advance_document_by`), which aFina watches (see **Deadlines** below).
+- **Events.** `DocumentIssued` (once, when the lifecycle reaches issued) and `DocumentStatusChanged` (one dimension
+  changed), contract v1 in [resources/schemas/document-events.v1.json](../resources/schemas/document-events.v1.json),
+  checked by the outbox like payment events. Their subject is the document (`afina/legal_document/<id>`), so a
+  document never holds back the events of its orders; each one wakes the deliveries parked on the linked orders.
+  The payload is thin: ids, links, statuses, the total, legal issue date and file metadata, never the recipient,
+  the legal number or reasons.
+- **Retention and privacy.** On issue a document gets its retention basis and last day from
+  `documents.retention`: 10 years after the end of the year of the legal issue date for SK and CZ, an open end
+  elsewhere until configured. aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
+  later). A data subject erasure keeps the legal original, receipts and evidence (GDPR Art. 6(1)(c), 17(3)(b)),
+  restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status actors and
+  reasons, and removes visual renderings.
+- **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
+  and reasons on the manager pages and the downloads. Agents (`afina.documents`) never get recipient data or files.
+
+## Deadlines
+
+A package that knows a document must be issued, reported or delivered by a certain day records that as a
+`DocumentDeadline`: a kind (`issue_by`, `report_by`, `deliver_by`, `advance_document_by` or its own code), the last
+day as a calendar date in a time zone, and the rule it follows as `basis` (such as `SK 222/2004 § 85o`). **aFina
+computes no deadline and does not claim that one is legally right:** the rules of each country stay in the package
+that knows them, and so does the responsibility for the date. aFina keeps it, warns and publishes events.
+
+- **The watch.** `afina:documents:deadlines` runs from the CMS scheduler every `documents.deadlines.every_minutes`
+  minutes (5 by default). A deadline is `open` until it comes within `documents.deadlines.warn_before` hours of the
+  end of its last day (per kind, else `default`, 24 by default; 0 turns the warning off): it becomes `warned` and
+  `DocumentDeadlineApproaching` is published. When the last day ends (midnight in the deadline's own time zone) it
+  becomes `overdue` and `DocumentDeadlineMissed` is published; a deadline recorded after its end publishes only the
+  miss. Each move is a conditional update with its event in the same transaction, so two runs at once never publish
+  an event twice.
+- **Met or set aside.** The package reports a deadline met with `DocumentRegistry::fulfil()` (time and evidence), or
+  names the statuses that meet it when recording it (`fulfilledBy`, such as reporting `reported`): the first of them
+  that becomes current fulfils it, as of the status time, also when the status came first. A report older than the
+  current status of its dimension fulfils nothing. A manager with `afina_manage` can **waive** a deadline on the
+  Documents tab, with a reason. `fulfilled` and `waived` are final: neither the watcher nor a late report moves
+  them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
+  and an end it had before comes back with what was announced for it, so no end is announced twice.
+- **Events.** `DocumentDeadlineApproaching` and `DocumentDeadlineMissed` are contract v1 document events
+  (`DocumentContract::DEADLINE_TYPES`, kept apart from `DocumentContract::TYPES`), with the document as their subject.
+  The payload is the document's id, provider, kind, orders and statuses and the deadline (kind, last day, zone, end in
+  UTC, basis), never a person, the legal number or the waiver's reason. aFina sends no e-mail: subscribers decide what
+  an event means for them.
+- **Where to look.** The Documents tab filters by approaching or overdue deadlines and shows each document's
+  deadlines with their state; its tab carries the number of documents with an overdue one. `afina.documents` takes
+  `deadline=approaching|overdue`. Both lists go by the clock, so they are right even before the watcher ran.
+- **Privacy.** An erasure removes the reason of a waiver, and a waiver of a restricted document keeps none; the
+  manager who waived (`manager:<id>`) stays. The reason and the manager show on the manager pages only, never to
+  agents.

@@ -7,8 +7,11 @@
  * `Class::member()` spans, string events, MCP tool names and artisan commands exist too.
  */
 
-/** Markdown files whose links and code blocks are checked. */
-const AFINA_DOCS = ['README.md', 'docs/integration.md'];
+/** Markdown files whose links and code blocks are checked: the README and every page of docs/. */
+define('AFINA_DOCS', array_merge(['README.md'], array_map(
+    static fn (string $f): string => 'docs/' . basename($f),
+    glob(dirname(__DIR__, 2) . '/docs/*.md') ?: [],
+)));
 
 /** Namespaces whose classes extend optional libraries (eMCP, sCommerce): checked as files, never autoloaded. */
 const AFINA_DOCS_OPTIONAL = ['Elcreator\\aFina\\Mcp\\', 'Elcreator\\aFina\\SCommerce\\'];
@@ -181,6 +184,18 @@ it('resolves every relative link and heading anchor of the README and the guide'
     }
 
     expect($checked)->toBeGreaterThan(20);
+});
+
+it('links every docs page from the README, which keeps no reference sections', function () {
+    $readme = (string) file_get_contents(afinaPath('README.md'));
+
+    foreach (AFINA_DOCS as $doc) {
+        if ($doc !== 'README.md') {
+            expect($readme)->toContain("]({$doc})");
+        }
+    }
+
+    expect(substr_count($readme, "\n## "))->toBeLessThan(8);
 });
 
 it('names only aFina classes that exist in its code blocks', function () {
