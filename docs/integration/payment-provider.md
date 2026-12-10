@@ -234,7 +234,15 @@ The registry checks that the class implements the contract of every declared cap
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
-| `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. See [Recurring payments and one order per period](subscriptions-saas.md#recurring-payments-and-one-order-per-period). |
+| `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. Report `SubscriptionCheckout::$expiresAt` when the provider names one, and a trial as `trialing`. See [Recurring payments and one order per period](subscriptions-saas.md#recurring-payments-and-one-order-per-period). |
+| `ExpiresCheckout` (optional, extends `RecurringProvider`) | `expireCheckout(CheckoutExpiryRequest): SubscriptionCheckout` | Closes a hosted checkout early; REJECTED `checkout_completed` when the customer finished it. See [Optional provider capabilities](subscriptions-saas.md#optional-provider-capabilities). |
+| `ChangesPriceWhenPaid` (optional, extends `RecurringProvider`) | `changePriceWhenPaid(SubscriptionRequest): SubscriptionResult` | The price moves only once the prorated top-up is paid; PENDING with `SubscriptionState::$pendingUpdate` until then. Without it, aFina refuses such a change instead of upgrading unpaid. |
+
+`RefundRequest::$lines` lists the order lines a refund names (`line_key`, amount, quantity), empty when it names none;
+pass them on when the provider itemizes refunds.
+
+A provider never cancels a subscription as part of a refund, nor refunds as part of a cancel: a package that does both
+follows [Required pattern: cancel at the provider after a refund](subscriptions-saas.md#required-pattern-cancel-at-the-provider-after-a-refund).
 
 Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
 `PaymentFee`, which reach the event's `fees`.
