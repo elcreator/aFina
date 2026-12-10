@@ -362,6 +362,7 @@ final class DeliveryWorker
             $outcome = match (true) {
                 $lease->lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface => $subscriber->handleHistoryBatch([$view])[$view->event->event_id]
                     ?? DeliveryOutcome::retry('The subscriber returned no outcome for the event.'),
+                $subscriber instanceof ContextAwareSubscriberInterface => $subscriber->handleInContext($view, DeliveryContext::of($lease)),
                 $subscriber instanceof RecordSubscriberInterface => $subscriber->handleRecord($view),
                 default => $subscriber->handle($view->event),
             };
@@ -400,6 +401,10 @@ final class DeliveryWorker
 
         if ($record === null) {
             return $this->complete($lease, DeliveryOutcome::permanent("Event {$lease->eventId} is missing.", 'Restore the event or ignore the delivery.', 'event_missing'));
+        }
+
+        if ($lease->parkRelease !== null && ($event = $this->releasedBy($lease->parkRelease, $lease->eventId)) !== null) {
+            return $this->release($lease, $lease->parkRelease, $event);
         }
 
         try {
@@ -640,6 +645,18 @@ final class DeliveryWorker
     private function settle(Lease $lease, DeliveryOutcome $outcome, bool $count, ?bool $free = null): string
     {
         $now = Carbon::now();
+
+        // A condition that already holds at the park, such as an order closed while the subscriber ran.
+        if ($outcome->kind === DeliveryOutcome::PARKED && $outcome->release !== null
+            && ($event = $this->releasedBy($outcome->release, $lease->eventId)) !== null) {
+            return $this->release($lease, $outcome->release, $event, [
+                'park_code' => $outcome->code,
+                'park_reason' => SecretMask::redact($outcome->error, 500),
+                'wake_on' => self::wakeOnJson($outcome),
+                'parked_at' => $lease->parkedAt === null ? $now : Carbon::instance($lease->parkedAt),
+            ]);
+        }
+
         $free ??= $this->freeWait($lease, $outcome, $now);
         // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
         $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
@@ -806,9 +823,10 @@ final class DeliveryWorker
             'attempts' => max(0, $lease->attempts - 1),
             'park_code' => $outcome->code,
             'park_reason' => $reason,
-            'wake_on' => json_encode(array_map(static fn (Subject $s) => $s->toArray(), $outcome->wakeOn), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'wake_on' => self::wakeOnJson($outcome),
             'parked_at' => $parkedAt,
             'parked_until' => $deadline,
+            'park_release' => $outcome->release === null ? null : json_encode($outcome->release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
         ];
 
         if ($deadline->lessThanOrEqualTo($now)) {
@@ -821,15 +839,87 @@ final class DeliveryWorker
             ] + $park + $values, 'parked_expired'];
         }
 
-        $recheck = $now->copy()->addSeconds($this->parking->recheckSeconds($lease->parkChecks));
+        // A wake time replaces the safety recheck; a past one would run the delivery again at once, so it is ignored.
+        $wakeAt = $outcome->wakeAt !== null && $outcome->wakeAt > $now ? Carbon::instance($outcome->wakeAt) : null;
+        $recheck = $wakeAt ?? $now->copy()->addSeconds($this->parking->recheckSeconds($lease->parkChecks));
 
         return [DeliveryStatus::PARKED, $park + [
-            'park_checks' => $lease->parkChecks + 1,
+            'park_checks' => $wakeAt === null ? $lease->parkChecks + 1 : $lease->parkChecks,
             'next_at' => $recheck->lessThan($deadline) ? $recheck : $deadline->copy(),
             'last_error' => SecretMask::redact("{$outcome->code}: {$reason}"),
             'error_code' => $outcome->code,
             'remedy' => Remedy::store($outcome->remedy),
         ] + $values, $outcome->code];
+    }
+
+    private static function wakeOnJson(DeliveryOutcome $outcome): string
+    {
+        return (string) json_encode(array_map(static fn (Subject $s) => $s->toArray(), $outcome->wakeOn), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    /**
+     * The latest event of the release's subject and types after the delivery's own event, when its
+     * payload meets the release condition.
+     */
+    private function releasedBy(ParkRelease $release, string $eventId): ?object
+    {
+        $db = $this->db();
+        $after = $db->table('afina_events')->where('event_id', $eventId)->value('stream_seq');
+
+        if ($after === null) {
+            return null;
+        }
+
+        $event = $db->table('afina_events')
+            ->where('source', $release->subject->source)
+            ->where('source_entity_type', $release->subject->entityType)
+            ->where('source_entity_id', $release->subject->entityId)
+            ->whereIn('event_type', $release->eventTypes)
+            ->where('stream_seq', '>', (int) $after)
+            ->orderByDesc('stream_seq')
+            ->first(['event_id', 'event_type', 'payload']);
+
+        return $event !== null && $release->matches(json_decode((string) $event->payload, true)) ? $event : null;
+    }
+
+    /**
+     * Ends a park as done without running the subscriber: succeeded, but not held by the consumer
+     * (DeliveryAnswer::NOT_HELD), with the release and its event in remote_receipt. The park columns
+     * stay, like those of a dead `parked_expired`, to show what it waited for. No pause bookkeeping:
+     * the service was not called.
+     *
+     * @param array<string, mixed> $park park columns of a first park that is released at once
+     */
+    private function release(Lease $lease, ParkRelease $release, object $event, array $park = []): string
+    {
+        $now = Carbon::now();
+        $values = [
+            'lease_token' => null,
+            'lease_until' => null,
+            'updated_at' => $now,
+            'completed_at' => $now,
+            'attempts' => max(0, $lease->attempts - 1),
+            'answer' => DeliveryAnswer::NOT_HELD,
+            'last_error' => null,
+            'error_code' => null,
+            'remedy' => null,
+            'remote_receipt' => json_encode(['released' => ['code' => $release->code, 'event_id' => (string) $event->event_id,
+                'event_type' => (string) $event->event_type]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'park_release' => json_encode($release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+        ] + $park;
+        $updated = $this->db()->table('afina_deliveries')
+            ->where('id', $lease->deliveryId)
+            ->where('lease_token', $lease->token)
+            ->where('status', DeliveryStatus::RUNNING)
+            ->update(['status' => DeliveryStatus::SUCCEEDED] + $values);
+
+        if ($updated !== 1) {
+            $this->settleCancelled($lease, DeliveryStatus::SUCCEEDED, $values);
+
+            return self::FENCED;
+        }
+
+        return DeliveryStatus::SUCCEEDED;
     }
 
     /**
@@ -1043,7 +1133,7 @@ final class DeliveryWorker
             ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane, (int) $row->waits,
                 $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at),
                 $row->parked_at === null ? null : Carbon::parse($row->parked_at), $row->parked_until === null ? null : Carbon::parse($row->parked_until),
-                (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq)
+                (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq, ParkRelease::fromStored($row->park_release ?? null))
             : null;
     }
 

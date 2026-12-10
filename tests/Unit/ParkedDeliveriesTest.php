@@ -878,3 +878,227 @@ it('migrates up idempotently and down by handing parked deliveries back as retri
 
     expect(Schema::hasColumn('afina_deliveries', 'park_code'))->toBeTrue();
 });
+
+// ---------------------------------------------------------------- K51c: context, wake time, release
+
+/** A context-aware subscriber driven by a closure that gets the record and the context. */
+final class AfinaContextSubscriber implements Elcreator\aFina\Delivery\ContextAwareSubscriberInterface
+{
+    /** @var list<Elcreator\aFina\Delivery\DeliveryContext> */
+    public array $contexts = [];
+
+    public bool $plainCalled = false;
+
+    public function __construct(private Closure $handler)
+    {
+    }
+
+    public function id(): string
+    {
+        return 'ctx';
+    }
+
+    public function eventTypes(): array
+    {
+        return [SubscriptionRegistry::ALL];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        $this->plainCalled = true;
+
+        return DeliveryOutcome::succeeded();
+    }
+
+    public function handleInContext(EventRecord $record, Elcreator\aFina\Delivery\DeliveryContext $context): DeliveryOutcome
+    {
+        $this->contexts[] = $context;
+
+        return ($this->handler)($record, $context, count($this->contexts));
+    }
+}
+
+function afinaOrderStatusEvent(string $orderId, int $status, string $type = 'OrderUpdated'): IntegrationEvent
+{
+    return IntegrationEvent::fromArray(['payload' => ['status' => $status, 'meta' => ['final' => $status === 5]]] + afinaParkEvent($orderId, 'order', $type)->toArray());
+}
+
+function afinaOrderRelease(string $orderId = 'o-1'): Elcreator\aFina\Delivery\ParkRelease
+{
+    return Elcreator\aFina\Delivery\ParkRelease::when(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => $orderId], ['OrderUpdated'], 'status', [5, '6'], 'ORDER_CLOSED');
+}
+
+it('hands a context-aware subscriber its attempts, waits, first wait and park start instead of calling handle()', function () {
+    $subscriber = new AfinaContextSubscriber(fn ($record, $context, int $call) => match ($call) {
+        1 => DeliveryOutcome::retry('down'),
+        2 => afinaParkOutcome('p-1'),
+        default => DeliveryOutcome::succeeded(),
+    });
+    $this->subscriptions->register($subscriber);
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+
+    $worker->run();
+    Carbon::setTestNow(Carbon::parse(afinaParkRow('ctx', $eventId)->next_at));
+    $worker->run();
+    $parkedAt = Carbon::now();
+    Carbon::setTestNow(Carbon::parse(afinaParkRow('ctx', $eventId)->next_at));
+    $worker->run();
+
+    [$first, $second, $third] = $subscriber->contexts;
+
+    expect($subscriber->plainCalled)->toBeFalse()
+        ->and($first)->toMatchObject(['deliveryId' => afinaParkRow('ctx', $eventId)->id, 'attempts' => 1, 'waits' => 0, 'parkedAt' => null, 'parkChecks' => 0, 'lane' => 'live'])
+        ->and($second)->toMatchObject(['attempts' => 2, 'parkedAt' => null])
+        ->and($third->attempts)->toBe(2)
+        ->and($third->parkChecks)->toBe(1)
+        ->and($third->parkedAt?->getTimestamp())->toBe($parkedAt->getTimestamp())
+        ->and(afinaParkRow('ctx', $eventId)->status)->toBe(DeliveryStatus::SUCCEEDED);
+});
+
+it('reports the counted waits and the first wait time in the context', function () {
+    $subscriber = new AfinaContextSubscriber(fn ($record, $context, int $call) => $call === 1
+        ? DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, 'later', 30) : DeliveryOutcome::succeeded());
+    $this->subscriptions->register($subscriber);
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $waitedAt = Carbon::now();
+
+    $worker->run();
+    Carbon::setTestNow(Carbon::parse(afinaParkRow('ctx', $eventId)->next_at));
+    $worker->run();
+
+    expect($subscriber->contexts[1])->toMatchObject(['waits' => 1, 'attempts' => 1])
+        ->and($subscriber->contexts[1]->firstWaitAt?->getTimestamp())->toBe($waitedAt->getTimestamp());
+});
+
+it('wakes a park at its wake time instead of the safety recheck, earlier on an event, never after the deadline', function () {
+    $wakeAt = Carbon::now()->addHours(14)->addMinutes(5);
+    $calls = 0;
+    ($this->subscribe)('erp', function (IntegrationEvent $event) use ($wakeAt, &$calls) {
+        $calls += $event->event_type === 'OrderCreated' ? 1 : 0;
+
+        return DeliveryOutcome::park('AWAITING_CUTOFF', 'after the cut-off', afinaParkSubject('p-1'), wakeAt: $wakeAt);
+    });
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+
+    $worker->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect(Carbon::parse($row->next_at)->equalTo($wakeAt))->toBeTrue()
+        ->and($row->park_checks)->toBe(0);
+
+    // Nothing runs it before then: a minute later is not the recheck.
+    Carbon::setTestNow(Carbon::now()->addMinutes(1));
+    expect($worker->run()->claimed)->toBe(0);
+
+    // An event of the subject still wakes it earlier.
+    $this->publisher->publish(afinaParkEvent('p-1', 'payment', 'PaymentRecorded'));
+    $worker->run();
+    expect($calls)->toBe(2)->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED);
+
+    // A wake time after the deadline waits only until the deadline.
+    ($this->subscribe)('late', fn () => DeliveryOutcome::park('AWAITING_CUTOFF', 'x', [], Carbon::now()->addHour(), wakeAt: Carbon::now()->addDays(3)));
+    $late = ($this->publish)('2002');
+    $worker->run();
+    expect(Carbon::parse(afinaParkRow('late', $late)->next_at)->equalTo(Carbon::now()->addHour()))->toBeTrue();
+});
+
+it('ignores a wake time in the past and falls back to the safety recheck', function () {
+    ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_CUTOFF', 'x', [], wakeAt: Carbon::now()->subMinute()));
+    $eventId = ($this->publish)();
+
+    ($this->worker)()->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect(Carbon::parse($row->next_at)->equalTo(Carbon::now()->addMinute()))->toBeTrue()->and($row->park_checks)->toBe(1);
+});
+
+it('builds a park release, adds its subject to the wake subjects and refuses a bad one', function () {
+    $release = afinaOrderRelease();
+    $outcome = DeliveryOutcome::park('AWAITING_INVOICE', 'x', afinaParkSubject('p-1'), release: $release);
+
+    expect(array_map(static fn (Subject $s) => $s->key(), $outcome->wakeOn))->toBe(['shop/payment/p-1', 'shop/order/o-1'])
+        ->and($release->values)->toBe(['5', '6'])
+        ->and($release->matches(['status' => 5]))->toBeTrue()
+        ->and($release->matches(['status' => '6']))->toBeTrue()
+        ->and($release->matches(['status' => 4]))->toBeFalse()
+        ->and($release->matches([]))->toBeFalse()
+        ->and(Elcreator\aFina\Delivery\ParkRelease::when(afinaParkSubject('o', 'order'), ['OrderUpdated'], 'meta.final', [true], 'DONE')->matches(['meta' => ['final' => true]]))->toBeTrue()
+        ->and(Elcreator\aFina\Delivery\ParkRelease::fromStored(json_encode($release->toArray())))->toEqual($release)
+        ->and(Elcreator\aFina\Delivery\ParkRelease::fromStored('{"code":"x"}'))->toBeNull()
+        ->and(fn () => Elcreator\aFina\Delivery\ParkRelease::when(afinaParkSubject(), [], 'status', [1], 'DONE'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Elcreator\aFina\Delivery\ParkRelease::when(afinaParkSubject(), ['OrderUpdated'], 'status', [], 'DONE'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Elcreator\aFina\Delivery\ParkRelease::when(afinaParkSubject(), ['OrderUpdated'], 'a..b', [1], 'DONE'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Elcreator\aFina\Delivery\ParkRelease::when(afinaParkSubject(), ['OrderUpdated'], 'status', [1], 'done'))->toThrow(InvalidArgumentException::class);
+});
+
+it('releases a parked delivery as done without calling the subscriber once its order reaches a final status', function () {
+    $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'The order is not invoiced yet.', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+
+    $worker->run();
+    expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED);
+
+    // A status that is not final wakes it, and it parks again.
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 3));
+    $worker->run();
+    expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2);
+
+    $closing = $this->publisher->publish(afinaOrderStatusEvent('o-1', 5))->record->event->event_id;
+    $report = $worker->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect($report->succeeded)->toBeGreaterThanOrEqual(1)
+        ->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2)
+        ->and($row)->toMatchObject(['status' => DeliveryStatus::SUCCEEDED, 'answer' => DeliveryAnswer::NOT_HELD, 'attempts' => 0,
+            'last_error' => null, 'error_code' => null, 'park_code' => 'AWAITING_INVOICE'])
+        ->and(json_decode($row->remote_receipt, true))->toBe(['released' => ['code' => 'ORDER_CLOSED', 'event_id' => $closing, 'event_type' => 'OrderUpdated']])
+        ->and(json_decode($row->park_release, true)['code'])->toBe('ORDER_CLOSED')
+        ->and($row->completed_at)->not->toBeNull();
+});
+
+it('releases at the park itself when the order became final while the subscriber ran, and not for a status before the event', function () {
+    // Final before the delivery's own event: that does not count.
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+    $calls = 0;
+    ($this->subscribe)('erp', function (IntegrationEvent $event) use (&$calls) {
+        if ($event->event_type !== 'RefundCreated') {
+            return DeliveryOutcome::succeeded();
+        }
+
+        if (++$calls === 2) {
+            $this->publisher->publish(afinaOrderStatusEvent('o-1', 6));
+        }
+
+        return DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease());
+    });
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+
+    $worker->run();
+    expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED);
+
+    Carbon::setTestNow(Carbon::parse(afinaParkRow('erp', $eventId)->next_at));
+    $worker->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect($row->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($calls)->toBe(2)
+        ->and(json_decode($row->remote_receipt, true)['released']['code'])->toBe('ORDER_CLOSED');
+});
+
+it('does not release when the order was reopened after a final status', function () {
+    $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+    $worker->run();
+
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 2));
+    $worker->run();
+
+    expect(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)->and(count(array_keys($sub->seen, $eventId, true)))->toBe(2);
+});
