@@ -47,6 +47,9 @@ final class FakeOAuthServer
 
     public int $ttl = 3600;
 
+    /** Runs once at the next code exchange, before it is answered: a concurrent change while the exchange is in flight. */
+    public ?\Closure $duringExchange = null;
+
     /** @var array<string, list<array{0: int, 1: array<string, mixed>}|string>> */
     private array $faults = [];
 
@@ -141,6 +144,11 @@ final class FakeOAuthServer
         } elseif (isset($body['client_secret'])) {
             $auth = 'post';
             [$clientId, $secret] = [(string) ($body['client_id'] ?? ''), (string) $body['client_secret']];
+        }
+
+        if ($path === '/oauth/token' && ($body['grant_type'] ?? '') === 'authorization_code' && $this->duringExchange !== null) {
+            [$during, $this->duringExchange] = [$this->duringExchange, null];
+            $during();
         }
 
         $fault = isset($this->faults[$path]) && $this->faults[$path] !== [] ? array_shift($this->faults[$path]) : null;

@@ -31,6 +31,7 @@ final class AfinaVetoSource extends AbstractConnectionSource implements GrantVet
         return [new ConnectionSchema('fakeveto', 'invoicing', ['live'], [
             new ConnectionField('client_id', 'string', true, true, label: 'Client id'),
             new ConnectionField('client_secret', 'string', true, true, label: 'Client secret'),
+            new ConnectionField('org', 'string', false, false, label: 'Organization'),
         ], 'Fake Veto')];
     }
 
@@ -44,7 +45,7 @@ final class AfinaVetoSource extends AbstractConnectionSource implements GrantVet
     {
         self::$asked[] = $claims;
 
-        return ($claims['org_id'] ?? '') === 'org-1' ? null : 'aFinaExample::global.org_changed';
+        return ($claims['org_id'] ?? '') === ($connection->config()['org'] ?? 'org-1') ? null : 'aFinaExample::global.org_changed';
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
@@ -86,6 +87,21 @@ it('lets the source refuse a reconnect grant before it is stored, keeping the ol
         ->and(afinaOAuthRepo()->get($connection->id())->status())->toBe('active')
         ->and(DB::table(OAuthStates::TABLE)->whereNull('used_at')->count())->toBe(0)
         ->and(OAuthConnect::OUTCOMES)->toContain(OAuthConnect::GRANT_REFUSED);
+});
+
+it('judges the grant against the connection as it is when the grant is stored, not as it was before the exchange', function () {
+    $this->server->jwtClaims = ['org_id' => 'org-1'];
+    $connection = afinaConnections()->create('fakeveto', '', 'live', 'veto-2', ['org' => 'org-1'], ['client_id' => AFINA_OAUTH_CLIENT, 'client_secret' => AFINA_OAUTH_SECRET])->connection;
+    // The company binding moves to org-2 while the provider answers a grant of org-1.
+    $this->server->duringExchange = static fn () => DB::table('afina_connections')->where('id', $connection->id())
+        ->update(['config' => json_encode(['org' => 'org-2'])]);
+
+    $refused = afinaOAuthConnected($connection);
+
+    expect($refused->outcome)->toBe(OAuthConnect::GRANT_REFUSED)
+        ->and(AfinaVetoSource::$asked)->toBe([['org_id' => 'org-1']])
+        ->and(afinaOAuthStored($connection))->not->toHaveKey(OAuthCredentials::ACCESS_TOKEN)
+        ->and(DB::table(OAuthStates::TABLE)->whereNull('used_at')->count())->toBe(0);
 });
 
 it('never asks a plain OAuth source about a grant', function () {
