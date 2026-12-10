@@ -4,6 +4,7 @@ namespace Elcreator\aFina\SCommerce;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -57,6 +58,12 @@ final class SCommerceBootstrap
                 self::providerOf($app),
             ));
         }
+
+        if (!$app->bound(OrderSources::class)) {
+            $app->singleton(OrderSources::class);
+        }
+
+        $app->make(OrderSources::class)->register(OrderMapper::SOURCE);
 
         $app->singleton(OrderIngest::class, static fn ($app) => new OrderIngest($app->make(EventPublisher::class), $app->make(OrderMapper::class)));
         $app->singleton(SCommerceAdapter::class, static function ($app) use ($orderModel) {

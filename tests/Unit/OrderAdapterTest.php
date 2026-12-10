@@ -199,6 +199,7 @@ it('maps the business number, totals and line tax data in minor units', function
             'tax_total' => ['amount_minor' => 560, 'currency' => 'EUR'],
             'grand_total' => ['amount_minor' => 3000, 'currency' => 'EUR'],
             'prices_include_tax' => true,
+            'discount_net' => null,
         ])
         ->and([$a->taxRate, $a->taxCode, $a->taxAmount?->toArray(), $a->pricesIncludeTax, $a->discountAmount])
         ->toBe(['23', 'VAT23', ['amount_minor' => 393, 'currency' => 'EUR'], true, null])

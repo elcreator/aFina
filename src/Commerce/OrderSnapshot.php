@@ -14,6 +14,9 @@ final readonly class OrderSnapshot
     /** Keys added in K45; see priorFingerprints(). */
     public const K45_KEYS = ['payment_method'];
 
+    /** Keys added in K51; see priorFingerprints(). */
+    public const K51_KEYS = ['shipping_method'];
+
     /**
      * @param list<OrderLine> $lines
      * @param array<string, mixed> $contact scalar fields only
@@ -28,6 +31,7 @@ final readonly class OrderSnapshot
      * @param string|null $lang the source's language code of the order
      * @param string|null $domain the source's site or domain key of the order
      * @param PaymentMethod|null $paymentMethod the method the buyer chose; null when the source stored none
+     * @param ShippingMethod|null $shippingMethod the delivery method as a structured value; `shipping` stays the source's free fields
      */
     public function __construct(
         public string $source,
@@ -57,6 +61,7 @@ final readonly class OrderSnapshot
         public ?string $lang = null,
         public ?string $domain = null,
         public ?PaymentMethod $paymentMethod = null,
+        public ?ShippingMethod $shippingMethod = null,
     ) {
         if ($paymentSchedule !== null && (!array_is_list($paymentSchedule)
             || array_filter($paymentSchedule, static fn ($item) => !$item instanceof PaymentInstallment) !== [])) {
@@ -70,7 +75,7 @@ final readonly class OrderSnapshot
             $this->guestIdentity, $this->contact, $this->shipping, $this->status, $this->paymentStatus, $this->createdAt,
             $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals,
             $this->customer, $this->billingAddress, $this->deliveryRequired, $this->paymentSchedule, $this->meta, $this->lang,
-            $this->domain, $this->paymentMethod);
+            $this->domain, $this->paymentMethod, $this->shippingMethod);
     }
 
     /** @return array<string, mixed> */
@@ -105,6 +110,7 @@ final readonly class OrderSnapshot
             'lang' => $this->lang,
             'domain' => $this->domain,
             'payment_method' => $this->paymentMethod?->toArray(),
+            'shipping_method' => $this->shippingMethod?->toArray(),
         ];
     }
 
@@ -128,6 +134,10 @@ final readonly class OrderSnapshot
      * proforma for a bank transfer), so the method comes once as OrderUpdated on the order's next ingest.
      * Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
      *
+     * K51 added line `gtin`, `totals.discount_net` and `shipping_method`: every earlier fingerprint is computed
+     * without them, and the current content without them is the newest prior. They are read from data the order
+     * already held, so they are not news: like the K40 fields, they reach consumers with the order's next change.
+     *
      * @return list<string>
      */
     public function priorFingerprints(): array
@@ -145,6 +155,8 @@ final readonly class OrderSnapshot
             $prior[] = Jcs::hash($beforeK44);
         }
 
+        $prior[] = Jcs::hash($this->withoutKeys([], []));
+
         return $prior;
     }
 
@@ -161,8 +173,14 @@ final readonly class OrderSnapshot
      */
     private function withoutKeys(array $keys, array $lineKeys): array
     {
-        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...$keys]));
-        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip($lineKeys)), $data['lines']);
+        // Every caller computes a fingerprint of a version before K51.
+        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...self::K51_KEYS, ...$keys]));
+
+        if (is_array($data['totals'] ?? null)) {
+            $data['totals'] = array_diff_key($data['totals'], array_flip(OrderTotals::K51_KEYS));
+        }
+
+        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip([...OrderLine::K51_KEYS, ...$lineKeys])), $data['lines']);
 
         return $data;
     }

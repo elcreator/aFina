@@ -10,6 +10,7 @@ use Elcreator\aFina\Commerce\OrderTotals;
 use Elcreator\aFina\Commerce\PaymentInstallment;
 use Elcreator\aFina\Commerce\PaymentMethod;
 use Elcreator\aFina\Commerce\PostalAddress;
+use Elcreator\aFina\Commerce\ShippingMethod;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
@@ -159,6 +160,7 @@ final class OrderMapper
             self::text($row['lang'] ?? null),
             self::text($row['domain'] ?? null),
             $this->paymentMethod($payment),
+            self::shippingMethod($delivery),
         );
     }
 
@@ -210,6 +212,7 @@ final class OrderMapper
                 self::optionalMoney($line['unit_price_gross'] ?? null, $currency),
                 null, // sCommerce stores unit prices net and gross, not line amounts
                 null,
+                self::gtin($line['gtin'] ?? $line['ean'] ?? null),
             );
         }
 
@@ -385,6 +388,26 @@ final class OrderMapper
         return $value === '' ? null : $value;
     }
 
+    /** Digits only (EAN-8, UPC-A, EAN-13, GTIN-14); anything else is not a GTIN. */
+    private static function gtin(mixed $value): ?string
+    {
+        $value = is_scalar($value) ? preg_replace('/[\s-]+/', '', (string) $value) : '';
+
+        return preg_match('/^(\d{8}|\d{12,14})$/', (string) $value) === 1 ? $value : null;
+    }
+
+    /** `delivery_info.method` is the code; the name and tax code only when the order stored them. */
+    private static function shippingMethod(array $delivery): ?ShippingMethod
+    {
+        $code = self::text($delivery['method'] ?? null);
+
+        if ($code === null) {
+            return null;
+        }
+
+        return new ShippingMethod($code, self::text($delivery['method_name'] ?? $delivery['title'] ?? null), self::code($delivery['tax_code'] ?? null));
+    }
+
     private static function totals(array $totals, string $currency): ?OrderTotals
     {
         $out = new OrderTotals(
@@ -397,6 +420,7 @@ final class OrderMapper
             self::optionalMoney($totals['tax_total'] ?? null, $currency),
             self::optionalMoney($totals['grand_total'] ?? null, $currency),
             self::flag($totals['prices_include_tax'] ?? null),
+            self::optionalMoney($totals['discount_net'] ?? null, $currency),
         );
 
         return array_filter($out->toArray(), static fn ($v) => $v !== null) === [] ? null : $out;

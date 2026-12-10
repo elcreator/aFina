@@ -203,7 +203,7 @@ it('validates the payment method and keeps snapshots built without it valid', fu
         '2026-12-01T10:00:00.000Z', 'EUR', new Money(100, 'EUR'), [], false, paymentMethod: new PaymentMethod('transfer', 'bank_transfer', null, 'Bank transfer'));
 
     expect($snapshot->paymentMethod)->toBeNull()
-        ->and(array_key_last($snapshot->toArray()))->toBe('payment_method')
+        ->and(array_key_last($snapshot->toArray()))->toBe('shipping_method')
         ->and($withMethod->withRevision(4)->paymentMethod)->toEqual($withMethod->paymentMethod)
         ->and($withMethod->withRevision(4)->toArray()['payment_method'])->toBe(['code' => 'transfer', 'kind' => 'bank_transfer', 'provider' => null, 'label' => 'Bank transfer'])
         ->and(PaymentMethod::KINDS)->toBe(['bank_transfer', 'card', 'cash_on_delivery', 'cash', 'wallet', 'other'])
