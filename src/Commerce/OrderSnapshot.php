@@ -14,6 +14,9 @@ final readonly class OrderSnapshot
     /** Keys added in K45; see priorFingerprints(). */
     public const K45_KEYS = ['payment_method'];
 
+    /** Keys added in K51; see priorFingerprints(). */
+    public const K51_KEYS = ['shipping_method'];
+
     /**
      * @param list<OrderLine> $lines
      * @param array<string, mixed> $contact scalar fields only
@@ -28,6 +31,7 @@ final readonly class OrderSnapshot
      * @param string|null $lang the source's language code of the order
      * @param string|null $domain the source's site or domain key of the order
      * @param PaymentMethod|null $paymentMethod the method the buyer chose; null when the source stored none
+     * @param ShippingMethod|null $shippingMethod the delivery method as a structured value; `shipping` stays the source's free fields
      */
     public function __construct(
         public string $source,
@@ -57,6 +61,7 @@ final readonly class OrderSnapshot
         public ?string $lang = null,
         public ?string $domain = null,
         public ?PaymentMethod $paymentMethod = null,
+        public ?ShippingMethod $shippingMethod = null,
     ) {
         if ($paymentSchedule !== null && (!array_is_list($paymentSchedule)
             || array_filter($paymentSchedule, static fn ($item) => !$item instanceof PaymentInstallment) !== [])) {
@@ -70,7 +75,7 @@ final readonly class OrderSnapshot
             $this->guestIdentity, $this->contact, $this->shipping, $this->status, $this->paymentStatus, $this->createdAt,
             $this->updatedAt, $this->currency, $this->total, $this->lines, $this->deleted, $this->reference, $this->totals,
             $this->customer, $this->billingAddress, $this->deliveryRequired, $this->paymentSchedule, $this->meta, $this->lang,
-            $this->domain, $this->paymentMethod);
+            $this->domain, $this->paymentMethod, $this->shippingMethod);
     }
 
     /** @return array<string, mixed> */
@@ -105,6 +110,7 @@ final readonly class OrderSnapshot
             'lang' => $this->lang,
             'domain' => $this->domain,
             'payment_method' => $this->paymentMethod?->toArray(),
+            'shipping_method' => $this->shippingMethod?->toArray(),
         ];
     }
 
@@ -124,16 +130,35 @@ final readonly class OrderSnapshot
      * deploy that adds fields publishes nothing for unchanged orders. The one before K44 only while both ids are
      * null: ids an order already held are news for consumers and come as OrderUpdated.
      *
-     * None at all for an order with a payment method: no earlier version had it, and consumers act on it (a
-     * proforma for a bank transfer), so the method comes once as OrderUpdated on the order's next ingest.
-     * Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
+     * For an order with a payment method only the version before K51: no older one had the method, and consumers
+     * act on it (a proforma for a bank transfer), so an order stored before K45 gets it once as OrderUpdated on its
+     * next ingest. Unchanged orders are not ingested again, so the deploy itself still publishes nothing.
+     *
+     * K51 added line `gtin`, `totals.discount_net` and `shipping_method`: every earlier fingerprint is computed
+     * without them. They are offered only while the snapshot carries none of them: an order whose source fills
+     * any of them gets one OrderUpdated after the upgrade (like `payment_method` in K45), so a first change to
+     * only a new field is never taken for "unchanged".
      *
      * @return list<string>
      */
     public function priorFingerprints(): array
     {
+        return $this->hasK51Fields() ? [] : $this->olderFingerprints();
+    }
+
+    /**
+     * Every fingerprint of an earlier version for this content, whether or not the snapshot carries K51 fields.
+     * Not for ingest: it exists to pin the stored formats.
+     *
+     * @return list<string>
+     */
+    public function olderFingerprints(): array
+    {
+        $beforeK51 = Jcs::hash($this->withoutKeys([], []));
+
+        // Versions before K45 had no payment_method: an order with one matches only the version just before K51.
         if ($this->paymentMethod !== null) {
-            return [];
+            return [$beforeK51];
         }
 
         $prior = [Jcs::hash($this->withoutKeys([...self::K40_KEYS, ...self::K45_KEYS], OrderLine::K40_KEYS)), $this->legacyFingerprint(),
@@ -145,7 +170,20 @@ final readonly class OrderSnapshot
             $prior[] = Jcs::hash($beforeK44);
         }
 
+        $prior[] = $beforeK51;
+
         return $prior;
+    }
+
+    private function hasK51Fields(): bool
+    {
+        foreach ($this->lines as $line) {
+            if ($line->gtin !== null) {
+                return true;
+            }
+        }
+
+        return $this->shippingMethod !== null || $this->totals?->discountNet !== null;
     }
 
     /** The fingerprint as stored before K22, without the reference, totals, line tax keys, the K40 and K45 keys. */
@@ -161,8 +199,19 @@ final readonly class OrderSnapshot
      */
     private function withoutKeys(array $keys, array $lineKeys): array
     {
-        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...$keys]));
-        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip($lineKeys)), $data['lines']);
+        // Every caller computes a fingerprint of a version before K51.
+        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...self::K51_KEYS, ...$keys]));
+
+        if (is_array($data['totals'] ?? null)) {
+            $data['totals'] = array_diff_key($data['totals'], array_flip(OrderTotals::K51_KEYS));
+
+            // The mapper before K51 gave null totals when nothing but the new keys was set.
+            if (array_filter($data['totals'], static fn ($v) => $v !== null) === []) {
+                $data['totals'] = null;
+            }
+        }
+
+        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip([...OrderLine::K51_KEYS, ...$lineKeys])), $data['lines']);
 
         return $data;
     }

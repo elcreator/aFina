@@ -319,10 +319,10 @@ it('carries the new fields through get() and the published event', function () {
 it('keeps the pre-K40 fingerprint as the first prior fingerprint', function () {
     $mapper = new OrderMapper();
 
-    expect($mapper->snapshot(afinaK40BaseRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_FINGERPRINT)
-        ->and($mapper->snapshot(afinaK40TaxedRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_TAXED_FINGERPRINT)
-        ->and($mapper->snapshot(afinaK40PersonRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_PERSON_FINGERPRINT)
-        ->and($mapper->snapshot(afinaK40CompanyRow())->priorFingerprints()[0])->toBe(AFINA_PRE_K40_COMPANY_FINGERPRINT)
+    expect($mapper->snapshot(afinaK40BaseRow())->olderFingerprints()[0])->toBe(AFINA_PRE_K40_FINGERPRINT)
+        ->and($mapper->snapshot(afinaK40TaxedRow())->olderFingerprints()[0])->toBe(AFINA_PRE_K40_TAXED_FINGERPRINT)
+        ->and($mapper->snapshot(afinaK40PersonRow())->olderFingerprints()[0])->toBe(AFINA_PRE_K40_PERSON_FINGERPRINT)
+        ->and($mapper->snapshot(afinaK40CompanyRow())->olderFingerprints()[0])->toBe(AFINA_PRE_K40_COMPANY_FINGERPRINT)
         ->and($mapper->snapshot(afinaK40BaseRow())->fingerprint())->not->toBe(AFINA_PRE_K40_FINGERPRINT);
 });
 
@@ -339,14 +339,15 @@ it('publishes no OrderUpdated for unchanged orders stored before K40, and still 
     $before = DB::table('afina_events')->count();
     $state = static fn (string $id) => DB::table('afina_source_state')->where('local_id', $id)->first();
 
-    expect($ingest->ingest(afinaK40CompanyRow()))->toBeNull()
+    // These orders carry a shipping method (K51): the first ingest after the upgrade publishes once.
+    expect($ingest->ingest(afinaK40CompanyRow())?->record->event->event_type)->toBe('OrderUpdated')
         ->and($state('21')->last_fingerprint)->toBe((new OrderMapper())->snapshot(afinaK40CompanyRow())->fingerprint())
-        ->and($ingest->ingest(afinaK40TaxedRow()))->toBeNull()
+        ->and($ingest->ingest(afinaK40TaxedRow())?->record->event->event_type)->toBe('OrderUpdated')
         ->and($state('15')->last_fingerprint)->toBe((new OrderMapper())->snapshot(afinaK40TaxedRow())->fingerprint())
-        ->and((int) $state('15')->revision)->toBe(2)
+        ->and((int) $state('15')->revision)->toBe(3)
         ->and(json_decode($state('15')->last_snapshot, true)['customer']['email'])->toBe('ann@example.com')
         ->and($ingest->ingest(afinaK40TaxedRow()))->toBeNull()
-        ->and(DB::table('afina_events')->count())->toBe($before);
+        ->and(DB::table('afina_events')->count())->toBe($before + 2);
 
     // A billing address the old fingerprint never saw is a change once the order has the new fingerprint.
     $moved = array_replace(afinaK40TaxedRow(), ['user_info' => json_encode(['name' => 'Ann Guest', 'email' => 'ann@example.com', 'phone' => '+421900',
@@ -358,7 +359,7 @@ it('publishes no OrderUpdated for unchanged orders stored before K40, and still 
 
 it('publishes nothing when the scan and a no-op save meet orders stored before K40', function () {
     $order = FakeOrder::query()->create(array_diff_key(array_replace(afinaK40PersonRow(), [
-        'user_info' => json_decode(afinaK40PersonRow()['user_info'], true), 'delivery_info' => ['method' => 'courier'],
+        'user_info' => json_decode(afinaK40PersonRow()['user_info'], true), 'delivery_info' => ['cost' => 3.9],
         'products' => json_decode(afinaK40PersonRow()['products'], true), 'payment_info' => [], 'meta' => json_decode(afinaK40PersonRow()['meta'], true),
     ]), ['id' => 1, 'created_at' => 1, 'updated_at' => 1, 'deleted_at' => 1]));
     $draft = (new OrderMapper())->snapshot($this->adapter->row((string) $order->id));
@@ -368,14 +369,14 @@ it('publishes nothing when the scan and a no-op save meet orders stored before K
     $events = DB::table('afina_events')->count();
     $stored = static fn () => DB::table('afina_source_state')->value('last_fingerprint');
 
-    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->priorFingerprints()[0]]);
+    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->olderFingerprints()[0]]);
     $order->touch();
 
     expect(DB::table('afina_events')->count())->toBe($events)
         ->and($stored())->toBe($draft->fingerprint());
 
     // A query-builder write: only the scan sees it.
-    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->priorFingerprints()[0]]);
+    DB::table('afina_source_state')->update(['last_fingerprint' => $draft->olderFingerprints()[0]]);
     FakeOrder::query()->whereKey($order->id)->toBase()->update(['updated_at' => date('Y-m-d H:i:s', time() + 5)]);
 
     expect($scanner->scan())->toBe(0)

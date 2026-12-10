@@ -700,6 +700,11 @@ never guessed:
 - On lines: `variantSku` (the effective SKU when it differs from the product SKU), `unitPriceNet`, `unitPriceGross`,
   `taxNet` and `taxGross`.
 
+Line `gtin` is the item's EAN/GTIN (digits), `shippingMethod` is `{code, name, tax_code}` of the delivery method and
+`totals.discount_net` is the order discount without tax. A line's `unit_price` is before any discount and
+`discount_amount` is positive, in the line's price mode. Every field is optional: read it as `null` when a source does
+not give it. `Commerce\OrderSources::names()` lists the order sources of the site, for validating a mapping `source`.
+
 Where each field comes from in sCommerce, and which ones it never stores, is in [Order snapshot
 fields](../scommerce-adapter.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
 otherwise unchanged publishes no `OrderUpdated` after aFina is updated. The payment method is the exception: an

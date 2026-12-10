@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Admin;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -1037,6 +1038,7 @@ final class Operations
         $key = $this->required($a, 'key', 191);
         $source = $this->text($a, 'source', 64);
         $reason = $this->reason($a);
+        $this->requireKnownSource($source);
 
         if (!array_key_exists('value', $a) || $a['value'] === null || $a['value'] === '' || $a['value'] === []) {
             throw AdminFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mappings.');
@@ -1742,6 +1744,20 @@ final class Operations
         }
 
         return max($min, min($max, (int) $value));
+    }
+
+    /** A mapping for a source no adapter reported would be saved and never applied; skipped while none reported. */
+    private function requireKnownSource(string $source): void
+    {
+        if ($source === '' || !$this->app->bound(OrderSources::class)) {
+            return;
+        }
+
+        $sources = $this->app->make(OrderSources::class);
+
+        if ($sources->names() !== [] && !$sources->has($source)) {
+            throw AdminFailure::invalid('source', 'Unknown order source "' . $source . '"; known: ' . implode(', ', $sources->names()) . '.');
+        }
     }
 
     private function text(array $a, string $key, int $max): string

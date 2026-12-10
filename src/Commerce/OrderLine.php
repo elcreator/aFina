@@ -12,16 +12,24 @@ final readonly class OrderLine
     /** Keys added in K40; see OrderSnapshot::priorFingerprints(). */
     public const K40_KEYS = ['variant_sku', 'unit_price_net', 'unit_price_gross', 'tax_net', 'tax_gross'];
 
+    /** Keys added in K51; see OrderSnapshot::priorFingerprints(). */
+    public const K51_KEYS = ['gtin'];
+
     /**
+     * Price semantics: `unitPrice` is the price of one unit before any discount, in the line's price mode
+     * (`pricesIncludeTax`). `discountAmount` is positive, in the same mode, and is not yet subtracted from
+     * `unitPrice` or `lineTotal`.
+     *
      * @param string $quantity decimal string
      * @param string|null $taxRate percent as a decimal string ("21", "8.5"); null when the source gave none
      * @param Money|null $taxAmount tax of the whole line
-     * @param Money|null $discountAmount discount of the whole line, when the source keeps one per line
+     * @param Money|null $discountAmount discount of the whole line, positive, in the line's price mode; when the source keeps one per line
      * @param string|null $variantSku the effective SKU when it differs from the base product SKU
      * @param Money|null $unitPriceNet unit price without tax, as the source stored it
      * @param Money|null $unitPriceGross unit price with tax, as the source stored it
      * @param Money|null $taxNet whole line without tax, as the source stored it
      * @param Money|null $taxGross whole line with tax, as the source stored it
+     * @param string|null $gtin EAN/GTIN of the item as the source stored it, digits only; null when it has none
      */
     public function __construct(
         public string $lineKey,
@@ -45,6 +53,7 @@ final readonly class OrderLine
         public ?Money $unitPriceGross = null,
         public ?Money $taxNet = null,
         public ?Money $taxGross = null,
+        public ?string $gtin = null,
     ) {
     }
 
@@ -73,6 +82,7 @@ final readonly class OrderLine
             'unit_price_gross' => $this->unitPriceGross?->toArray(),
             'tax_net' => $this->taxNet?->toArray(),
             'tax_gross' => $this->taxGross?->toArray(),
+            'gtin' => $this->gtin,
         ];
     }
 }

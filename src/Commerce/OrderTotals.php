@@ -10,6 +10,14 @@ use Elcreator\aFina\Events\Money;
  */
 final readonly class OrderTotals
 {
+    /** Keys added in K51; see OrderSnapshot::priorFingerprints(). */
+    public const K51_KEYS = ['discount_net'];
+
+    /**
+     * `discountGross` and `discountNet` are the order-level discount, positive. Whether it is already inside the
+     * lines' prices is the source's: when it is, `subtotalGross - discountGross` does not equal the grand total
+     * less shipping, and a consumer must not subtract it again. `discountNet` null: the source did not give it.
+     */
     public function __construct(
         public ?Money $subtotalNet = null,
         public ?Money $subtotalGross = null,
@@ -20,6 +28,7 @@ final readonly class OrderTotals
         public ?Money $taxTotal = null,
         public ?Money $grandTotal = null,
         public ?bool $pricesIncludeTax = null,
+        public ?Money $discountNet = null,
     ) {
     }
 
@@ -36,6 +45,7 @@ final readonly class OrderTotals
             'tax_total' => $this->taxTotal?->toArray(),
             'grand_total' => $this->grandTotal?->toArray(),
             'prices_include_tax' => $this->pricesIncludeTax,
+            'discount_net' => $this->discountNet?->toArray(),
         ];
     }
 }

@@ -97,9 +97,21 @@ or `"8.5"`.
   The pay link `identifier` is never sent.
 - `totals` (`s_orders.totals`, written by `sCommerce.ResolveOrderTaxes` listeners), or `null`: `subtotal_net`,
   `subtotal_gross`, `shipping_net`, `shipping_gross`, `shipping_tax_rate`, `discount_gross`, `tax_total`,
-  `grand_total` and `prices_include_tax`.
+  `grand_total`, `prices_include_tax` and `discount_net`. `discount_gross` and `discount_net` are the order-level
+  discount, positive. Whether the shop already put it into the lines' prices is the shop's; a consumer reconciles
+  with the totals and does not subtract it again. `discount_net` is `null` when `totals.discount_net` is not stored.
 - On each line: `tax_rate`, `tax_code`, `tax_amount` (tax of the whole line), `prices_include_tax` and
-  `discount_amount`. sCommerce keeps no per-line discount, so `discount_amount` is `null` for it.
+  `discount_amount`. `unit_price` is the price of one unit before any discount, and `discount_amount` is positive,
+  in the line's price mode (`prices_include_tax`), not yet subtracted from `unit_price` or `line_total`.
+  sCommerce keeps no per-line discount, so `discount_amount` is `null` for it.
+- On each line `gtin`: the product's `gtin` (or `ean`) with spaces and hyphens removed, kept only as 8, 12, 13 or 14
+  digits, else `null`.
+- `shipping_method`: `{code, name, tax_code}` from `delivery_info` (`method` is the code; `method_name` or `title`
+  the name; `tax_code`), or `null` without a method. `shipping` keeps the flat fields as before.
+- Order sources: `Commerce\OrderSources::names()` lists the sources installed on the site; the sCommerce adapter
+  registers `scommerce`. The manager and `afina.mapping.save` refuse a mapping `source` outside a non-empty list.
+  New fields are read from data an order already held, so they never publish an event by themselves: an order
+  takes the new fingerprint on its next ingest (`priorFingerprints()`) and consumers get the fields with its next change.
   `requires_shipping` and `tracks_inventory` are `true` on lines of orders created before sCommerce 1.5.0.
 
 None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
