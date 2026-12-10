@@ -16,6 +16,7 @@ use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
+use Elcreator\aFina\Finance\Refunds\RefundRequests;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
@@ -23,6 +24,7 @@ use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Payments\RefundRequestDecisions;
 use EvolutionCMS\ServiceProvider;
 
 /**
@@ -70,6 +72,9 @@ class FinanceServiceProvider extends ServiceProvider
             recoverMaxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
             providerPendingMaxDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.provider_pending_max_days', 30) : 30),
         ));
+        $this->app->singleton(RefundRequests::class);
+        // The admin layer decides requests through this kernel contract, never through Finance classes.
+        $this->app->bind(RefundRequestDecisions::class, RefundRequests::class);
     }
 
     public function boot(): void
