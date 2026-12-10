@@ -884,3 +884,54 @@ it('keeps a request without recorded refunds compatible with providers built bef
     expect($request->recordedRefundRefs)->toBe([])
         ->and($request->toArray()['recorded_refund_refs'])->toBe([]);
 });
+
+// ---------------------------------------------------------------- K51b: refund lines and the caller's key
+
+it('carries the order lines a refund names to the provider and into PaymentRefunded, and refuses other lines for the key', function () {
+    $payment = afinaRefundsCaptured();
+    $lines = [new \Elcreator\aFina\Events\Payments\PaymentLine('row-1', 3000, '1'), new \Elcreator\aFina\Events\Payments\PaymentLine('row-2', 2000)];
+    $refund = static fn (array $lines) => Container::getInstance()->make(PaymentRefunder::class)->refund(new RefundInstruction(
+        $payment, new Money(5000, 'EUR'), 'k-lines', 'manager:7', 'returned', environment: null, lines: $lines));
+
+    $outcome = $refund($lines);
+    $event = afinaRefundEvents()[0];
+
+    expect($outcome->status)->toBe(RefundStatus::CONFIRMED)
+        ->and($this->mock->refunds[0]['lines'])->toBe([['line_key' => 'row-1', 'quantity' => '1', 'amount_minor' => 3000], ['line_key' => 'row-2', 'amount_minor' => 2000]])
+        ->and($event->payload['lines'])->toEqual([['line_key' => 'row-1', 'quantity' => '1', 'amount_minor' => 3000], ['line_key' => 'row-2', 'amount_minor' => 2000]])
+        ->and($event->payload)->not->toHaveKey('invoice_ref')
+        ->and($refund($lines)->refundId)->toBe($outcome->refundId)
+        ->and(fn () => $refund([$lines[0]]))->toThrow(RefundRefusedException::class);
+});
+
+it('keeps lines empty in PaymentRefunded for a refund that names none, as before', function () {
+    $payment = afinaRefundsCaptured();
+
+    afinaRefund($payment, 5000);
+
+    expect(afinaRefundEvents()[0]->payload['lines'])->toBe([])
+        ->and($this->mock->refunds[0]['lines'])->toBe([]);
+});
+
+it('refuses refund lines that repeat a line key or return more than the refund', function () {
+    $line = static fn (string $key, int $amount) => new \Elcreator\aFina\Events\Payments\PaymentLine($key, $amount);
+    $instruction = static fn (array $lines) => new RefundInstruction('p', new Money(1000, 'EUR'), 'k', 'manager:7', lines: $lines);
+
+    expect(fn () => $instruction([$line('a', 500), $line('a', 100)]))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => $instruction([$line('a', 600), $line('b', 500)]))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => $instruction(['a']))->toThrow(\InvalidArgumentException::class)
+        ->and($instruction([$line('a', 600), $line('b', 400)])->lines)->toHaveCount(2);
+});
+
+it('reads the caller key of an aFina refund and none for a provider refund', function () {
+    $payment = afinaRefundsCaptured();
+    afinaFinanceDeliver(afinaRefundBody('evt_dash_k', 'refund.succeeded', $payment, ['refund_id' => 're_dash_k', 'amount_minor' => 2000]));
+    afinaRefund($payment, 3000, 'refund/813/1/nonce-k');
+
+    $records = $this->app->make(\Elcreator\aFina\Finance\Refunds\RefundQueries::class)->forPayment($payment);
+
+    expect(array_map(static fn ($r) => [$r->origin, $r->idempotencyKey, $r->invoiceRef], $records))->toBe([
+        ['provider', null, null],
+        ['afina', 'refund/813/1/nonce-k', null],
+    ]);
+});

@@ -35,7 +35,7 @@ final class PaymentContract
             'backfill', 'extras'],
         self::REFUNDED => ['fact_id', 'parent_fact_id', 'payment_id', 'transaction_id', 'refund_id', 'provider', 'provider_ref',
             'parent_provider_ref', 'refund_of', 'provider_account', 'amount_minor', 'currency', 'refunded_at', 'reason', 'ledger_kind',
-            'method_code', 'environment', 'context', 'allocations', 'lines', 'fees', 'backfill', 'extras'],
+            'method_code', 'environment', 'context', 'allocations', 'lines', 'invoice_ref', 'fees', 'backfill', 'extras'],
         self::FAILED => ['fact_id', 'payment_id', 'status', 'outcome', 'reason', 'provider', 'provider_ref', 'amount_minor', 'currency',
             'failed_at', 'ledger_kind', 'method_code', 'environment', 'allocations', 'fees', 'backfill', 'extras'],
     ];
@@ -185,6 +185,7 @@ final class PaymentContract
                 : (EventValidator::boundedString($v, 1, 191) ? null : 'must be a string of 1 to 191 characters'),
             'fact_id', 'payment_id', 'transaction_id', 'refund_id', 'parent_provider_ref' => EventValidator::boundedString($v, 1, 191)
                 ? null : 'must be a string of 1 to 191 characters',
+            'invoice_ref' => EventValidator::boundedString($v, 1, 128) ? null : 'must be a string of 1 to 128 characters',
             'provider_account' => EventValidator::boundedString($v, 0, 191) ? null : 'must be a string of at most 191 characters',
             'method_code' => EventValidator::boundedString($v, 0, 64) ? null : 'must be a string of at most 64 characters',
             'captured_at', 'refunded_at', 'failed_at' => is_string($v) && Timestamp::parse($v) !== null ? null : 'must be an RFC 3339 UTC time with milliseconds',

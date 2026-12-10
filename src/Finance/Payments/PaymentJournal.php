@@ -16,6 +16,7 @@ use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\Events\PaymentRefunded;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundClaims;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
@@ -372,11 +373,13 @@ final class PaymentJournal
             'method_code' => $payment->method_code,
             'refund_id' => $refundId,
             'reason' => $row !== null ? (string) $row->reason : $fact->reason,
+            'invoice_ref' => DB::table('afina_subscription_invoices')->where('payment_id', $payment->id)->value('invoice_ref'),
         ];
         $eventId = IntegrationEvent::newId();
 
         try {
-            $event = PaymentRefunded::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now), $fact->fees);
+            $event = PaymentRefunded::event($payment, $transaction, $context, $eventId, $fact->occurredAt, Timestamp::format($now), $fact->fees,
+                $row === null ? [] : PaymentRefunder::lines($row));
         } catch (InvalidEventException) {
             throw new QuarantineException('invalid_event');
         }

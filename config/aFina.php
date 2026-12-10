@@ -113,6 +113,13 @@ return [
         'provider_pending_max_days' => 30,
     ],
 
+    'subscriptions' => [
+        // Provider subscriptions in a free trial are kept as `trialing`. On: SubscriptionChanged and
+        // SubscriptionStates::find() show them as `active` (with `trial` true), as before the trialing status. Off:
+        // consumers see `trialing` itself.
+        'trialing_as_active' => true,
+    ],
+
     // Optional sCommerce adapter; it also needs sCommerce itself (PHP 8.4).
     'scommerce' => [
         'enabled' => true,

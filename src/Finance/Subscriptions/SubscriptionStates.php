@@ -12,6 +12,7 @@ use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionEvents;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\PendingChange;
+use Elcreator\aFina\Finance\Data\PendingUpdate;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Illuminate\Support\Facades\DB;
@@ -37,6 +38,10 @@ use Illuminate\Support\Str;
  * reference the stored one lacks, leaving its lifecycle fields as they are; a filled `local_ref` is published. A state observed more than the
  * event clock skew ahead of now is rejected before anything is written, changed or not, so it never outranks
  * later reports.
+ *
+ * A trial is kept as `trialing`, the order of the lifecycle included. While `subscriptions.trialing_as_active` is on
+ * (the default), consumers see it as `active` in SubscriptionChanged and in find() (visible()); `trial` and
+ * `trial_ends_at` tell them about the trial either way, so the first payment (trialing to active) is an ordinary change.
  */
 final class SubscriptionStates
 {
@@ -46,8 +51,20 @@ final class SubscriptionStates
 
     private const TABLE = 'afina_subscriptions';
 
-    public function __construct(private EventPublisher $publisher)
+    /** @param bool $trialingAsActive config `subscriptions.trialing_as_active`: show `trialing` as `active` to consumers */
+    public function __construct(private EventPublisher $publisher, private bool $trialingAsActive = true)
     {
+    }
+
+    /** The state as consumers see it: the one place that shows `trialing` as `active` while trialing_as_active is on. */
+    public function visible(SubscriptionState $state): SubscriptionState
+    {
+        return $this->visibleStatus($state->status) === $state->status ? $state : $state->with(status: SubscriptionContract::ACTIVE, trialAsActive: true);
+    }
+
+    private function visibleStatus(string $status): string
+    {
+        return $this->trialingAsActive && $status === SubscriptionContract::TRIALING ? SubscriptionContract::ACTIVE : $status;
     }
 
     /**
@@ -68,12 +85,12 @@ final class SubscriptionStates
         return DB::transaction(fn () => $this->write($connection, $state, $causationId), 3);
     }
 
-    /** The newest known state, or null when none was reported for this connection. */
+    /** The newest known state as consumers see it (visible()), or null when none was reported for this connection. */
     public function find(string $connectionId, string $subscriptionRef): ?SubscriptionState
     {
         $row = DB::table(self::TABLE)->where('connection_id', $connectionId)->where('subscription_ref', $subscriptionRef)->first();
 
-        return $row === null ? null : self::state($row);
+        return $row === null ? null : $this->visible(self::state($row));
     }
 
     /** The revision of the newest known state; 0 when none was reported. */
@@ -112,9 +129,7 @@ final class SubscriptionStates
 
         $stored = self::state($row);
         $incoming = $state;
-        $state = new SubscriptionState($state->subscriptionRef, $state->status, $state->observedAt, $state->planRef, $state->priceRef,
-            $state->currentPeriodStart, $state->currentPeriodEnd, $state->cancelAtPeriodEnd, $state->canceledAt, $state->pendingChange,
-            $state->customerRef ?? $stored->customerRef, $state->localRef ?? $stored->localRef, $state->sequence, $state->origin);
+        $state = $state->with(customerRef: $state->customerRef ?? $stored->customerRef, localRef: $state->localRef ?? $stored->localRef);
         $changed = $state->content() !== $stored->content();
         $order = strcmp($state->observedAt, $stored->observedAt);
         $sameVersion = false;
@@ -167,9 +182,7 @@ final class SubscriptionStates
             return self::UNCHANGED;
         }
 
-        $merged = new SubscriptionState($stored->subscriptionRef, $stored->status, $stored->observedAt, $stored->planRef, $stored->priceRef,
-            $stored->currentPeriodStart, $stored->currentPeriodEnd, $stored->cancelAtPeriodEnd, $stored->canceledAt, $stored->pendingChange, $customer, $local,
-            $stored->sequence);
+        $merged = $stored->with(customerRef: $customer, localRef: $local);
         $revision = (int) $row->revision + 1;
         $event = $this->event($connection, $merged, $stored->status, $revision, $causationId);
         DB::table(self::TABLE)->where('id', $row->id)->update($refs + ['revision' => $revision]);
@@ -186,8 +199,8 @@ final class SubscriptionStates
                 'provider' => $connection->provider(),
                 'provider_account' => $connection->accountKey(),
                 'environment' => $connection->environment(),
-                'status' => $state->status,
-                'previous_status' => $previous,
+                'status' => $this->visibleStatus($state->status),
+                'previous_status' => $previous === null ? null : $this->visibleStatus($previous),
                 'plan_ref' => $state->planRef,
                 'price_ref' => $state->priceRef,
                 'current_period_start' => $state->currentPeriodStart,
@@ -195,6 +208,9 @@ final class SubscriptionStates
                 'cancel_at_period_end' => $state->cancelAtPeriodEnd,
                 'canceled_at' => $state->canceledAt,
                 'pending_change' => $state->pendingChange?->toArray(),
+                'pending_update' => $state->pendingUpdate?->toArray(),
+                'trial' => $state->trial(),
+                'trial_ends_at' => $state->trialEndsAt,
                 'local_ref' => $state->localRef,
                 'revision' => $revision,
                 'observed_at' => $state->observedAt,
@@ -222,6 +238,9 @@ final class SubscriptionStates
             'pending_effective_at' => self::column($state->pendingChange?->effectiveAt),
             'observed_at' => self::column($state->observedAt),
             'sequence' => $state->sequence,
+            'trial_ends_at' => self::column($state->trialEndsAt),
+            'pending_update_price_ref' => $state->pendingUpdate?->priceRef,
+            'pending_update_invoice_ref' => $state->pendingUpdate?->invoiceRef,
         ];
     }
 
@@ -251,6 +270,9 @@ final class SubscriptionStates
             $row->customer_ref === null ? null : (string) $row->customer_ref,
             $row->local_ref === null ? null : (string) $row->local_ref,
             isset($row->sequence) ? (int) $row->sequence : null,
+            trialEndsAt: self::time($row->trial_ends_at ?? null),
+            pendingUpdate: isset($row->pending_update_price_ref, $row->pending_update_invoice_ref)
+                ? new PendingUpdate((string) $row->pending_update_price_ref, (string) $row->pending_update_invoice_ref) : null,
         );
     }
 }

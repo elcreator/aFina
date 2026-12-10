@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\Refunds;
 
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentLine;
 
 /** One request to return money of a captured payment, as a manager or an adapter gives it. */
 final readonly class RefundInstruction
@@ -16,6 +17,8 @@ final readonly class RefundInstruction
      * @param string $actorId who asked, e.g. `manager:42`
      * @param string|null $captureRef providerFactId of the capture to return; null: the payment's only capture
      * @param string|null $environment the environment the caller's stored context expects; null: not checked
+     * @param list<PaymentLine> $lines the order lines this refund returns money for, each line key once, together at most
+     *        the amount; PaymentRefunded carries them. Empty: the refund names no lines.
      */
     public function __construct(
         public string $paymentId,
@@ -25,6 +28,7 @@ final readonly class RefundInstruction
         string $reason = '',
         public ?string $captureRef = null,
         public ?string $environment = null,
+        public array $lines = [],
     ) {
         if ($idempotencyKey === '' || $idempotencyKey !== trim($idempotencyKey) || strlen($idempotencyKey) > 191) {
             throw new \InvalidArgumentException('A refund idempotency key is 1 to 191 bytes without surrounding whitespace.');
@@ -36,6 +40,22 @@ final readonly class RefundInstruction
 
         if ($money->amount_minor <= 0) {
             throw new \InvalidArgumentException('A refund returns a positive amount.');
+        }
+
+        $keys = [];
+        $sum = 0;
+
+        foreach ($lines as $i => $line) {
+            if (!$line instanceof PaymentLine || $i !== count($keys) || isset($keys[$line->lineKey])) {
+                throw new \InvalidArgumentException('Refund lines are a list of PaymentLine, each line key once.');
+            }
+
+            $keys[$line->lineKey] = true;
+            $sum += $line->amountMinor;
+        }
+
+        if ($sum > $money->amount_minor) {
+            throw new \InvalidArgumentException('Refund lines return at most the refund amount.');
         }
 
         $this->reason = mb_substr(trim($reason), 0, 255);

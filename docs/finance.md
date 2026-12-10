@@ -146,15 +146,24 @@ money went back: only a provider fact records a refund.
 - **Reading refunds.** `Finance\Refunds\RefundQueries::forPayment($paymentUuid)` lists every refund of a payment,
   oldest first, as `RefundRecord`s: `uuid`, `providerRefundId`, `status` (`requested`, `pending`, `unknown`,
   `confirmed` or `failed`), `amountMinor`, `currency`, `origin` (`afina`, or `provider` for a refund recorded from a
-  fact alone, such as one made in the dashboard), `createdAt` and `errorCode` (such as `refund_recorded_elsewhere`). A provider also gets
+  fact alone, such as one made in the dashboard), `createdAt`, `errorCode` (such as `refund_recorded_elsewhere`),
+  `idempotencyKey` (the key the caller gave `PaymentRefunder`, so a package finds its own refund after a crash; null for
+  a provider refund and one requested before the upgrade that added it) and `invoiceRef` (the subscription invoice the payment paid).
+  `RefundQueries::forInvoice($invoiceRef, ?$connectionId)` lists the refunds of a subscription period's payment, a
+  dashboard refund included. A provider also gets
   `RefundRequest::$recordedRefundRefs` with `refund()` and `findRefund()`: the provider refund ids aFina already holds
   for the payment's other refunds that keep their amount. A dashboard refund missing from it is not recorded yet, so
   the provider may answer a site refund of the same money with it instead of refunding again; one listed there is
   never such an answer.
+- **Order lines.** `RefundInstruction::$lines` optionally names the order lines a refund returns money for
+  (`PaymentLine`: `line_key`, amount, optional quantity), each line key once, together at most the refund amount. They
+  are kept with the refund, passed to the provider as `RefundRequest::$lines` and published in `PaymentRefunded`; the
+  same key with other lines is a `conflict`.
 - **Event.** `PaymentRefunded` carries `refund_id`, `payment_id`, `fact_id`, `parent_fact_id`, `provider`,
   `provider_ref` (the provider refund id), `parent_provider_ref` (the capture), `amount_minor`, `currency`,
   `refund_of` (`fact_id` and `provider_ref` of the capture), `refunded_at`, `reason`, `ledger_kind`, `method_code`,
-  `environment`, `allocations`, `lines` (empty) and `fees`; no customer data. An
+  `environment`, `allocations`, `lines` (the lines the refund named, else empty), `invoice_ref` (only for the payment of a
+  subscription invoice) and `fees`; no customer data. An
   observer sees only id, status, amount, currency and time.
 
 ## Refund recovery
@@ -233,8 +242,20 @@ belong to a subscriptions package.
 - **Calls.** `Finance\Subscriptions\RecurringPayments` opens a hosted checkout (`checkout()`), changes the price now
   with a prorated invoice (`changePriceNow()`), schedules a price change at the period end (`schedulePriceChange()`),
   cancels at the period end or now (`cancel()`), takes a cancel back (`resume()`) and reads the subscription
-  (`subscription()`). Each call checks that the connection is active and that the caller's `ExecutionContext` names
+  (`subscription()`). `SubscriptionCheckout::$expiresAt` tells when the provider closes the page on its own (null when it
+  did not say); `expireCheckout()` closes it early for a provider with the optional `ExpiresCheckout` capability
+  (`canExpireCheckout()`), so a new checkout can open at once. Each call checks that the connection is active and that the caller's `ExecutionContext` names
   its environment and account. Mutations run through the `OperationRunner` as financial writes, once per caller key.
+- **Upgrades only once paid.** `changePriceNow(..., whenPaid: true)` moves the price only once the prorated top-up is
+  paid (Stripe `pending_if_incomplete`), for a provider with the optional `ChangesPriceWhenPaid` capability
+  (`canChangePriceWhenPaid()`); any other provider is refused, never asked for an unpaid upgrade. The result is
+  pending; until the invoice is paid the state still bills the old price and `SubscriptionChanged` carries
+  `pending_update` (`invoice_id`, `price_ref`). The new price then arrives as an ordinary change.
+- **Trials.** A trial is kept as `trialing` (between `incomplete` and `active` in the lifecycle), with
+  `SubscriptionState::$trialEndsAt`. While `subscriptions.trialing_as_active` is on (the default), `SubscriptionChanged`,
+  `SubscriptionStates::find()` and the states `RecurringPayments` returns show it as `active`, as before; off, they show
+  `trialing`. `SubscriptionChanged` always carries `trial` (true during the trial) and `trial_ends_at` when known, so the
+  first payment (trialing to active) is an ordinary change, even when both show `active`.
 - **Downgrades.** A price change at the period end is applied by the provider (e.g. a Stripe Subscription Schedule),
   never by a timer of the site, so the renewal is always billed at the right price. Until then the state carries it
   as `pending_change` (`price_ref`, `effective_at`).
@@ -244,7 +265,7 @@ belong to a subscriptions package.
   the same sequence keeps the stored state.
   Otherwise a fresh answer to a call of this site (`SubscriptionState::ORIGIN_CALL`, set by `RecurringPayments`) wins,
   so the site's own changes of one second follow each other, such as a cancel and a resume. A notification wins such
-  a tie only with a status further in the lifecycle (`incomplete`, `active`, `past_due`, `canceled`); with the same
+  a tie only with a status further in the lifecycle (`incomplete`, `trialing`, `active`, `past_due`, `canceled`); with the same
   status the stored state stays, so a late notification of one second never undoes a change. An answer replayed for a
   repeated key counts as a notification. Neither the sequence nor the origin is published. Each change publishes `SubscriptionChanged` with a `revision`
   one higher; a late notification changes nothing, except that it fills a `local_ref` or customer the stored state
@@ -267,7 +288,9 @@ belong to a subscriptions package.
   reserved, and the capture then publishes at once. The allocation and the paid notification lock the invoice row
   before the payment, so neither misses the other; a retried `allocate()` applies a reserved order its payment lacks.
   Without a shop, `allocateToSubscriptions()` allocates to
-  `commerce_source = subscriptions`. `SubscriptionInvoices::held()` lists paid invoices still waiting.
+  `commerce_source = subscriptions`. `SubscriptionInvoices::held($limit, $afterId, $commerceSource)` lists paid invoices
+  still waiting, a page at a time (pass the last `id` as `$afterId`); `$commerceSource` `''` keeps those not allocated
+  yet, a source those reserved to it whose payment still waits.
 - **Refunds.** A period is refunded as its order through `PaymentRefunder`, like any payment; the other periods stay
   untouched. Before the allocation it refuses with `allocation_pending`. A refund made in the provider's dashboard
   for a held payment first allocates it to `subscriptions` / `subscription_invoice` / the invoice id, so

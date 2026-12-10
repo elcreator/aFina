@@ -38,7 +38,10 @@ class FinanceServiceProvider extends ServiceProvider
     {
         $this->app->singleton(ProviderRegistry::class);
         $this->app->singleton(SubscriptionInvoices::class);
-        $this->app->singleton(SubscriptionStates::class);
+        $this->app->singleton(SubscriptionStates::class, static fn ($app) => new SubscriptionStates(
+            $app->make(EventPublisher::class),
+            (bool) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.subscriptions.trialing_as_active', true) : true),
+        ));
         $this->app->singleton(RecurringPayments::class);
         $this->app->singleton(PaymentJournal::class);
         $this->app->singleton(PaymentQueries::class);
