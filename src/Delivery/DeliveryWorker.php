@@ -751,20 +751,7 @@ final class DeliveryWorker
         }
 
         if ($outcome->kind === DeliveryOutcome::PARKED || $lease->parkedAt !== null) {
-            try {
-                Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, fn () => $this->syncWakes($db, $lease, $status, $now));
-            } catch (QueryException $e) {
-                // The row is written already: a lock wait that gave up must not fail the completion. A park
-                // that may have missed a wake runs again at once; a stale wake row is harmless.
-                if (!$this->causedByConcurrencyError($e)) {
-                    throw $e;
-                }
-
-                if ($status === DeliveryStatus::PARKED) {
-                    $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
-                        ->update(['next_at' => $now]);
-                }
-            }
+            $this->boundedWakeSync($db, $lease->deliveryId, $status, $now, fn () => $this->syncWakes($db, $lease, $status, $now));
         }
 
         if ($lease->deliveryId === $this->probing) {
@@ -907,9 +894,31 @@ final class DeliveryWorker
             return self::FENCED;
         }
 
-        Parking::forget($this->db(), $lease->deliveryId);
+        $db = $this->db();
+        $this->boundedWakeSync($db, $lease->deliveryId, DeliveryStatus::SUCCEEDED, $now, fn () => Parking::forget($db, $lease->deliveryId));
 
         return DeliveryStatus::SUCCEEDED;
+    }
+
+    /**
+     * Runs a wake index write after the delivery row is written, with a bounded lock wait. A wait that gave
+     * up must not fail the completion: a park that may have missed a wake runs again at once, and a stale
+     * wake row is harmless.
+     */
+    private function boundedWakeSync(DbConnection $db, string $deliveryId, string $status, Carbon $now, \Closure $sync): void
+    {
+        try {
+            Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, $sync);
+        } catch (QueryException $e) {
+            if (!$this->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
+            if ($status === DeliveryStatus::PARKED) {
+                $db->table('afina_deliveries')->where('id', $deliveryId)->where('status', DeliveryStatus::PARKED)
+                    ->update(['next_at' => $now]);
+            }
+        }
     }
 
     /**

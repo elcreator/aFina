@@ -1034,6 +1034,28 @@ it('builds a park release, adds its subject to the wake subjects and refuses a b
         ->and(fn () => Elcreator\aFina\Delivery\ParkRelease::when(afinaParkSubject(), ['OrderUpdated'], 'status', [1], 'done'))->toThrow(InvalidArgumentException::class);
 });
 
+it('completes a release whose wake row removal gives up on a lock wait, leaving the delivery succeeded', function () {
+    ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'The order is not invoiced yet.', [], release: afinaOrderRelease()));
+    $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $worker = ($this->worker)();
+    $worker->run();
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 5));
+    $thrown = false;
+    DB::listen(function ($query) use (&$thrown) {
+        if (!$thrown && str_starts_with(strtolower($query->sql), 'delete') && str_contains($query->sql, '"afina_delivery_wakes"')) {
+            $thrown = true;
+
+            throw new Illuminate\Database\QueryException('sqlite', $query->sql, $query->bindings,
+                new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'));
+        }
+    });
+
+    $worker->run();
+
+    expect($thrown)->toBeTrue()
+        ->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::SUCCEEDED);
+});
+
 it('releases a parked delivery as done without calling the subscriber once its order reaches a final status', function () {
     $sub = ($this->subscribe)('erp', fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'The order is not invoiced yet.', [], release: afinaOrderRelease()));
     $eventId = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
