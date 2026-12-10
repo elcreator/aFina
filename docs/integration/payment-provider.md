@@ -1,0 +1,391 @@
+# Building a payment provider
+
+## Who this is for
+
+Developers of a package that opens payments at checkout and turns the provider's notifications into captures and refunds.
+
+## Steps
+
+1. Declare the provider and register it: [A payment provider](#a-payment-provider).
+2. Let the operator connect with the provider's consent flow: [OAuth connections](#oauth-connections).
+3. Take money without a gateway where needed: [An internal payment source](#an-internal-payment-source).
+4. Tell the rest of the site what happened: [Publishing payment events](#publishing-payment-events).
+5. Bill subscriptions: see [Subscriptions and SaaS](subscriptions-saas.md).
+
+## OAuth connections
+
+A service that authorizes with OAuth 2 (authorization code) is connected by the kernel: the *Connect* button on the
+connection's card, the callback, the state, PKCE, client registration and the token refresh are aFina's. Your
+package declares how the provider speaks OAuth and asks for an access token when it calls the API. It never builds an
+authorize URL, handles the callback or stores a token itself, and it needs no OAuth library: aFina's own client is on
+`elcreator/hybridauth`.
+
+**Declaring the profile.** Your `ConnectionSource` also implements `Connections\OAuth\OAuthConnectionSource`, whose
+`oauthProfile(Connection $connection)` returns an `OAuthProfile` for the connection (or `null` when this connection
+does not use OAuth, such as one with a static API key):
+
+- `authorizeUrl`, `tokenUrl` and `revokeUrl` (RFC 7009, used on disconnect; optional), all `https://` or `http://`.
+- `scopes` (sent space-separated; none when empty) and `resource` (RFC 8707, sent to the authorize and every token
+  request).
+- `pkce`: `OAuthProfile::PKCE_REQUIRED`, `PKCE_SUPPORTED` (S256 is sent; the default) or `PKCE_NONE` for a provider
+  that refuses an unknown parameter.
+- `clientAuth`: `OAuthProfile::CLIENT_BASIC` (HTTP Basic; the default) or `CLIENT_POST` (`client_id` and
+  `client_secret` in the form body).
+- `rotatesRefreshToken`: whether a refresh answers a new refresh token that replaces the old one. A refresh token
+  not sent again is kept either way.
+- `registration`: an `OAuthRegistration` for dynamic client registration (RFC 7591): the endpoint and the metadata
+  to send, such as `client_name`. aFina adds `redirect_uris` (never yours), the grant and response types and the
+  client authentication method, registers once per connection and again when the redirect URI changed (the new
+  client replaces the old one, with the grant, only when that connect succeeds). Without it,
+  the schema declares the secret fields `client_id` and `client_secret`, which the owner fills in from the
+  provider's developer console.
+- `claims`: claims to read from the access token or the ID token when it is a JWT, such as `org_id`, and `fields`:
+  extra keys of the token answer to keep. They are read without verifying the signature, so treat them as a hint
+  (prefill a field bound after connect, show which account was connected), never as proof.
+- `headers`: extra headers of the token, registration and revocation requests, such as the `User-Agent` a
+  provider requires. `Authorization` is aFina's.
+
+The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
+`refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the
+connection's encrypted credentials, written by the kernel without raising `credentials_revision`, and are never
+listed by `storedSecretKeys()`, shown or logged.
+
+**Getting a token.** `OAuthTokens::for($connection)->accessToken()` returns a valid access token, refreshed when it
+expires within `oauth.refresh_before_seconds` (300), under the connection's row lock: concurrent workers make one
+refresh between them and all get its token. It throws `OAuthException` with a `reason`:
+
+- `OAuthException::INACTIVE`: the connection is paused or disabled (nothing is sent), or not `active`/`degraded`.
+  Inside `check()` use `OAuthTokens::forCheck($connection)`, which also serves `pending_auth`, `needs_reauth` and
+  `error`, so a check after the connect can make the connection `active`.
+- `NOT_CONNECTED`: no grant yet, or the grant of another client. `REFUSED`: the provider refused the grant
+  (`oauthError` is `invalid_grant`, `invalid_client`, `connection_revoked`, ...); aFina has already moved the
+  connection to `needs_reauth` with that reason, and the owner connects again.
+- `UNREACHABLE`, `REJECTED`, `INVALID_RESPONSE`: the token endpoint failed; nothing changed, retry later.
+- `IN_TRANSACTION`: a provider that rotates refresh tokens is not refreshed inside your open database transaction,
+  whose rollback would lose the new refresh token. Get the token before opening one.
+
+When the API answers 401 for a token aFina handed out, call `renew()` once and retry; `invalidate()` drops the
+stored token only while it is still the one you got. When the API says the authorization was revoked, call
+`reportRevoked()` (reason `connection_revoked` by default): the connection moves to `needs_reauth` and sends nothing
+more. `claims()` returns the claims kept at the last token answer, `connected()` whether a grant is held and
+`disconnect()` revokes the refresh token at the provider (best effort), drops the grant and moves the connection to
+`pending_auth`. Messages of `OAuthException` are fixed texts without the provider's answer.
+
+A provider without PKCE that takes a client id and secret from its developer console, wants HTTP Basic and a
+`User-Agent`, and keeps refresh tokens:
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
+use Elcreator\aFina\Connections\OAuth\OAuthException;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+
+final class BooksConnectionSource implements OAuthConnectionSource
+{
+    public function schemas(): array
+    {
+        return [new ConnectionSchema(
+            provider: 'example_books',
+            type: 'invoicing',
+            environments: ['live'],
+            fields: [
+                new ConnectionField(key: 'account', required: true, label: 'aExample::global.field_account'),
+                new ConnectionField(key: 'client_id', required: true, secret: true, label: 'aExample::global.field_client_id'),
+                new ConnectionField(key: 'client_secret', required: true, secret: true, label: 'aExample::global.field_client_secret'),
+            ],
+            name: 'aExample::global.connection_books',
+        )];
+    }
+
+    public function oauthProfile(Connection $connection): ?OAuthProfile
+    {
+        return new OAuthProfile(
+            authorizeUrl: 'https://app.books.example/oauth',
+            tokenUrl: 'https://app.books.example/oauth/token',
+            pkce: OAuthProfile::PKCE_NONE,
+            clientAuth: OAuthProfile::CLIENT_BASIC,
+            headers: ['User-Agent' => 'aExample (shop.example.com)'],
+        );
+    }
+
+    public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+    {
+        try {
+            $token = OAuthTokens::forCheck($connection)->accessToken();
+        } catch (OAuthException $e) {
+            return match ($e->reason) {
+                OAuthException::NOT_CONNECTED => new ConnectionCheck('pending_auth', 'Connect the account.'),
+                OAuthException::REFUSED => new ConnectionCheck('needs_reauth', 'Connect the account again.'),
+                default => ConnectionCheck::failed('The token endpoint did not answer.'),
+            };
+        }
+
+        return BooksClient::withToken($token)->ping() ? new ConnectionCheck('active') : ConnectionCheck::failed('The API refused the token.');
+    }
+
+    public function deleteBlockers(Connection $connection): array
+    {
+        return [];
+    }
+}
+```
+
+A provider that registers clients (DCR), requires PKCE, scopes and a resource indicator, rotates refresh tokens and
+names the organization in a JWT claim:
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
+use Elcreator\aFina\Connections\OAuth\OAuthRegistration;
+
+public function oauthProfile(Connection $connection): ?OAuthProfile
+{
+    return new OAuthProfile(
+        authorizeUrl: 'https://auth.invoices.example/oauth/authorize',
+        tokenUrl: 'https://auth.invoices.example/oauth/token',
+        revokeUrl: 'https://auth.invoices.example/oauth/revoke',
+        scopes: ['openid', 'offline_access', 'invoice:write'],
+        resource: 'https://api.invoices.example/v1',
+        pkce: OAuthProfile::PKCE_REQUIRED,
+        rotatesRefreshToken: true,
+        registration: new OAuthRegistration(
+            endpoint: 'https://auth.invoices.example/oauth/register',
+            metadata: ['client_name' => 'aFina', 'software_id' => 'aexample'],
+        ),
+        claims: ['org_id'],
+    );
+}
+```
+
+Calling the API with it, renewing once on a 401 and passing a revoked authorization on:
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+
+$tokens = OAuthTokens::for($connection);
+$response = $http->withToken($tokens->accessToken())->post($url, $body);
+
+if ($response->status() === 401) {
+    $response = $http->withToken($tokens->renew())->post($url, $body);
+}
+
+if ($response->json('error') === 'connection_revoked') {
+    $tokens->reportRevoked();
+}
+
+$organization = $tokens->claims()['org_id'] ?? null;
+```
+
+Tests: run the connect against a fake provider behind `Http::fake()` (the kernel's client uses the bound
+`Illuminate\Http\Client\Factory`). Store a grant for a test with the kernel's own flow, or fake `OAuthClient`.
+
+
+Finance is an optional layer with its own service provider. Use it when your package takes or returns money.
+
+
+## A payment provider
+
+Register a `ProviderManifest` and your provider class on `Finance\ProviderRegistry`. Registration only validates and
+stores: it makes no network call and enables no connection.
+
+```php
+<?php
+
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\ProviderRegistry;
+
+$this->whenResolved(ProviderRegistry::class, static function (ProviderRegistry $providers): void {
+    if (!$providers->has('example')) {
+        $providers->registerProvider(new ProviderManifest(
+            id: 'example',
+            name: 'Example Pay',
+            sdkVersion: '1.0',
+            package: 'acme/aexamplepay',
+            version: '0.1.0',
+            configSchema: [
+                ['key' => 'secret_key', 'type' => 'secret', 'label' => 'aExamplePay::global.field_secret_key', 'required' => true],
+                ['key' => 'webhook_secret', 'type' => 'secret', 'label' => 'aExamplePay::global.field_webhook_secret', 'required' => true],
+            ],
+            currencies: ['EUR'],
+            paymentMethods: ['card'],
+            capabilities: [ProviderManifest::CAPABILITY_CREATE, ProviderManifest::CAPABILITY_WEBHOOKS, ProviderManifest::CAPABILITY_REFUND],
+            limits: [ProviderManifest::LIMIT_PARTIAL_REFUND => true],
+            webhookAuth: 'signature',
+        ), ExamplePayProvider::class);
+    }
+});
+```
+
+The registry checks that the class implements the contract of every declared capability:
+
+| Contract | Methods | Notes |
+| --- | --- | --- |
+| `PaymentProviderInterface` (always) | `manifest()`, `health(ConnectionInterface)`, `create(PaymentRequest): PaymentResult` | `create()` is called only through the `OperationRunner`. Read secrets with `$request->credentials->get('secret_key')` and pass `$request->idempotencyKey` on as the provider's idempotency key. Providers return data and never store or publish anything. |
+| `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
+| `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
+| `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
+| `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. See [Recurring payments and one order per period](subscriptions-saas.md#recurring-payments-and-one-order-per-period). |
+
+Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
+`PaymentFee`, which reach the event's `fees`.
+
+**Refunds made in the provider's dashboard.** Someone with access to the provider may refund there, before or instead
+of the site. Its notification is a `FactKind::REFUND` fact without `refundRef`; aFina records it as a refund of its
+own (origin `provider`) and counts it against the capture, so a later site refund of the same money is refused. A
+provider that holds such notifications for the operator, or misses them, can answer a site refund with a dashboard
+refund it finds for the payment instead of refunding again, but only one whose id is not in
+`RefundRequest::$recordedRefundRefs`: those are recorded already. `RefundQueries::forPayment()` gives the same
+picture outside a refund call.
+
+**One provider refund, one aFina refund.** aFina links a provider refund id to one refund of the payment and enforces
+it in the database (`afina_refund_claims`), so of two writers only one wins:
+
+- A `refund()` or `findRefund()` answer (confirmed, or pending with an id) that names a provider refund another refund
+  of the payment holds records nothing: no money, no `PaymentRefunded`, no provider id on the row. The refund becomes
+  `unknown` with the error code `refund_recorded_elsewhere` (`PaymentRefunder::RECORDED_ELSEWHERE`), keeps its amount
+  and shows the code to the operator. This closes the window between your last `RefundQueries::forPayment()` read and
+  your answer, when a notification records the dashboard refund first. Still ask again right before you adopt, so you
+  rarely land there.
+- A notification fact whose `refundRef` names one refund for a provider refund another refund holds is quarantined as
+  `refund_mismatch` and never relinked. Without `refundRef`, a fact of a provider refund that aFina recorded under a
+  site refund is a duplicate of that refund, never a second row.
+- **Not this refund.** When the only refund you hold for a request is one listed in `recordedRefundRefs` (you put the
+  request's metadata on it, but aFina recorded it under another refund), answer `findRefund()` with
+  `RefundResult::recordedElsewhere($providerRefundId)`. aFina then releases the request's reservation (`failed`, code
+  `refund_recorded_elsewhere`) once it holds `$providerRefundId` under another refund of the same payment that keeps
+  its amount; otherwise the refund stays `unknown`. A refund left `unknown` with that code is looked up again by
+  `afina:finance:recover`. From `refund()` the same answer is a plain rejection and releases at once. Never answer it
+  for a refund you are not sure about: `RefundResult::unknown()` is always safe.
+- A notification lists facts of one receipt, applied together: a fact quarantined for a mismatch holds back the other
+  facts of that receipt as well, until an operator replays or dismisses it.
+
+**Pending refunds.** A refund the provider holds as pending, without aFina metadata (a SEPA refund started in the
+dashboard), is a `FactKind::REFUND_PENDING` fact: `providerFactId` the provider refund id, `money` the amount,
+`captureRef` the capture when you know it. aFina reserves the amount on a `pending` refund of origin `provider`, so it
+counts in the refundable remainder, in `RefundQueries` and in `recordedRefundRefs`, and publishes nothing. The later
+`REFUND` fact of the same id confirms it with the one `PaymentRefunded`; `REFUND_FAILED` releases it. A repeat changes
+nothing, a pending fact after the refund was recorded is a duplicate, and one that would hold back more than is left
+is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` never
+looks up a refund aFina did not send, so keep sending its outcome; one still pending after
+`finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired` for the operator, keeps its
+amount, and its outcome fact still settles it. Older providers that never send this kind work as before, and the
+payment event contract does not change.
+
+Notifications may arrive in any order. A `REFUND_FAILED` for a refund id aFina holds no refund for yet is kept (a
+tombstone on the claim), so a `REFUND_PENDING` arriving after it reserves nothing, and one echoing a site refund of
+the same payment fails that refund with the stored code; a fact of another payment with that id is quarantined as
+`refund_mismatch`. A `REFUND` after a failure is still recorded: money you report returned wins. A
+`REFUND_FAILED` that echoes a refund (`refundRef`) must name that refund's provider id; another id, or one another
+refund holds, is quarantined as `refund_mismatch` and fails nothing. A pending or confirmed refund id journaled for
+another payment, also through another connection of the same provider account, is quarantined as `refund_mismatch`.
+
+**Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
+an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
+`invalid_event` or a code of your own like `dashboard_refund_held`; never a message with personal data. The receipt is
+quarantined with that code, `afina.FinanceReceiptQuarantined` tells the operator, and after the cause is fixed
+`afina:finance-receipts --replay=<id>` runs `normalize()` again on the stored notification. `normalize()` therefore
+has to give the same facts for the same notification whenever it runs; for a provider fact, take times from the
+provider, never from the site's clock. Any other exception retries the receipt and quarantines it after ten
+attempts (`processing_failed`).
+
+The most important rule: **answer `unknown` when you do not know.** A timeout after sending is
+`OutcomeStatus::UNKNOWN` (or `RefundResult::unknown()`), never a guess and never `REJECTED`. aFina then recovers through
+your recovery callback or `findRefund()` instead of opening a second payment or refunding twice. Money is recorded only
+from verified provider facts, never from the answer to `create()` alone.
+
+aFinaStripe is the reference for `create()`, webhooks and `RecoversCreate`. `Finance\Testing\MockPaymentProvider`
+implements all five contracts, including refunds and subscriptions, and is the shortest complete example. See
+[Finance](../finance.md#finance) and [Refunds](../finance.md#refunds).
+
+## An internal payment source
+
+A gift card or store credit needs no manifest, connection or webhook. Register the source id once with
+`ProviderRegistry::registerInternalSource('giftcard')` (through `whenResolved()`, as aVoucher does) and record each
+capture with `InternalPayments::capture(new InternalCapture(...))` **inside** the database transaction that takes the
+money; without an open transaction the call is refused. One capture per source and reference, so a repeat returns the
+first one. The full example is in [Internal payment sources](../finance.md#internal-payment-sources).
+
+
+## Publishing payment events
+
+A package that learns about money itself, without Finance, such as a donation platform connector, publishes
+`PaymentCaptured`, `PaymentRefunded` and `PaymentFailed` in the shared contract (see
+[Payment events](../payment-events.md#payment-events)). The outbox refuses anything else, so build them with
+`Events\Payments\PaymentEvents`, which throws at once, before your transaction writes anything, and names every
+offending member:
+
+```php
+<?php
+
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentEvents;
+use Elcreator\aFina\Events\Payments\PaymentFee;
+use Elcreator\aFina\Events\Payments\PaymentReference;
+
+$publisher = $app->make(EventPublisher::class);
+
+$publisher->publish(PaymentEvents::captured(
+    source: 'aexample',
+    entityId: 'donation:77:captured',        // aggregate of this money movement
+    occurredAt: '2026-12-06T10:00:00.000Z',
+    money: new Money(500, 'USD'),
+    ledgerKind: 'final',
+    provider: 'aexample',
+    providerRef: 'donation:77:captured',
+    environment: 'live',
+    allocations: [],                         // a donation pays no order
+    fees: [new PaymentFee(new Money(25, 'USD'), PaymentFee::PLATFORM)],
+    factId: $result->factId,                 // CanonicalFactResult, when you record a fact
+    extras: ['family' => 'donation', 'supporter_id' => '9001'],
+    connectionId: $connection->id(),
+    eventId: $result->eventId,
+));
+
+$publisher->publish(PaymentEvents::refunded(
+    source: 'aexample',
+    entityId: 'donation:77:refunded',
+    occurredAt: '2026-12-08T09:00:00.000Z',
+    money: new Money(500, 'USD'),
+    ledgerKind: 'final',                     // the kind of the capture, never "refund"
+    provider: 'aexample',
+    providerRef: 'donation:77:refunded',
+    environment: 'live',
+    refundOf: new PaymentReference(providerRef: 'donation:77:captured'),
+    connectionId: $connection->id(),
+));
+```
+
+- Required are `money`, `ledgerKind`, `provider`, `providerRef`, `environment`, `allocations` and `fees` (both
+  may be empty). An order payment gives one `PaymentAllocation` per order it pays.
+- Anything only your source knows goes into `extras`, a flat object: never new top-level members. Consumers read
+  `extras` only when they know your source, and minimisation hands it out only to a policy that names `/extras`.
+- Defaults: a new event id and correlation id, entity type `payment`, and the recording time now (never before
+  `occurredAt`). Publish a test event with `environment: 'test'`; only consumers that declared the test environment
+  get it.
+- `PaymentEvents::event(PaymentFact $fact, ...)` publishes a `PaymentFact` you built yourself.
+
+## Reference
+
+- [Payment providers](../finance.md#payment-providers), [Webhook receipts](../finance.md#webhook-receipts) and [Quarantine of unmatched receipts](../finance.md#quarantine-of-unmatched-receipts)
+- [Refund recovery](../finance.md#refund-recovery)
+- [Payment events and facts](../payment-events.md#payment-events)
+- [Connecting with OAuth](../connections.md#connecting-with-oauth)
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](../videos.md):
+
+- [Payments of an order](../videos.md#payments-of-an-order)
+
+Coming soon: Payment events stream; Recovery of a lost webhook; Connect via OAuth; Recurring payment, one order per period.

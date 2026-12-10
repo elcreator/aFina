@@ -55,7 +55,7 @@ goes into `extras`.
 
 - **Publishing.** Build the event with `PaymentEvents::captured()`, `refunded()` or `failed()`, which throw at once
   for a payload that breaks the contract (see
-  [Publishing payment events](integration.md#publishing-payment-events)).
+  [Publishing payment events](integration/payment-provider.md#publishing-payment-events)).
 
 ## Facts and connector webhooks
 

@@ -1,0 +1,725 @@
+# Connecting accounting and ERP systems
+
+## Who this is for
+
+Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that send orders, payments and legal documents to an external system.
+
+## Steps
+
+1. Declare the connector and its connections: [Connection kinds of other packages](#connection-kinds-of-other-packages).
+2. Subscribe to events and report the result of each delivery: [Event subscribers](#event-subscribers).
+3. Park a delivery until a business condition holds: [Waiting for a business condition](#waiting-for-a-business-condition).
+4. Call the service through recoverable operations: [Operations with an external service](#operations-with-an-external-service).
+5. Remember what you created there: [Mappings](#mappings) and [External references](#external-references).
+6. Read orders: [Reading orders](#reading-orders).
+7. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+
+## Connection kinds of other packages
+
+Connectors and payment providers need nothing more: aFina turns their manifests into connection kinds. A package
+that is neither, such as a feed or a shipping service, declares its kinds with a `Connections\ConnectionSource`:
+
+- `schemas()` returns one `ConnectionSchema` per provider id: the type, the environments (the first is the default
+  when `live` is not among them) and the fields. A `ConnectionField` has a key (lowercase, digits, `_`), a type
+  (`string`, `text`, `bool`, `int` or `enum` with `options`; `list` and `object` below), `required`, a label and help
+  (translation keys or plain text). A field with `secret: true` must be `string` or `text`. It is write-only and lives in the encrypted
+  credentials.
+- `check()` checks the connection against the service, read-only, and answers a `ConnectionCheck`: a status
+  (`active`, `degraded`, `needs_reauth`, `error`, `pending_auth`) and a message without secrets. Return `null` when
+  there is nothing to check; the settings are then only checked against the schema. A thrown exception counts as
+  `error`. Read the secrets with `ConnectionRepository::credentials()` inside `check()`.
+- `deleteBlockers()` lists why a connection cannot be deleted yet, such as records that still refer to it. Return an
+  empty list when nothing does. aFina itself already refuses while deliveries wait or operations are unsettled.
+
+### Structured fields, fields bound after connect and validation
+
+- **Structured fields.** A `ConnectionField` of type `list` holds a JSON array whose items follow `items` (another
+  `ConnectionField`; any scalar when null). One of type `object` holds a JSON object whose keys follow `fields`
+  (unknown keys and missing required keys are refused; any keys when `fields` is empty). They are at most
+  `ConnectionField::MAX_STRUCTURED_BYTES` (16 KiB) as JSON and `MAX_DEPTH` (8) deep, never secret and hold no secret
+  field. Forms and `--config` take them as JSON text, whose `[]` or `{}` decides list or object at every level (so
+  `{"0": "x"}` is an object); a PHP array with keys other than 0..n-1 is an object, a list-shaped one passes as
+  either. Use them for a list of services, per-connection overrides or a
+  `mappings_file` with options. Secrets stay secret fields, entered as credentials or `credentials_env`.
+- **Bound after connect.** `boundAfterConnect: true` marks a field your package fills in after the connection is
+  made, such as the data centre or organization chosen in OAuth. It is never required up front (`missing()` still
+  lists it while empty, so the connection stays `pending_auth`), and `afina:connections:sync` never overwrites a
+  stored value: a config value that differs is reported as a warning. Settings your package writes that the schema
+  does not declare (`api_domain`, `org_snapshot`) are kept by every update, sync included.
+- **Validation before the save.** Implement `Connections\ValidatingConnectionSource` (or extend
+  `Connections\AbstractConnectionSource`, whose `validate()`, `check()` and `deleteBlockers()` do nothing) to check
+  settings before they are stored. `validate(array $fields, ConnectionSchema $schema, string $environment,
+  ?Connection $current)` gets the typed public settings merged with those kept (no secrets), the schema (its
+  provider, for a source of several), the environment and the stored connection on an update. Return a message by
+  field key, empty when fine. The manager, the console, the agent tools and config sync all call it and store
+  nothing on an objection; a throw counts as one. Keep it local: `check()` is where the service is asked. A source
+  that only implements `ConnectionSource` is never asked, so existing packages need no change.
+
+### Config-declared connections of a package
+
+`afina:connections:sync` applies `cms.settings.aFina.connections`. A package with its own list runs
+`app(ConnectionConfigSync::class)->sync($entries, 'config', ['example_feed'])`: only entries of the given providers
+are applied (others are reported as `skipped`), and only config-managed connections of those providers whose key is
+missing are disabled. Without the providers argument the scope is the providers that have entries. Neither run
+touches connections of another provider. The report lists `created`, `updated`, `disabled`, `unchanged`, `skipped`,
+`failed` and `warnings` by config key, never a secret.
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ConnectionSource;
+use Elcreator\aFina\Connections\ConnectionSources;
+
+final class FeedConnectionSource implements ConnectionSource
+{
+    public function schemas(): array
+    {
+        return [new ConnectionSchema(
+            provider: 'example_feed',
+            type: 'feed',
+            environments: ['live', 'test'],
+            fields: [
+                new ConnectionField(key: 'base_url', required: true, label: 'aExample::global.field_base_url'),
+                new ConnectionField(key: 'format', type: 'enum', options: ['json', 'xml']),
+                new ConnectionField(key: 'api_key', required: true, secret: true, label: 'aExample::global.field_api_key'),
+            ],
+            name: 'aExample::global.connection_feed',
+        )];
+    }
+
+    public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+    {
+        return FeedClient::for($connection)->ping()
+            ? new ConnectionCheck('active')
+            : ConnectionCheck::failed('The feed refused the API key.');
+    }
+
+    public function deleteBlockers(Connection $connection): array
+    {
+        return [];
+    }
+}
+
+// In your service provider's register(): the first source that declares a provider id answers for it.
+$this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources) => $sources->add(new FeedConnectionSource()));
+```
+
+
+## Checking mapping values
+
+If your connector class also implements `Connectors\MappingValueValidator`, the manager's Mappings tab and the
+`afina.mapping.save` tool ask it before a mapping value is saved. `validateMapping()` may read the service, never
+write to it, and answers `MappingCheck::valid()`, `MappingCheck::normalized($value)` (store this value instead) or
+`MappingCheck::invalid($message, $messageKey, $replace, $suggestion)`. When it cannot check, it throws
+`MappingCheckFailed` with the reason `unavailable`, `permission_denied` or `failed`, and nothing is saved. aDolibarr
+looks values up in Dolibarr this way. See [Manager module](../manager.md#manager-module).
+
+
+## Event subscribers
+
+A subscriber is a durable consumer of events. `afina:deliver` calls it once per delivery row and records the outcome.
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\EventSubscriberInterface;
+use Elcreator\aFina\Delivery\PermanentIntegrationException;
+use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Delivery\ServiceUnavailableException;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Finance\Events\PaymentCaptured;
+
+final class ExampleSubscriber implements EventSubscriberInterface
+{
+    public function __construct(private string $connectionId, private string $environment)
+    {
+    }
+
+    /** Durable: package + connection + environment + handler version. Never a process id. */
+    public function id(): string
+    {
+        return "aexample/{$this->connectionId}/{$this->environment}/orders.v1";
+    }
+
+    public function eventTypes(): array
+    {
+        return [PaymentCaptured::TYPE];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        // Nothing this package caused comes back to it.
+        if ($event->source === 'aexample') {
+            return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
+        }
+
+        try {
+            $invoice = $this->export($event->event_id, $event->payload);
+        } catch (ExampleUnreachable $e) {
+            throw new ServiceUnavailableException('CONNECTION_UNREACHABLE: the service did not answer.', $e->retryAfter, $e);
+        } catch (ExampleUnmapped $e) {
+            throw new RetryableIntegrationException("UNMAPPED_PRODUCT: {$e->sku} has no mapping.", null, $e);
+        } catch (ExampleForbidden $e) {
+            throw new PermanentIntegrationException('PERMISSION_DENIED: the API user may not create invoices.', 'aExample::global.remedy_permission', $e);
+        }
+
+        return DeliveryOutcome::succeeded(['invoice_id' => $invoice]);
+    }
+}
+```
+
+### Registering
+
+Register the subscriber with `SubscriptionRegistry::register($subscriber, $connectionId, $environment)` from the
+`afterResolving` hook shown above. The registry lives in memory, so the registration must happen in every process:
+in web requests, where events are published and fanned out to the consumers registered at that moment, and in the
+`afina:deliver` worker, which runs the handlers. A consumer registered only in the console never gets the events
+published from the storefront.
+
+```php
+<?php
+
+use Elcreator\aFina\Connections\ConnectionRepository;
+
+foreach ($app->make(ConnectionRepository::class)->list(ExampleConnector::ID, 'active') as $connection) {
+    $registry->register(new ExampleSubscriber($connection->id(), $connection->environment()), $connection->id(), $connection->environment());
+}
+```
+
+- One consumer per connection and environment is the usual shape, so the ids are built from the connection
+  (aDolibarr: `adolibarr/<connection id>/<environment>/orders.v1`). Ids are 1 to 128 bytes. Bump the version suffix
+  only when the handler's meaning changes; a new id starts with no history.
+- Events whose payload carries `environment` fan out by it. A consumer that declares no environment takes only live
+  events. Declare `'test'` for a test consumer, or `SubscriptionRegistry::ALL` to take every environment.
+- Return `[SubscriptionRegistry::ALL]` from `eventTypes()` to take every event type (it returns an array).
+
+### What `handle()` reports
+
+| Situation | Return or throw | What aFina does |
+| --- | --- | --- |
+| Done, or nothing to do | `DeliveryOutcome::succeeded($receipt)` | Settles the delivery. Keep the receipt short and free of secrets. |
+| A transient error of this event | throw `RetryableIntegrationException`, or return `DeliveryOutcome::retry($reason, $retryAfter)` | Retries with backoff until the attempts run out, then `dead`. |
+| The service is down (unreachable, timeout, 503) | throw `ServiceUnavailableException`, or return `DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason)` | Waits without using an attempt and pauses the consumer; one probe delivery finds out when it is back. |
+| The service is up but not taking this event yet | `DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, $retryAfter)` | Waits without using an attempt, up to the wait limit. |
+| It waits for a known business condition, such as a payment another consumer has not recorded | `DeliveryOutcome::park($code, $reason, $wakeOn, remedy: $remedy)` | Parks it without using an attempt until an event of a `$wakeOn` subject or a recheck; the optional remedy tells the operator what to do meanwhile. See [Waiting for a business condition](accounting-erp.md#waiting-for-a-business-condition). |
+| A retry cannot fix it | throw `PermanentIntegrationException($message, $remedy)`, or return `DeliveryOutcome::permanent($reason, $remedy)` | Goes `dead` at once and shows the remedy to the operator. |
+| Any other throwable | | Counts as transient. |
+
+Keep `ServiceUnavailableException` for real outages. An error of one event, such as a missing mapping, must stay a
+plain retry, otherwise one bad order pauses the whole consumer. aDolibarr even checks Dolibarr's status before it
+treats a timeout as an outage.
+
+Start the message with a short code (`UNMAPPED_PRODUCT: ...`): aFina stores it as the error code that the manager
+filters by. Give every permanent failure a remedy, a full translation key of your package
+(`aExample::global.remedy_permission`) or plain text, telling the operator what to change before redelivering
+(`Delivery\Remedy`). The details, including retries, waits and the wait limit, are in
+[Delivery](../delivery.md#delivery).
+
+### Waiting for a business condition
+
+Pick the outcome by what you wait for:
+
+- **park**: a known record must change first, and that may take days without anything being wrong. Another consumer
+  has not recorded the payment yet, the invoice does not exist yet, the order is not fully paid.
+- **wait** (`DEFERRED`): the service holds this delivery back for a short while and you cannot say why, such as a
+  lock or a rate limit. The wait limit catches a wait that never ends.
+- **retry**: something failed. It costs an attempt and goes `dead` when the attempts run out.
+
+`DeliveryOutcome::park($code, $reason, $wakeOn, $until, $remedy)` costs no attempt, never counts for the wait limit
+and never pauses the consumer. The delivery is `parked`, so later events of the same aggregate still wait for it at
+this consumer; other aggregates and consumers carry on. The code (3 to 64 upper-case letters, digits and
+underscores) is stored as the delivery's error code while it is parked, so the manager filters by it. aDolibarr
+parks a capture until the shop has recorded the payment, so the order no longer looks unpaid:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\Subject;
+
+// In handle() for a PaymentCaptured whose order the shop does not show as paid yet.
+$ledger = app(DeliveryQueries::class)->statusOf('afina/scommerce/ledger.v1', $event->event_id);
+
+if ($ledger !== null && !in_array($ledger, DeliveryStatus::SETTLED, true)) {
+    return DeliveryOutcome::park(
+        'AWAITING_PAYMENT_RECORD',
+        "The shop has not recorded this payment of order {$orderId} yet.",
+        // Recording the payment changes the order, and the OrderUpdated of the order wakes this delivery.
+        Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId])->toArray(),
+        remedy: 'aExample::global.remedy_shop_ledger',
+    );
+}
+```
+
+- **Wake.** A subject (`Delivery\Subject`) is the `source`, `entity_type` and `entity_id` of events. Any event of a
+  `$wakeOn` subject, whoever publishes it, makes the parked delivery due in the transaction that stores the event,
+  without polling. Pass one subject or a list; an empty list relies on the recheck alone. When the condition is not
+  an event, for example an invoice your package created itself, wake the deliveries yourself with
+  `Delivery\Parking::wake($subject, $consumerId)` on the container's `Parking`; a subject no event carries, such as
+  aDolibarr's `order_export`, works for that too.
+- **Recheck and deadline.** A parked delivery also runs again after 1 minute, then 2, 4 and so on, up to
+  `delivery.park.recheck_max_minutes` (360). The deadline is `$until`, but no later than `delivery.park.max_days` (90)
+  after the delivery was first parked; `delivery.park.max_days_by_consumer` sets other limits per consumer id or
+  prefix. Parking again can bring the deadline forward, never push it back. At the deadline the delivery runs once
+  more, and if it parks again it goes `dead` with the error code `PARKED_EXPIRED`, keeping what it waited for.
+- **Remedy.** `$remedy`, a translation key of your package or plain text, tells the operator what to do meanwhile.
+  It is kept while the delivery stays parked.
+- **Operators.** The Deliveries tab of the manager module, the MCP tools and `php artisan afina:deliveries` run a
+  waiting delivery now (`afina.delivery.retry_now`, `retry-now`), retry every delivery with an error or park code
+  (`afina.deliveries.retry`, `retry --code=AWAITING_PAYMENT_RECORD`) and wake the deliveries of a subject
+  (`afina.deliveries.wake`, `wake --subject=scommerce:order:42`). Your package can do the same through
+  `DeliveryOperations::retryNow()`, `retryCode()` and `wake()`, with an actor and a reason, for example after it fixed
+  the cause itself.
+
+See [Parked deliveries](../delivery.md#parked-deliveries).
+
+### Idempotency and order
+
+- A delivery can run more than once: a lost lease, a crash before the outcome was written, an operator redelivery.
+  Make every effect idempotent on the event id, or on a key derived from it. Remote writes go through the
+  `OperationRunner` (section 6), which gives you this for free.
+- Within one aggregate (`source`, `source_entity_type`, `source_entity_id`) a consumer gets event n+1 only after
+  event n succeeded or was ignored. A failing delivery holds back later events of that aggregate for that consumer
+  only.
+- Read what you need from the source at handling time rather than trusting a big payload. aDolibarr's events only
+  say which order; the order itself is loaded from the shop.
+
+### Batches and lanes
+
+Start with `EventSubscriberInterface`. Move up only when you need more:
+
+- `RecordSubscriberInterface`: `handleRecord(EventRecord)` gets the whole stored record (stream position, payload
+  hash, redactions) instead of the bare envelope.
+- `BatchRecordSubscriberInterface`: `handleBatch()` takes up to `maxBatchSize()` records in one call and returns an
+  outcome per event id. Use it when the service has a bulk endpoint.
+- `LaneSubscriberInterface`: also separates history (older events from a catch-up) from live events and lets a
+  partial live batch wait `lingerSeconds()`. The hosted transport uses it.
+
+### Re-running after a mapping is saved
+
+When a delivery fails on a missing mapping, the operator saves the mapping and expects the order to go through. Listen
+with `MappingRepository::onSaved()` and redeliver your dead deliveries that failed on that key with
+`DeliveryOperations::redeliver($deliveryId, $actorId, $reason)`. The listener runs after the commit and must only
+schedule work. aDolibarr's `requeueOnMapping()` is a complete example.
+
+### Waking parked deliveries after a change
+
+A delivery parked on something that is not an event, such as an order no connection takes yet, wakes by itself after
+a mapping of its consumer's connection (or of the default scope of its environment) is saved, and after that
+connection is created, changed or enabled. aFina calls `DeliveryOperations::wakeParked()` then for the consumers
+bound to the connection and those bound to none in its environment. For anything else, call
+`wakeParked($consumerId, $connectionId, $reason)` yourself: it makes up to `WAKE_PARKED_BATCH` (500) parked
+deliveries due per call, only parked ones, and is safe to repeat. With `$connectionId` it skips deliveries of events
+of other connections. Pass `$actorId` only for an operator's request; then it needs a reason and is always recorded.
+Every written mapping save wakes, so a handler that saves a mapping and then parks would wake the parked deliveries
+of its connection on every pass: save mappings from imports and operator actions, not from `handle()`.
+
+
+## Operations with an external service
+
+Every call that changes something remotely (create an invoice, capture a payment) goes through
+`Operations\OperationRunner::run($request, $effect, $recover)`. It runs the effect at most once per idempotency key and
+keeps track of calls whose outcome is unknown, such as a timeout after the request was sent.
+
+```php
+<?php
+
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+
+$request = new OperationRequest(
+    idempotencyKey: "aexample/{$connectionId}/invoice/create/{$orderId}",
+    class: OperationClass::NORMAL_WRITE,
+    body: ['order_id' => $orderId],
+    scope: 'invoices',
+    connectionId: $connectionId,
+    environment: $environment,
+    target: "order:{$orderId}",
+    recovery: RecoveryStrategy::QUERY,
+);
+
+// After the last dispatch, until when an empty search can still miss the invoice: the request may still arrive
+// (the HTTP timeout, here 30 s, at least the lease), the service may still be processing it, and a new invoice may
+// not be searchable yet. The last two are the provider's documented bounds; without them, never answer absent.
+$window = max(30, (int) config('cms.settings.aFina.operations.lease_seconds', 300))
+    + ExampleApi::MAX_PROCESSING_SECONDS + ExampleApi::SEARCH_DELAY_SECONDS + 60; // plus a clock margin
+
+$result = app(OperationRunner::class)->run(
+    $request,
+    // The effect: pass the key on wherever the service supports idempotency keys.
+    fn (OperationContext $op) => $api->createInvoice($orderId, $op->idempotencyKey),
+    // The recovery: only reads. Search from when the operation was first recorded, not from now.
+    function (OperationContext $op) use ($api, $orderId, $window): Recovery {
+        // Nothing found proves absence only once the last request can no longer arrive, finish or stay hidden.
+        // Take the time before the search: a search that starts inside the window can miss an invoice that
+        // becomes visible while it runs.
+        $sentAt = $op->lastDispatchedAt ?? $op->createdAt;
+        $windowOver = $sentAt !== null && time() > $sentAt->getTimestamp() + $window;
+
+        try {
+            $found = $api->findInvoiceByOrder($orderId, $op->createdAt);
+        } catch (\Throwable $e) {
+            return Recovery::inconclusive($e->getMessage());
+        }
+
+        if ($found !== null) {
+            return Recovery::found($found);
+        }
+
+        return $windowOver ? Recovery::absent() : Recovery::inconclusive('The create may still be in flight.');
+    },
+);
+
+if ($result->succeeded()) {
+    $invoice = $result->result;
+}
+```
+
+- **The key is deterministic.** Build it from what the operation is about (connection, action, local id), never from
+  a time or a random value, so a retry from another worker or a redelivery reaches the same operation. The same key
+  with a different request throws `OperationConflictException`.
+- **`OperationContext`** carries the operation id, the idempotency key, the attempt number and two times.
+  `OperationContext::$createdAt` is when the operation was first recorded, the same in every attempt: search the
+  service from then on, not from now. `OperationContext::$lastDispatchedAt` is when the runner last handed the
+  operation to the effect: now in the effect, the latest attempt in a recovery. Both have second precision and may
+  read back up to a second early, so keep a margin.
+- **Recovery answers.** `found` settles the operation as succeeded with the result you found; `absent` proves the
+  effect never happened, so it may run again; `failed` settles it as failed; `inconclusive` (or an exception) leaves
+  it `unknown`, and the next `run()` with the same key asks your recovery again. Answer `absent` only when your
+  search can really prove it, otherwise the effect runs twice.
+- **When an empty search proves absence.** Only when three bounds are known, counted from `lastDispatchedAt`, or
+  from `createdAt` when it is null, never from now:
+  - how long a request may take to reach the service: your HTTP client's timeout, at least the operation lease
+    (`operations.lease_seconds`, 300);
+  - how long the service may go on processing a request it got: some keep working after the client gave up;
+  - how long a new object may take to show up in the search: some searches are eventually consistent.
+
+  The last two are the provider's. Take them from its documentation, or from a guarantee such as "the object is
+  stamped when the request arrives and the list filters on that stamp, with consistent reads". Answer `absent` only
+  once their sum plus a clock margin has passed. When the provider gives no such bound, never answer `absent`: answer
+  `inconclusive`, and the operation stays `unknown` for the next run and for the operator. A null time means unknown
+  too: when both are null, a miss stays `inconclusive`. Passing the provider idempotency key on (see the effect
+  above) is the second safeguard: a re-sent create that the provider still remembers by its key returns the first
+  object instead of a second one.
+
+  aFinaStripe's `StripeProvider::recoverCreate()` lists Checkout Sessions by Stripe's `created` stamp, from the record
+  time less 60 s to the end of the last dispatch window (the lease or its 80 s HTTP timeout, whichever is longer, plus
+  60 s) and matches its metadata; its create always passes the operation's idempotency key on. Finance passes the same
+  two times to a refund lookup as `RefundRequest::$operationCreatedAt` and `$operationLastDispatchedAt`.
+- **What the effect throws.** `OperationRejectedException` for a definite refusal (`failed`), and
+  `OperationNotSentException` when the request provably never left (back to `pending`). Anything else makes the
+  outcome `unknown`.
+- **Never inside a transaction.** `run()` refuses to start inside one: the request must be committed as `pending`
+  before anything is sent, and a remote call must never hold database locks.
+- **Reading the result.** `succeeded()`; `needsRecovery()` when the outcome is unknown; `retryable()` while it is
+  pending or running elsewhere. In a subscriber, turn the last two into a retryable exception and let the next
+  delivery attempt pick up the recorded state.
+- **Irreversible operations** need a `LocalAuthorization` (an actor and a reason) in the request.
+
+To let an operator start one of your operations through the `afina.operation.run` MCP tool, register an
+`OperationDescriptor` with `OperationRegistry::register()` (or declare it in your connector manifest's `operations`)
+and a handler implementing `OperationHandlerInterface` with `OperationHandlers::register($connector, $operation,
+$handler)`. Operations without a handler are listed but cannot be run. See [Operations](../operations.md#operations) and
+[AI agents (MCP)](../mcp.md#ai-agents-mcp).
+
+
+## Mappings
+
+`Mappings\MappingRepository` stores what a site value means in the service, per connection and environment: a SKU to a
+product id, a payment method code to a payment type, a tax rate to a tax code. `resolve(new MappingQuery($domain,
+$sourceKey, $connectionId, $environment))` looks up the exact key, then the wildcard `*` of the same scope, and never
+crosses environments. `put(new MappingChange(...))` saves with a revision check. Operators maintain mappings in the
+manager and through `afina.mapping.save`; your connector reads them and fails with a clear `UNMAPPED_*` error when one
+is missing.
+
+## External references
+
+`References\ExternalReferenceRepository` remembers which remote object belongs to which local one (this shop customer is
+that ERP thirdparty). `find(ReferenceQuery)` looks up the binding, `attach(ReferenceBinding)` stores it (idempotent for
+the same remote id; a different remote id on an existing binding is a conflict), and `reverse(ExternalIdentity)` finds
+the local side of a remote id; `reverseMany()` and `existsForConnection()` are in
+[Reading kernel state](analytics-edge.md#reading-kernel-state). An erased data subject cannot be linked again.
+
+
+## Recording legal documents
+
+A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the
+shop and other packages see one history per document (see [Legal documents](../legal-documents.md#legal-documents)). aFina
+builds, numbers and validates nothing: your package does, and reports what happened. An efaktura.sk package
+sending a Peppol BIS 3 invoice does this:
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentChange;
+use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentRecipient;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\RecipientCheck;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Events\Money;
+
+$files = app(DocumentFiles::class);
+$registry = app(DocumentRegistry::class);
+
+// 1. Issued: store the UBL original and the PDF, then record the document with both.
+$ubl = $files->put($ublXml, DocumentFile::ORIGINAL, 'application/xml', name: 'FA-2027-0001.xml',
+    profile: 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0');
+$pdf = $files->put($pdfBytes, DocumentFile::VISUAL, 'application/pdf', name: 'FA-2027-0001.pdf');
+
+$result = $registry->record(new DocumentChange(
+    provider: 'efaktura',
+    environment: 'live',
+    kind: LegalDocument::INVOICE,
+    externalId: $efakturaId,                 // the issuing system's own id: recording it again changes nothing
+    connectionId: $connection->id(),
+    issuerId: '2020123456',                  // the seller's DIČ: the number is unique per issuer and series
+    jurisdiction: 'SK',
+    series: 'FA',
+    number: 'FA-2027-0001',
+    format: LegalDocument::PEPPOL_BIS3,
+    dates: new DocumentDates('Europe/Bratislava', issue: '2027-01-15', supply: '2027-01-14'),
+    totals: new DocumentTotals(new Money(12300, 'EUR'), taxBase: new Money(10000, 'EUR'), vat: new Money(2300, 'EUR'),
+        vatBreakdown: [['rate' => '23', 'base_minor' => 10000, 'vat_minor' => 2300, 'category' => 'S']]),
+    recipient: new DocumentRecipient('Odberateľ s.r.o.', 'SK', companyId: '12345678', taxId: '2021234567',
+        vatId: 'SK2021234567', peppolScheme: '0245', peppolId: '2021234567'),
+    links: [DocumentLink::order('scommerce', $orderId), DocumentLink::payment($paymentId)],
+    files: [$ubl, $pdf],
+    checks: [RecipientCheck::discovery('found', 'efaktura', $lookedUpAt, '0245:2021234567')],
+    deadlines: [new DocumentDeadline(DocumentDeadline::DELIVER_BY, '2027-01-29', 'Europe/Bratislava')],
+    statuses: [new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, $submittedAt, source: 'efaktura')],
+));
+$documentId = $result->document->id;
+
+// 2. The access point accepted it: its receipt, the Peppol message id, the status.
+$registry->attach($documentId, $files->put($receiptXml, DocumentFile::RECEIPT, 'application/xml'));
+$registry->amend($documentId, identifiers: ['peppol_message_id' => $messageId]);
+$registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED, $acceptedAt,
+    source: 'peppol', evidence: $messageId));
+
+// 3. Delivered, or the recipient turned out not to be registered for Peppol.
+$registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, $deliveredAt, source: 'peppol'));
+$registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', 'efaktura', $failedAt, '0245:2021234567')]);
+$registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $failedAt,
+    reason: 'recipient_not_registered', source: 'peppol'));
+
+// 4. The buyer's answer is a dimension of its own: delivered never means accepted.
+$registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, DocumentStatus::REJECTED, $answeredAt,
+    reason: $buyerReason, source: 'peppol', actor: 'buyer'));
+```
+
+- **One document, many reports.** `record()` finds the document by provider, connection, environment and
+  `externalId`, adds what is new (links, files, identifiers, deadlines, checks, statuses) and publishes events only
+  for statuses that became current. Report a draft with `lifecycle: DocumentStatus::DRAFT`; its content may change
+  until it is issued (the default). Once issued, other content, another original or another value of an identifier
+  throws `DocumentConflictException` (with the differing `fields`) and changes nothing. A correction is a new
+  document: `kind: LegalDocument::CREDIT_NOTE` with `DocumentLink::document($documentId, 'corrects')`; move the
+  original to `cancelled` with `transition()` only when the law says the original is cancelled.
+- **Statuses.** `StatusReport` names the dimension, the status, when it happened (UTC; now by default) and where it
+  came from (`source`, `actor`, `evidence`, `reason`; reasons are masked for secrets). A report older than the
+  current one of its dimension lands in the history with `applied` false and no event; the same report twice is
+  ignored. Give the provider's time wherever you have it: in a repeated `record()` a status without a time that its
+  dimension already had is skipped, so a retried `record()` never moves a status back. The lifecycle never goes back
+  (`DocumentTransitionException`); every other dimension accepts any status after any other, so retry a failed
+  delivery by reporting `pending` or `sent` again with `transition()`.
+- **Not registered for Peppol** is `delivery: failed` with the reason and the discovery result, on the same
+  document. Do not issue a second invoice or e-mail a PDF on your own: show the owner the state and let them choose.
+- **Files.** `DocumentFiles::put()` takes a string or a stream, refuses more than `documents.max_bytes` and stores
+  the bytes once under their SHA-256 on aFina's private disk; pass `sourceUrl` to record where your service keeps a
+  copy too. `DocumentFiles::read()` returns a stream after checking the hash and size. A file whose bytes an
+  erasure removed meanwhile is refused by `record()` and `attach()`: `put()` it again. Never link to a file
+  directly: the manager offers downloads to managers with `afina_documents_view`.
+- **Events.** `DocumentIssued` and `DocumentStatusChanged` (`DocumentContract::TYPES`) have the document as their
+  subject (`LegalDocument::SOURCE`, `LegalDocument::ENTITY`, the document id) and list the linked orders, so
+  subscribe to them like any event; read the recipient, number and history with `DocumentQueries`. A delivery parked
+  on an order (`Subject::of()` with the shop's source, `order` and the order id) wakes when a document of that order
+  changes.
+- **Legal dates and money.** Give dates as the document prints them, in the issuer's zone, never cut from a UTC
+  time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
+  the issue date. Totals are not negative: a credit note says what it is by its kind.
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentStatus;
+
+$documents = app(DocumentQueries::class);
+
+foreach ($documents->forOrder($orderId, 'live', commerceSource: 'scommerce', orderLocalType: 'order') as $document) {
+    $delivery = $document->status(DocumentStatus::DELIVERY);  // null until reported
+    $history = $documents->history($document->id, DocumentStatus::DELIVERY);
+    $xml = stream_get_contents(app(DocumentFiles::class)->read($document->original()));
+}
+
+$same = $documents->findByNumber('live', 'SK', '2020123456', 'FA-2027-0001', series: 'FA');
+```
+
+## Document deadlines
+
+Your package computes the deadlines of its documents from the law it knows; aFina stores them, watches them and
+publishes events (see [Deadlines](../legal-documents.md#deadlines)). aFina never computes a deadline and does not claim one is
+legally right, so give the rule as `basis`: the manager shows it next to the date.
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+
+$registry = app(DocumentRegistry::class);
+
+// Record: with the document, or later with amend(). Reporting `reported` meets this one by itself.
+$registry->amend($documentId, deadlines: [
+    new DocumentDeadline(DocumentDeadline::REPORT_BY, '2027-01-20', 'Europe/Bratislava', basis: 'SK 222/2004 § 85o',
+        fulfilledBy: [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]),
+    new DocumentDeadline(DocumentDeadline::ADVANCE_DOCUMENT_BY, '2027-01-30', 'Europe/Prague', basis: 'CZ 235/2004 Sb. § 28'),
+]);
+
+// Met: no status says so, so report it with the time and a reference to the proof.
+$registry->fulfil($documentId, DocumentDeadline::ADVANCE_DOCUMENT_BY, $taxDocumentIssuedAt, evidence: $taxDocumentId);
+
+// Where they stand: open, warned, overdue, fulfilled or waived.
+foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
+    $late = $watched->late();  // met after its last day ended
+}
+```
+
+- **Recording.** One deadline per kind and document; a later one of the same kind replaces it. The same deadline
+  again changes nothing. A new last day reopens a deadline that is still watched (open, warned or overdue), so it
+  warns and can be missed again for that day; a fulfilled or waived deadline stays so. An end the deadline had
+  before (a stale replay of your first report, say) comes back with its state and events: no end is announced twice. `$due` is the last day in `$timeZone`: the
+  deadline is missed at the following midnight there.
+- **Fulfilling.** `fulfilledBy` maps dimensions to statuses: the first of them that becomes current on the document
+  fulfils the deadline as of the status time, with the status evidence, also when the document had reached it before
+  the deadline was recorded. A report that arrives late (older than the current status of its dimension) fulfils
+  nothing. Otherwise call `DocumentRegistry::fulfil()`; a second call changes nothing, and a deadline fulfilled after
+  it was missed keeps its `DocumentDeadlineMissed` (`WatchedDeadline::late()` says so).
+- **Taking one off.** A package fulfils a deadline that no longer applies (with the evidence why, such as the id of the
+  cancelling document); only an operator with `afina_manage` waives one, with a reason, on the Documents tab.
+- **Events.** Subscribe to `DocumentContract::DEADLINE_TYPES` (`DocumentDeadlineApproaching`,
+  `DocumentDeadlineMissed`) like any document event: the subject is the document and the payload carries its orders
+  and statuses and `deadline_kind`, `due`, `time_zone`, `due_at` and `basis`. They are not in `DocumentContract::TYPES`,
+  so a subscriber to the status events does not get them. Each is published once per deadline end; the miss is
+  dated at the end of the last day. aFina sends no e-mail: an alert is your subscriber's choice.
+
+
+## Reading orders
+
+Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
+`OrderProviderInterface` has only `get()`. A source that can enumerate orders also implements
+`OrderQueryProviderInterface`, which extends it with `list()`, `openOrders()` and `changes()`. The sCommerce adapter
+does, and aFina binds both interfaces to it. Another engine may implement only `get()`, so resolve
+`OrderProviderInterface` and check `instanceof`. That way you query the same source you read single orders from:
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\ChangeQuery;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderQuery;
+use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
+
+$shop = $app->make(OrderProviderInterface::class);
+
+if (!$shop instanceof OrderQueryProviderInterface) {
+    // This source reads single orders only: reconcile by the ids you already know.
+    return;
+}
+
+$cursor = null;
+
+do {
+    $page = $shop->openOrders(new OrderQuery(environment: 'live', cursor: $cursor, limit: 200));
+
+    foreach ($page->items as $order) {
+        // $order->revision, $order->customer?->vatId, $order->billingAddress?->country, ...
+    }
+
+    $cursor = $page->nextCursor;
+} while ($cursor !== null);
+
+// Keep the returned cursor after every call, also when the page is empty.
+$changes = $shop->changes(new ChangeQuery(cursor: $savedCursor, limit: 100));
+$savedCursor = $changes->nextCursor;
+```
+
+- `list(OrderQuery)`: all orders, cancelled and soft-deleted ones included, by id. Filters: `environment` (`live` or
+  `test`), the creation period `[createdFrom, createdBefore)`, `statuses`, `paymentStatuses` (the shop's own codes)
+  and `ids` (at most 1,000). An empty list means no filter.
+- `openOrders(OrderQuery)`: the same filters, limited to orders not paid in full that are not deleted, cancelled,
+  returned or failed.
+- `changes(ChangeQuery)`: orders changed after the cursor, oldest change first, by `(updated_at, id)`, the keyset of
+  aFina's own scan. Orders with the same `updated_at` are neither skipped nor repeated.
+- Pages hold 1 to 200 orders (`limit`, default 50). Items are `OrderSnapshot` with the revision aFina stored for them
+  (0 for an order no event has carried yet). Cursors are opaque strings. `OrderPage::$nextCursor` is `null` on the
+  last page. `ChangePage::$nextCursor` is never `null`, and `hasMore` tells that more changes are waiting now. A
+  `changes` cursor and a `list`/`openOrders` cursor are not interchangeable.
+- What `changes()` cannot see: a write that does not move `updated_at`, a transaction that commits after a later
+  change was already read, intermediate states between two calls, and hard deletions. Reconcile with `list()` over a
+  period now and then.
+- Unlike aFina's scan, `changes()` has no baseline. Without a cursor it starts at the oldest change and walks every
+  order in the shop, history included. To follow only new changes, page through to the end once and keep the cursor.
+
+Snapshots also carry these fields. Each is `null` when the source did not store it or stored it in a wrong type,
+never guessed:
+
+- `customer` (`OrderCustomer`: `type` person or company, `name`, `company`, `vatId`, `vatValidated`, `email`,
+  `phone`) and `billingAddress` (`PostalAddress`: `name`, `company`, `line1`, `line2`, `city`, `postcode`, `region`,
+  `country`, `countryText`). Personal data: observe-only consumers never get them, so list the JSON Pointers you need
+  (`/customer/vat_id`, `/billing_address/country`) in your allowlist. `country` is ISO 3166-1 alpha-2 or `null`;
+  `countryText` keeps what the buyer entered. `vatValidated` is only a flag the site stored; aFina validates nothing.
+- `deliveryRequired`: whether anything is shipped; `null` when the source cannot tell.
+- `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order
+  paid in one payment.
+- `meta` (allowlisted, non-personal keys only), `lang` and `domain`.
+- `paymentMethod` (`PaymentMethod`: `code`, `kind`, `provider`, `label`): the method the buyer chose, `null` when
+  the order stored none. `kind` is one of `PaymentMethod::KINDS` (`bank_transfer`, `card`, `cash_on_delivery`,
+  `cash`, `wallet`, `other`), or `null` when the site did not classify the code. Not personal data.
+- On lines: `variantSku` (the effective SKU when it differs from the product SKU), `unitPriceNet`, `unitPriceGross`,
+  `taxNet` and `taxGross`.
+
+Where each field comes from in sCommerce, and which ones it never stores, is in [Order snapshot
+fields](../scommerce-adapter.md#order-snapshot-fields). New fields do not make old orders change: an order whose content is
+otherwise unchanged publishes no `OrderUpdated` after aFina is updated. The payment method is the exception: an
+order stored before it that has one gets one `OrderUpdated` on its next save, carrying the method.
+
+## Reference
+
+- [Delivery to consumers](../delivery.md)
+- [Parked deliveries](../delivery.md#parked-deliveries)
+- [Operations with an external service](../operations.md#operations)
+- [Document register](../legal-documents.md)
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](../videos.md):
+
+- [A failed delivery with a remedy](../videos.md#a-failed-delivery-with-a-remedy)
+- [Retry with a reason](../videos.md#retry-with-a-reason)
+- [Close without delivery](../videos.md#close-without-delivery)
+- [A mapping fixes the export](../videos.md#a-mapping-fixes-the-export)
+- [Consumers](../videos.md#consumers)
+
+Coming soon: Park until a business condition is met; Legal document issued (Fakturoid); eFaktura document and deadline; aZoho export of an order.

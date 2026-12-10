@@ -14,9 +14,9 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 ## Features
 
 ### Payments
-- [Payment providers](docs/finance.md): plug in a provider, open payments, record verified captures.
-- [Webhook receipts](docs/finance.md): signed notifications stored first, settled by a worker, never recorded twice.
-- [Quarantine of unmatched receipts](docs/finance.md): unknown payments and accounts wait for an operator, never matched by amount.
+- [Payment providers](docs/finance.md#payment-providers): plug in a provider, open payments, record verified captures.
+- [Webhook receipts](docs/finance.md#webhook-receipts): signed notifications stored first, settled by a worker, never recorded twice.
+- [Quarantine of unmatched receipts](docs/finance.md#quarantine-of-unmatched-receipts): unknown payments and accounts wait for an operator, never matched by amount.
 - [Internal payment sources](docs/finance.md#internal-payment-sources): gift cards and other non-provider payments.
 - [Payment events and facts](docs/payment-events.md#payment-events): one event stream for every payment, for listeners and analytics.
 
@@ -35,6 +35,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Background jobs](docs/operations.md#background-jobs): a queue drained from the CMS scheduler.
 - [sCommerce adapter](docs/scommerce-adapter.md): orders of an existing shop, optional.
 - [Integrating a package](docs/integration.md): the guide for provider and consumer packages.
+- [Integration by case](docs/integration/README.md): shop, payment provider, accounting and ERP, subscriptions, analytics, operator.
 
 ### Legal documents
 - [Document register](docs/legal-documents.md): one history per invoice, receipt or fiscal document; issued evidence never changes.
@@ -54,7 +55,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 
 ### Privacy
 - [Data minimisation](docs/privacy.md): a consumer sees only the fields it needs.
-- [Data subjects](docs/integration.md#data-subjects): export and erasure requests.
+- [Data subjects](docs/integration/analytics-edge.md#data-subjects): export and erasure requests.
 
 ## Requirements
 
@@ -109,7 +110,7 @@ They run only if the server's cron calls the CMS scheduler every minute, for exa
 
 ## Documentation
 
-- [Integrating a package](docs/integration.md) (a series under `docs/integration/` is planned)
+- [Integrating a package](docs/integration.md), [Integration by case](docs/integration/README.md)
 - [Events](docs/events.md), [Payment events and facts](docs/payment-events.md)
 - [Delivery](docs/delivery.md), [Operations and background jobs](docs/operations.md)
 - [Connections and secrets](docs/connections.md)

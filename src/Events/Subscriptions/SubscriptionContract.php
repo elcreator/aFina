@@ -72,7 +72,7 @@ final class SubscriptionContract
     /**
      * Minimisation policy for a consumer of these events, e.g. a subscriptions package: every member of the three
      * types, which carry no personal data. The default observe view keeps only id, status, time and environment.
-     * Install it for the consumer id unless the site owner configured one (docs/integration.md, Minimisation).
+     * Install it for the consumer id unless the site owner configured one (docs/integration/analytics-edge.md, Minimisation).
      */
     public const MINIMISATION = [
         'mode' => Minimiser::ALLOWLIST,

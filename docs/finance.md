@@ -4,6 +4,8 @@
 never references it. It covers opening payments, recording verified captures and refunds. Capture and deposit
 operations come later.
 
+## Payment providers
+
 - **Providers.** A provider implements `Finance\Contracts\PaymentProviderInterface`. For notifications it also
   implements `WebhookPaymentProvider`: `verify()` turns the raw request into a `VerifiedNotification`, and
   `normalize()` accepts only that type. Register a provider with
@@ -26,6 +28,8 @@ operations come later.
   `TooManyAttemptsException` (`AFINA_TOO_MANY_ATTEMPTS`) before storing anything or calling the provider, so a
   checkout cannot be used to try card after card. Only outcomes `failure` and `rejected` count (kept in
   `afina_payments.failure_outcome`); an expired or canceled checkout never locks an order.
+## Webhook receipts
+
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
   session and CSRF middleware, and its token only selects the connection. The provider verifies the raw body. A
   request that fails verification is rejected and nothing is stored. A verified one is stored, encrypted, as a
@@ -33,6 +37,8 @@ operations come later.
   retries. A fact links to its payment by remote payment id, or by its own payment reference when the remote id is
   another object of that payment. The same event id with a different body, a notification for another environment
   or account, and an unknown payment are quarantined, never matched by amount.
+## Quarantine of unmatched receipts
+
 - **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing
   after ten attempts goes there too (`processing_failed`). Each move into quarantine stamps `quarantined_at` and fires
   `afina.FinanceReceiptQuarantined`. The Payments tab lists them by metadata only (provider, environment, connection,
@@ -44,6 +50,8 @@ operations come later.
   replayed. `--dismiss=<id> --reason="..."` closes one without processing (status `dismissed`) and keeps who
   (`--actor`, default `console`), when and why; no receipt or payload is ever deleted. Both act only on a receipt
   that is quarantined at that moment, so a repeat changes nothing.
+## Facts and events
+
 - **Facts and events.** Each receipt's facts are applied in one transaction: the journal row in
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
   provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
