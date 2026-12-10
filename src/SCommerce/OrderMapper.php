@@ -212,7 +212,7 @@ final class OrderMapper
                 self::optionalMoney($line['unit_price_gross'] ?? null, $currency),
                 null, // sCommerce stores unit prices net and gross, not line amounts
                 null,
-                self::gtin($line['gtin'] ?? $line['ean'] ?? null),
+                self::gtin($line['gtin'] ?? null) ?? self::gtin($line['ean'] ?? null),
             );
         }
 
