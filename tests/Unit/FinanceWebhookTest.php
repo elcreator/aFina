@@ -347,6 +347,28 @@ it('quarantines every notification while the connection\'s account key is provis
         ->and(afinaFinancePayment($payment)->status)->toBe('pending');
 });
 
+it('stores a receipt under the real key when the account is bound while the notification is verified', function () {
+    $payment = afinaFinancePay();
+    $repo = $this->app->make(ConnectionRepository::class);
+    $id = afinaFinanceConnectionFor('test')->id();
+    DB::table('afina_connections')->where('id', $id)->update(['account_key' => \Elcreator\aFina\Connections\Connection::provisionalAccountKey($id), 'account_key_bound_at' => null]);
+    $stale = $repo->get($id);
+    $body = afinaFinanceBody('evt_2', 'payment.captured', $payment);
+    $notification = afinaFinanceMock()->verify(new \Elcreator\aFina\Finance\Data\WebhookRequest($stale, $body,
+        ['x-mock-signature' => MockPaymentProvider::sign($body, AFINA_FINANCE_SECRET . '_test', Carbon::now()->getTimestamp())],
+        Carbon::now()->toDateTimeImmutable(), new \Elcreator\aFina\Finance\Data\ScopedCredentials(fn () => $repo->credentials($id))));
+    // The binding commits between loading the connection and storing the receipt.
+    $repo->bindAccountKey($stale, 'acct_demo');
+
+    $store = new ReflectionMethod(WebhookReceiver::class, 'store');
+    [, $outcome] = $store->invoke($this->app->make(WebhookReceiver::class), $stale, $notification);
+
+    expect($outcome)->toBe(ReceiptProcessor::RECEIVED)
+        ->and(DB::table('afina_finance_webhook_receipts')->pluck('account_key')->all())->toBe(['acct_demo'])
+        ->and(afinaFinanceDeliver($body)->outcome)->toBe('duplicate')
+        ->and(DB::table('afina_finance_webhook_receipts')->count())->toBe(1);
+});
+
 it('acknowledges verified event types Finance does not handle without facts', function () {
     $payment = afinaFinancePay();
 
