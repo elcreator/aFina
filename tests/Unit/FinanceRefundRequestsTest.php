@@ -114,7 +114,7 @@ it('refunds an approved request once, however often it is approved, and announce
         ->and((int) afinaFinancePayment($payment)->refunded_minor)->toBe(10000)
         ->and($decided)->toHaveCount(1)
         ->and($decided[0]->payload)->toMatchArray(['decision' => 'approved', 'amount_minor' => 10000, 'reason' => 'kept the welcome pack',
-            'refund_id' => $approved->refundId, 'decided_by' => 'manager:7']);
+            'refund_id' => $approved->refundId, 'decided_by' => 'manager:7', 'bank_days' => 10]);
 });
 
 it('rejects with a reason and refunds nothing; a decided request takes no other decision', function () {
@@ -131,7 +131,8 @@ it('rejects with a reason and refunds nothing; a decided request takes no other 
         ->and($this->mock->refunds)->toBe([])
         ->and(DB::table('afina_refunds')->count())->toBe(0)
         ->and(afinaRequestEvents('RefundRequestDecided'))->toHaveCount(1)
-        ->and(afinaRequestEvents('RefundRequestDecided')[0]->payload)->toMatchArray(['decision' => 'rejected', 'amount_minor' => 12500]);
+        ->and(afinaRequestEvents('RefundRequestDecided')[0]->payload)->toMatchArray(['decision' => 'rejected', 'amount_minor' => 12500])
+        ->and(afinaRequestEvents('RefundRequestDecided')[0]->payload)->not->toHaveKey('bank_days');
 
     $other = afinaRequestCreate($payment, 100, 'k2');
     afinaRequests()->approve($other->id, 'manager:7');
@@ -211,8 +212,16 @@ it('lets the requester cancel a waiting request only', function () {
 
 it('binds the decisions contract to the refund requests through the Finance service provider', function () {
     $app = afinaFinanceBoot();
+    $app['config']->set('cms.settings.aFina.finance.refund_bank_days', 5);
     (new FinanceServiceProvider($app))->register();
+    $app->make(\Elcreator\aFina\Finance\ProviderRegistry::class)->registerProvider(\Elcreator\aFina\Finance\Testing\MockPaymentProvider::manifestDefinition(),
+        \Elcreator\aFina\Finance\Testing\MockPaymentProvider::class);
+    AfinaTestCore::$loginUserId = 7;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    $payment = afinaRequestsCaptured();
+    $app->make(RefundRequests::class)->approve(afinaRequestCreate($payment)->id, 'manager:7');
 
-    expect($app->make(RefundRequestDecisions::class))->toBeInstanceOf(RefundRequests::class)
+    expect(afinaRequestEvents('RefundRequestDecided')[0]->payload['bank_days'])->toBe(5)
+        ->and($app->make(RefundRequestDecisions::class))->toBeInstanceOf(RefundRequests::class)
         ->and($app->make(RefundRequestDecisions::class))->toBe($app->make(RefundRequests::class));
 });

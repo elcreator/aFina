@@ -46,6 +46,72 @@
         </section>
     @endif
 
+    @if(($requests = $data['requests'] ?? null) !== null && ($requests['refund_requests'] !== [] || isset($filters['request_status'])))
+        <section class="af-card" style="margin-bottom:.75rem">
+            <h3>{{ $ui->t('ui_refund_requests') }}
+                @if($requests['waiting']['count'] > 0)<span class="af-badge is-warn">{{ $requests['waiting']['count'] }}</span>@endif
+                @if($requests['waiting']['old'] > 0)<span class="af-badge is-bad">{{ $ui->t('ui_refund_requests_old', ['n' => $requests['waiting']['old']]) }}</span>@endif
+            </h3>
+            <p class="af-small af-muted">{{ $ui->t('ui_refund_requests_intro', ['days' => $requests['old_after_days']]) }}</p>
+            <form class="af-filters" method="get" action="{{ $ui->moduleUrl }}">
+                <input type="hidden" name="tab" value="payments">
+                <label>{{ $ui->t('ui_status') }}
+                    <select name="request_status"><option value="">{{ $ui->t('ui_all') }}</option>
+                        @foreach(['requested', 'approved', 'refunded', 'failed', 'rejected', 'cancelled'] as $status)<option value="{{ $status }}" @selected(($filters['request_status'] ?? '') === $status)>{{ $ui->t('ui_refund_request_' . $status) }}</option>@endforeach
+                    </select>
+                </label>
+                <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_filter') }}</button>
+            </form>
+            <table class="af-table">
+                <thead><tr><th>{{ $ui->t('ui_time') }}</th><th>{{ $ui->t('ui_amount') }}</th><th>{{ $ui->t('ui_refund_request_reason') }}</th><th>{{ $ui->t('ui_status') }}</th><th>{{ $ui->t('ui_order') }}</th><th></th></tr></thead>
+                <tbody>
+                @foreach($requests['refund_requests'] as $q)
+                    <tr>
+                        <td class="af-small">{{ $ui->time($q['created_at']) }}
+                            @if($q['age_seconds'] !== null)<br><span class="af-badge {{ $q['old'] ? 'is-bad' : '' }}" title="{{ $q['old'] ? $ui->t('ui_refund_request_old_hint') : '' }}">{{ $ui->age($q['age_seconds']) }}</span>@endif</td>
+                        <td class="num">{{ $ui->money($q['amount_minor'], $q['currency']) }}@if($q['full']) <span class="af-small af-muted">{{ $ui->t('ui_refund_request_full') }}</span>@endif
+                            @if($q['approved_minor'] !== null && $q['approved_minor'] !== $q['amount_minor'])<br><span class="af-small">{{ $ui->t('ui_refund_request_approved_amount', ['amount' => $ui->money($q['approved_minor'], $q['currency'])]) }}</span>@endif</td>
+                        <td>{{ $ui->t('ui_refund_reason_' . $q['reason_code']) }}
+                            <br><span class="af-small af-muted">{{ $ui->t('ui_refund_requester_' . $q['requested_by']) }} · {{ $q['source'] }}</span>
+                            @if($q['note'] !== '')<br><span class="af-small">{{ $q['note'] }}</span>@endif
+                            @foreach($q['evidence'] as $name => $value)<br><span class="af-small af-muted">{{ $name }}: <code>{{ is_bool($value) ? ($value ? 'true' : 'false') : $value }}</code></span>@endforeach</td>
+                        <td><span class="af-badge {{ ['refunded' => 'is-ok', 'failed' => 'is-bad', 'requested' => 'is-warn'][$q['status']] ?? '' }}">{{ $ui->t('ui_refund_request_' . $q['status']) }}</span>
+                            @if($q['error'])<br><code class="af-small">{{ $q['error'] }}</code>@endif
+                            @if($q['decided_by'])<br><span class="af-small af-muted">{{ $q['decided_by'] }} · {{ $ui->time($q['decided_at']) }}</span>@endif
+                            @if($q['decision_reason'] !== '')<br><span class="af-small">{{ $q['decision_reason'] }}</span>@endif</td>
+                        <td>@if($q['order'])<a href="{{ $ui->url(['tab' => 'payments', 'order' => $q['order']['id']]) }}">{{ $q['order']['id'] }}</a>@endif
+                            <br><span class="af-small af-muted">{{ $q['provider'] }} · {{ $q['environment'] }}</span></td>
+                        <td>
+                            @if($canRefund && $q['status'] === 'requested')
+                                <details class="af-act"><summary>{{ $ui->t('ui_refund_request_approve') }}</summary>
+                                    <form class="af-form" method="post" action="{{ $ui->action('payments/refund-requests/approve') }}">
+                                        @include('aFina::manager.partials.form')
+                                        <input type="hidden" name="request" value="{{ $q['id'] }}">
+                                        <label>{{ $ui->t('ui_refund_request_amount_minor') }}<input type="number" name="amount_minor" min="1" max="{{ $q['amount_minor'] }}" value="{{ $q['amount_minor'] }}" required></label>
+                                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                                        <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_refund_request_confirm', ['currency' => $q['currency']]) }}</label>
+                                        <button type="submit" class="af-btn">{{ $ui->t('ui_refund_request_approve') }}</button>
+                                    </form>
+                                </details>
+                                <details class="af-act"><summary>{{ $ui->t('ui_refund_request_reject') }}</summary>
+                                    <form class="af-form" method="post" action="{{ $ui->action('payments/refund-requests/reject') }}">
+                                        @include('aFina::manager.partials.form')
+                                        <input type="hidden" name="request" value="{{ $q['id'] }}">
+                                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                                        <input type="hidden" name="confirm" value="1">
+                                        <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_refund_request_reject') }}</button>
+                                    </form>
+                                </details>
+                            @endif
+                        </td>
+                    </tr>
+                @endforeach
+                </tbody>
+            </table>
+            @if($requests['has_more'])<p class="af-small af-muted">{{ $ui->t('ui_refund_requests_more', ['shown' => count($requests['refund_requests']), 'total' => $requests['total']]) }}</p>@endif
+        </section>
+    @endif
+
     @if($list !== null)
         <p class="af-muted">{{ $ui->t('ui_found', ['n' => $list['total']]) }}</p>
         @foreach($list['payments'] as $p)

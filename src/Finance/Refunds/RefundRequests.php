@@ -32,8 +32,11 @@ final class RefundRequests implements RefundRequestDecisions
     /** @var \Closure(string): bool */
     private \Closure $permitted;
 
-    /** @param (\Closure(string): bool)|null $permitted whether the current principal holds a permission; default: the signed-in manager */
-    public function __construct(private PaymentRefunder $refunder, private EventPublisher $publisher, ?\Closure $permitted = null)
+    /**
+     * @param (\Closure(string): bool)|null $permitted whether the current principal holds a permission; default: the signed-in manager
+     * @param int $bankDays business days a sent refund usually takes to reach the buyer; announced with an approval
+     */
+    public function __construct(private PaymentRefunder $refunder, private EventPublisher $publisher, ?\Closure $permitted = null, private int $bankDays = 10)
     {
         $this->permitted = $permitted ?? static fn (string $permission): bool => (int) evo()->getLoginUserID('mgr') > 0
             && (bool) evo()->hasPermission($permission, 'mgr');
@@ -180,7 +183,7 @@ final class RefundRequests implements RefundRequestDecisions
 
             // Announced once: when the approval first gets its refund.
             if ($row->refund_uuid === null) {
-                $this->publisher->publish(RefundRequestEvents::decided($this->row($requestId), $payment, RefundRequestRecord::APPROVED));
+                $this->publisher->publish(RefundRequestEvents::decided($this->row($requestId), $payment, RefundRequestRecord::APPROVED, $this->bankDays));
             }
         });
 

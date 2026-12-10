@@ -27,8 +27,11 @@ final class RefundRequestEvents
         ]);
     }
 
-    /** @param string $decision approved or rejected */
-    public static function decided(object $request, object $payment, string $decision): IntegrationEvent
+    /**
+     * @param string $decision approved or rejected
+     * @param int $bankDays for an approval: business days the refund usually takes to reach the buyer (`finance.refund_bank_days`)
+     */
+    public static function decided(object $request, object $payment, string $decision, int $bankDays = 0): IntegrationEvent
     {
         $approved = $decision === 'approved';
 
@@ -37,7 +40,7 @@ final class RefundRequestEvents
             'amount_minor' => $approved ? (int) $request->approved_minor : (int) $request->amount_minor,
             'reason' => (string) $request->decision_reason,
             'decided_by' => (string) $request->decided_by,
-        ] + ($approved ? ['refund_id' => (string) $request->refund_uuid] : []));
+        ] + ($approved ? ['refund_id' => (string) $request->refund_uuid, 'bank_days' => $bankDays] : []));
     }
 
     /** @param array<string, mixed> $members */

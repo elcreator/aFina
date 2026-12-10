@@ -72,7 +72,11 @@ class FinanceServiceProvider extends ServiceProvider
             recoverMaxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
             providerPendingMaxDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.provider_pending_max_days', 30) : 30),
         ));
-        $this->app->singleton(RefundRequests::class);
+        $this->app->singleton(RefundRequests::class, static fn ($app) => new RefundRequests(
+            $app->make(PaymentRefunder::class),
+            $app->make(EventPublisher::class),
+            bankDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.refund_bank_days', 10) : 10),
+        ));
         // The admin layer decides requests through this kernel contract, never through Finance classes.
         $this->app->bind(RefundRequestDecisions::class, RefundRequests::class);
     }
