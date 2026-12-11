@@ -139,9 +139,22 @@ final class Minimiser
         }
 
         foreach (array_keys($payload) as $key) {
-            if (!in_array($key, ['status', 'amount_minor', 'currency', 'money', 'environment'], true) && !($key === 'backfill' && isset($view['backfill']))
-                && !($key === 'payment_method' && $method !== null)) {
-                $redactions[] = ['path' => self::pointer('', (string) $key), 'method' => 'drop'];
+            $key = (string) $key;
+            $kept = match ($key) {
+                'status' => $view['status'] === $status,
+                'amount_minor', 'currency' => !is_array($payload['money'] ?? null) && isset($view[$key]),
+                'environment', 'backfill', 'payment_method' => isset($view[$key]),
+                default => false,
+            };
+
+            if ($key === 'money' && is_array($payload['money'])) {
+                foreach (array_keys($payload['money']) as $inner) {
+                    if (!in_array($inner, ['amount_minor', 'currency'], true) || !isset($view[$inner])) {
+                        $redactions[] = ['path' => self::pointer('/money', (string) $inner), 'method' => 'drop'];
+                    }
+                }
+            } elseif (!$kept) {
+                $redactions[] = ['path' => self::pointer('', $key), 'method' => 'drop'];
             }
         }
 
