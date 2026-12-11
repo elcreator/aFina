@@ -124,8 +124,14 @@ final class SubjectData
         $limit = max(1, min($limit, self::REVIEW_PAGE_MAX));
 
         if (is_string($subject)) {
-            $rows = $this->left($db, $subject, $location)->when($after !== null, fn (Builder $q) => $q->where('row_id', '>', $after))
-                ->orderBy('row_id')->limit($limit + 1)->get(['row_id', 'reason'])
+            // Entries were written in key order, so their own id keeps a numeric key's order; a cursor decided meanwhile still counts.
+            $from = $after === null ? 0 : $db->table('afina_erasure_review')->where('erasure_id', $subject)->where('location', $location)->where('row_id', $after)->value('id');
+
+            if ($from === null) {
+                throw new \InvalidArgumentException('The cursor is not a review row of this erasure.');
+            }
+
+            $rows = $this->left($db, $subject, $location)->where('id', '>', $from)->orderBy('id')->limit($limit + 1)->get(['row_id', 'reason'])
                 ->map(static fn ($r) => ['id' => (string) $r->row_id, 'reason' => (string) $r->reason])->all();
             $more = count($rows) > $limit;
             $rows = array_slice($rows, 0, $limit);
@@ -294,9 +300,10 @@ final class SubjectData
             return $result;
         }
 
-        // A row decided erase is done: an event's tombstone may still hold a kept amount equal to the id.
-        $known = array_flip([...array_map('strval', array_column($found, $key)),
-            ...$db->table('afina_erasure_review')->where('location', $location)->where('decision', 'erase')->pluck('row_id')->map('strval')->all()]);
+        // An event decided erase stays done: its tombstone may still hold a kept amount equal to the id. Other rows are
+        // blanked, so one that holds the id again is new data and is listed again.
+        $known = array_flip([...array_map('strval', array_column($found, $key)), ...($location !== 'events' ? []
+            : $db->table('afina_erasure_review')->where('location', $location)->where('decision', 'erase')->pluck('row_id')->map('strval')->all())]);
         $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
         $int = in_array($location, self::INT_KEYS, true);
         $more = false;

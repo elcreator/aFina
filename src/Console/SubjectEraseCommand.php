@@ -55,7 +55,7 @@ class SubjectEraseCommand extends SubjectCommand
         foreach ($result['summary'] as $location => $count) {
             $this->line(sprintf('%-17s %d', $location, $count));
         }
-        $this->reviewLines($result['needs_review'], true);
+        $this->reviewLines($result['needs_review'], true, $result['erasure_id']);
 
         $this->shared($shared, false, [
             'actor' => trim((string) $this->option('actor')),

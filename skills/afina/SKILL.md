@@ -43,7 +43,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
-  `afina.mapping.delete`, `afina.scommerce.backfill` and `afina.subject.erase` also destructive tools and
+  `afina.mapping.delete`, `afina.scommerce.backfill`, `afina.subject.erase` and `afina.subject.review.erase` also destructive tools and
   `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
   secrets.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do

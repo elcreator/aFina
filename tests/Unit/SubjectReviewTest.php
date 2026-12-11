@@ -241,3 +241,48 @@ it('records decisions from the console: keep with a reason, erase only with --fo
         ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
         ->and(DB::table('afina_erasure_review')->where('erasure_id', $id)->orderBy('row_id')->pluck('decision')->all())->toBe(['erase', 'keep']);
 });
+
+it('continues an erasure\'s review list from its next cursor in numeric key order', function () {
+    $rows = [];
+    for ($i = 1; $i <= SubjectData::REVIEW_LIMIT + 3; $i++) {
+        $rows[] = ['source' => 'shop', 'environment' => 'live', 'aggregate_key' => 'cart:' . $i, 'mutation_key' => 'm' . $i, 'revision' => 1, 'after' => '{"buyer":"42"}',
+            'fingerprint' => 'sha256:' . str_repeat('0', 64), 'created_at' => Carbon::now()];
+    }
+    foreach (array_chunk($rows, 50) as $chunk) {
+        DB::table('afina_source_journal')->insert($chunk);
+    }
+
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+    $next = $result['needs_review']['source_journal']['next'];
+    $rest = $this->data->review($result['erasure_id'], 'source_journal', $next, 50);
+    $first = $this->data->review($result['erasure_id'], 'source_journal', null, 10);
+
+    expect($next)->toBe('200')
+        ->and(array_column($rest['rows'], 'id'))->toBe(['201', '202', '203'])
+        ->and($rest['next'])->toBeNull()
+        ->and(array_column($first['rows'], 'id'))->toBe(array_map('strval', range(1, 10)))
+        ->and($first['next'])->toBe('10')
+        ->and(array_column($this->data->review($result['erasure_id'], 'source_journal', '10', 2)['rows'], 'id'))->toBe(['11', '12']);
+});
+
+it('lists a source copy for review again once it holds the id anew after an erase decision', function () {
+    DB::table('afina_source_state')->insert(['source' => 'shop', 'environment' => 'live', 'local_type' => 'cart', 'local_id' => '9', 'revision' => 1,
+        'last_snapshot' => '{"buyer":"42"}', 'last_fingerprint' => 'sha256:' . str_repeat('0', 64), 'updated_at' => Carbon::now()]);
+    $stateId = (string) DB::table('afina_source_state')->value('id');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    $this->data->decide($id, 'source_state', $stateId, 'erase', 'dpo', 'the buyer is the subject');
+    DB::table('afina_source_state')->where('id', $stateId)->update(['last_snapshot' => '{"buyer":"42"}']);
+
+    expect(array_column($this->data->review($this->jana, 'source_state')['rows'], 'id'))->toBe([$stateId]);
+});
+
+it('points the erasure output at the erasure\'s review list for the next page', function () {
+    for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 1; $i++) {
+        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42"}');
+    }
+
+    [, $out] = afinaQa23Run(new \Elcreator\aFina\Console\SubjectEraseCommand(), ['--local' => ['customer:42'], '--force' => true, '--actor' => 'dpo', '--reason' => 'request'], [$this->data]);
+    $id = DB::table('afina_erasures')->value('id');
+
+    expect($out)->toContain("next page: afina:subject:review --erasure={$id} --location=webhook_receipts --after=o199");
+});
