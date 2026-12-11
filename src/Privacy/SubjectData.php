@@ -23,7 +23,8 @@ use Illuminate\Support\Str;
  * journal. The subject is expanded through refs (local id <-> external id) and then matched
  * through typed columns and against whole JSON string values, never substrings. A local id is a
  * short key any other entity may share, so in JSON it only matches under its typed key
- * (`"customer_id":"42"`); external ids (emails, provider ids) match as whole values.
+ * (`"customer_id":"42"`), checked on the decoded value; external ids (emails, provider ids) match
+ * as whole values.
  *
  * Erasure keeps afina_events append-only in effect: the row stays, its payload is replaced by
  * a tombstone (only `erase_keep` keys survive, the rest is listed in `redactions`), and the
@@ -66,11 +67,13 @@ final class SubjectData
     {
         $db = $this->db();
         [$identifiers, $typed, $locals, $externals] = $this->expand($db, $subject);
-        $needles = $this->needles($locals, $externals);
+        $needles = $this->needles($externals);
+        $named = fn (string $table, string $key, string ...$columns) => $this->naming($db, $table, $key, $columns, $locals);
         // Receipt keys and fact references hold external ids, never a local id.
         $externalIds = array_values(array_unique(array_map(static fn (array $e) => $e[1], $externals)));
 
         $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
+            ->orWhereIn('event_id', $named('afina_events', 'event_id', 'canonical_bytes'))
             ->orWhere(function (Builder $q) use ($typed) {
                 // An external id named without an entity type is no entity id of any type.
                 foreach ($typed as [$type, $id]) {
@@ -84,16 +87,20 @@ final class SubjectData
         $rows = [
             'external_refs' => collect($this->refs($db, $subject, $locals, $externals)),
             'webhook_receipts' => $db->table('afina_webhook_receipts')->where(fn (Builder $q) => $this->orLike($q, 'body', $needles)
+                ->orWhereIn('id', $named('afina_webhook_receipts', 'id', 'body'))
                 ->orWhereIn('dedup_key', $externalIds))->get(),
             'deliveries' => $eventIds === [] ? collect() : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)->get(),
             'facts' => $db->table('afina_facts')->where(fn (Builder $q) => $this->orLike($q, 'context', $needles)
+                ->orWhereIn('fact_id', $named('afina_facts', 'fact_id', 'context'))
                 ->orWhereIn('receipt_id', $externalIds)->orWhereIn('evidence_ref', $externalIds)->orWhereIn('canonical_event_id', $eventIds))->get(),
             'events' => $events,
             'source_state' => $db->table('afina_source_state')->where(fn (Builder $q) => $this->orLike($q, 'last_snapshot', $needles)
+                ->orWhereIn('id', $named('afina_source_state', 'id', 'last_snapshot'))
                 ->orWhere(fn (Builder $q) => $this->orLocal($q, $locals)))->get(),
-            'source_journal' => $db->table('afina_source_journal')->where(function (Builder $q) use ($needles, $eventIds, $locals) {
+            'source_journal' => $db->table('afina_source_journal')->where(function (Builder $q) use ($needles, $eventIds, $locals, $named) {
                 $this->orLike($q, 'before', $needles);
                 $this->orLike($q, 'after', $needles);
+                $q->orWhereIn('id', $named('afina_source_journal', 'id', 'before', 'after'));
                 $q->orWhereIn('event_id', $eventIds);
 
                 // Adapters key the journal `<local type>:<local id>`.
@@ -101,7 +108,7 @@ final class SubjectData
                     $q->orWhere(fn (Builder $q) => $q->where('aggregate_key', $type . ':' . $id)->when($source !== '', fn (Builder $q) => $q->where('source', $source)));
                 }
             })->get(),
-            'documents' => $this->documents($db, $locals, $needles),
+            'documents' => $this->documents($db, $locals, $needles, $named),
         ];
 
         return [
@@ -212,9 +219,9 @@ final class SubjectData
      * when known, the shop; an external id equal to an order id is not that order), or naming it as the recipient.
      *
      * @param list<array{0: string, 1: string, 2: string}> $locals
-     * @param array{plain: list<string>, keyed: list<string>} $needles
+     * @param list<string> $needles
      */
-    private function documents(DbConnection $db, array $locals, array $needles): \Illuminate\Support\Collection
+    private function documents(DbConnection $db, array $locals, array $needles, \Closure $named): \Illuminate\Support\Collection
     {
         if (!$db->getSchemaBuilder()->hasTable('afina_documents')) {
             return collect();
@@ -222,7 +229,7 @@ final class SubjectData
 
         $linked = $db->table('afina_document_links')->where('type', 'order')->where(fn (Builder $q) => $this->orLocal($q, $locals, 'target_id'))->select('document_id');
 
-        return $db->table('afina_documents')->where(fn (Builder $q) => $this->orLike($q, 'recipient', $needles)
+        return $db->table('afina_documents')->where(fn (Builder $q) => $this->orLike($q, 'recipient', $needles)->orWhereIn('id', $named('afina_documents', 'id', 'recipient'))
             ->when($locals !== [], fn (Builder $q) => $q->orWhereIn('id', $linked)))->orderBy('id')->get();
     }
 
@@ -353,32 +360,107 @@ final class SubjectData
     }
 
     /**
-     * JSON-encoded string values: a whole value matches, a longer one containing it does not. External ids
-     * shorter than NEEDLE_MIN match nothing here (a "1" is any quantity); local ids only as `"<type>_id":"<id>"`.
+     * External ids as JSON-encoded string values: a whole value matches, a longer one containing it does not.
+     * Ids shorter than NEEDLE_MIN match nothing here (a "1" is any quantity). Local ids are matched by naming().
      *
-     * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<array{0: ?string, 1: string}> $externals
-     * @return array{plain: list<string>, keyed: list<string>} keyed ones are compact `"key":"value"` pairs, matched ignoring whitespace
+     * @return list<string>
      */
-    private function needles(array $locals, array $externals): array
+    private function needles(array $externals): array
     {
-        $needles = ['plain' => [], 'keyed' => []];
+        $needles = [];
 
         foreach ($externals as [, $id]) {
             if (mb_strlen($id) >= self::NEEDLE_MIN || str_contains($id, '@')) {
-                $needles['plain'][] = Jcs::encode($id);
-                $needles['plain'][] = json_encode($id, JSON_THROW_ON_ERROR);
+                $needles[] = Jcs::encode($id);
+                $needles[] = json_encode($id, JSON_THROW_ON_ERROR);
             }
         }
 
-        foreach ($locals as [$type, $id]) {
-            foreach ([$type . '_id', ...(self::ID_KEYS[$type] ?? [])] as $key) {
-                $needles['keyed'][] = Jcs::encode($key) . ':' . Jcs::encode($id);
-                $needles['keyed'][] = json_encode($key, JSON_THROW_ON_ERROR) . ':' . json_encode($id, JSON_THROW_ON_ERROR);
+        return array_values(array_unique($needles));
+    }
+
+    /**
+     * Primary keys of the rows whose JSON in one of the columns names a local identity under one of its id keys.
+     * LIKE on the quoted id and key only narrows the candidates; each is decoded and compared exactly, so
+     * `"customer_id":"4 2"` is not customer 42. A candidate that is not valid JSON names no local identity.
+     *
+     * @param list<string> $columns
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @return list<int|string>
+     */
+    private function naming(DbConnection $db, string $table, string $key, array $columns, array $locals): array
+    {
+        if ($locals === [] || ($table === 'afina_documents' && !$db->getSchemaBuilder()->hasTable($table))) {
+            return [];
+        }
+
+        $candidates = $db->table($table)->select([$key, ...$columns])->where(function (Builder $q) use ($columns, $locals) {
+            foreach ($columns as $column) {
+                foreach ($locals as [$type, $id]) {
+                    $q->orWhere(fn (Builder $q) => $q
+                        ->where(fn (Builder $q) => $this->orContains($q, $column, [Jcs::encode($id), json_encode($id, JSON_THROW_ON_ERROR)]))
+                        ->where(fn (Builder $q) => $this->orContains($q, $column, array_map(static fn (string $k) => Jcs::encode($k), self::idKeys($type)))));
+                }
+            }
+        })->get();
+
+        $keys = [];
+        foreach ($candidates as $row) {
+            foreach ($columns as $column) {
+                if (is_string($row->{$column}) && self::namesLocal(self::decode($row->{$column}), $locals)) {
+                    $keys[] = $row->{$key};
+                    break;
+                }
             }
         }
 
-        return array_map(static fn (array $n) => array_values(array_unique($n)), $needles);
+        return $keys;
+    }
+
+    /** @return list<string> JSON keys that may hold the id of a local identity of the type */
+    private static function idKeys(string $type): array
+    {
+        return array_values(array_unique([$type . '_id', ...(self::ID_KEYS[$type] ?? [])]));
+    }
+
+    /**
+     * Whether a decoded JSON value, at any depth, holds one of the local ids as a string under an id key of its type.
+     *
+     * @internal
+     * @param list<array{0: string, 1: string}> $locals
+     */
+    public static function namesLocal(mixed $node, array $locals): bool
+    {
+        if (!is_array($node)) {
+            return false;
+        }
+
+        foreach ($node as $key => $value) {
+            if (!is_string($value)) {
+                if (self::namesLocal($value, $locals)) {
+                    return true;
+                }
+                continue;
+            }
+
+            foreach ($locals as $local) {
+                if (is_string($key) && $value === $local[1] && in_array($key, self::idKeys($local[0]), true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static function decode(string $json): mixed
+    {
+        try {
+            return json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
     }
 
     /**
@@ -395,28 +477,22 @@ final class SubjectData
         return $q;
     }
 
-    /** @param array{plain: list<string>, keyed: list<string>} $needles */
+    /** @param list<string> $needles */
     private function orLike(Builder $q, string $column, array $needles): Builder
     {
         // Without a needle the group must still hold a condition, or an otherwise empty one matches every row.
-        if ($needles['plain'] === [] && $needles['keyed'] === []) {
+        if ($needles === []) {
             $q->orWhereRaw('1 = 0');
         }
 
-        $escape = static fn (string $needle) => '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%';
+        return $this->orContains($q, $column, $needles);
+    }
 
-        foreach ($needles['plain'] as $needle) {
-            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", [$escape($needle)]);
-        }
-
-        // JSON allows whitespace around the colon; dropping it from the column covers any layout.
-        $bare = $q->getGrammar()->wrap($column);
-        foreach ([' ', "\n", "\r", "\t"] as $space) {
-            $bare = 'REPLACE(' . $bare . ", '" . $space . "', '')";
-        }
-
-        foreach ($needles['keyed'] as $needle) {
-            $q->orWhereRaw($bare . " LIKE ? ESCAPE '!'", [$escape($needle)]);
+    /** @param list<string> $needles */
+    private function orContains(Builder $q, string $column, array $needles): Builder
+    {
+        foreach (array_unique($needles) as $needle) {
+            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
         }
 
         return $q;

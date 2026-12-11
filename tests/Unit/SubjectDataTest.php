@@ -366,3 +366,29 @@ it('does not match a bare local id to receipt dedup keys or fact references', fu
     expect(array_column($rows['webhook_receipts'], 'id'))->not->toContain('d42')
         ->and(array_column($rows['facts'], 'receipt_id'))->not->toContain('42');
 });
+
+function afinaQa02Receipt(string $id, string $body): void
+{
+    DB::table('afina_webhook_receipts')->insert(['id' => $id, 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_' . $id, 'body_hash' => 'sha256:aa',
+        'stored_body_hash' => null, 'body_size' => strlen($body), 'body' => $body, 'state' => 'processed', 'received_at' => Carbon::now()]);
+}
+
+it('keeps whitespace inside a JSON string value when matching a typed local id', function () {
+    afinaQa02Receipt('s1', '{"customer_id":"4 2"}');
+    afinaQa02Receipt('s2', '{"order": {"customer_id" : "4 2"}}');
+
+    $jana = array_column($this->data->find($this->jana)['rows']['webhook_receipts'], 'id');
+    $spaced = array_column($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '4 2']]))['rows']['webhook_receipts'], 'id');
+
+    expect($jana)->not->toContain('s1')->and($jana)->not->toContain('s2')
+        ->and($spaced)->toEqualCanonicalizing(['s1', 's2']);
+});
+
+it('skips text that is not valid JSON for typed local ids but still matches whole external values in it', function () {
+    afinaQa02Receipt('b1', '"customer_id":"42" broken');
+    afinaQa02Receipt('b2', 'to="jana@example.com" "customer_id":"42"');
+
+    $ids = array_column($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '42']], ['jana@example.com']))['rows']['webhook_receipts'], 'id');
+
+    expect($ids)->not->toContain('b1')->and($ids)->toContain('b2');
+});
