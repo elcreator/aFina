@@ -342,7 +342,7 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
   Both decisions need a reason and keep it on the payment with the actor and time (`capture_error_review` `retried`
   or `dismissed`, `capture_error_reviewed_by`, `capture_error_review_reason`, `capture_error_reviewed_at`).
   **Resolve** retries: it clears `capture_error`, makes the status lookup due at once (`poll_next_at`) and, when an
-  approval was recorded, the capture too (`capture_due_at`). A capture answer the provider already gave is stored by
+  approval was recorded or a capture was started, the capture too (`capture_due_at`). A capture answer the provider already gave is stored by
   the operation and journaled again, so fix its cause first (such as the journal of the other payment); otherwise
   the payment stops anew and the review opens again. **Dismiss** leaves the payment stopped as it is, for money
   settled by hand at the provider. A new error (from none, or another code) stamps `capture_error_at`, counts

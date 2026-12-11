@@ -816,3 +816,16 @@ it('registers the capture error review with the Finance services and explains it
 
     expect($source->open(1)[0]->title)->toBe('A capture of 60.00 EUR was not recorded: the provider\'s answer could not be recorded (invalid_event)');
 });
+
+it('retries a capture the return route started without an approval fact', function () {
+    $reviews = new CaptureErrors();
+    $uuid = afinaApprovalPayment();
+    $other = afinaApprovalPayment('901');
+    AfinaApprovalProvider::$answers = [afinaApprovalCaptured($other, (string) afinaFinancePayment($other)->remote_payment_id)];
+    afinaApprovalReturned($uuid);
+    $reviews->resolve($uuid . '@1', '42', 'Checked with the provider.');
+
+    expect((int) afinaFinancePayment($uuid)->capture_approvals)->toBe(0)
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull()
+        ->and(afinaApprovalSweep())->toBe(1);
+});

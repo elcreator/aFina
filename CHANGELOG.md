@@ -5,7 +5,7 @@
 - Added: review source `capture_error` (`Finance\Payments\CaptureErrors`). A payment whose capture answer could not
   be recorded (`afina_payments.capture_error`) stays on the Reviews tab, in `afina.reviews` and the digest with its
   code until an operator decides with a reason: resolve retries (clears the code and makes the status lookup and,
-  after an approval, the capture due at once), dismiss leaves the payment stopped. New columns `capture_error_at`,
+  after an approval or a started capture, the capture due at once), dismiss leaves the payment stopped. New columns `capture_error_at`,
   `capture_error_seq`, `capture_error_reviewed_at`, `capture_error_reviewed_by`, `capture_error_review`,
   `capture_error_review_reason`; a new error or another code opens the review again under the id
   `<uuid>@<capture_error_seq>`.

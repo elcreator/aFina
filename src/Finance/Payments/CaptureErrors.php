@@ -59,8 +59,9 @@ final class CaptureErrors implements ReviewSource
 
     /**
      * Retries: clears capture_error and makes the status lookup due at once, and the capture sweep too when an
-     * approval was recorded. A capture answer the operation stored is journaled again, so this helps once the cause
-     * (such as another payment's journal) is fixed; otherwise the payment stops anew and the review opens again.
+     * approval was recorded or a capture was started. A capture answer the operation stored is journaled again, so
+     * this helps once the cause (such as another payment's journal) is fixed; otherwise the payment stops anew and
+     * the review opens again.
      */
     public function resolve(string $id, string $actor, string $reason): void
     {
@@ -72,8 +73,11 @@ final class CaptureErrors implements ReviewSource
             }
 
             $now = Carbon::now();
+            // A capture is owed once approved or once one was started (the return route starts one without an approval fact).
+            $owed = (int) $payment->capture_approvals > 0 || DB::table('afina_operations')
+                ->where('scope', ApprovalCaptures::SCOPE)->where('target', 'payment:' . $payment->uuid)->exists();
             DB::table('afina_payments')->where('id', $payment->id)->update(['poll_next_at' => $now]
-                + ((int) $payment->capture_approvals > 0 ? ['capture_due_at' => $now, 'capture_attempts' => 0, 'capture_not_approved' => 0] : []));
+                + ($owed ? ['capture_due_at' => $now, 'capture_attempts' => 0, 'capture_not_approved' => 0] : []));
         }, 3);
     }
 
