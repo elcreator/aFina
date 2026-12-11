@@ -174,9 +174,13 @@ final class SubjectData
             $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
 
             $db->table($table)->select([$key, ...$columns])
-                ->where(function (Builder $q) use ($columns, $needles) {
+                ->where(function (Builder $q) use ($table, $columns, $needles) {
                     foreach ($columns as $column) {
                         $this->orContains($q, $column, $needles);
+                        // Foreign JSON may spell an id with \u escapes; JCS event bytes never do.
+                        if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
+                            $this->orContains($q, $column, ['\\u']);
+                        }
                     }
                 })
                 ->chunkById(500, function ($chunk) use (&$review, $location, $key, $columns, $known, $ids, $short, $probes) {
