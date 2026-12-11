@@ -126,6 +126,40 @@ final class SubjectData
         return ['rows' => $page['rows'], 'next' => $page['next']];
     }
 
+    /**
+     * The stored content of one row on the subject's review list, for an operator or assistant to decide: the reviewed
+     * columns, decoded when they are JSON (an event's payload only), else as text. Null when the row is not listed.
+     * Personal data by design.
+     *
+     * @return ?array{id: string, reason: string, content: array<string, mixed>}
+     */
+    public function reviewRow(SubjectSelector $subject, string $location, string $id): ?array
+    {
+        self::checkPage($location, $id);
+        $db = $this->db();
+        [, $rows, $locals, $externals] = $this->locate($db, $subject);
+        $listed = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), null, 1, false, $id)['rows'][0] ?? null;
+
+        return $listed === null ? null : $listed + ['content' => $this->content($db, $location, $id)];
+    }
+
+    /** @return array<string, mixed> */
+    private function content(DbConnection $db, string $location, string $id): array
+    {
+        [$key, $columns] = self::REVIEWED[$location];
+        $row = (array) $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id)->first($columns);
+        $content = [];
+
+        foreach ($columns as $column) {
+            $value = $row[$column] ?? null;
+            $decoded = is_string($value) ? self::decode($value) : null;
+            $content[$column] = $decoded === null ? (is_string($value) ? mb_scrub($value, 'UTF-8') : $value)
+                : ($location === 'events' ? ($decoded['payload'] ?? null) : $decoded);
+        }
+
+        return $content;
+    }
+
     private static function checkPage(string $location, ?string $after): void
     {
         if (!isset(self::REVIEWED[$location])) {

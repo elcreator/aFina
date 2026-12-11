@@ -1745,6 +1745,28 @@ final class Operations
         }, false, ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '']);
     }
 
+    /**
+     * The stored content of one row on the subject's review list, so an assistant can decide it. Personal data: same
+     * rule as export (reason required); the audit line names the location and row id, never the content.
+     *
+     * @param array<string, mixed> $a local, external, provider, location, id, reason
+     */
+    public function subjectReviewRow(array $a): array
+    {
+        $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
+            'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : ''];
+
+        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector $s) use ($a) {
+            $row = $this->subjects()->reviewRow($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64));
+
+            if ($row === null) {
+                throw AdminFailure::refused('That row is not on the review list of this subject: only listed rows can be read.', 403);
+            }
+
+            return ['row' => SecretMask::tree($row, [], 20000)];
+        }, true, $context);
+    }
+
     public static function subjectToolsEnabled(): bool
     {
         $app = Container::getInstance();

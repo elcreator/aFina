@@ -27,7 +27,7 @@ afterEach(function () {
 });
 
 it('is off by default: not listed, not shown, and a direct call is refused naming the setting', function () {
-    foreach ([Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class] as $class) {
+    foreach ([Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class, Tools\SubjectReviewRowTool::class] as $class) {
         $answer = afinaMcpCall($class, $this->subject + ['reason' => 'request', 'confirm' => true]);
 
         expect($answer['data'])->toMatchArray(['error' => 'refused'])
@@ -37,7 +37,7 @@ it('is off by default: not listed, not shown, and a direct call is refused namin
     }
 
     expect(DB::table('afina_events')->where('event_id', $this->event)->value('payload'))->toContain(AFINA_MCP_MARKER)
-        ->and(collect(afinaMcpLog()->records)->pluck('context.outcome')->all())->toBe(['refused', 'refused', 'refused', 'refused']);
+        ->and(collect(afinaMcpLog()->records)->pluck('context.outcome')->all())->toBe(['refused', 'refused', 'refused', 'refused', 'refused']);
 });
 
 it('finds and exports for a manager once enabled, and never logs the data', function () {
@@ -143,4 +143,30 @@ it('pages through the rows to review of one location, audited with the location'
         ->and($bad['error'])->toBe('invalid')
         ->and($found['needs_review']['webhook_receipts'])->toHaveKey('next')
         ->and(afinaMcpLog()->records[0]['context'])->toMatchArray(['tool' => 'afina.subject.review', 'location' => 'webhook_receipts', 'outcome' => 'ok']);
+});
+
+it('reads the stored content of a row on the subject\'s review list for an assistant to decide, audited without the data', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23McpReceipt('t1', '{"customer_id":"42","name":"Typed Person"}');
+    afinaQa23McpReceipt('n1', '{"buyer":"7","name":"Other Person"}');
+    $read = fn (string $id, array $extra = ['reason' => 'erasure request #12']) => afinaMcpCall(Tools\SubjectReviewRowTool::class,
+        $this->subject + ['location' => 'webhook_receipts', 'id' => $id] + $extra)['data'];
+
+    $listed = $read('u1');
+    $typed = $read('t1');
+    $other = $read('n1');
+    $noReason = $read('u1', []);
+    $log = afinaMcpLog()->records;
+
+    expect($listed['row'])->toBe(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+        ->and($typed['error'])->toBe('refused')
+        ->and($other['error'])->toBe('refused')
+        ->and(json_encode([$typed, $other]))->not->toContain('Person')
+        ->and($noReason['error'])->toBe('invalid')
+        ->and($log[0]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'actor_id' => 'mcp:5', 'subject' => $listed['subject'],
+            'location' => 'webhook_receipts', 'id' => 'u1', 'outcome' => 'ok'])
+        ->and($log[1]['context'])->toMatchArray(['id' => 't1', 'outcome' => 'refused'])
+        ->and(json_encode($log))->not->toContain('Secret Person')
+        ->and((new Tools\SubjectReviewRowTool())->shouldRegister())->toBeTrue();
 });

@@ -112,3 +112,14 @@ it('pages through the rows to review in the console and points find at the next 
         ->and($bad)->toBe(1)
         ->and($found)->toContain('+1 more, next page: afina:subject:review --location=webhook_receipts --after=o199');
 });
+
+it('reads one row on the review list, the payload of an event, and nothing off the list', function () {
+    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23Receipt('b1', "buyer \"42\" broken \xff");
+    afinaQa23Receipt('t1', '{"customer_id":"42"}');
+
+    expect($this->data->reviewRow($this->jana, 'webhook_receipts', 'u1'))->toBe(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+        ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'b1')['content']['body'])->toBe("buyer \"42\" broken ?")
+        ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 't1'))->toBeNull()
+        ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'missing'))->toBeNull();
+});
