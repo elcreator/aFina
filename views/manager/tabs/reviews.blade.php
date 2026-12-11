@@ -6,7 +6,7 @@
     <input type="hidden" name="tab" value="reviews">
     <label>{{ $ui->t('ui_review_source') }}
         <select name="source"><option value="">{{ $ui->t('ui_all') }}</option>
-            @foreach($list['sources'] as $s)<option value="{{ $s['source'] }}" @selected(($filters['source'] ?? '') === $s['source'])>{{ $ui->label($s['label']) }}</option>@endforeach
+            @foreach($list['choices'] as $s)<option value="{{ $s['source'] }}" @selected(($filters['source'] ?? '') === $s['source'])>{{ $ui->label($s['label']) }}</option>@endforeach
         </select>
     </label>
     <label>{{ $ui->t('ui_review_code') }}<input type="text" name="code" value="{{ $filters['code'] ?? '' }}"></label>

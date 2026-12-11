@@ -46,15 +46,17 @@ final class ReviewDigest
             return ['sent' => false, 'reason' => 'not_installed', 'counts' => []];
         }
 
-        $last = DB::table(self::TABLE)->max('sent_at');
-        $since = $last === null ? null : Carbon::parse($last);
+        $rows = DB::table(self::TABLE)->orderByDesc('sent_at')->orderByDesc('id')->limit(100)->get(['sent_at', 'counts'])->all();
         $cutoff = $now->copy()->subDays(max(1, $this->overdueDays));
         $counts = [];
         $labels = [];
+        $failed = [];
         $new = 0;
         $overdue = 0;
 
         foreach ($this->sources->all() as $key => $source) {
+            $since = $this->since($rows, $key);
+
             try {
                 $open = $source->openCount(null);
 
@@ -65,7 +67,9 @@ final class ReviewDigest
                 $fresh = $since === null ? $open : $source->openCount($since);
                 $late = max(0, $open - $source->openCount($cutoff));
             } catch (\Throwable) {
-                continue; // a broken source never stops the others' digest
+                $failed[] = $key; // a broken source never stops the others' digest
+
+                continue;
             }
 
             $counts[$key] = ['open' => $open, 'new' => min($open, $fresh), 'overdue' => $late];
@@ -79,9 +83,23 @@ final class ReviewDigest
         }
 
         $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels));
-        DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($counts, JSON_THROW_ON_ERROR)]);
+        DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($failed === [] ? $counts : $counts + ['_failed' => $failed], JSON_THROW_ON_ERROR)]);
 
         return ['sent' => true, 'reason' => 'sent', 'counts' => $counts];
+    }
+
+    /** The newest digest that really looked at this source: a digest it failed in does not move its "since". */
+    private function since(array $rows, string $key): ?Carbon
+    {
+        foreach ($rows as $row) {
+            $data = json_decode((string) $row->counts, true);
+
+            if (!is_array($data) || !in_array($key, (array) ($data['_failed'] ?? []), true)) {
+                return Carbon::parse($row->sent_at);
+            }
+        }
+
+        return null;
     }
 
     /**

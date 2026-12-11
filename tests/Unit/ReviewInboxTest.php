@@ -264,3 +264,42 @@ it('schedules afina:reviews:digest once, daily at the configured time', function
 
     expect($events)->toHaveCount(1)->and($events[0]->expression)->toBe('15 7 * * *');
 });
+
+it('keeps a failed source on its old digest watermark so its new reviews are reported once it recovers', function () {
+    $other = new FakeReviewSource('other');
+    $other->rows = ['9' => ['code' => 'X', 'at' => '2026-12-06 07:00:00', 'open' => true]];
+    $other->broken = true;
+    $this->app->make(ReviewSources::class)->add($other);
+
+    Carbon::setTestNow('2026-12-06 08:00:00');
+    $first = $this->app->make(ReviewDigest::class)->run();
+    $other->broken = false;
+    Carbon::setTestNow('2026-12-07 08:00:00');
+    $second = $this->app->make(ReviewDigest::class)->run();
+
+    expect($first['counts'])->not->toHaveKey('other')
+        ->and($second['counts']['other'])->toBe(['open' => 1, 'new' => 1, 'overdue' => 0]);
+});
+
+it('keeps every source in the filter and survives a failing label', function () {
+    $other = new FakeReviewSource('other');
+    $other->rows = [];
+    $this->app->make(ReviewSources::class)->add($other);
+    $ops = afinaMcpOps();
+    $only = $ops->reviews(['source' => 'fake']);
+    $page = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'fake'])->getContent();
+    $labelless = new class implements ReviewSource {
+        public function key(): string { return 'nolabel'; }
+        public function label(): string { throw new RuntimeException('x'); }
+        public function openCount(?DateTimeInterface $since = null): int { return 0; }
+        public function open(int $page, array $filters = []): array { return []; }
+        public function resolve(string $id, string $actor, string $reason): void {}
+        public function dismiss(string $id, string $actor, string $reason): void {}
+    };
+    $this->app->make(ReviewSources::class)->add($labelless);
+    $all = $ops->reviews([]);
+
+    expect($only['sources'])->toHaveCount(1)->and(array_column($only['choices'], 'source'))->toBe(['fake', 'other'])
+        ->and($page)->toContain('<option value="other"')
+        ->and(array_column($all['sources'], 'label'))->toContain('nolabel');
+});

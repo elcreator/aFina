@@ -216,7 +216,7 @@ final class Operations
      * What a source reports is cut and scrubbed (ReviewItem); a failing source is shown as failed.
      *
      * @param array<string, mixed> $a
-     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int}
+     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int, choices: list<array{source: string, label: string}>}
      */
     public function reviews(array $a): array
     {
@@ -231,10 +231,13 @@ final class Operations
         }
 
         $out = [];
+        $choices = [];
         $total = 0;
 
         foreach ($sources as $key => $source) {
-            $entry = ['source' => $key, 'label' => $source->label(), 'open' => 0, 'items' => [], 'has_more' => false, 'failed' => false];
+            $label = $this->reviewLabel($key, $source);
+            $choices[] = ['source' => $key, 'label' => $label];
+            $entry = ['source' => $key, 'label' => $label, 'open' => 0, 'items' => [], 'has_more' => false, 'failed' => false];
 
             try {
                 $entry['open'] = max(0, $source->openCount(null));
@@ -255,7 +258,17 @@ final class Operations
             }
         }
 
-        return ['sources' => $out, 'open_total' => $total, 'page' => $page];
+        return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices];
+    }
+
+    /** A source whose label fails is shown by its key, not as a broken tab. */
+    private function reviewLabel(string $key, ReviewSource $source): string
+    {
+        try {
+            return $source->label();
+        } catch (\Throwable) {
+            return $key;
+        }
     }
 
     private function reviewSources(): ReviewSources
