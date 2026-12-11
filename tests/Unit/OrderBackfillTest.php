@@ -730,3 +730,14 @@ it('logs the class and order id of an order it could not ingest, keeps the last 
     expect($logger->records)->toBe([['order' => '2', 'exception' => \RuntimeException::class]])
         ->and(afinaK32Backfill()->status())->toMatchArray(['done' => 3, 'published' => 2, 'errors' => 1, 'last_error' => \RuntimeException::class]);
 });
+
+it('builds the backfill even when the site logger binding throws on resolution', function () {
+    $app = afinaBoot();
+    $app->instance('events', new Dispatcher($app));
+    $app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
+    $app->singleton(JobHandlerRegistry::class);
+    $app->bind(\Psr\Log\LoggerInterface::class, static fn () => throw new \RuntimeException('no logger'));
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+
+    expect($app->make(OrderBackfill::class))->toBeInstanceOf(OrderBackfill::class);
+});
