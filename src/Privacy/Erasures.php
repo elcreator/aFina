@@ -116,8 +116,8 @@ final class Erasures
     }
 
     /**
-     * Resolves the pepper. Without a usable one, false while no mark exists (nobody was erased, so nothing can match);
-     * otherwise it fails closed. Not memoized, so a mark written later in the process is never hidden.
+     * Resolves the pepper. With none configured at all, false while no mark exists (nobody was erased, so nothing can
+     * match); a configured but unusable pepper, or any mark, fails closed. Not memoized, so a mark written later in the process is never hidden.
      */
     private function canMatch(): bool
     {
@@ -128,7 +128,7 @@ final class Erasures
         try {
             $this->pepper = ErasurePepper::fromEnvironment();
         } catch (ErasurePepperException $e) {
-            if (!DB::table('afina_erasure_marks')->exists()) {
+            if (!ErasurePepper::isConfigured() && !DB::table('afina_erasure_marks')->exists()) {
                 return false;
             }
 

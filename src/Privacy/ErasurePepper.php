@@ -32,8 +32,18 @@ final class ErasurePepper
         $file ??= self::defaultFile();
         $value = self::env();
 
-        if ($value === '') {
-            $value = is_file($file) ? trim((string) file_get_contents($file)) : '';
+        if ($value === '' && file_exists($file)) {
+            $read = is_file($file) && is_readable($file) ? file_get_contents($file) : false;
+
+            if ($read === false) {
+                throw new ErasurePepperException('The erasure pepper file core/custom/afina-erasure.pepper cannot be read.');
+            }
+
+            $value = trim($read);
+
+            if ($value === '') {
+                throw new ErasurePepperException('The erasure pepper file core/custom/afina-erasure.pepper is empty.');
+            }
         }
 
         if ($value === '') {
@@ -41,6 +51,12 @@ final class ErasurePepper
         }
 
         return self::fromKey($value);
+    }
+
+    /** Whether a pepper is set at all, usable or not: a value in the environment or a file at the pepper path. */
+    public static function isConfigured(?string $file = null): bool
+    {
+        return self::env() !== '' || file_exists($file ?? self::defaultFile());
     }
 
     /** Creates the pepper file once when no pepper is configured; never overwrites. Returns whether it created it. */

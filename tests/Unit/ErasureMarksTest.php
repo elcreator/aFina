@@ -78,6 +78,33 @@ it('answers not erased without a pepper while no subject was ever erased', funct
         ->and((new ExternalReferenceRepository())->find(new ReferenceQuery('stripe', 'customer', 'customer', '42'))?->externalId)->toBe('cus_PETR');
 });
 
+it('fails closed with a configured but unusable pepper even while no subject was ever erased', function () {
+    afinaQa14WithoutPepper();
+    $file = ErasurePepper::defaultFile();
+    $attach = fn () => (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_PETR'));
+
+    putenv(ErasurePepper::ENV . '=short');
+    expect(fn () => (new Erasures())->isErased('jana@example.com'))->toThrow(ErasurePepperException::class)
+        ->and(fn () => (new Erasures())->namesErased(['jana@example.com'], 'c1'))->toThrow(ErasurePepperException::class)
+        ->and($attach)->toThrow(ErasurePepperException::class);
+    putenv(ErasurePepper::ENV);
+
+    foreach (['not a key', ''] as $content) {
+        file_put_contents($file, $content);
+        expect(fn () => (new Erasures())->isErased('jana@example.com'))->toThrow(ErasurePepperException::class)
+            ->and($attach)->toThrow(ErasurePepperException::class);
+        unlink($file);
+    }
+
+    // A pepper path that cannot be read as a file.
+    mkdir($file);
+    expect(fn () => (new Erasures())->isErased('jana@example.com'))->toThrow(ErasurePepperException::class, 'cannot be read');
+    rmdir($file);
+
+    expect(DB::table('afina_erasure_marks')->count())->toBe(0)
+        ->and((new Erasures())->isErased('jana@example.com'))->toBeFalse();
+});
+
 it('fails closed without a pepper once a mark is written later in the same process', function () {
     $erasures = new Erasures();
     afinaQa14WithoutPepper();
