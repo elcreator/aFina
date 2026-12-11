@@ -135,7 +135,8 @@ return DeliveryOutcome::park(
   change the answer. When any event of such a subject is published, from any source, the outbox makes the delivery
   due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
   the delivery is being handled makes the park due at once. To see such an event, the worker waits after the park
-  for publishers still in their transaction. On MySQL and MariaDB it waits at most 3 seconds, its session's
+  for publishers (and non-event wakes, see **Wake signals**) still in their transaction. On MySQL and MariaDB it
+  waits at most 3 seconds for each of those two counter rows, its session's
   `innodb_lock_wait_timeout` for that step only, and a park whose wait gives up is made due at once. So while a shop
   transaction that has published runs long, parks on any subject run again every few seconds, and a batch of parks
   waits up to 3 seconds for each. A package whose condition is not an event, such as an
@@ -144,10 +145,33 @@ return DeliveryOutcome::park(
   interrupt it: it sets `wake_pending_at`, and a park returned under that lease is due at once instead of at its
   recheck. Each claim clears the mark, so a wake before the claim (which the run sees anyway) or under an older
   lease that ran out does not carry over, and any outcome clears it. `Parking::wake()` matches the deliveries in the
-  wake index, so it covers a delivery that runs again after a park on the subject; a subject the running delivery is
-  not parked on yet, such as one it creates during this run, still relies on the recheck or a `$wakeAt`.
-  `DeliveryOperations::wake()` also matches running deliveries of the subject's own events, and `wakeParked()` the
-  consumer's running deliveries. An empty `$wakeOn` relies on the recheck alone.
+  wake index, so it covers a delivery that runs again after a park on the subject. For a subject the running
+  delivery is not parked on yet, such as a review item it opens during this run and an operator closes before the
+  park, `Parking::wake()` also leaves a signal (see **Wake signals**), and a park on that subject under a lease
+  claimed before the wake is due at once. `DeliveryOperations::wake()` also matches running deliveries of the
+  subject's own events, and `wakeParked()` the consumer's running deliveries. An empty `$wakeOn` relies on the
+  recheck alone.
+- **Wake signals.** Each `Parking::wake()` and `DeliveryOperations::wake()` (and a kernel wake of an order subject
+  when a document changes; never an outbox event, which the stream position covers) adds a row to `afina_wake_signals`, numbered by the
+  `wake_signals` row of `afina_sequences`. A claim records that counter; after a park writes its wake rows, the
+  worker makes the park due at once if one of its subjects has a signal numbered after the claim, for its consumer or
+  for any. Call `wake()` after the change it announces, in the same transaction or after its commit. In a
+  transaction that also publishes events, publish first: the publisher locks the stream counter, the wake then the
+  signal counter, and the reverse order can deadlock. The signal counter row is held by each waker until its commit,
+  so non-event wakes are serialised the way publishers are. The worker deletes signals older than its lease plus a
+  day, checking at most hourly; a park that comes later than that after the wake relies on the recheck.
+
+  Why no wake falls between the park and the check, under READ COMMITTED on MySQL/InnoDB and PostgreSQL: the waker
+  increments the counter row (an exclusive row lock until its transaction commits), inserts its signal, and only then
+  reads the wake rows. A `wake()` outside a transaction numbers the signal in a short transaction of its own, so the
+  signal is committed before that read. The parker commits the `parked` status, then its wake rows, then takes a shared
+  lock on the counter row and reads the signals in a new statement. If the waker's read of the wake rows came after
+  the parker committed them, the waker finds the delivery parked and makes it due itself. Otherwise the waker
+  already held the counter row when the parker asked for it, so the parker waits until the waker commits and then
+  sees its signal. Both waits are on a row that exists, not on a row another transaction inserted: PostgreSQL's
+  `FOR SHARE` does not see, and so does not wait for, an uncommitted insert. A signal numbered at or below the
+  claim's value was committed before the claim read the counter, so the run saw the change it announces; one
+  numbered above it was committed after, which is the case the check is for.
 - **Safety recheck.** A parked delivery is also tried again after 1 minute, then 2, 4 and so on, up to
   `delivery.park.recheck_max_minutes` (360). A wake does not reset that interval.
 - **Wake time.** A future `$wakeAt` replaces the safety recheck: the delivery runs again at that time, such as after
