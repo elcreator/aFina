@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
+use Illuminate\Container\Container;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -417,7 +418,8 @@ final class ConnectionRepository
     /**
      * Replaces the provisional account key of a connection with its real one, once: only while it is still
      * provisional (compare-and-set), and in one transaction with the rows that copied the provisional key, so
-     * payments, facts and receipts recorded before stay with their connection. Call under withLock(). Writers of
+     * payments, facts and receipts recorded before stay with their connection; payment webhooks that waited for the
+     * binding are released to the receipts run. Call under withLock(). Writers of
      * those rows resolve a provisional key under the same row lock (currentAccountKey()), so none is left behind.
      *
      * @return bool false when the connection is bound already (nothing changed)
@@ -445,6 +447,16 @@ final class ConnectionRepository
                 $db->table($table)->where('provider', $connection->provider())->where('account_key', $old)
                     ->where('environment', $connection->environment())->update(['account_key' => $accountKey]);
             }
+
+            // Payment webhooks verified before the binding (Finance PrebindReceipts) go to the receipts run now, once:
+            // the unique event key moved with them, so a provider redelivery is a duplicate. Those past the waiting
+            // limit stay for the receipts run to time out, even when it has not run yet.
+            $now = Carbon::now();
+            $app = Container::getInstance();
+            $days = max(1, (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.awaiting_binding_days', 7) : 7));
+            $db->table('afina_finance_webhook_receipts')->where('connection_id', $connection->id())
+                ->where('status', 'quarantined')->where('last_error_code', 'awaiting_binding')->where('received_at', '>=', $now->copy()->subDays($days))
+                ->update(['status' => 'received', 'last_error_code' => null, 'quarantined_at' => null, 'attempts' => 0, 'next_at' => $now, 'updated_at' => $now]);
 
             return true;
         });

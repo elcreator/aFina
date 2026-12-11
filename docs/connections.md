@@ -113,9 +113,15 @@ package binds the real key once, typically in its check after the connect:
 - Operations (their request hash stays as sent), payment webhook receipts, facts and event aliases recorded under
   the provisional key move to the real key in the same transaction. Events published before the binding keep the
   provisional key in their payload, since events never change. No payment or recurring charge starts while the
-  key is provisional (payments freeze it in their context), payment webhooks are quarantined as `binding_mismatch`
-  (not replayable), so no payment, transaction or subscription is recorded under it, and a payment provider's check
-  does not compare a provisional key with the account the provider reports.
+  key is provisional (payments freeze it in their context), and a payment provider's check does not compare a
+  provisional key with the account the provider reports. Payment webhooks verified meanwhile wait unprocessed in
+  quarantine as `awaiting_binding`, without an alert, so no payment, transaction or subscription is recorded under
+  the provisional key; the binding releases them in its transaction and the receipts run processes each once, then
+  compares the account it reports with the real key (`binding_mismatch` if another). A provider retry after the
+  binding is a duplicate. A notification for another environment is `binding_mismatch` at once. If the binding is
+  refused or the connection deleted, they keep waiting; after `finance.awaiting_binding_days` (default 7) they move
+  to `binding_timeout` with `afina.FinanceReceiptQuarantined`, never released automatically: an operator replays one
+  once the account is bound, or dismisses it.
 - A reconnect with a grant of another account is refused by the package's `acceptGrant()` against the bound key,
   as above. `afina:connections:sync` treats an entry without `account_key` as matching the bound key; an entry
   with another key fails as any changed binding.
