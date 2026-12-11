@@ -660,6 +660,47 @@ it('runs a queued webhook whose body expired before the worker once the sender r
         ->and($this->processor->results)->toHaveCount(1);
 });
 
+it('runs a redelivery that restores the body while the worker fails the bodiless receipt', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $jobs = new Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $inner = new Elcreator\aFina\Webhooks\WebhookJobHandler($this->registry, $this->receipts, $this->repo);
+    $intake = null;
+    $redeliver = function () use (&$intake, $body) {
+        return $intake->handle($this->connection->publicId(), afinaSigned($body));
+    };
+    // The redelivery lands after the handler read no body, before the worker records its permanent failure.
+    $jobs->register(Elcreator\aFina\Webhooks\WebhookJobHandler::TYPE, new class ($inner, $redeliver) implements Elcreator\aFina\Jobs\JobHandlerInterface {
+        public ?object $answer = null;
+
+        public function __construct(private object $inner, private Closure $redeliver)
+        {
+        }
+
+        public function execute(Elcreator\aFina\Jobs\JobRequest $request, Elcreator\aFina\Jobs\JobRuntime $runtime): Elcreator\aFina\Jobs\JobOutcome
+        {
+            $outcome = $this->inner->execute($request, $runtime);
+            $this->answer ??= ($this->redeliver)();
+
+            return $outcome;
+        }
+    });
+    $intake = ($this->make)(262144, true, new Elcreator\aFina\Webhooks\QueuedWebhookHandoff(new Elcreator\aFina\Jobs\DatabaseTaskQueue($jobs), true));
+    $worker = new Elcreator\aFina\Jobs\JobWorker($jobs, new Elcreator\aFina\Delivery\Heartbeat());
+
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $raced = $worker->run();
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($raced->dead)->toBe(1)->and($raced->requeued)->toBe(1)
+        ->and(DB::table('afina_jobs')->count())->toBe(1)
+        ->and(DB::table('afina_jobs')->value('status'))->toBe('succeeded')
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
 it('quarantines a queued webhook whose stored body no longer matches its hash', function () {
     [$intake, $worker] = afinaQueuedIntake($this);
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
