@@ -118,11 +118,14 @@ final class OrderMapper
         );
     }
 
-    /** @param array<string, mixed> $row */
-    public function snapshot(array $row, int $revision = 0): OrderSnapshot
+    /**
+     * @param array<string, mixed> $row
+     * @param string|null $environment keep this environment instead of the one the row derives (an order already stored under it)
+     */
+    public function snapshot(array $row, int $revision = 0, ?string $environment = null): OrderSnapshot
     {
         $currency = strtoupper((string) ($row['currency'] ?? ''));
-        $environment = self::environmentOf($row);
+        $environment ??= self::environmentOf($row);
         $user = self::json($row['user_info'] ?? null);
         $userId = (int) ($row['user_id'] ?? 0);
         $email = strtolower(trim((string) ($user['email'] ?? '')));
