@@ -57,6 +57,29 @@ final class PaymentQueries
             ))->values()->all();
     }
 
+    /**
+     * Pending payments of a connection that are at least $olderThanMinutes old, oldest first; none when Finance
+     * is not installed. For a provider package that sweeps its unsettled payments with their remote ids and age.
+     * Page with `$offset` until a page comes back shorter than `$limit`.
+     *
+     * @param string|null $stage only PaymentStatus::AWAITING_CUSTOMER or PROCESSING; null: any
+     * @param int $limit 1 to MAX_LIMIT
+     * @return list<PendingPayment>
+     */
+    public function pending(string $connectionId, int $olderThanMinutes = 0, ?string $stage = null, int $limit = 100, int $offset = 0): array
+    {
+        if ($connectionId === '' || !$this->db()->getSchemaBuilder()->hasTable('afina_payments')) {
+            return [];
+        }
+
+        return $this->db()->table('afina_payments')
+            ->where('connection_id', $connectionId)->where('status', PaymentStatus::PENDING)
+            ->where('created_at', '<=', Carbon::now()->subMinutes(max(0, $olderThanMinutes)))
+            ->when($stage !== null, static fn ($q) => $q->where('pending_stage', $stage))
+            ->orderBy('id')->limit(max(1, min(self::MAX_LIMIT, $limit)))->offset(max(0, $offset))
+            ->get()->map(static fn (object $p) => PendingPayment::fromRow($p))->values()->all();
+    }
+
     private function db(): DbConnection
     {
         return DB::connection($this->connection);

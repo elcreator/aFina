@@ -31,6 +31,13 @@ final class SoftEvents
      */
     public const FINANCE_RECEIPT_QUARANTINED = 'afina.FinanceReceiptQuarantined';
 
+    /**
+     * `{payment_id, connection_id, provider, environment, commerce_source, order_local_id, failure_outcome, replaced, at}`:
+     * money was captured for a payment that had failed (expired, canceled, declined or replaced by a newer attempt,
+     * `replaced`), so its order may be paid twice; review it or refund. Fired once the capture is stored.
+     */
+    public const PAYMENT_CAPTURED_AFTER_FAILURE = 'afina.PaymentCapturedAfterFailure';
+
     /** `{action, subject, dry_run}`; listeners answer for their own package. */
     public const SUBJECT_DATA = 'evo.SubjectData';
 
@@ -110,6 +117,22 @@ final class SoftEvents
             'order_local_id' => $orderLocalId === '' ? null : $orderLocalId,
             'method_code' => $methodCode === '' ? null : $methodCode,
             'ip' => self::ip(),
+            'at' => self::now(),
+        ]);
+    }
+
+    public static function paymentCapturedAfterFailure(string $paymentId, string $connectionId, string $provider, string $environment,
+        string $commerceSource, string $orderLocalId, string $failureOutcome, bool $replaced): void
+    {
+        self::fire(self::PAYMENT_CAPTURED_AFTER_FAILURE, [
+            'payment_id' => $paymentId,
+            'connection_id' => $connectionId,
+            'provider' => $provider,
+            'environment' => $environment,
+            'commerce_source' => $commerceSource === '' ? null : $commerceSource,
+            'order_local_id' => $orderLocalId === '' ? null : $orderLocalId,
+            'failure_outcome' => $failureOutcome === '' ? null : $failureOutcome,
+            'replaced' => $replaced,
             'at' => self::now(),
         ]);
     }

@@ -20,6 +20,7 @@ use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundClaims;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -180,7 +181,7 @@ final class PaymentJournal
             return self::DUPLICATE;
         }
 
-        if (PaymentStatus::fail($payment->status) === $payment->status) {
+        if (PaymentStatus::fail($payment->status, $fact->paymentRef === $payment->uuid) === $payment->status) {
             return self::UNCHANGED;
         }
 
@@ -277,6 +278,10 @@ final class PaymentJournal
             'event_id' => $eventId,
         ]);
 
+        if ($payment->status === PaymentStatus::FAILED) {
+            self::capturedAfterFailure($payment);
+        }
+
         $this->advance(
             $payment,
             $captured >= (int) $payment->amount_minor ? PaymentStatus::CAPTURED : PaymentStatus::PARTIALLY_CAPTURED,
@@ -294,6 +299,27 @@ final class PaymentJournal
         }
 
         return self::APPLIED;
+    }
+
+    /**
+     * Money for a payment that had failed (expired, canceled or replaced) is recorded like any capture; the order may now be
+     * paid twice, so it is reported for review or refund once committed, naming whether a newer attempt of its intent exists.
+     */
+    private static function capturedAfterFailure(object $payment): void
+    {
+        $key = (string) $payment->create_operation_key;
+        $intent = str_contains($key, PaymentInitiator::ATTEMPT) ? substr($key, 0, (int) strpos($key, PaymentInitiator::ATTEMPT)) : $key;
+        $replaced = $key !== '' && DB::table('afina_payments')->where('id', '>', $payment->id)
+            ->where('create_operation_key', 'like', $intent . PaymentInitiator::ATTEMPT . '%')->exists();
+        $fire = static fn () => SoftEvents::paymentCapturedAfterFailure((string) $payment->uuid, (string) $payment->connection_id,
+            (string) $payment->provider, (string) $payment->environment, (string) $payment->commerce_source, (string) $payment->order_local_id,
+            (string) $payment->failure_outcome, $replaced);
+
+        try {
+            DB::afterCommit($fire);
+        } catch (\RuntimeException) {
+            $fire(); // no transactions manager to wait for the commit
+        }
     }
 
     private function refund(object $payment, ConnectionInterface $connection, ProviderFact $fact, string $causationId): string

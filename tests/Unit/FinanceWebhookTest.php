@@ -586,18 +586,23 @@ it('fails with the kind as reason when the provider names none', function (strin
     'canceled' => ['payment.canceled', 'canceled'],
 ]);
 
-it('never fails a captured payment or one whose create is unsettled', function () {
+it('never fails a captured payment, a create never sent, or an unknown create the fact does not name by reference', function () {
     $captured = afinaFinancePay();
     afinaFinanceDeliver(afinaFinanceBody('evt_c1', 'payment.captured', $captured));
     afinaFinanceDeliver(afinaFinanceBody('evt_c2', 'payment.failed', $captured));
 
     $unknown = afinaFinancePay(order: '814');
     DB::table('afina_payments')->where('uuid', $unknown)->update(['status' => 'unknown']);
-    afinaFinanceDeliver(afinaFinanceBody('evt_u1', 'payment.failed', $unknown));
+    afinaFinanceDeliver(afinaFinanceBody('evt_u1', 'payment.failed', $unknown, ['payment_ref' => null]));
+
+    $created = afinaFinancePay(order: '815');
+    DB::table('afina_payments')->where('uuid', $created)->update(['status' => 'created']);
+    afinaFinanceDeliver(afinaFinanceBody('evt_u2', 'payment.failed', $created));
 
     expect(afinaFinancePayment($captured)->status)->toBe('captured')
         ->and(afinaFinancePayment($captured)->failure_code)->toBeNull()
         ->and(afinaFinancePayment($unknown)->status)->toBe('unknown')
+        ->and(afinaFinancePayment($created)->status)->toBe('created')
         ->and(afinaFinanceFailures())->toBe([])
         ->and(afinaFinanceCaptures())->toHaveCount(1);
 });

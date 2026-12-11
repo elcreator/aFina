@@ -1,0 +1,367 @@
+<?php
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionInterface;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\Console\RecoverCommand;
+use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
+use Elcreator\aFina\Finance\Contracts\ReportsPaymentStatus;
+use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\FactKind;
+use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Data\PaymentRequest;
+use Elcreator\aFina\Finance\Data\PaymentResult;
+use Elcreator\aFina\Finance\Data\PaymentStatusRequest;
+use Elcreator\aFina\Finance\Data\ProviderFact;
+use Elcreator\aFina\Finance\Data\ProviderFacts;
+use Elcreator\aFina\Finance\Data\ProviderHealth;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Payments\PaymentInitiation;
+use Elcreator\aFina\Finance\Payments\PaymentInitiator;
+use Elcreator\aFina\Finance\Payments\PaymentJournal;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\Payments\PendingPayment;
+use Elcreator\aFina\Finance\Payments\PendingPayments;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Hooks\SoftEvents;
+use Illuminate\Console\OutputStyle;
+use Illuminate\Container\Container;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
+
+require_once __DIR__ . '/../finance.php';
+
+/** A provider that reports the status of a pending payment (ReportsPaymentStatus) and sends no notifications. */
+final class AfinaPolledPaymentProvider implements PaymentProviderInterface, ReportsPaymentStatus
+{
+    public const ID = 'polled';
+
+    /** @var \Closure(PaymentStatusRequest): ProviderFacts|null what the next lookups answer; null: still open */
+    public ?\Closure $answer = null;
+
+    /** @var list<PaymentStatusRequest> */
+    public array $asked = [];
+
+    public OutcomeStatus $nextOutcome = OutcomeStatus::PENDING;
+
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: self::ID, name: 'Polled', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card']);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult($this->nextOutcome, 'pol_' . substr(hash('sha256', $request->idempotencyKey), 0, 12), 'https://pay.example.test/' . $request->paymentId);
+    }
+
+    public function paymentStatus(PaymentStatusRequest $request): ProviderFacts
+    {
+        $this->asked[] = $request;
+
+        return $this->answer === null ? ProviderFacts::none() : ($this->answer)($request);
+    }
+
+    /** A fact about the payment asked, by its remote id. */
+    public static function fact(PaymentStatusRequest $request, FactKind $kind, ?string $paymentRef = null): ProviderFact
+    {
+        $remote = (string) $request->payment->remotePaymentId;
+
+        return new ProviderFact($kind, $kind->value . ':' . $remote, $remote, $paymentRef,
+            $kind === FactKind::CAPTURE ? new Money($request->payment->amountMinor, $request->payment->currency) : null, '2026-12-06T10:00:00.000Z');
+    }
+}
+
+function afinaPolled(): AfinaPolledPaymentProvider
+{
+    return Container::getInstance()->make(ProviderRegistry::class)->provider(AfinaPolledPaymentProvider::ID);
+}
+
+function afinaPolledConnection(): Connection
+{
+    $list = Container::getInstance()->make(ConnectionRepository::class)->list(AfinaPolledPaymentProvider::ID);
+
+    return $list[0];
+}
+
+function afinaPolledPay(string $order = '901'): string
+{
+    $connection = afinaPolledConnection();
+    $context = new ExecutionContext('test', $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION);
+
+    return Container::getInstance()->make(PaymentInitiator::class)->initiate(new PaymentInitiation(
+        $context, new Money(4000, 'EUR'), 'scommerce', 'order', $order, 'checkout:' . $order, 'final', 'card',
+    ))->paymentId;
+}
+
+function afinaPolledEvents(string $type): int
+{
+    return DB::table('afina_events')->where('event_type', $type)->count();
+}
+
+beforeEach(function () {
+    $this->app = afinaFinanceBoot();
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaPolledPaymentProvider::manifestDefinition(), AfinaPolledPaymentProvider::class);
+    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange(AfinaPolledPaymentProvider::ID, 'payment', 'test', 'acct_polled', 'active'));
+    $this->app->instance(PendingPayments::class, new PendingPayments(
+        $this->app->make(ConnectionRepository::class), $this->app->make(ProviderRegistry::class), $this->app->make(PaymentJournal::class), 10, 360,
+    ));
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('lists the pending payments of a connection with their remote ids and age, oldest first', function () {
+    $first = afinaPolledPay('901');
+    Carbon::setTestNow('2026-12-06 10:05:00');
+    $second = afinaPolledPay('902');
+    afinaFinancePay(); // another connection
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    $queries = new PaymentQueries();
+
+    $all = $queries->pending(afinaPolledConnection()->id());
+    $old = $queries->pending(afinaPolledConnection()->id(), olderThanMinutes: 18);
+
+    expect(array_map(static fn (PendingPayment $p) => $p->id, $all))->toBe([$first, $second])
+        ->and($all[0]->remotePaymentId)->toStartWith('pol_')
+        ->and($all[0]->stage)->toBe('awaiting_customer')
+        ->and($all[0]->amountMinor)->toBe(4000)
+        ->and($all[0]->ageSeconds(Carbon::now()))->toBe(1200)
+        ->and(array_map(static fn (PendingPayment $p) => $p->id, $old))->toBe([$first])
+        ->and($queries->pending(afinaPolledConnection()->id(), stage: 'processing'))->toBe([]);
+});
+
+it('looks a pending payment up only once it is old enough, then backs off while nothing changes', function () {
+    $payment = afinaPolledPay();
+    $pending = $this->app->make(PendingPayments::class);
+
+    expect($pending->poll())->toBe(0)->and(afinaPolled()->asked)->toBe([]);
+
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $pending->poll();
+    $pending->poll(); // not due yet
+
+    expect(afinaPolled()->asked)->toHaveCount(1)
+        ->and(afinaPolled()->asked[0]->payment->id)->toBe($payment)
+        ->and(afinaPolled()->asked[0]->context->connectionId)->toBe(afinaPolledConnection()->id())
+        ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(1)
+        ->and((string) afinaFinancePayment($payment)->poll_next_at)->toStartWith('2026-12-06 10:11:00');
+
+    Carbon::setTestNow('2026-12-06 10:11:00');
+    $pending->poll();
+
+    expect(afinaPolled()->asked)->toHaveCount(2)
+        ->and((string) afinaFinancePayment($payment)->poll_next_at)->toStartWith('2026-12-06 10:13:00');
+});
+
+it('caps the pause between lookups and asks payments never looked up first', function () {
+    $old = afinaPolledPay('901');
+    DB::table('afina_payments')->where('uuid', $old)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:10:00']);
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $fresh = afinaPolledPay('902');
+    DB::table('afina_payments')->where('uuid', $fresh)->update(['created_at' => '2026-12-06 10:00:00']);
+
+    $this->app->make(PendingPayments::class)->poll(1);
+
+    expect(afinaPolled()->asked[0]->payment->id)->toBe($fresh);
+
+    $this->app->make(PendingPayments::class)->poll(1);
+
+    expect(afinaPolled()->asked[1]->payment->id)->toBe($old)
+        ->and((string) afinaFinancePayment($old)->poll_next_at)->toStartWith('2026-12-06 16:15:00');
+});
+
+it('records money a lookup proves once, even when the notification of it arrives too', function () {
+    $payment = afinaPolledPay();
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::CAPTURE));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->poll())->toBe(1);
+
+    $row = afinaFinancePayment($payment);
+    $notification = new ProviderFact(FactKind::CAPTURE, 'capture:' . $row->remote_payment_id, $row->remote_payment_id, $payment, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z');
+    $again = DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(), $notification, 'finance-receipt:1'));
+
+    expect($again)->toBe(PaymentJournal::DUPLICATE)
+        ->and($row->status)->toBe('captured')
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaPolledEvents('PaymentCaptured'))->toBe(1)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->value('causation_id'))->toBe('payment-status:' . $payment);
+
+    afinaPolled()->asked = [];
+    Carbon::setTestNow('2026-12-06 12:00:00');
+    $this->app->make(PendingPayments::class)->poll();
+
+    expect(afinaPolled()->asked)->toBe([]); // captured: no longer pending
+});
+
+it('moves a payment the customer finished to processing and starts the backoff over', function () {
+    $payment = afinaPolledPay();
+    DB::table('afina_payments')->where('uuid', $payment)->update(['poll_attempts' => 5]);
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::PENDING));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    $this->app->make(PendingPayments::class)->poll();
+
+    expect(afinaFinancePayment($payment)->pending_stage)->toBe('processing')
+        ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(0)
+        ->and((string) afinaFinancePayment($payment)->poll_next_at)->toStartWith('2026-12-06 10:11:00');
+});
+
+it('ignores facts a lookup reports for another payment, refund facts, and keeps a failing lookup for later', function () {
+    $payment = afinaPolledPay('901');
+    $other = afinaPolledPay('902');
+    $otherRemote = afinaFinancePayment($other)->remote_payment_id;
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(
+        new ProviderFact(FactKind::EXPIRED, 'expired:' . $otherRemote, $otherRemote, null, null, '2026-12-06T10:00:00.000Z'),
+        new ProviderFact(FactKind::CANCELED, 'canceled:x', 'x', $other, null, '2026-12-06T10:00:00.000Z'),
+        new ProviderFact(FactKind::REFUND, 'refund:1', (string) $r->payment->remotePaymentId, null, new Money(100, 'EUR'), '2026-12-06T10:00:00.000Z'),
+    );
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    $this->app->make(PendingPayments::class)->refresh($payment);
+
+    expect(afinaFinancePayment($other)->status)->toBe('pending')
+        ->and(afinaFinancePayment($payment)->status)->toBe('pending')
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+
+    afinaPolled()->answer = static fn () => throw new RuntimeException('timeout');
+
+    expect($this->app->make(PendingPayments::class)->refresh($payment))->toBeFalse()
+        ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(2);
+});
+
+it('does not ask through a connection that is no longer active', function () {
+    afinaPolledPay();
+    $repo = $this->app->make(ConnectionRepository::class);
+    $connection = afinaPolledConnection();
+    DB::table('afina_connections')->where('id', $connection->id())->update(['status' => 'disabled']);
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->poll())->toBe(0)
+        ->and(afinaPolled()->asked)->toBe([])
+        ->and($repo->get($connection->id())->status())->toBe('disabled');
+});
+
+it('replaces a checkout the provider reports expired when the order is paid again, and never one the customer finished', function () {
+    $first = afinaPolledPay();
+
+    Carbon::setTestNow('2026-12-06 10:05:00');
+    expect(afinaPolledPay())->toBe($first)->and(afinaPolled()->asked)->toBe([]); // too young to ask
+
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    expect(afinaPolledPay())->toBe($first)->and(afinaPolled()->asked)->toHaveCount(1); // still open
+    expect(afinaPolledPay())->toBe($first)->and(afinaPolled()->asked)->toHaveCount(1); // asked within the minute
+
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::EXPIRED));
+    Carbon::setTestNow('2026-12-06 10:22:00');
+    $second = afinaPolledPay();
+
+    expect($second)->not->toBe($first)
+        ->and(afinaFinancePayment($first)->status)->toBe('failed')
+        ->and(afinaFinancePayment($first)->failure_outcome)->toBe('expired')
+        ->and(afinaFinancePayment($second)->status)->toBe('pending')
+        ->and(afinaFinancePayment($second)->create_operation_key)->toEndWith(':attempt-2')
+        ->and(afinaPolledEvents('PaymentFailed'))->toBe(1);
+
+    // The customer finished the second checkout: it is never asked about or replaced at checkout.
+    DB::table('afina_payments')->where('uuid', $second)->update(['pending_stage' => 'processing']);
+    afinaPolled()->asked = [];
+    Carbon::setTestNow('2026-12-06 11:00:00');
+
+    expect(afinaPolledPay())->toBe($second)->and(afinaPolled()->asked)->toBe([]);
+});
+
+it('records a late capture of a replaced attempt and reports it for review', function () {
+    $seen = new ArrayObject();
+    $this->app->instance('events', new Dispatcher($this->app));
+    $this->app->make('events')->listen(SoftEvents::PAYMENT_CAPTURED_AFTER_FAILURE, static function (array $payload) use ($seen): void {
+        $seen[] = $payload;
+    });
+    $first = afinaPolledPay();
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::EXPIRED));
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    $second = afinaPolledPay();
+    $remote = afinaFinancePayment($first)->remote_payment_id;
+
+    $late = new ProviderFact(FactKind::CAPTURE, 'capture:' . $remote, $remote, $first, new Money(4000, 'EUR'), '2026-12-06T10:21:00.000Z');
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(), $late, 'finance-receipt:9'));
+
+    expect(afinaFinancePayment($first)->status)->toBe('captured')
+        ->and(afinaFinancePayment($second)->status)->toBe('pending')
+        ->and(afinaPolledEvents('PaymentCaptured'))->toBe(1)
+        ->and($seen->getArrayCopy())->toHaveCount(1)
+        ->and($seen[0])->toMatchArray(['payment_id' => $first, 'provider' => 'polled', 'order_local_id' => '901', 'failure_outcome' => 'expired', 'replaced' => true]);
+
+    // A capture of a payment that never failed reports nothing.
+    $row = afinaFinancePayment($second);
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:' . $row->remote_payment_id, $row->remote_payment_id, $second, new Money(4000, 'EUR'), '2026-12-06T10:22:00.000Z'), 'finance-receipt:10'));
+
+    expect($seen->getArrayCopy())->toHaveCount(1);
+});
+
+it('fails an unknown create a verified failure names by reference, so the next attempt opens', function () {
+    afinaPolled()->nextOutcome = OutcomeStatus::UNKNOWN;
+    $payment = afinaPolledPay();
+    afinaPolled()->nextOutcome = OutcomeStatus::PENDING;
+
+    expect(afinaFinancePayment($payment)->status)->toBe('unknown');
+
+    $canceled = new ProviderFact(FactKind::CANCELED, 'canceled:gp_1', 'gp_1', $payment, null, '2026-12-06T10:01:00.000Z');
+    $applied = DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(), $canceled, 'finance-receipt:1'));
+
+    expect($applied)->toBe(PaymentJournal::APPLIED)
+        ->and(afinaFinancePayment($payment)->status)->toBe('failed')
+        ->and(afinaFinancePayment($payment)->remote_payment_id)->toBe('gp_1')
+        ->and(afinaPolledEvents('PaymentFailed'))->toBe(1)
+        ->and(afinaPolledPay())->not->toBe($payment);
+});
+
+it('keeps a payment a provider failed before its create answer arrived failed', function () {
+    // The create answer is slow: the failure notification lands while the create is still unknown.
+    afinaPolled()->nextOutcome = OutcomeStatus::UNKNOWN;
+    $payment = afinaPolledPay();
+    $canceled = new ProviderFact(FactKind::CANCELED, 'canceled:late', 'pol_late', $payment, null, '2026-12-06T10:01:00.000Z');
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(), $canceled, 'finance-receipt:1'));
+
+    // Now the create's own answer is recorded as pending.
+    $record = new ReflectionMethod(PaymentInitiator::class, 'record');
+    $status = $record->invoke($this->app->make(PaymentInitiator::class), (int) afinaFinancePayment($payment)->id, 'op-1', 'pending',
+        new PaymentResult(OutcomeStatus::PENDING, 'pol_late'), null);
+
+    expect($status)->toBe('failed')
+        ->and(afinaFinancePayment($payment)->status)->toBe('failed')
+        ->and(afinaFinancePayment($payment)->pending_stage)->toBeNull();
+});
+
+it('looks pending payments up from afina:finance:recover', function () {
+    $payment = afinaPolledPay();
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::CANCELED));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $command = new RecoverCommand();
+    $output = new BufferedOutput();
+    $input = new ArrayInput([], $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new OutputStyle($input, $output));
+
+    expect($command->handle($this->app->make(PaymentRefunder::class), null, $this->app->make(PendingPayments::class)))->toBe(0)
+        ->and(afinaFinancePayment($payment)->status)->toBe('failed')
+        ->and(trim($output->fetch()))->toBe('[afina:finance:recover] resolved 0. Pending payments changed: 1.');
+});
