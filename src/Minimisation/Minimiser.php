@@ -285,12 +285,20 @@ final class Minimiser
             $at = self::pointer($pointer, (string) $key);
 
             if (self::matches($at, $mask, true) && is_string($child)) {
-                $child = strlen($child) > 4 ? str_repeat('*', strlen($child) - 4) . substr($child, -4) : str_repeat('*', strlen($child));
+                $child = self::maskString($child);
                 $redactions[] = ['path' => $at, 'method' => 'mask'];
             } elseif (is_array($child)) {
                 self::mask($child, $at, $mask, $redactions);
             }
         }
+    }
+
+    /** Masks all but the last 4 characters (not bytes, so a multibyte one is never split). */
+    private static function maskString(string $value): string
+    {
+        $length = mb_strlen($value, 'UTF-8');
+
+        return $length > 4 ? str_repeat('*', $length - 4) . mb_substr($value, -4, null, 'UTF-8') : str_repeat('*', $length);
     }
 
     /**

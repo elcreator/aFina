@@ -246,3 +246,17 @@ it('refuses card data in a view even for a full-mode consumer', function () {
 
     expect(fn () => (new Minimiser(['erp' => ['mode' => 'full']]))->project($record, 'erp'))->toThrow(ForbiddenDataException::class);
 });
+
+function afinaQa05Mask(array $payload, array $mask): EventRecord
+{
+    $minimiser = new Minimiser(['erp' => ['mode' => 'allowlist', 'allow' => ['/customer'], 'mask' => $mask]]);
+
+    return $minimiser->project(afinaK10Record(afinaK10Event($payload)), 'erp');
+}
+
+it('masks by characters so a multibyte value is never split', function () {
+    $view = afinaQa05Mask(['customer' => ['name' => 'Привет мир', 'tag' => "ab\u{1F600}\u{1F600}cd", 'short' => 'яж']], ['/customer/name', '/customer/tag', '/customer/short']);
+
+    expect($view->event->payload['customer'])->toBe(['name' => '****** мир', 'tag' => '**' . "\u{1F600}\u{1F600}cd", 'short' => '**'])
+        ->and(json_decode($view->toJson(), true, 512, JSON_THROW_ON_ERROR))->toBeArray();
+});
