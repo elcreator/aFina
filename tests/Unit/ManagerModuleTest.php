@@ -465,6 +465,24 @@ it('shows where a pending payment stands to the agent tools and on the payments 
         ->and($html)->toContain('awaiting customer')->toContain('>processing<');
 });
 
+it('marks a late capture and the status lookups of a pending payment on the payments tab', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $late = afinaMcpPayment($this->connection, '816');
+    $polled = afinaMcpPayment($this->connection, '817');
+    DB::table('afina_payments')->where('uuid', $late)->update(['status' => 'captured', 'failure_outcome' => 'expired', 'late_captured_at' => '2026-12-06 10:00:00.000']);
+    DB::table('afina_payments')->where('uuid', $polled)->update(['status' => 'pending', 'poll_attempts' => 3, 'poll_next_at' => '2026-12-06 10:08:00.000']);
+
+    $open = (string) afinaManagerGet(['tab' => 'payments', 'order' => '816'])->getContent();
+    DB::table('afina_payments')->where('uuid', $late)->update(['late_capture_reviewed_at' => '2026-12-06 10:05:00.000', 'late_capture_review' => 'resolved',
+        'late_capture_reviewed_by' => '7', 'late_capture_review_reason' => 'Refunded the second payment.']);
+    $reviewed = (string) afinaManagerGet(['tab' => 'payments', 'order' => '816'])->getContent();
+    $poll = (string) afinaManagerGet(['tab' => 'payments', 'order' => '817'])->getContent();
+
+    expect($open)->toContain('captured after it failed')->toContain('source=late_capture')
+        ->and($reviewed)->toContain('resolved by 7')->toContain('Refunded the second payment.')->not->toContain('source=late_capture')
+        ->and($poll)->toContain('Status lookups without change: 3');
+});
+
 it('shows the agent tools and the payments tab when an unsettled refund is looked up again, never for a final one', function () {
     afinaMcpAs(7, [Permissions::VIEW]);
     $payment = DB::table('afina_payments')->where('order_local_id', '813')->value('id');

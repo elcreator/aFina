@@ -6,6 +6,20 @@
   conflict no longer leaves the new settings saved behind the reported failure.
 - Added: `Connections\RevisionConflictException` (a `ConnectionException`), thrown by `ConnectionRepository` for a
   stale config or credentials revision; `ConnectionManager` no longer recognises conflicts by the message text.
+- Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
+  became of a pending payment; `afina:finance:recover` asks it with a backoff (config
+  `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
+  checkout retry asks it about a payment still awaiting the customer, so an expired or canceled checkout is replaced
+  by the next attempt. `PaymentQueries::pending()` lists a connection's pending payments with remote ids and age. A
+  failure fact naming an `unknown` create by payment reference fails it when the provider has no `RecoversCreate`, and one naming a create still in flight fails it for any provider. A capture of a failed or replaced payment
+  fires `afina.PaymentCapturedAfterFailure`.
+- Added: review source `late_capture` (`Finance\Payments\LateCaptures`). A capture of a failed or replaced payment
+  stamps `afina_payments.late_captured_at` and stays on the Reviews tab (`captured_after_replace` or
+  `captured_after_failure`) until an operator resolves or dismisses it with a reason (columns
+  `late_capture_reviewed_at`, `late_capture_reviewed_by`, `late_capture_review`, `late_capture_review_reason`; a later
+  capture opens it again and refuses a decision on the review id `<uuid>@<captured_minor>` listed before it; earlier
+  late captures are backfilled). `afina.payments` and the Payments tab show the
+  `late_capture` mark and, for pending and partially captured payments, the status lookups (`poll`).
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled
