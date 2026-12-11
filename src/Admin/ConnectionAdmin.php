@@ -330,6 +330,10 @@ final class ConnectionAdmin
         }
     }
 
+    /** Values a check may report under a secret-like key (such as `token: missing`) without masking. */
+    private const CHECK_STATUS_WORDS = ['ok', 'valid', 'invalid', 'missing', 'set', 'unset', 'present', 'absent', 'configured',
+        'expired', 'revoked', 'warning', 'error', 'unknown', 'active', 'degraded', 'needs_reauth', 'pending_auth'];
+
     /**
      * The connector's check details (such as the webhook URL to enter at the service), redacted and bounded.
      *
@@ -348,7 +352,13 @@ final class ConnectionAdmin
                 continue;
             }
 
-            $out[SecretMask::redact($key, 100)] = is_string($value) ? SecretMask::redact($value, 500) : $value;
+            $out[SecretMask::redact($key, 100)] = match (true) {
+                // A credential under a secret-like key may be too short for redact(); only status words stay readable.
+                SecretMask::isSecretName($key) && !is_bool($value) && $value !== null && $value !== ''
+                    && !in_array(strtolower((string) $value), self::CHECK_STATUS_WORDS, true) => SecretMask::MASK,
+                is_string($value) => SecretMask::redact($value, 500),
+                default => $value,
+            };
         }
 
         return $out;

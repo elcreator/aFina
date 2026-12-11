@@ -43,7 +43,7 @@ final class SecretMask
         $listed = array_map('strtolower', $secretKeys);
 
         foreach ($values as $key => $value) {
-            if (is_string($key) && (in_array(strtolower($key), $listed, true) || preg_match('~' . self::SECRET_NAME . '~i', $key) === 1)) {
+            if (is_string($key) && (in_array(strtolower($key), $listed, true) || self::isSecretName($key))) {
                 $values[$key] = ($value === null || $value === '' || $value === []) ? '' : self::MASK;
             } elseif (is_array($value)) {
                 $values[$key] = self::tree($value, $secretKeys, $leafLimit);
@@ -53,6 +53,12 @@ final class SecretMask
         }
 
         return $values;
+    }
+
+    /** Whether a field name looks like it holds a credential (password, token, api_key, ...). */
+    public static function isSecretName(string $key): bool
+    {
+        return preg_match('~' . self::SECRET_NAME . '~i', $key) === 1;
     }
 
     /**

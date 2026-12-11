@@ -12,6 +12,7 @@ use Elcreator\aFina\Manager\ModuleController;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -193,6 +194,30 @@ it('answers the check details with a saved connection', function () {
 
     expect($out['check']['checks']['webhook_url'])->toBe('https://x.test/h')
         ->and($out['check']['checks']['k'])->not->toContain('abcdefghijklmnopqrstuvwxyz0123456789');
+});
+
+it('masks values under secret-like check keys but keeps status words and flags', function () {
+    afinaMcpAs(7, [Permissions::MANAGE]);
+    $admin = new \Elcreator\aFina\Admin\ConnectionAdmin($this->app, new \Elcreator\aFina\Admin\Access(7), null);
+    $answer = new ReflectionMethod($admin, 'answer');
+    $check = new \Elcreator\aFina\Connections\ConnectionCheck('active', 'ok', [
+        'api_key' => 'sk_live_short1', 'Token' => 'abc123', 'client_secret' => 'hunter2', 'pin_password' => 4242,
+        'token' => 'missing', 'signature' => 'Invalid', 'auth' => 'needs_reauth', 'credentials' => true, 'access_key' => null,
+        'webhook_url' => 'https://x.test/h', 'empty_secret' => '',
+    ]);
+    $checks = $answer->invoke($admin, new \Elcreator\aFina\Connections\ConnectionSaved($this->connection, $check, []))['check']['checks'];
+
+    expect($checks['api_key'])->toBe(SecretMask::MASK)
+        ->and($checks['Token'])->toBe(SecretMask::MASK)
+        ->and($checks['client_secret'])->toBe(SecretMask::MASK)
+        ->and($checks['pin_password'])->toBe(SecretMask::MASK)
+        ->and($checks['token'])->toBe('missing')
+        ->and($checks['signature'])->toBe('Invalid')
+        ->and($checks['auth'])->toBe('needs_reauth')
+        ->and($checks['credentials'])->toBeTrue()
+        ->and($checks['access_key'])->toBeNull()
+        ->and($checks['empty_secret'])->toBe('')
+        ->and($checks['webhook_url'])->toBe('https://x.test/h');
 });
 
 it('gives the Administrator role the actions without an explicit grant, never refund or capture', function () {
