@@ -154,7 +154,7 @@ final class DeliveryOperations
             $row = $db->table('afina_deliveries')->where('id', $deliveryId)->lockForUpdate()->first();
 
             if ($row === null) {
-                throw new DeliveryException("Delivery {$deliveryId} does not exist.");
+                throw new DeliveryException("Delivery {$deliveryId} does not exist.", DeliveryException::MISSING);
             }
 
             if (!in_array($row->status, $from, true)) {
@@ -467,7 +467,7 @@ final class DeliveryOperations
             $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first();
 
             if ($row === null) {
-                throw new DeliveryException("Delivery {$id} does not exist.");
+                throw new DeliveryException("Delivery {$id} does not exist.", DeliveryException::MISSING);
             }
 
             if (!in_array($row->status, $from, true)) {

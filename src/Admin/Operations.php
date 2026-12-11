@@ -57,6 +57,7 @@ use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\OrderBackfill;
+use Elcreator\aFina\SCommerce\InvalidOrderBackfillFilter;
 use Elcreator\aFina\SCommerce\OrderBackfillException;
 use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
@@ -364,8 +365,8 @@ final class Operations
             $query->where('d.status', $status);
         }
 
-        if (($lane = $this->text($a, 'lane', 8)) !== '') {
-            $query->where('d.lane', $lane === DeliveryLane::HISTORY ? DeliveryLane::HISTORY : DeliveryLane::LIVE);
+        if (($lane = $this->lane($a, '')) !== '') {
+            $query->where('d.lane', $lane);
         }
 
         if (($code = $this->text($a, 'code', 64)) !== '') {
@@ -559,6 +560,21 @@ final class Operations
         }
 
         return ['consumers' => $out, 'truncated' => count($ids) > 200];
+    }
+
+    /** The consumer ids `consumers()` lists, without their details. */
+    public function consumerIds(): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $db = $this->db();
+        $ids = array_values(array_unique([
+            ...$this->app->make(SubscriptionRegistry::class)->consumers(),
+            ...array_map('strval', $db->table('afina_consumer_pauses')->pluck('consumer_id')->all()),
+            ...array_map('strval', $db->table('afina_deliveries')->distinct()->pluck('consumer_id')->all()),
+        ]));
+        sort($ids, SORT_STRING);
+
+        return array_slice($ids, 0, 200);
     }
 
     /** @param array<string, mixed> $a */
@@ -1427,7 +1443,7 @@ final class Operations
 
         $repository = $this->app->make(MappingRepository::class);
         $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
-        $expected = array_key_exists('expected_revision', $a) && $a['expected_revision'] !== null ? (int) $a['expected_revision'] : null;
+        $expected = Input::revision($a, 'expected_revision');
 
         if ($current !== null && !$current->tombstone && $expected === null) {
             throw AdminFailure::conflict("The mapping {$domain}:{$key} exists (revision {$current->revision}); call again with expected_revision to replace it.",
@@ -1450,7 +1466,7 @@ final class Operations
             $saved = $repository->put(new MappingChange($domain, $key, $value, $connection->id(), $connection->environment(), $source,
                 $current === null ? null : ($expected ?? $current->revision), metadata: ['saved_by' => $this->access->actorId(), 'reason' => SecretMask::redact($reason, 200)]));
         } catch (MappingException $e) {
-            throw str_contains($e->getMessage(), 'revision')
+            throw $e->reason === MappingException::REVISION
                 ? AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision])
                 : AdminFailure::refused($e->getMessage());
         } catch (\Throwable $e) {
@@ -1465,12 +1481,14 @@ final class Operations
             throw $e;
         }
 
+        $after = $this->deadOn($connection, $domain, $key);
+
         return [
             'mapping' => ['domain' => $saved->domain, 'key' => $saved->sourceKey, 'source' => $saved->source, 'revision' => $saved->revision]
                 + ($check->normalized ? ['normalized' => true] : []),
             // Connectors requeue their dead deliveries on the saved key themselves (MappingRepository::onSaved).
-            'requeued' => max(0, $before - $this->deadOn($connection, $domain, $key)),
-            'still_dead' => $this->deadOn($connection, $domain, $key),
+            'requeued' => max(0, $before - $after),
+            'still_dead' => $after,
         ];
     }
 
@@ -1551,7 +1569,9 @@ final class Operations
         $source = $this->text($a, 'source', 64);
         $reason = $this->reason($a);
 
-        if (!isset($a['expected_revision']) || !is_numeric($a['expected_revision'])) {
+        $expected = Input::revision($a, 'expected_revision');
+
+        if ($expected === null) {
             throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
         }
 
@@ -1559,21 +1579,21 @@ final class Operations
         $repository = $this->app->make(MappingRepository::class);
 
         try {
-            $deleted = $repository->delete($connection->id(), $connection->environment(), $domain, $key, (int) $a['expected_revision'],
+            $deleted = $repository->delete($connection->id(), $connection->environment(), $domain, $key, $expected,
                 $this->access->actorId(), $reason, $source);
         } catch (MappingException $e) {
             $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             throw match (true) {
-                str_contains($e->getMessage(), 'does not exist') => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
-                str_contains($e->getMessage(), 'revision') => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
+                $e->reason === MappingException::MISSING => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
+                $e->reason === MappingException::REVISION => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
                 default => AdminFailure::refused($e->getMessage()),
             };
         } catch (\Throwable $e) {
             $now = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             // Listeners run after the commit: the mapping may be deleted although one of them failed.
-            if ($now !== null && $now->tombstone && $now->revision === (int) $a['expected_revision'] + 1) {
+            if ($now !== null && $now->tombstone && $now->revision === $expected + 1) {
                 throw new AdminFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
                     . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries.', 500);
             }
@@ -1827,10 +1847,8 @@ final class Operations
 
         try {
             $filter = OrderBackfillFilter::fromInput($a);
-        } catch (\InvalidArgumentException $e) {
-            preg_match('/^(from|to|status|id)/', $e->getMessage(), $m);
-
-            throw AdminFailure::invalid(match ($m[1] ?? 'id') { 'id' => 'ids', default => $m[1] }, $e->getMessage());
+        } catch (InvalidOrderBackfillFilter $e) {
+            throw AdminFailure::invalid($e->field, $e->getMessage());
         }
 
         if ($dryRun) {
@@ -2027,11 +2045,6 @@ final class Operations
         };
     }
 
-    public static function errorCode(string $error): ?string
-    {
-        return ErrorCode::of($error);
-    }
-
     /** The stored error code of a delivery row; rows from before that column are parsed. */
     private static function rowCode(object $row): ?string
     {
@@ -2074,7 +2087,7 @@ final class Operations
         try {
             $action($this->app->make(DeliveryOperations::class));
         } catch (DeliveryException $e) {
-            throw str_contains($e->getMessage(), 'does not exist') ? AdminFailure::notFound($e->getMessage()) : AdminFailure::conflict($e->getMessage());
+            throw $e->reason === DeliveryException::MISSING ? AdminFailure::notFound($e->getMessage()) : AdminFailure::conflict($e->getMessage());
         } catch (\InvalidArgumentException $e) {
             throw AdminFailure::invalid('reason', $e->getMessage());
         }
@@ -2168,7 +2181,7 @@ final class Operations
         $consumers = $this->consumersOf($connection);
 
         return $consumers === [] ? 0 : $this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)
-            ->where('status', DeliveryStatus::DEAD)->where('last_error', 'like', '%[' . $domain . ':' . $key . ']%')->count();
+            ->where('status', DeliveryStatus::DEAD)->whereRaw("last_error like ? escape '!'", ['%[' . preg_replace('/[!%_]/', '!$0', $domain . ':' . $key) . ']%'])->count();
     }
 
     /** @return list<string> */

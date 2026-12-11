@@ -74,6 +74,14 @@
 - Fixed: the observe view now lists in `transport.redactions` every payload value it drops, also a malformed `status`, `amount_minor`, `currency`, `environment` or `backfill` and the unused keys of `money`.
 - Changed: the minimiser masks an int or float on a masked path as a string (last 4 characters visible) instead of passing it through unmasked.
 - Fixed: the minimiser's `mask` works on characters, not bytes, so a masked multibyte value (Cyrillic, emoji) is no longer cut mid-character and the delivery no longer fails on invalid UTF-8.
+- Fixed: admin operations (agent tools and module) refuse a malformed `expected_revision` (anything but digits) on
+  mapping save and delete instead of reading it as 0, and an unknown `lane` filter of the delivery list instead of
+  showing the live lane. The count of dead deliveries on a saved mapping key no longer treats `%` and `_` in the key
+  as wildcards (`sku_1` no longer matches `skuX1`).
+- Changed: `MappingException`, `DeliveryException` and the new `InvalidOrderBackfillFilter` carry a typed `reason` /
+  `field`; the admin operations classify failures by it, not by message text (messages unchanged). The Deliveries tab
+  reads consumer ids with `Operations::consumerIds()` instead of the full per-consumer view. Removed
+  `Operations::errorCode()` (unused) and `Manager\Tabs::PAGE_SIZE` (use `Operations::PAGE_LIMIT`).
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
