@@ -363,6 +363,11 @@ final class DeliveryOperations
         return $db->transaction(function () use ($db, $action, $actorId, $reason, $scope, $consumers, $subject, $match, $requeueDead, $deferRunning) {
             $now = Carbon::now();
             $changed = 0;
+
+            // Before the candidate read, as in Parking::wakeKey(): a delivery that parks on the subject later in its run finds it.
+            if ($action === self::WAKE && $subject !== null) {
+                Parking::signal($db, $subject->key(), $now, $consumers[0] ?? null);
+            }
             // A plain read picks the candidates and takes no lock. The rows are then changed by id, conditions
             // checked again, and the wake rows of dead ones are locked before them, in a publisher's order.
             $select = fn (array $statuses) => $match($db->table('afina_deliveries'))

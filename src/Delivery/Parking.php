@@ -167,18 +167,24 @@ final class Parking
         return $woken;
     }
 
-    /** Records a non-event wake of the subject under the next value of the signal counter. */
-    private static function signal(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId): void
+    /**
+     * Records a non-event wake of the subject under the next value of the signal counter. Call it before reading
+     * the deliveries to wake (wakeKey()). In its own transaction, or a savepoint of the caller's, which then holds
+     * the counter row to its commit.
+     */
+    public static function signal(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null): void
     {
-        $counter = $db->table('afina_sequences')->where('name', self::SIGNALS);
+        $db->transaction(static function () use ($db, $subjectKey, $now, $consumerId) {
+            $counter = $db->table('afina_sequences')->where('name', self::SIGNALS);
 
-        // No counter row (migrations not run yet): nothing to number, and no lease can look for a signal.
-        if ($counter->increment('value') !== 1) {
-            return;
-        }
+            // No counter row (migrations not run yet): nothing to number, and no lease can look for a signal.
+            if ($counter->increment('value') !== 1) {
+                return;
+            }
 
-        $db->table('afina_wake_signals')->insert(['seq' => (int) $counter->value('value'), 'subject_key' => $subjectKey,
-            'consumer_id' => $consumerId, 'woken_at' => $now]);
+            $db->table('afina_wake_signals')->insert(['seq' => (int) $counter->value('value'), 'subject_key' => $subjectKey,
+                'consumer_id' => $consumerId, 'woken_at' => $now]);
+        });
     }
 
     /**

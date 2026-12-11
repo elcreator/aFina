@@ -7,7 +7,8 @@
   park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
   the marked deliveries as a `wake_deferred` action.
 - Fixed: a `Parking::wake()` of a subject that a running delivery parks on only later in that run, such as a review
-  item it opened and an operator closed, is no longer left to the safety recheck. Non-event wakes leave a signal
+  item it opened and an operator closed, is no longer left to the safety recheck; nor is a `DeliveryOperations::wake()`
+  by subject. Non-event wakes leave a signal
   (table `afina_wake_signals`, counter `wake_signals` in `afina_sequences`), and a park under a lease claimed before
   the signal is due at once. The worker deletes signals older than its lease plus a day. In a transaction that both
   publishes and wakes, publish first.

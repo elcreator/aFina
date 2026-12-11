@@ -1564,6 +1564,37 @@ it('numbers the signal under the counter row before it reads the wake rows', fun
     expect(array_values(array_filter($log)))->toBe(['counter', 'signal', 'index']);
 });
 
+it('numbers a signal in a transaction of its own, so concurrent wakes outside one never take the same number', function () {
+    $levels = [];
+    DB::listen(function ($query) use (&$levels) {
+        $sql = strtolower($query->sql);
+
+        if (str_starts_with($sql, 'update "afina_sequences"') || str_starts_with($sql, 'select "value" from "afina_sequences"')
+            || str_starts_with($sql, 'insert into "afina_wake_signals"')) {
+            $levels[] = $query->connection->transactionLevel();
+        }
+    });
+
+    $this->parking->wake(afinaParkSubject('rv-1', 'review'));
+
+    expect($levels)->toBe([1, 1, 1])
+        ->and(DB::connection()->transactionLevel())->toBe(0);
+});
+
+it('makes a first park due at once after an operator woke its subject during the run', function () {
+    $ops = $this->ops;
+    ($this->subscribe)('erp', function () use ($ops) {
+        $ops->wake(Subject::of(afinaParkSubject('rv-1', 'review')), 'op-1', 'Review closed');
+
+        return afinaParkOutcome(afinaParkSubject('rv-1', 'review'));
+    });
+    $eventId = ($this->publish)();
+    ($this->worker)()->run();
+
+    expect(DB::table('afina_wake_signals')->count())->toBe(1)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+});
+
 it('ignores a wake signal committed before the claim, which the run has seen', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
     $eventId = ($this->publish)();
