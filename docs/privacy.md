@@ -23,6 +23,7 @@ content is never included. `find`, `export` and `erase` (with and without `--for
 admin and MCP subject tools return it, and each erasure keeps it in `afina_erasures.needs_review`. The operator
 opens each listed row, decides whether it is about the subject and, if so, removes the personal data by hand or
 names the subject more precisely (another `--local` or `--external`) and erases again.
+A whole number written as a decimal (`42.0`) counts as the bare id; a form without the id's digits (`4.2e1`) is not searched for, as that would scan every numeric row.
 
 Connector webhook receipts keep a body only with `webhooks.store_body`, and only until the receipt is processed or
 quarantined, or at most `webhooks.body_retention_hours` (default 24) for one still waiting or failed

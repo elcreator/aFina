@@ -512,6 +512,16 @@ it('scans invalid JSON for long external ids and emails of the subject', functio
         ->and($ids(['jana@example.test']))->toBe(['l3']);
 });
 
+it('lists a numeric id decoded as an integral float for review, but not other floats', function () {
+    afinaQa02Receipt('f1', '{"buyer":42.0}');
+    afinaQa02Receipt('f2', '{"buyer":42.5}');
+    afinaQa02Receipt('f3', '{"buyer":420.0}');
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'f1', 'reason' => 'bare_local_id']]);
+});
+
 it('lists foreign JSON that spells a bare local id with unicode escapes for review', function () {
     afinaQa02Receipt('e1', '{"buyer":"\\u0034\\u0032"}');
     afinaQa02Receipt('e2', '{"buyer":"\\u0034\\u0033"}');

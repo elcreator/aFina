@@ -234,7 +234,7 @@ final class SubjectData
                 foreach ($value as $v) {
                     $walk($v);
                 }
-            } elseif ($reason === null && (is_string($value) || is_int($value)) && in_array((string) $value, $ids, true)) {
+            } elseif ($reason === null && (is_string($value) || is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value && abs($value) < 1e15)) && in_array(is_float($value) ? (string) (int) $value : (string) $value, $ids, true)) {
                 $reason = 'bare_local_id';
             } elseif ($reason === null && is_string($value) && in_array($value, $short, true)) {
                 $reason = 'short_external_id';
