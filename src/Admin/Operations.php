@@ -1774,11 +1774,17 @@ final class Operations
 
             if (self::cut($row['content'])) {
                 // No version for content the assistant cannot see whole: it cannot approve erasing it.
-                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => true],
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => true, 'masked' => self::masked($row['content'])],
                     'hint' => 'The content is cut here; review and decide this row in the console: afina:subject:review --show.'];
             }
 
-            return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'version' => $version]];
+            if (self::masked($row['content'])) {
+                // Masked values (secret-like keys, opaque tokens) are as unseen as cut ones: no version either.
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'masked' => true],
+                    'hint' => 'Parts of the content are masked here; review and decide this row in the console: afina:subject:review --show.'];
+            }
+
+            return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'masked' => false, 'version' => $version]];
         }, true, $context, true);
     }
 
@@ -1787,6 +1793,26 @@ final class Operations
     {
         foreach ($content as $value) {
             if (is_array($value) ? self::cut($value) : (is_string($value) && strlen($value) > self::REVIEW_LEAF)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the review surface masks any part of the content (a non-empty value under a secret-like key, or a
+     * string redact() changes beyond collapsing whitespace). Call after cut(): length cuts are reported there.
+     */
+    private static function masked(array $content): bool
+    {
+        foreach ($content as $key => $value) {
+            if (is_string($key) && SecretMask::isSecretName($key) && $value !== null && $value !== '' && $value !== []) {
+                return true;
+            }
+
+            if (is_array($value) ? self::masked($value)
+                : (is_string($value) && SecretMask::redact($value, self::REVIEW_LEAF) !== trim((string) preg_replace('~\s+~u', ' ', mb_scrub($value, 'UTF-8'))))) {
                 return true;
             }
         }
@@ -1823,6 +1849,10 @@ final class Operations
 
             if ($read !== null && self::cut($read['content'])) {
                 throw AdminFailure::refused('This row is too long to be shown here whole: review and decide it in the console (afina:subject:review --show).');
+            }
+
+            if ($read !== null && self::masked($read['content'])) {
+                throw AdminFailure::refused('Parts of this row are masked here: review and decide it in the console (afina:subject:review --show).');
             }
 
             return ['decision' => $this->subjects()->decide($s, $location, $id, $decision, $this->access->actorId(), $reason, $version)];

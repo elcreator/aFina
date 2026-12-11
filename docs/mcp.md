@@ -51,7 +51,7 @@ explicit even for it.
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
 | `afina.subject.review` | read, personal data | `afina_manage` | `mcp.subject_tools`; one page of review rows (id and reason) |
-| `afina.subject.review.row` | read, personal data | `afina_manage` | `mcp.subject_tools`, `reason`; only a listed row; its content goes to the AI provider; returns its `version`, none when the content is cut (`truncated`) |
+| `afina.subject.review.row` | read, personal data | `afina_manage` | `mcp.subject_tools`, `reason`; only a listed row; its content goes to the AI provider; returns its `version`, none when the content is cut (`truncated`) or partly masked (`masked`) |
 | `afina.subject.review.keep` | write, personal data | `afina_manage` | `mcp.subject_tools`, `erasure`, `reason` |
 | `afina.subject.review.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `erasure`, `version` (refused if the row changed since it was read, or is cut over MCP: decide it in the console), `reason`, `confirm=true` |
 

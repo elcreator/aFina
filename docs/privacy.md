@@ -47,8 +47,9 @@ Reviewing the rows:
 
 An assistant can run the review via MCP (opt-in, as below): `afina.subject.review` lists a page,
 `afina.subject.review.row` returns one listed row's stored content (the reviewed columns, an event's payload only)
-and its `version`; a row with a string over 20,000 bytes is shown cut, marked `truncated`, without a version, and its
-MCP erase is refused: decide it in the console with `--show=`, which prints it whole.
+and its `version`; a row with a string over 20,000 bytes is shown cut, marked `truncated`, and a row with a value
+masked there (under a secret-like key such as `author`, or a long opaque token) is marked `masked`; neither has a
+version, and its MCP erase is refused: decide it in the console with `--show=`, which prints it whole.
 `afina.subject.review.keep` records a keep, and `afina.subject.review.erase` erases a row given that version. Erase is destructive: it goes
 through the eMCP destructive gate and needs `confirm=true`. Reading a row sends its content, which is personal
 data, to the AI provider. Only rows on the review list can be read, and every call is audited with the actor, a keyed

@@ -267,3 +267,35 @@ it('marks a review row shown whole over MCP as not truncated, with its version',
     expect($read['row']['truncated'])->toBeFalse()
         ->and($read['row']['version'])->toMatch('/^[0-9a-f]{64}$/');
 });
+
+it('gives no version for a review row with masked values over MCP and refuses its erase there; a plain row keeps its version', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaQa23McpReceipt('u1', json_encode(['buyer' => '42', 'author' => 'Hidden Author Person']));
+    afinaQa23McpReceipt('u2', json_encode(['buyer' => '42', 'ref' => str_repeat('Ab3', 15)]));
+    afinaQa23McpReceipt('u3', json_encode(['buyer' => '42', 'name' => "Plain\n  Person"]));
+    $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
+    $row = fn (string $id) => ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => $id];
+    $data = new \Elcreator\aFina\Privacy\SubjectData();
+    $erase = fn (string $id) => afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row($id) + ['version' => $data->reviewRow($erasure, 'webhook_receipts', $id)['version'],
+        'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+
+    $author = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u1') + ['reason' => 'request'])['data'];
+    $token = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u2') + ['reason' => 'request'])['data'];
+    $plain = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u3') + ['reason' => 'request'])['data'];
+    $erasedAuthor = $erase('u1');
+    $erasedToken = $erase('u2');
+    $erasedPlain = $erase('u3');
+
+    expect($author['row'])->toMatchArray(['truncated' => false, 'masked' => true])->not->toHaveKey('version')
+        ->and($author['hint'])->toContain('afina:subject:review --show')
+        ->and(json_encode($author))->not->toContain('Hidden Author Person')
+        ->and($token['row'])->toMatchArray(['truncated' => false, 'masked' => true])->not->toHaveKey('version')
+        ->and($plain['row'])->toMatchArray(['truncated' => false, 'masked' => false])
+        ->and($plain['row']['version'])->toMatch('/^[0-9a-f]{64}$/')
+        ->and($erasedAuthor['error'])->toBe('refused')
+        ->and($erasedToken['error'])->toBe('refused')
+        ->and($erasedPlain['decision'])->toMatchArray(['id' => 'u3', 'decision' => 'erase'])
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toContain('Hidden Author Person')
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u2')->value('body'))->not->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u3')->value('body'))->toBeNull();
+});

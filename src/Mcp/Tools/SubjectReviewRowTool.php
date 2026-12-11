@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.subject.review.row')]
-#[Description('Personal data, opt-in. Read the stored content of one needs_review row of one person (location and id from afina.subject.review), to decide whether it is that person\'s data. The answer IS personal data and goes to the AI provider; only listed rows can be read. A row marked truncated is cut here and has no version: it is decided in the console. Off unless the owner enabled mcp.subject_tools.')]
+#[Description('Personal data, opt-in. Read the stored content of one needs_review row of one person (location and id from afina.subject.review), to decide whether it is that person\'s data. The answer IS personal data and goes to the AI provider; only listed rows can be read. A row marked truncated (cut) or masked (secret-like keys or opaque tokens hidden) has no version: it is decided in the console. Off unless the owner enabled mcp.subject_tools.')]
 #[IsReadOnly]
 class SubjectReviewRowTool extends AfinaTool
 {
