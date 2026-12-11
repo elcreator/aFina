@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.operation.run')]
-#[Description('Run one registered connector operation by name, if this site can run it on request. Class decides who may: read and normal writes need Manage aFina; refunds need afina_refund, captures afina_capture; irreversible operations and money moves that do not declare refund or capture are refused. A money operation needs confirm=true: called without it, the answer says exactly what would run; tell the owner and call again only after they agreed.')]
+#[Description('Run one registered connector operation by name, if this site can run it on request. Class decides who may: read and normal writes need Manage aFina; refunds need afina_refund, captures afina_capture; irreversible operations and money moves that do not declare refund or capture are refused. A money operation is a destructive call (eMCP must allow destructive tools for this caller: security.enable_destructive_tools and the mcp:destructive scope) and needs confirm=true: called without it, the answer says exactly what would run; tell the owner and call again only after they agreed.')]
 class OperationRunTool extends AfinaTool implements WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;

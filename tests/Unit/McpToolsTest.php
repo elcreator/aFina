@@ -15,6 +15,7 @@ use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Mcp\AfinaTool;
 use Elcreator\aFina\Mcp\Compat;
+use EvolutionCMS\eMCP\Support\CallPermissions;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
@@ -62,6 +63,7 @@ beforeEach(function () {
     $this->registry = $this->app->make(SubscriptionRegistry::class);
     $this->registry->subscribe('adolibarr.erp', ['OrderCreated', 'PaymentCaptured'], $this->connection->id());
     Compat::$missing = [];
+    CallPermissions::$destructive = false;
 });
 
 afterEach(function () {
@@ -69,6 +71,7 @@ afterEach(function () {
     // Booting registers static Artisan bootstrappers that would keep this container alive.
     Artisan::forgetBootstrappers();
     Compat::$missing = [];
+    CallPermissions::$destructive = false;
 });
 
 const AFINA_MCP_READS = ['health', 'connections', 'deliveries', 'consumers', 'payments', 'operations'];
@@ -191,6 +194,7 @@ it('shows one delivery with its actions and only the observe view of the event',
 });
 
 it('never puts a secret, raw payload, payment context or customer data into any answer', function () {
+    CallPermissions::$destructive = true;
     $event = afinaMcpEvent('813');
     $dead = afinaMcpDelivery($event, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
         'last_error' => 'RuntimeException: UNMAPPED_PRODUCT: token=' . AFINA_MCP_MARKER . ' [product_sku:A-1]',
@@ -408,6 +412,7 @@ it('filters deliveries by the stored error code and parses the code of older row
 });
 
 it('runs an operation only within the class the manager may start and with the money key it needs', function () {
+    CallPermissions::$destructive = true;
     $registry = $this->app->make(OperationRegistry::class);
     $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
     $registry->register(new OperationDescriptor('payout', 'FINANCIAL_WRITE', 'payments.payout', 1, 'mock'));
@@ -464,6 +469,7 @@ it('runs an operation only within the class the manager may start and with the m
 });
 
 it('shows every argument of a money operation before confirm and refuses arguments too long to show whole', function () {
+    CallPermissions::$destructive = true;
     $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
     $handler = new AfinaMcpRefundHandler();
     $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
@@ -482,6 +488,37 @@ it('shows every argument of a money operation before confirm and refuses argumen
         ->and($tooLong['error'])->toBe('refused')
         ->and($tooLong['message'])->toContain('too long')
         ->and($handler->calls)->toBe([]);
+});
+
+it('runs a money operation only through the destructive gate and leaves normal writes on the write gate', function () {
+    $registry = $this->app->make(OperationRegistry::class);
+    $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $registry->register(new OperationDescriptor('tag', 'NORMAL_WRITE', 'customers.tag', 1, 'mock'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'tag', $handler);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+    $run = static fn (string $op) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked', 'confirm' => true])['data'];
+
+    $ungated = $run('refund');
+    $tagUngated = $run('tag');
+    Compat::$missing = ['DestructiveSite'];
+    $oldEmcp = $run('refund');
+    $tagOldEmcp = $run('tag');
+    Compat::$missing = [];
+    $callsBefore = count($handler->calls);
+    CallPermissions::$destructive = true;
+    $refund = $run('refund');
+
+    expect($ungated['error'])->toBe('refused')
+        ->and($ungated['message'])->toContain('mcp:destructive')
+        ->and($oldEmcp['error'])->toBe('refused')
+        ->and($oldEmcp['message'])->toContain('too old')
+        ->and($tagUngated['result']['refund_id'])->toBe('re_1')
+        ->and($tagOldEmcp['result']['refund_id'])->toBe('re_1')
+        ->and($callsBefore)->toBe(2)
+        ->and($refund['result']['refund_id'])->toBe('re_1')
+        ->and(array_column($handler->calls, 0))->toBe(['tag', 'tag', 'refund']);
 });
 
 it('refuses writes on an eMCP that cannot gate them', function () {

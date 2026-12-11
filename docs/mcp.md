@@ -37,7 +37,7 @@ explicit even for it.
 | `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
 | `afina.deliveries.wake_parked` | write | `afina_manage` | parked of one consumer; connection; 500 per call |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
-| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` and `confirm=true` for money; see below |
+| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture`, the destructive scope and `confirm=true` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
 | `afina.connection.test` | write (status) | `afina_manage` | |
@@ -71,7 +71,9 @@ connection, secret field names, reason, outcome), never a value.
 normal-write operations need `afina_manage`. A `FINANCIAL_WRITE` operation declares the money it moves (`money` is
 `refund` or `capture`, see [the connector manifest](integration.md#the-connector-manifest)) and needs `afina_refund` or
 `afina_capture` to match; the name or scope plays no part. Money operations without a declared kind, irreversible
-operations and checkout-only scopes are refused. A money operation also needs `confirm: true`: called without it, the
+operations and checkout-only scopes are refused. A money operation is a destructive call: eMCP must allow
+destructive tools for the caller (`security.enable_destructive_tools` and `mcp:destructive`), otherwise it is
+`refused`; normal writes keep the write gate. It also needs `confirm: true`: called without it, the
 answer is `invalid` with `errors.confirm`, and its message says what would run (money kind, operation, scope and the
 arguments in full, with secret-named fields masked), so the agent can ask the owner first. Arguments over 1000 bytes
 of JSON cannot be shown whole and are refused (`refused`), even with `confirm: true`. The handler gets a

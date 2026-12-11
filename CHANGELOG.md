@@ -9,6 +9,8 @@
 - Breaking for MCP callers: `afina.operation.run` of a money operation needs `confirm: true`; without it the call is
   refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and masked arguments would run.
   The message shows the arguments whole; arguments over 1000 bytes of JSON are refused instead.
+- Breaking for MCP callers: a money operation through `afina.operation.run` is a destructive call and needs eMCP's
+  destructive permission (`security.enable_destructive_tools`, `mcp:destructive`); normal writes are unchanged.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

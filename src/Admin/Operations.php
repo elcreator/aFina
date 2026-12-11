@@ -1491,6 +1491,13 @@ final class Operations
         }
 
         if ($descriptor->operationClass() === OperationClass::FINANCIAL_WRITE) {
+            // Moving money is destructive for this one call, although the tool also runs normal writes.
+            if ($this->gate instanceof DestructiveCallGate) {
+                $this->gate->checkDestructiveCall();
+            } else {
+                $this->writeGate(true);
+            }
+
             // The owner must see every argument the handler gets, so arguments that cannot be shown whole are refused.
             $raw = json_encode($arguments, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 
