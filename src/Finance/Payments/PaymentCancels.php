@@ -307,8 +307,7 @@ final class PaymentCancels implements PaymentCancellations
         } catch (QuarantineException $e) {
             if ($e->reason === self::CAPTURE_CONFLICT) {
                 // Money reported under another payment's capture id: recorded nowhere, so an operator reviews it.
-                DB::table('afina_payments')->where('id', $payment->id)
-                    ->update(['capture_due_at' => null, 'capture_error' => self::CAPTURE_CONFLICT, 'updated_at' => Carbon::now()]);
+                CaptureErrors::store(DB::table('afina_payments')->where('id', $payment->id), self::CAPTURE_CONFLICT);
             }
 
             return self::UNKNOWN; // the provider still holds the state; the status lookups ask again

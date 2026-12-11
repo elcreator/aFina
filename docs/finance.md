@@ -73,7 +73,7 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. A capture id journaled for another payment (`capture_fact_conflict`) or for another amount or currency
   (`capture_mismatch`) is quarantined, never read as a duplicate; when a status lookup reports it, the payment keeps
-  the code in `afina_payments.capture_error`. Payment status never moves back, except that a provider failure fails a `pending` payment.
+  the code in `afina_payments.capture_error` and opens a `capture_error` review. Payment status never moves back, except that a provider failure fails a `pending` payment.
   `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.
 - **Pending stage.** A `pending` payment also has `pending_stage` (`afina_payments.pending_stage`, in
   `afina.payments` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
@@ -358,8 +358,30 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
   for notifications (each verified receipt is a new approval); an `APPROVED` read by a status lookup leaves a queued
   payment as it is and only queues one that is not queued, including one dropped after 24 not-approved answers.
 - **Errors.** An answer that names another payment, or that the journal refuses (such as `over_capture`), records
-  nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; no screen shows it
-  yet. A capture or failure recorded otherwise (by a notification) takes the payment off the queue.
+  nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; it opens a review
+  (see **Capture errors** below). A capture or failure recorded otherwise (by a notification) takes the payment off
+  the queue.
+- **Capture errors.** Every payment with a `capture_error` is listed by the review source `capture_error`
+  (`Finance\Payments\CaptureErrors`: Reviews tab, `afina.reviews`, health and the daily digest) with its connection,
+  provider, environment, remote id, status, amounts, the code and since when (`capture_error_at`). The codes:
+  - `capture_fact_conflict`: the capture id is already journaled for another payment of the provider account;
+  - `capture_mismatch`: the capture id is already journaled with another amount or currency;
+  - `capture_fact_mismatch`: the capture answer describes another payment;
+  - `capture_unsupported`: the payer approved, but the provider has no `CapturesApproval`;
+  - a journal reason such as `over_capture`, `currency_mismatch`, `remote_payment_mismatch` or
+    `environment_mismatch`, as for a quarantined notification.
+
+  Both decisions need a reason and keep it on the payment with the actor and time (`capture_error_review` `retried`
+  or `dismissed`, `capture_error_reviewed_by`, `capture_error_review_reason`, `capture_error_reviewed_at`).
+  **Resolve** retries: it clears `capture_error`, makes the status lookup due at once (`poll_next_at`) and, when an
+  approval was recorded, a capture was started or the code is `capture_unsupported`, the capture too
+  (`capture_due_at`), unless a newer error stopped the payment meanwhile. A capture answer the provider already gave is stored by
+  the operation and journaled again, so fix its cause first (such as the journal of the other payment); otherwise
+  the payment stops anew and the review opens again. **Dismiss** leaves the payment stopped as it is, for money
+  settled by hand at the provider. A new error (from none, or another code) stamps `capture_error_at`, counts
+  `capture_error_seq` and opens the review again, in the same statement that stores the code; the same code written
+  again by a later lookup does not. The review
+  id is `<payment uuid>@<capture_error_seq>`, so a decision on an id listed before a newer error is refused.
 - **Reversals.** A `FactKind::CAPTURE_REVERSED` fact (the provider took back captured money, such as a chargeback)
   is recorded like a refund made in the provider's dashboard:
   - one `refund` row with effect `reversed`, `refunded_minor` and one `PaymentRefunded` with `reason` `capture_reversed`;

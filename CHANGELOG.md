@@ -157,6 +157,14 @@
 - Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
   error class in the run state (`last_error`).
 
+- Added: review source `capture_error` (`Finance\Payments\CaptureErrors`). A payment whose capture answer could not
+  be recorded (`afina_payments.capture_error`) stays on the Reviews tab, in `afina.reviews` and the digest with its
+  code until an operator decides with a reason: resolve retries (clears the code and makes the status lookup and,
+  after an approval, a started capture or `capture_unsupported`, the capture due at once), dismiss leaves the payment
+  stopped. The code and the review stamps are written in one statement. New columns `capture_error_at`,
+  `capture_error_seq`, `capture_error_reviewed_at`, `capture_error_reviewed_by`, `capture_error_review`,
+  `capture_error_review_reason`; a new error or another code opens the review again under the id
+  `<uuid>@<capture_error_seq>`.
 - Fixed: an internal capture and the canonical fact registry look for their payment or fact row with a plain read and
   lock it only once found, so two first writes of one capture no longer deadlock on InnoDB gap locks. The registry's
   alias lookup still takes a locking read, as it guards aliases across accounts. After a lost race both read current

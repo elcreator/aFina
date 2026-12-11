@@ -84,8 +84,10 @@ final class PendingPayments
             // Partially captured ones too, even after a failure: the rest may be reported only by a lookup.
             ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
             ->whereIn('provider', $providers)
-            ->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes))
-            ->where(static fn ($q) => $q->whereNull('poll_next_at')->orWhere('poll_next_at', '<=', $now))
+            // The first lookup waits until the payment is old enough; a scheduled one (a backoff, or a resolved capture
+            // error asking again now) is due at its time.
+            ->where(fn ($q) => $q->where(fn ($q) => $q->whereNull('poll_next_at')->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes)))
+                ->orWhere('poll_next_at', '<=', $now))
             ->orderByRaw('CASE WHEN poll_next_at IS NULL THEN 0 ELSE 1 END')
             ->orderBy('poll_next_at')
             ->orderBy('id')
@@ -225,11 +227,10 @@ final class PendingPayments
                         // moved on since it was read: a webhook or capture worker may have settled it or scheduled a
                         // capture meanwhile.
                         if (in_array($e->reason, PaymentJournal::CAPTURE_CONFLICTS, true)) {
-                            DB::table('afina_payments')->where('id', $row->id)
+                            CaptureErrors::store(DB::table('afina_payments')->where('id', $row->id)
                                 ->where('status', $row->status)
                                 ->where('captured_minor', $row->captured_minor)
-                                ->where('capture_due_at', $row->capture_due_at)
-                                ->update(['capture_due_at' => null, 'capture_error' => $e->reason, 'updated_at' => Carbon::now()]);
+                                ->where('capture_due_at', $row->capture_due_at), $e->reason);
                         }
 
                         if ($fact->kind === FactKind::CAPTURE_REVERSED) {

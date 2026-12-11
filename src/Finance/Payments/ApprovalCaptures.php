@@ -408,8 +408,7 @@ final class ApprovalCaptures
     /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
     private function stop(object $payment, string $code): string
     {
-        DB::table('afina_payments')->where('id', $payment->id)
-            ->update(['capture_due_at' => null, 'capture_error' => substr($code, 0, 64), 'updated_at' => Carbon::now()]);
+        CaptureErrors::store(DB::table('afina_payments')->where('id', $payment->id), $code);
 
         return self::ERROR;
     }
