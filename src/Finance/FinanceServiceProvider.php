@@ -12,6 +12,7 @@ use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
+use Elcreator\aFina\Finance\Payments\CaptureErrors;
 use Elcreator\aFina\Finance\Payments\LateCaptures;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
@@ -78,6 +79,8 @@ class FinanceServiceProvider extends ServiceProvider
         // As callAfterResolving(): also when the sources were resolved before Finance registered.
         $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(LateCaptures::KEY) === null
             && $sources->add(new LateCaptures($app->bound('translator') ? $app->make('translator') : null)));
+        $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(CaptureErrors::KEY) === null
+            && $sources->add(new CaptureErrors($app->bound('translator') ? $app->make('translator') : null)));
         $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
             new FinanceConnectionSource($app->make(ProviderRegistry::class), static fn () => $app->make(ConnectionTester::class)),
         ));

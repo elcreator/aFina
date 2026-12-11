@@ -30,6 +30,7 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
@@ -789,4 +790,29 @@ it('dismisses a stopped capture: the payment stays stopped and the review closed
         ->and(afinaApprovalApprove($uuid))->toBe(PaymentJournal::UNCHANGED)
         ->and(afinaApprovalSweep())->toBe(0)
         ->and(fn () => $reviews->dismiss($uuid . '@1', '7', 'again'))->toThrow(ReviewException::class);
+});
+
+it('registers the capture error review with the Finance services and explains its codes in English', function () {
+    $loader = new Illuminate\Translation\FileLoader(new Illuminate\Filesystem\Filesystem(), afinaPath('lang'));
+    $loader->addNamespace('aFina', afinaPath('lang'));
+    $translator = new Illuminate\Translation\Translator($loader, 'en');
+    $this->app->instance('translator', $translator);
+    (new Elcreator\aFina\Finance\FinanceServiceProvider($this->app))->register();
+    $this->app->make(ProviderRegistry::class)->registerProvider((new AfinaApprovalProvider())->manifest(), AfinaApprovalProvider::class);
+    $uuid = afinaApprovalStopped();
+    $source = $this->app->make(ReviewSources::class)->get(CaptureErrors::KEY);
+    $item = $source->open(1)[0]->toArray();
+    $codes = ['capture_fact_conflict', 'capture_mismatch', 'capture_fact_mismatch', 'capture_unsupported', 'over_capture', 'currency_mismatch',
+        'remote_payment_mismatch', 'environment_mismatch', 'other'];
+
+    expect($source)->toBeInstanceOf(CaptureErrors::class)
+        ->and($translator->get($source->label()))->toBe('Capture errors')
+        ->and($item['id'])->toBe($uuid . '@1')
+        ->and($item['title'])->toBe('A capture of 60.00 EUR was not recorded: the capture answer describes another payment')
+        ->and($item['remedy'])->not->toBe('')->not->toContain('aFina::')
+        ->and(array_filter($codes, static fn ($c) => $translator->get('aFina::global.review_capture_error_code_' . $c) === 'aFina::global.review_capture_error_code_' . $c))->toBe([]);
+
+    DB::table('afina_payments')->where('uuid', $uuid)->update(['capture_error' => 'invalid_event']);
+
+    expect($source->open(1)[0]->title)->toBe('A capture of 60.00 EUR was not recorded: the provider\'s answer could not be recorded (invalid_event)');
 });
