@@ -501,3 +501,23 @@ it('lets only one of the callers that read the same due payment ask the provider
     expect($ask->invoke($pending, $stale))->toBeFalse()
         ->and(afinaPolled()->asked)->toHaveCount(1);
 });
+
+it('backs off on a partially captured payment the provider reports expired, and skips one captured after a failure', function () {
+    $open = afinaPolledPay('901');
+    $failed = afinaPolledPay('902');
+    DB::table('afina_payments')->where('uuid', $open)->update(['status' => 'partially_captured', 'captured_minor' => 1500]);
+    DB::table('afina_payments')->where('uuid', $failed)->update(['status' => 'partially_captured', 'captured_minor' => 1500, 'failure_outcome' => 'canceled']);
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::EXPIRED));
+    $pending = $this->app->make(PendingPayments::class);
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($pending->poll())->toBe(0);
+
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect($pending->poll())->toBe(0)
+        ->and(array_map(static fn (PaymentStatusRequest $r) => $r->payment->id, afinaPolled()->asked))->toBe([$open, $open])
+        ->and(afinaFinancePayment($open)->status)->toBe('partially_captured')
+        ->and(afinaFinancePayment($open)->poll_attempts)->toEqual(2)
+        ->and((string) afinaFinancePayment($open)->poll_next_at)->toStartWith('2026-12-06 10:13:00');
+});

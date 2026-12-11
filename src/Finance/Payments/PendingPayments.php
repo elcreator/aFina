@@ -55,8 +55,9 @@ final class PendingPayments
     }
 
     /**
-     * Looks up at most $limit due pending payments, and partially captured ones until the rest is captured: those
-     * never asked first, then those due longest.
+     * Looks up at most $limit due pending payments, and partially captured ones until the rest is captured (a
+     * reported expiry or cancel leaves them partially captured, asked ever more rarely): those never asked first,
+     * then those due longest.
      *
      * @return int payments that changed
      */
@@ -73,7 +74,9 @@ final class PendingPayments
 
         $now = Carbon::now();
         $rows = DB::table('afina_payments')
-            ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
+            // A partial capture after a proven failure: the provider closed the payment, later money comes by notification.
+            ->where(static fn ($q) => $q->where('status', PaymentStatus::PENDING)
+                ->orWhere(static fn ($q) => $q->where('status', PaymentStatus::PARTIALLY_CAPTURED)->whereNull('failure_outcome')))
             ->whereIn('provider', $providers)
             ->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes))
             ->where(static fn ($q) => $q->whereNull('poll_next_at')->orWhere('poll_next_at', '<=', $now))
@@ -95,8 +98,8 @@ final class PendingPayments
 
     /**
      * Asks the provider about one pending payment now, whatever its pause, and applies what it proves; not when it
-     * was asked within the last $notWithinSeconds. False when nothing changed, the payment is not pending, or its
-     * provider or connection cannot be asked.
+     * was asked within the last $notWithinSeconds. False when nothing changed, the payment is not pending, a concurrent
+     * caller is asking about it, or its provider or connection cannot be asked.
      */
     public function refresh(string $paymentUuid, int $notWithinSeconds = 0): bool
     {

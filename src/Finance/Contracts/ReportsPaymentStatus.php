@@ -9,7 +9,8 @@ use Elcreator\aFina\Finance\Data\ProviderFacts;
  * Optional for a payment provider: it can read what became of a pending payment (an authenticated status
  * lookup), for a provider that notifies only on success, or not when a checkout expires. Finance asks it from
  * `afina:finance:recover` with a backoff, and when a checkout retries an intent whose payment still waits for
- * the customer. Providers without it keep their pending payments until a notification settles them.
+ * the customer; also about a partially captured payment until the rest is captured. Providers without it keep their
+ * pending payments until a notification settles them.
  */
 interface ReportsPaymentStatus
 {
