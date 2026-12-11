@@ -233,6 +233,7 @@ The registry checks that the class implements the contract of every declared cap
 | `PaymentProviderInterface` (always) | `manifest()`, `health(ConnectionInterface)`, `create(PaymentRequest): PaymentResult` | `create()` is called only through the `OperationRunner`. Read secrets with `$request->credentials->get('secret_key')` and pass `$request->idempotencyKey` on as the provider's idempotency key. Providers return data and never store or publish anything. |
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
+| `CapturesApproval` (optional) | `captureApproval(ApprovalCaptureRequest): ApprovalCaptureResult`, `findApprovalCapture(ApprovalCaptureRequest): ?ApprovalCaptureResult` | For a payer who approves at the provider while the merchant server captures afterwards (a PayPal order). See **Capture after the payer approved** below. |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
 | `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. Report `SubscriptionCheckout::$expiresAt` when the provider names one, and a trial as `trialing`. See [Recurring payments and one order per period](subscriptions-saas.md#recurring-payments-and-one-order-per-period). |
 | `ExpiresCheckout` (optional, extends `RecurringProvider`) | `expireCheckout(CheckoutExpiryRequest): SubscriptionCheckout` | Closes a hosted checkout early; REJECTED `checkout_completed` when the customer finished it. See [Optional provider capabilities](subscriptions-saas.md#optional-provider-capabilities). |
@@ -297,6 +298,52 @@ the same payment fails that refund with the stored code; a fact of another payme
 refund holds, is quarantined as `refund_mismatch` and fails nothing. A pending or confirmed refund id journaled for
 another payment, also through another connection of the same provider account, is quarantined as `refund_mismatch`.
 
+**Capture after the payer approved.** Some providers move money only after the merchant's server captures a payment
+the payer approved at the provider. PayPal is one: it reverses an approval left uncaptured for about three hours.
+Such a provider implements `Finance\Contracts\CapturesApproval`. A provider without it works as before.
+
+- **Report the approval.** Send a `FactKind::APPROVED` fact for the approval notification (`CHECKOUT.ORDER.APPROVED`).
+  It is recorded like `PENDING` (stage `processing`, no money) and queues the payment's capture
+  (`afina_payments.capture_due_at`) in the same transaction. Your return route may also call
+  `app(Payments\ApprovalCaptures::class)->captureReturned($connection, $remotePaymentId)` once the payer comes back.
+  The return proves nothing by itself: the capture call decides.
+- **One capture per payment.** aFina calls `captureApproval()` through the `OperationRunner` as a financial write, with
+  the key `afina.payment.capture:<connection id>:<payment uuid>`. Pass `$request->idempotencyKey` on as the provider's
+  idempotency key (`PayPal-Request-Id`). Repeated or concurrent triggers reach you once. The return route,
+  notifications and `afina:finance:recover` (every minute) all run that one operation.
+- **Answer.**
+  - `ApprovalCaptureResult::captured(...$facts)`: the capture went through. List the facts the answer proves:
+    `CAPTURE`, `PENDING` or `FAILURE` of this payment, with the payment reference or its remote id. Give each the
+    `providerFactId` your later notification uses, such as the capture id. aFina journals them and takes the payment
+    off the queue in one transaction under the payment lock, so a later or earlier notification of the same capture
+    is a duplicate: one journal row and one `PaymentCaptured`. Answer "already captured" (`ORDER_ALREADY_CAPTURED`)
+    with `captured()` as well.
+  - `notApproved()`: the payer has not approved, and nothing happened. The key stays unused. aFina tries again after
+    1, 2, 4… up to 60 minutes and drops the entry after 24 tries; a later `APPROVED` fact queues it again.
+  - `rejected($code)`: the capture was refused for good, such as a declined funding source. The payment fails with
+    that code as `failure_code` (outcome `failure`, one `PaymentFailed`).
+  - `unknown()`: you cannot tell, for example after a timeout. aFina then asks `findApprovalCapture()` on later runs,
+    with the same backoff, and never sends again on its own.
+- **Lookup.** `findApprovalCapture()` only reads. Answer `captured()` or `rejected()` as above. Answer `absent()` only
+  when the provider proves nothing was captured and a capture sent at `operationLastDispatchedAt` (else
+  `operationCreatedAt`) can no longer be in flight; aFina then captures again with the same key. Otherwise answer null
+  or `unknown()`.
+- **Errors.** A fact for another payment, or one the journal refuses (such as `over_capture`), records nothing. The
+  payment keeps the code in `capture_error` for the operator and is no longer queued. Your later notification still
+  goes through the receipt path.
+
+**Capture reversals.** When the provider takes back money of a recorded capture (`PAYMENT.CAPTURE.REVERSED`, a
+chargeback), send a `FactKind::CAPTURE_REVERSED` fact. Set `providerFactId` to the reversal's id, `money` to the
+amount and `captureRef` to the capture's `providerFactId`; it never has a `refundRef`. aFina records it like a
+dashboard refund:
+
+- one `refund` journal row with effect `reversed`, `refunded_minor` and one `PaymentRefunded` with `reason`
+  `capture_reversed` (or your own `reason`);
+- a refund row of origin `provider`, counted against the capture.
+
+A repeat is a duplicate. A reversal of more than is left, or of a capture aFina has not recorded, is quarantined
+(`over_refund`, `refund_parent_unknown`) for an operator.
+
 **Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
 an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
 `invalid_event` or a code of your own like `dashboard_refund_held`; never a message with personal data. The receipt is
@@ -312,7 +359,8 @@ your recovery callback or `findRefund()` instead of opening a second payment or 
 from verified provider facts, never from the answer to `create()` alone.
 
 aFinaStripe is the reference for `create()`, webhooks and `RecoversCreate`. `Finance\Testing\MockPaymentProvider`
-implements all five contracts, including refunds and subscriptions, and is the shortest complete example. See
+implements all five contracts (not `CapturesApproval`; its notifications `payment.approved` and `capture.reversed`
+give the two facts above), including refunds and subscriptions, and is the shortest complete example. See
 [Finance](../finance.md#finance) and [Refunds](../finance.md#refunds).
 
 ## An internal payment source
