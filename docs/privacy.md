@@ -18,11 +18,34 @@ more characters (an email always). Rows that still hold an id of the subject wit
 `needs_review`, never changed: each entry names the location, the row's primary key and a reason,
 `bare_local_id` (a local id as a string or number under another key; for an event, in its payload),
 `short_external_id` (a whole value equal to an external id under 6 characters) or `not_json` (text that is not
-valid JSON holding either id). At most 200 rows per location are listed, the rest only counted as `overflow`. The row
-content is never included. `find`, `export` and `erase` (with and without `--force`) print or return the list, the
-admin and MCP subject tools return it, and each erasure keeps it in `afina_erasures.needs_review`. The operator
-opens each listed row, decides whether it is about the subject and, if so, removes the personal data by hand or
-names the subject more precisely (another `--local` or `--external`) and erases again.
+valid JSON holding either id). The first 200 rows per location are listed in primary key order, the rest only counted
+as `overflow`, with a `next` cursor to page on. The row content is never included. `find`, `export` and `erase` (with
+and without `--force`) print or return the list, the admin and MCP subject tools return it, and each erasure keeps it
+in `afina_erasures.needs_review`.
+
+Reviewing the rows:
+
+- `afina:subject:review --local=customer:42 --location=webhook_receipts [--after=<next>] [--limit=200]` pages through
+  one location (at most 500 rows a page); `next` is null at the end. Erasing rows between pages leaves no gap or
+  repeat.
+- After an erasure the subject's refs are gone, so the subject may no longer match the same rows. The erasure
+  therefore stores every row it left (not just the first page) in `afina_erasure_review`, and
+  `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows.
+- Each row of an erasure gets one decision: `--keep=<id> --reason=...` (the reason is mandatory) or
+  `--erase=<id> --reason=... --force`. Erase changes the row the way the erasure changed its typed matches
+  (tombstone, cleared body or snapshot, restricted document; an event's deliveries too). The subject's identifiers
+  were already marked by the erasure. The decision is stored with actor, time and reason, and a decided row is no
+  longer listed. A row decided erase no longer shows up for any subject. Nothing is erased without a decision.
+- The admin operations `subjectReview`, `subjectReviewRow` and `subjectReviewDecide` do the same.
+
+An assistant can run the review via MCP (opt-in, as below): `afina.subject.review` lists a page,
+`afina.subject.review.row` returns one listed row's stored content (the reviewed columns, an event's payload only),
+`afina.subject.review.keep` records a keep, and `afina.subject.review.erase` erases a row. Erase is destructive: it goes
+through the eMCP destructive gate and needs `confirm=true`. Reading a row sends its content, which is personal
+data, to the AI provider. Only rows on the review list can be read, and every call is audited with the actor, a keyed
+hash of the subject or the erasure id, the location and row id, never the content. The operator, or the
+assistant on the owner's behalf, decides whether each row is about the subject. For a row that is not, the
+alternative is to name the subject more precisely (another `--local` or `--external`) and erase again.
 A whole number written as a decimal (`42.0`) counts as the bare id; a form without the id's digits (`4.2e1`) is not searched for, as that would scan every numeric row.
 
 Connector webhook receipts keep a body only with `webhooks.store_body`, and only until the receipt is processed or

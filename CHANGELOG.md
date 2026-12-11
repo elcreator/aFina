@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Added: page through the rows to review (`needs_review`) of one location by primary key cursor:
+  `afina:subject:review --location= --after= --limit=`, the admin operation `subjectReview` and the MCP tool
+  `afina.subject.review`. The find, export and erase results gain a `next` cursor per location after their first
+  page of 200.
+- Added: an erasure stores every row it left for review in the new table `afina_erasure_review`, so they can be listed
+  and decided later by erasure id (`--erasure=`), after the subject's refs are gone.
+- Added: decisions on those rows: `keep` with a mandatory reason, or `erase`, which erases that row as the erasure
+  erased its typed matches. Each decision is stored with actor, time and reason, and decided rows are no longer
+  listed. Available as `afina:subject:review --keep=|--erase= --force`, the admin operation `subjectReviewDecide` and
+  the MCP tools `afina.subject.review.keep` and `afina.subject.review.erase` (destructive gate and `confirm`).
+- Added: the opt-in MCP tool `afina.subject.review.row` returns one listed row's stored content so an assistant can
+  decide it. It is personal data sent to the AI provider, follows the export rule (reason required) and is audited
+  with location and row id.
+
 - Added: subject find, export and erase list the rows that hold an id of the subject without a typed match as
   `needs_review` (location, primary key and a reason: `bare_local_id`, `short_external_id` or `not_json`; never the
   row content), at most 200 per location plus an overflow count. Those rows are never erased. The console commands

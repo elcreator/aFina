@@ -213,6 +213,10 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
 | `afina.subject.export` | personal data | same, `reason`* (off by default) |
 | `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |
+| `afina.subject.review` | personal data | same or `erasure`, `location`*, `after`, `limit` (off by default) |
+| `afina.subject.review.row` | personal data | same or `erasure`, `location`*, `id`*, `reason`* (off by default) |
+| `afina.subject.review.keep` | write, personal data | `erasure`*, `location`*, `id`*, `reason`* (off by default) |
+| `afina.subject.review.erase` | destructive, personal data | `erasure`*, `location`*, `id`*, `reason`*, `confirm`* (off by default) |
 
 `*` required.
 
@@ -224,7 +228,21 @@ shop owner is responsible for that (GDPR). Use them only on the owner's explicit
 request for a data subject request, ask before every export and erasure, and do
 not keep or repeat exported data beyond what the owner asked for. Erasure cannot
 be undone. Rows in `needs_review` (id and reason only) hold the person's id without a
-typed match and are not erased: tell the owner to check them.
+typed match and are not erased.
+
+Reviewing them, only when the owner asks:
+
+1. List one page per location with `afina.subject.review`. After an erasure, pass its
+   `erasure` id, because the person's refs are gone. Continue with `after` = `next` until
+   `next` is null.
+2. Read a listed row with `afina.subject.review.row`. Its content is personal data and goes
+   to the AI provider. Decide whether it is about this person: the id under another key,
+   or a quantity, price or another person's id that happens to be equal.
+3. Record each decision on the erasure. Use `afina.subject.review.keep` with a reason when
+   the row is not the person's. Use `afina.subject.review.erase` when it is, but first tell
+   the owner what the row holds, and set `confirm=true` only after they agreed to erase
+   exactly that row. Never erase a row without that step, and never erase rows in bulk on
+   your own.
 
 ## Limitations
 
