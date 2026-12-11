@@ -5,7 +5,9 @@ namespace Elcreator\aFina\SCommerce\Payments;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Contracts\NeedsPayerContact;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\PayerContact;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
@@ -226,6 +228,7 @@ final class CheckoutPayments
                 $request['kind'],
                 $availability['method'],
                 ['order_ref' => self::opaqueRef($order)] + ($this->returnUrls?->for((string) $order->getAttribute('identifier')) ?? []),
+                $this->payer($connection->provider(), (string) $order->getKey(), $availability['method']),
             ));
         } catch (TooManyAttemptsException) {
             return self::refusal(self::TOO_MANY_ATTEMPTS, 'scommerce_too_many_attempts');
@@ -248,6 +251,20 @@ final class CheckoutPayments
         $redirect = $initiated->result?->redirectUrl;
 
         return $redirect !== null && $redirect !== '' ? $out + ['redirectTo' => $redirect] : $out;
+    }
+
+    /** The buyer's contact from the order snapshot, read only for a provider that asks for it (privacy.md). */
+    private function payer(string $provider, string $orderId, string $method): ?PayerContact
+    {
+        $instance = $this->providers->provider($provider);
+
+        if (!$instance instanceof NeedsPayerContact || $instance->payerContactFields($method) === []) {
+            return null;
+        }
+
+        $customer = $this->adapter->get($orderId)->customer;
+
+        return $customer === null ? null : new PayerContact($customer->email, $customer->name, $customer->phone);
     }
 
     /**

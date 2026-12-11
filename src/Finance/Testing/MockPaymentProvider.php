@@ -35,6 +35,7 @@ use Elcreator\aFina\Finance\Data\SubscriptionResult;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
+use Elcreator\aFina\Finance\Webhooks\PaymentWebhookUrls;
 use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\Webhooks\WebhookVerificationException;
 use Elcreator\aFina\Operations\OperationContext;
@@ -80,6 +81,15 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public array $created = [];
 
     public int $healthChecks = 0;
+
+    /** @var list<string>|null source IPs verify() accepts, as a provider with an IP whitelist checks them; null: any */
+    public ?array $allowedSourceIps = null;
+
+    /** When set, create() sends the connection's notification URL, as a provider that passes it per payment does. */
+    public ?PaymentWebhookUrls $notificationUrls = null;
+
+    /** @var list<?string> the notification URL each create() sent */
+    public array $notificationUrlsSent = [];
 
     /** @var array<string, array<string, mixed>> simulated remote payments by idempotency key */
     public array $remote = [];
@@ -161,6 +171,10 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     public function create(PaymentRequest $request): PaymentResult
     {
         $this->created[] = $request->toArray();
+
+        if ($this->notificationUrls !== null) {
+            $this->notificationUrlsSent[] = $this->notificationUrls->for($request->connection);
+        }
 
         // Derived from the idempotency key, as a real PSP deduplicates on it.
         $remote = 'mock_pay_' . substr(hash('sha256', $request->idempotencyKey), 0, 16);
@@ -343,6 +357,10 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     {
         $secret = $request->credentials->get('webhook_secret');
         $header = $request->header(self::SIGNATURE_HEADER) ?? '';
+
+        if ($this->allowedSourceIps !== null && !in_array($request->clientIp, $this->allowedSourceIps, true)) {
+            throw new WebhookVerificationException('Source IP not allowed.');
+        }
 
         if ($secret === null || $secret === '' || !preg_match('/^t=(\d{1,12}),v1=([0-9a-f]{64})$/D', $header, $m)) {
             throw new WebhookVerificationException('Missing signature or secret.');

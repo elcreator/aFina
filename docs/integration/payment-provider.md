@@ -234,6 +234,7 @@ The registry checks that the class implements the contract of every declared cap
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `CapturesApproval` (optional) | `captureApproval(ApprovalCaptureRequest): ApprovalCaptureResult`, `findApprovalCapture(ApprovalCaptureRequest): ?ApprovalCaptureResult` | For a payer who approves at the provider while the merchant server captures afterwards (a PayPal order). See **Capture after the payer approved** below. |
+| `NeedsPayerContact` (optional) | `payerContactFields(string $methodCode): list<string>` | For an API that requires the payer's contact to open a payment. Name the fields the method needs (`PayerContact::EMAIL`, `NAME`, `PHONE`); `create()` and `recovery()` then get `$request->payer` with only those fields: it is non-null exactly when the method names a field, though any field may be null (an order without a contact gives an empty one). When a required one is missing, answer REJECTED (e.g. `payer_contact_missing`) without calling the remote; never invent a value. The payer is personal data: send it only to the provider, never log, store or echo it in `PaymentResult`. Without this interface `$request->payer` is always null. See [Data minimisation](../privacy.md#payer-contact-for-payment-providers). |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
 | `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. Report `SubscriptionCheckout::$expiresAt` when the provider names one, and a trial as `trialing`. See [Recurring payments and one order per period](subscriptions-saas.md#recurring-payments-and-one-order-per-period). |
 | `ExpiresCheckout` (optional, extends `RecurringProvider`) | `expireCheckout(CheckoutExpiryRequest): SubscriptionCheckout` | Closes a hosted checkout early; REJECTED `checkout_completed` when the customer finished it. See [Optional provider capabilities](subscriptions-saas.md#optional-provider-capabilities). |
@@ -358,6 +359,28 @@ The most important rule: **answer `unknown` when you do not know.** A timeout af
 `OutcomeStatus::UNKNOWN` (or `RefundResult::unknown()`), never a guess and never `REJECTED`. aFina then recovers through
 your recovery callback or `findRefund()` instead of opening a second payment or refunding twice. Money is recorded only
 from verified provider facts, never from the answer to `create()` alone.
+
+### Connection helpers
+
+- **Notification URL.** A provider that sends its callback URL with each payment (Przelewy24 `urlStatus`, GoPay
+  `notification_url`) injects `Finance\Webhooks\PaymentWebhookUrls` and calls `for($request->connection)`. It answers
+  the absolute `{site}/afina/finance/webhooks/{publicId}`, or null when the connection has no public id (it does not
+  implement `Connections\HasPublicId`; the kernel's `Connection` does) or the site URL is not an absolute http(s) URL.
+  On null, refuse the create (for example REJECTED `invalid_notification_url`) or create without a URL; never send a
+  relative one. The site URL is `aFina.scommerce.site_url` when set, else the CMS `site_url`, read on each call: the
+  same origin as the return URLs. Set `aFina.scommerce.site_url` when payments are also created from cron or CLI,
+  where the CMS may not know the public origin. `WebhookUrls` is bound by the kernel service provider; a provider
+  test suite that registers only `FinanceServiceProvider` binds `new WebhookUrls(fn () => 'https://shop.example')`
+  itself. A connector (not a payment provider) uses `Webhooks\WebhookUrls::connector()`
+  for `afina/webhooks/{publicId}`.
+- **Client IP.** `WebhookRequest::$clientIp` is `request()->ip()` of the notification, so the site's trusted proxy
+  setup decides it; forwarded headers from an untrusted peer are ignored. It is null when unknown (a direct
+  `WebhookReceiver::receive()` call without it): a provider that whitelists source IPs throws
+  `WebhookVerificationException` on null. aFina never stores it in the receipt. The connector `Webhooks\WebhookRequest`
+  carries it too.
+- **Remote payment id.** `PaymentRecord::$remotePaymentId` (from `PaymentQueries::forOrder()`) is the id the provider
+  returned from `create()` or named in a verified fact; null until aFina knows it. `RefundRequest::$remotePaymentId`
+  already carries it to refunds.
 
 aFinaStripe is the reference for `create()`, webhooks and `RecoversCreate`. `Finance\Testing\MockPaymentProvider`
 implements all five contracts (not `CapturesApproval`; its notifications `payment.approved` and `capture.reversed`

@@ -8,11 +8,15 @@ namespace Elcreator\aFina\Webhooks;
  */
 final readonly class WebhookRequest
 {
-    /** @param array<string, string> $headers */
+    /**
+     * @param array<string, string> $headers
+     * @param string|null $clientIp as `request()->ip()` resolves it behind trusted proxies; null when unknown
+     */
     public function __construct(
         public string $rawBody,
         public array $headers,
         public \DateTimeImmutable $receivedAt = new \DateTimeImmutable(),
+        public ?string $clientIp = null,
     ) {
     }
 

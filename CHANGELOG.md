@@ -11,6 +11,16 @@
 - Added: `FactKind::CAPTURE_REVERSED` for money the provider took back from a recorded capture. It is recorded like a
   dashboard refund (effect `reversed`, `PaymentRefunded` with reason `capture_reversed`); more than captured is
   quarantined as `over_refund`.
+- Added: connection helpers for providers. `Finance\Webhooks\PaymentWebhookUrls::for($connection)` and
+  `Webhooks\WebhookUrls::connector($connection)` give a connection's absolute webhook URL (null without a public id
+  or an absolute site URL); the optional `Connections\HasPublicId` exposes `publicId()` (`Connection` implements it,
+  `ConnectionInterface` is unchanged). Both `WebhookRequest` classes carry `clientIp` from `request()->ip()` (null when
+  unknown, never stored); `WebhookReceiver::receive()` takes it as an optional fourth argument.
+  `PaymentRecord::$remotePaymentId` exposes the stored remote payment id.
+- Added: optional payer contact for payment providers. A provider implementing `Finance\Contracts\NeedsPayerContact`
+  names the fields a method needs (`email`, `name`, `phone`) and gets `PaymentRequest::$payer`
+  (`Finance\Data\PayerContact`) with only those, read by the sCommerce bridge from the order snapshot. Other
+  providers get null. The contact is never stored, logged or published, and is not part of the operation body.
 - Added: the connector's check details (`checks`, e.g. the webhook URL to enter at Ko-fi) are shown on the connection's
   Edit panel and returned by `afina.connections`, `afina.connection.save` and `afina.connection.test`.
 - Removed: the probe for the `s_orders.meta` column; the sCommerce 1.4.2 migration `add_meta_to_orders` is required.

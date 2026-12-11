@@ -80,3 +80,12 @@ call is logged (`aFina MCP subject tool`: tool, actor, a hash of the subject ref
 data itself. The hash is an HMAC keyed with the aFina secret (`AFINA_SECRET` or `core/custom/afina.secret`), so small
 customer ids cannot be found by hashing guesses; it changes when the secret is rotated, and without a secret the
 tools refuse.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [The stack's tools for AI agents](videos.md#the-stacks-tools-for-ai-agents)
+- [A manager token cannot write](videos.md#a-manager-token-cannot-write)
+- [No secrets in agent answers](videos.md#no-secrets-in-agent-answers)
+- [The destructive gate](videos.md#the-destructive-gate)

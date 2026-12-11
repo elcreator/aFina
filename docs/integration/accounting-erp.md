@@ -728,5 +728,10 @@ Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, 
 - [Close without delivery](../videos.md#close-without-delivery)
 - [A mapping fixes the export](../videos.md#a-mapping-fixes-the-export)
 - [Consumers](../videos.md#consumers)
+- [ERP outage: export paused](../videos.md#erp-outage-export-paused)
+- [ERP outage: the agent's view](../videos.md#erp-outage-the-agents-view)
+- [ERP back: exported once](../videos.md#erp-back-exported-once)
+- [An agent finds an unmapped product](../videos.md#an-agent-finds-an-unmapped-product)
+- [An agent saves a mapping](../videos.md#an-agent-saves-a-mapping)
 
-Coming soon: Park until a business condition is met; Legal document issued (Fakturoid); eFaktura document and deadline; aZoho export of an order.
+Coming soon: Legal document issued (Fakturoid); eFaktura document and deadline; aZoho export of an order.

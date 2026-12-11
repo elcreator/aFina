@@ -21,6 +21,7 @@ use Elcreator\aFina\Finance\Refunds\RefundRequests;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
+use Elcreator\aFina\Finance\Webhooks\PaymentWebhookUrls;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
@@ -52,6 +53,7 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(ReceiptProcessor::class);
         $this->app->singleton(ReceiptQuarantine::class);
         $this->app->singleton(WebhookReceiver::class);
+        $this->app->singleton(PaymentWebhookUrls::class);
         $this->app->singleton(PaymentInitiator::class, static fn ($app) => new PaymentInitiator(
             $app->make(ConnectionRepository::class),
             $app->make(ProviderRegistry::class),
