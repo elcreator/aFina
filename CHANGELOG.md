@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `ConnectionManager::update()` saves the settings and the secrets in one transaction; a secrets revision
+  conflict no longer leaves the new settings saved behind the reported failure.
 - Added: `Connections\RevisionConflictException` (a `ConnectionException`), thrown by `ConnectionRepository` for a
   stale config or credentials revision; `ConnectionManager` no longer recognises conflicts by the message text.
 - Fixed: `OAuthTokens` hands out a fresh stored access token without the connection's row lock, so API calls no

@@ -128,12 +128,17 @@ final class ConnectionManager
 
         $changed = $config !== $connection->config();
 
-        if ($changed) {
-            $this->write($connection, $config, $expectedRevision);
-        }
+        if ($changed || $credentials !== []) {
+            // One transaction: a refused secret save leaves the settings unsaved too.
+            $this->connections->withLock($id, function () use ($connection, $config, $expectedRevision, $credentials, $changed): void {
+                if ($changed) {
+                    $this->write($connection, $config, $expectedRevision);
+                }
 
-        if ($credentials !== []) {
-            $this->replaceCredentials($connection, $credentials, null);
+                if ($credentials !== []) {
+                    $this->replaceCredentials($connection, $credentials, null);
+                }
+            });
         }
 
         $saved = $this->test($id, $actorId);
