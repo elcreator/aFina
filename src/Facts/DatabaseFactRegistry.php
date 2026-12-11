@@ -8,6 +8,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
 use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -27,30 +28,35 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
     public function record(FactCandidate $candidate): CanonicalFactResult
     {
         try {
-            return $this->attempt($candidate);
+            return $this->attempt($candidate, false);
         } catch (UniqueConstraintViolationException) {
-            // A concurrent writer committed the same identity or alias first.
-            return $this->attempt($candidate);
+            // A concurrent writer committed the same identity or alias first: locking reads see its rows, a plain
+            // read inside the caller's transaction may not.
+            return $this->attempt($candidate, true);
         }
     }
 
-    private function attempt(FactCandidate $c): CanonicalFactResult
+    /**
+     * Fact rows are looked for with a plain read and locked only once found (or on the retry, $locking): a locking
+     * read of a row not there yet takes an InnoDB gap lock that deadlocks two first inserts of one fact.
+     */
+    private function attempt(FactCandidate $c, bool $locking): CanonicalFactResult
     {
-        return $this->db()->transaction(function (DbConnection $db) use ($c) {
+        return $this->db()->transaction(function (DbConnection $db) use ($c, $locking) {
             // First, as bindAccountKey() locks the connection before the facts: a candidate built before the
             // binding is stored under the bound key, never left behind under the provisional one.
             $c = self::withAccountKey($c, ConnectionRepository::currentAccountKey($db, $c->accountKey));
-            $own = $db->table('afina_facts')
+            $own = self::locked($db->table('afina_facts')
                 ->where('provider', $c->provider)->where('account_key', $c->accountKey)
                 ->where('environment', $c->environment)->where('kind', $c->kind)
-                ->where('receipt_id', $c->receiptId)->where('quarantine_key', '')
-                ->lockForUpdate()->first();
+                ->where('receipt_id', $c->receiptId)->where('quarantine_key', ''), $locking)?->first();
 
             if ($own !== null) {
-                return $this->compare($db, $c, $own, 'receipt');
+                return $this->compare($db, $c, $own, 'receipt', $locking);
             }
 
-            // Aliases are looked up across accounts: a different account for a known alias is a conflict.
+            // Aliases are looked up across accounts: a different account for a known alias is a conflict. Always a
+            // locking read: no unique key spans accounts, so only its gap lock stops two accounts adding one alias.
             $hits = [];
 
             foreach ($this->aliasesOf($c) as $type => $value) {
@@ -65,17 +71,17 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
             }
 
             if (count($hits) > 1) {
-                return $this->quarantine($db, $c, null, 'alias_ambiguous', ['facts' => array_keys($hits)]);
+                return $this->quarantine($db, $c, null, 'alias_ambiguous', ['facts' => array_keys($hits)], $locking);
             }
 
             if ($hits !== []) {
                 $fact = $db->table('afina_facts')->where('fact_id', array_key_first($hits))->lockForUpdate()->first();
 
                 // A different receipt behind a shared alias is only the same money if account and amount agree.
-                $result = $this->compare($db, $c, $fact, 'alias:' . reset($hits));
+                $result = $this->compare($db, $c, $fact, 'alias:' . reset($hits), $locking);
 
                 if ($result->status === CanonicalFactResult::EXISTING) {
-                    $this->attachAliases($db, $c, $fact->fact_id);
+                    $this->attachAliases($db, $c, $fact->fact_id, $locking);
                 }
 
                 return $result;
@@ -85,7 +91,7 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
         });
     }
 
-    private function compare(DbConnection $db, FactCandidate $c, object $fact, string $via): CanonicalFactResult
+    private function compare(DbConnection $db, FactCandidate $c, object $fact, string $via, bool $locking): CanonicalFactResult
     {
         $stored = json_decode($fact->money, true);
         $diff = [];
@@ -106,7 +112,7 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
             return new CanonicalFactResult($fact->fact_id, $fact->canonical_event_id, CanonicalFactResult::EXISTING);
         }
 
-        return $this->quarantine($db, $c, $fact->fact_id, 'mismatch', ['fields' => $diff, 'via' => $via]);
+        return $this->quarantine($db, $c, $fact->fact_id, 'mismatch', ['fields' => $diff, 'via' => $via], $locking);
     }
 
     private function create(DbConnection $db, FactCandidate $c): CanonicalFactResult
@@ -121,7 +127,7 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
     }
 
     /** @param array<string, mixed> $detail */
-    private function quarantine(DbConnection $db, FactCandidate $c, ?string $against, string $reason, array $detail): CanonicalFactResult
+    private function quarantine(DbConnection $db, FactCandidate $c, ?string $against, string $reason, array $detail, bool $locking): CanonicalFactResult
     {
         $conflict = ['reason' => $reason, 'against' => $against] + $detail;
         // One row per distinct conflicting content: a repeated replay lands on the same row.
@@ -129,11 +135,10 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
             'a' => $c->accountKey, 'm' => $c->money->toArray(), 'r' => $c->receiptId, 'x' => $reason,
         ]));
 
-        $existing = $db->table('afina_facts')
+        $existing = self::locked($db->table('afina_facts')
             ->where('provider', $c->provider)->where('account_key', $c->accountKey)
             ->where('environment', $c->environment)->where('kind', $c->kind)
-            ->where('receipt_id', $c->receiptId)->where('quarantine_key', $key)
-            ->lockForUpdate()->first();
+            ->where('receipt_id', $c->receiptId)->where('quarantine_key', $key), $locking)?->first();
 
         $factId = $existing->fact_id ?? (string) Str::uuid();
 
@@ -142,6 +147,12 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
         }
 
         return new CanonicalFactResult($factId, null, CanonicalFactResult::QUARANTINED, $conflict);
+    }
+
+    /** The query locking what it finds, or null when a plain read finds nothing (see attempt()). */
+    private static function locked(Builder $query, bool $locking): ?Builder
+    {
+        return $locking || (clone $query)->exists() ? $query->lockForUpdate() : null;
     }
 
     private static function withAccountKey(FactCandidate $c, string $accountKey): FactCandidate
@@ -156,15 +167,17 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
         return [self::RECEIPT_ALIAS => $c->receiptId] + $c->aliases;
     }
 
-    private function attachAliases(DbConnection $db, FactCandidate $c, string $factId): void
+    /** $locking (the retry after a lost race) reads current rows: the older snapshot may miss the winner's aliases. */
+    private function attachAliases(DbConnection $db, FactCandidate $c, string $factId, bool $locking = false): void
     {
         $now = Carbon::now();
 
         foreach ($this->aliasesOf($c) as $type => $value) {
-            $exists = $db->table('afina_event_aliases')
+            $query = $db->table('afina_event_aliases')
                 ->where('provider', $c->provider)->where('account_key', $c->accountKey)
                 ->where('environment', $c->environment)->where('kind', $c->kind)
-                ->where('alias_type', $type)->where('alias_value', $value)->exists();
+                ->where('alias_type', $type)->where('alias_value', $value);
+            $exists = $locking ? $query->lockForUpdate()->first() !== null : $query->exists();
 
             if (!$exists) {
                 $db->table('afina_event_aliases')->insert([

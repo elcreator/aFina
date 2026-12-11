@@ -45,7 +45,6 @@ final class CheckoutPayments
     public const NOTHING_DUE = 'AFINA_NOTHING_DUE';
     public const REQUEST_INVALID = 'AFINA_PAYMENT_REQUEST_INVALID';
     public const TEST_REFUSED = 'AFINA_TEST_CONTEXT_REFUSED';
-    public const NO_CONNECTION = 'AFINA_NO_CONNECTION_FOR_ENVIRONMENT';
     public const FAILED = 'AFINA_PAYMENT_FAILED';
     public const DECLINED = 'AFINA_PAYMENT_DECLINED';
     public const CURRENCY_UNSUPPORTED = 'AFINA_CURRENCY_NOT_SUPPORTED';
@@ -203,13 +202,8 @@ final class CheckoutPayments
             $this->logger->warning('aFina: no usable payment connection for this order environment.', [
                 'provider' => $availability['connection']->provider(), 'environment' => $environment]);
 
-            if ($environment === 'test') {
-                return self::refusal(self::TEST_REFUSED, 'scommerce_test_refused');
-            }
-
-            SoftEvents::paymentAttemptRefused('method_unavailable', (string) $order->getKey(), $availability['method']);
-
-            return self::refusal(self::NO_CONNECTION, 'scommerce_payment_unavailable');
+            // Only a test order gets here: a live one's connection is the live, usable row availability() returned.
+            return self::refusal(self::TEST_REFUSED, 'scommerce_test_refused');
         }
 
         try {

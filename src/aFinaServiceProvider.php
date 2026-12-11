@@ -22,6 +22,7 @@ use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Console\SubjectEraseCommand;
 use Elcreator\aFina\Console\SubjectExportCommand;
 use Elcreator\aFina\Console\SubjectFindCommand;
+use Elcreator\aFina\Console\SubjectReviewCommand;
 use Elcreator\aFina\Delivery\Backoff;
 use Elcreator\aFina\Delivery\ConsumerPauses;
 use Elcreator\aFina\Delivery\DeliveryOperations;
@@ -332,7 +333,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class,
+        $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');

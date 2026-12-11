@@ -112,6 +112,67 @@
 - Fixed: the connection view sorts connector check details by key before keeping the first 20, so MySQL's reordered JSON keys show the same checks as SQLite and PostgreSQL.
 - Fixed: `afina_events.correlation_id` and `afina_transactions.correlation_id` are `varchar(64)` (were `char(36)`), so a
   correlation id of up to 64 bytes fits and is not padded on PostgreSQL.
+- Added: page through the rows to review (`needs_review`) of one location by primary key cursor:
+  `afina:subject:review --location= --after= --limit=`, the admin operation `subjectReview` and the MCP tool
+  `afina.subject.review`. The find, export and erase results gain a `next` cursor per location after their first
+  page of 200.
+- Added: an erasure stores every row it left for review in the new table `afina_erasure_review`, so they can be listed
+  and decided later by erasure id (`--erasure=`), after the subject's refs are gone.
+- Added: decisions on those rows: `keep` with a mandatory reason, or `erase`, which erases that row as the erasure
+  erased its typed matches. Each decision is stored with actor, time and reason, and decided rows are no longer
+  listed. Available as `afina:subject:review --keep=|--erase= --force`, the admin operation `subjectReviewDecide` and
+  the MCP tools `afina.subject.review.keep` and `afina.subject.review.erase` (destructive gate and `confirm`).
+  An erase needs the row's `version` (a hash of the whole row and the dependent rows its erase changes, from reading the row: `--show=`, the admin
+  operation `subjectReviewRow` or `afina.subject.review.row`) and is refused when the row changed since it was read.
+- Added: the migration copies the stored first-page review rows of erasures made before `afina_erasure_review` into it.
+- Added: the opt-in MCP tool `afina.subject.review.row` returns one listed row's stored content so an assistant can
+  decide it. It is personal data sent to the AI provider, follows the export rule (reason required) and is audited
+  with location and row id. A row whose content it would cut (a string over 20,000 bytes) is marked `truncated`
+  and has no version, and its MCP erase is refused: decide it in the console (`--show=` prints it whole).
+
+- Added: subject find, export and erase list the rows that hold an id of the subject without a typed match as
+  `needs_review` (location, primary key and a reason: `bare_local_id`, `short_external_id` or `not_json`; never the
+  row content), at most 200 per location plus an overflow count. Those rows are never erased. The console commands
+  print them, the admin and MCP subject tools return them, and an erasure keeps them in the new nullable JSON column
+  `afina_erasures.needs_review` for an operator to check later.
+- Fixed: a subject erasure or export no longer takes any stored JSON string equal to a short id of the subject
+  (erasing customer 1 tombstoned other events holding "1"). Local ids now match in JSON only under their typed key
+  (`"customer_id":"42"` at any depth and in any JSON layout, compared on the decoded value; an `evo_user` also as the
+  `customer_id` of an order snapshot; an order also as the `order_local_id` of a payment allocation or document, as
+  every `<x>_local_id` member of the event and document contracts; each key within the sibling `commerce_source` when
+  the subject names its source) and through typed columns (event entity, source
+  state, journal `aggregate_key` `type:id`); external ids match as whole JSON values from 6 characters (emails always).
+  A payload that names the subject only by a bare local id under another key, as a JSON number, or in text that is not
+  valid JSON, or by an external id shorter than that, is not erased but listed for review (`needs_review`). The opaque subscription `local_ref` has no type and
+  matches only when passed as an external id of 6 or more characters.
+- Fixed: a subject erasure or export no longer takes the source state of another entity type with the same local id;
+  `afina_source_state` rows are matched by local type, id and, when known, source.
+- Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
+  local or external id with the subject (erasing customer 42 kept the refs of order 42); refs are matched by type and id.
+- Changed: the order backfill records the orders it could not send (up to 1000 ids with the last error class, plus an
+  overflow count), retries them once at the end of the run and ends as `completed_with_errors` when some still fail.
+  `afina:scommerce:backfill --retry-failed`, the `retry_failed` argument of `afina.scommerce.backfill` and a button on
+  the sCommerce tab send only those orders again, behind the same gate and confirmation as a start.
+- Removed: the unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` refusal of the checkout payments.
+- Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
+  error class in the run state (`last_error`).
+
+- Added: review source `capture_error` (`Finance\Payments\CaptureErrors`). A payment whose capture answer could not
+  be recorded (`afina_payments.capture_error`) stays on the Reviews tab, in `afina.reviews` and the digest with its
+  code until an operator decides with a reason: resolve retries (clears the code and makes the status lookup and,
+  after an approval, a started capture or `capture_unsupported`, the capture due at once), dismiss leaves the payment
+  stopped. The code and the review stamps are written in one statement. New columns `capture_error_at`,
+  `capture_error_seq`, `capture_error_reviewed_at`, `capture_error_reviewed_by`, `capture_error_review`,
+  `capture_error_review_reason`; a new error or another code opens the review again under the id
+  `<uuid>@<capture_error_seq>`.
+- Fixed: an internal capture and the canonical fact registry look for their payment or fact row with a plain read and
+  lock it only once found, so two first writes of one capture no longer deadlock on InnoDB gap locks. The registry's
+  alias lookup still takes a locking read, as it guards aliases across accounts. After a lost race both read current
+  rows, so the loser finds the winner's journal row and aliases instead of failing.
+- Fixed: a capture fact whose provider fact id is journaled for another payment of the provider account
+  (`capture_fact_conflict`) or for another amount or currency (`capture_mismatch`) is quarantined instead of read as
+  a duplicate, on every path: notification, status lookup (the payment keeps the code in `capture_error`), capture
+  after approval and late capture.
 - Changed: README states PostgreSQL support next to MySQL and MariaDB.
 - Fixed: on MySQL and MariaDB a job heartbeat or progress report within the same second as the previous renewal
   counted as a lost lease (the update changed no row), so a long job such as the order backfill gave up and retried.
