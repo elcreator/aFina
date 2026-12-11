@@ -1506,7 +1506,8 @@ final class Operations
                     . self::MONEY_ARGUMENTS_SHOWN . ' bytes of JSON), so it cannot be confirmed here; shorten them, or a manager runs it on the site.');
             }
 
-            $shown = json_encode(SecretMask::tree($arguments, [], self::MONEY_ARGUMENTS_SHOWN), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            // Values are shown verbatim so the owner can check the destination; only secret-named keys are masked.
+            $shown = json_encode(SecretMask::secretKeys($arguments), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
             $this->confirmed($a, "This moves money ({$descriptor->money}): {$descriptor->connector}:{$descriptor->operation} in scope {$descriptor->scope} with arguments {$shown}.");
         }
 

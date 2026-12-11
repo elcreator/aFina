@@ -7,8 +7,10 @@
   of looking for "refund" or "capture" in the operation name or scope, and refuses money operations without one.
   An unknown kind, or a kind on a non-financial operation, is an invalid manifest.
 - Breaking for MCP callers: `afina.operation.run` of a money operation needs `confirm: true`; without it the call is
-  refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and masked arguments would run.
-  The message shows the arguments whole; arguments over 1000 bytes of JSON are refused instead.
+  refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and arguments would run.
+  The message shows the arguments whole and verbatim as JSON; only values under secret-like key names (token, password,
+  api_key, ...) are masked, so a free-text value that holds a secret is shown. Arguments over 1000 bytes of JSON are
+  refused instead.
 - Breaking for MCP callers: a money operation through `afina.operation.run` is a destructive call and needs eMCP's
   destructive permission (`security.enable_destructive_tools`, `mcp:destructive`); normal writes are unchanged.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.

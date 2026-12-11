@@ -490,6 +490,36 @@ it('shows every argument of a money operation before confirm and refuses argumen
         ->and($handler->calls)->toBe([]);
 });
 
+it('shows non-secret money operation arguments exactly as the handler receives them', function () {
+    CallPermissions::$destructive = true;
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+    $run = static fn (array $arguments, bool $confirm) => afinaMcpCall(Tools\OperationRunTool::class,
+        ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'owner asked', 'arguments' => $arguments, 'confirm' => $confirm])['data'];
+    $arguments = [
+        'account_ref' => 'AB12CD34EF56GH78IJ90KL12MN34OP56QR78',
+        'note' => "line one\n  indented\tcolumn   end ",
+        'beneficiary' => ['iban_ref' => 'ZZ9988776655443322110099887766554433', 'name' => 'Jana  Novak'],
+        'card_token' => 'tok_secret_1',
+        'amount_minor' => 1250,
+    ];
+    $expected = json_encode(array_replace($arguments, ['card_token' => '********']), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+    $shown = $run($arguments, false);
+    $run($arguments, true);
+    $received = $handler->calls[0][1];
+    unset($received['card_token']);
+    $visible = $arguments;
+    unset($visible['card_token']);
+
+    expect($shown['errors'])->toHaveKey('confirm')
+        ->and($shown['message'])->toContain('with arguments ' . $expected . '.')->not->toContain('tok_secret_1')
+        ->and($received)->toBe($visible)
+        ->and($handler->calls[0][1]['card_token'])->toBe('tok_secret_1');
+});
+
 it('runs a money operation only through the destructive gate and leaves normal writes on the write gate', function () {
     $registry = $this->app->make(OperationRegistry::class);
     $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
