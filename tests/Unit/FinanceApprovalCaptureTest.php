@@ -384,6 +384,55 @@ it('does not queue a capture for a payment the provider failed', function () {
         ->and(AfinaApprovalProvider::$captures)->toBe([]);
 });
 
+it('takes a payment off the capture queue once the provider failed or captured it otherwise', function () {
+    $canceled = afinaApprovalPayment();
+    afinaApprovalApprove($canceled);
+    $remote = (string) afinaFinancePayment($canceled)->remote_payment_id;
+    afinaApprovalApply(new ProviderFact(FactKind::CANCELED, 'reversed:' . $remote, $remote, $canceled, null, '2026-12-06T09:59:50.000Z', reason: 'approval_reversed'));
+
+    $unknown = afinaApprovalPayment('901');
+    afinaApprovalApprove($unknown);
+    AfinaApprovalProvider::$answers = [ApprovalCaptureResult::unknown()];
+    afinaApprovalSweep();
+    afinaApprovalApply(afinaApprovalCaptureFact($unknown, (string) afinaFinancePayment($unknown)->remote_payment_id));
+    afinaAdvance(120);
+
+    expect(afinaFinancePayment($canceled)->capture_due_at)->toBeNull()
+        ->and(afinaFinancePayment($unknown)->capture_due_at)->toBeNull()
+        ->and(afinaApprovalSweep())->toBe(0)
+        ->and(AfinaApprovalProvider::$captures)->toHaveCount(1)
+        ->and(AfinaApprovalProvider::$finds)->toBe([]);
+});
+
+it('runs a due capture behind queue entries that no longer owe one', function () {
+    $stale = [afinaApprovalPayment('901'), afinaApprovalPayment('902')];
+
+    foreach ($stale as $uuid) {
+        afinaApprovalApprove($uuid);
+        DB::table('afina_payments')->where('uuid', $uuid)->update(['status' => PaymentStatus::FAILED]); // e.g. stored by older code
+    }
+
+    afinaAdvance(60);
+    $owed = afinaApprovalPayment();
+    afinaApprovalApprove($owed);
+
+    expect(Container::getInstance()->make(ApprovalCaptures::class)->sweep(1))->toBe(1)
+        ->and(afinaFinancePayment($owed)->status)->toBe(PaymentStatus::CAPTURED)
+        ->and(AfinaApprovalProvider::$captures)->toHaveCount(1);
+});
+
+it('keeps a capture whose provider call throws unknown and runs the next one', function () {
+    $first = afinaApprovalPayment('901');
+    afinaApprovalApprove($first);
+    $second = afinaApprovalPayment();
+    afinaApprovalApprove($second);
+    AfinaApprovalProvider::$answers = [fn () => throw new \LogicException('provider bug')];
+
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and(afinaFinancePayment($first)->capture_due_at)->toBe('2026-12-06 10:01:00')
+        ->and(afinaFinancePayment($second)->status)->toBe(PaymentStatus::CAPTURED);
+});
+
 it('queues an approval from a verified notification and stops for a provider without CapturesApproval', function () {
     $uuid = afinaFinancePay();
     afinaFinanceDeliver(afinaFinanceBody('evt_approved_1', 'payment.approved', $uuid));

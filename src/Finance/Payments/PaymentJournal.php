@@ -226,6 +226,7 @@ final class PaymentJournal
             'failure_outcome' => $fact->kind->value,
             'failure_fact_id' => $fact->providerFactId,
             'failed_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
+            'capture_due_at' => null, // a failed payment owes no capture
             'version' => (int) $payment->version + 1,
             'updated_at' => $now,
         ]);
@@ -306,7 +307,7 @@ final class PaymentJournal
             $payment,
             $captured >= (int) $payment->amount_minor ? PaymentStatus::CAPTURED : PaymentStatus::PARTIALLY_CAPTURED,
             $fact,
-            ['captured_minor' => $captured],
+            ['captured_minor' => $captured] + ($captured >= (int) $payment->amount_minor ? ['capture_due_at' => null] : []),
         );
 
         if ($fact->invoice !== null) {

@@ -309,8 +309,8 @@ Such a provider implements `Finance\Contracts\CapturesApproval`. A provider with
   The return proves nothing by itself: the capture call decides.
 - **One capture per payment.** aFina calls `captureApproval()` through the `OperationRunner` as a financial write, with
   the key `afina.payment.capture:<connection id>:<payment uuid>`. Pass `$request->idempotencyKey` on as the provider's
-  idempotency key (`PayPal-Request-Id`). Repeated or concurrent triggers reach you once. The return route,
-  notifications and `afina:finance:recover` (every minute) all run that one operation.
+  idempotency key (`PayPal-Request-Id`). Repeated or concurrent triggers reach you once. The return route and
+  `afina:finance:recover` (every minute, for the payments an `APPROVED` fact queued) both run that one operation.
 - **Answer.**
   - `ApprovalCaptureResult::captured(...$facts)`: the capture went through. List the facts the answer proves:
     `CAPTURE`, `PENDING` or `FAILURE` of this payment, with the payment reference or its remote id. Give each the
@@ -329,13 +329,14 @@ Such a provider implements `Finance\Contracts\CapturesApproval`. A provider with
   `operationCreatedAt`) can no longer be in flight; aFina then captures again with the same key. Otherwise answer null
   or `unknown()`.
 - **Errors.** A fact for another payment, or one the journal refuses (such as `over_capture`), records nothing. The
-  payment keeps the code in `capture_error` for the operator and is no longer queued. Your later notification still
-  goes through the receipt path.
+  payment keeps the code in `afina_payments.capture_error` and is no longer queued; no screen shows it yet. Your later
+  notification still goes through the receipt path.
 
 **Capture reversals.** When the provider takes back money of a recorded capture (`PAYMENT.CAPTURE.REVERSED`, a
 chargeback), send a `FactKind::CAPTURE_REVERSED` fact. Set `providerFactId` to the reversal's id, `money` to the
-amount and `captureRef` to the capture's `providerFactId`; it never has a `refundRef`. aFina records it like a
-dashboard refund:
+amount and `captureRef` to the capture's `providerFactId`; it never has a `refundRef`. When the provider gives the
+reversal no id of its own (the PayPal event carries the capture), derive a stable one such as `reversed:<capture id>`.
+aFina records it like a dashboard refund:
 
 - one `refund` journal row with effect `reversed`, `refunded_minor` and one `PaymentRefunded` with `reason`
   `capture_reversed` (or your own `reason`);

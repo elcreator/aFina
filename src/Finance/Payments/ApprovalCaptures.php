@@ -87,12 +87,18 @@ final class ApprovalCaptures
     /** Runs the captures that are due, oldest first; returns how many payments changed (captured, pending, failed or error). */
     public function sweep(int $limit = 50): int
     {
-        $ids = DB::table('afina_payments')->whereNotNull('capture_due_at')->where('capture_due_at', '<=', Carbon::now())
-            ->orderBy('capture_due_at')->orderBy('id')->limit(max(1, $limit))->pluck('id');
+        $ids = DB::table('afina_payments')->where('status', PaymentStatus::PENDING)->whereNotNull('capture_due_at')
+            ->where('capture_due_at', '<=', Carbon::now())->orderBy('capture_due_at')->orderBy('id')->limit(max(1, $limit))->pluck('id');
         $changed = 0;
 
         foreach ($ids as $id) {
-            $outcome = $this->capture((int) $id, false);
+            try {
+                $outcome = $this->capture((int) $id, false);
+            } catch (\Throwable) {
+                // One payment that cannot be settled now must not hold the head of the queue.
+                $outcome = $this->postpone((object) ['id' => $id], false);
+            }
+
             $changed += in_array($outcome, [self::CAPTURED, self::PENDING, self::FAILED, self::ERROR], true) ? 1 : 0;
         }
 
@@ -128,7 +134,10 @@ final class ApprovalCaptures
         return $this->settle($payment, $connection, $operation);
     }
 
-    /** The payment if it still owes the capture; a return queues it, so an unclear outcome is swept later. */
+    /**
+     * The payment if it still owes the capture; a return queues it, so an unclear outcome is swept later. A payment
+     * that no longer owes one (captured or failed meanwhile, e.g. by a notification) leaves the queue here.
+     */
     private function claim(int $paymentId, bool $returned): ?object
     {
         return DB::transaction(function () use ($paymentId, $returned) {
@@ -136,6 +145,10 @@ final class ApprovalCaptures
 
             if ($payment === null || $payment->status !== PaymentStatus::PENDING || $payment->collection_owner !== 'afina'
                 || $payment->connection_id === '' || $payment->remote_payment_id === null || $payment->capture_error !== null) {
+                if ($payment !== null && $payment->capture_due_at !== null) {
+                    DB::table('afina_payments')->where('id', $paymentId)->update(['capture_due_at' => null, 'capture_attempts' => 0]);
+                }
+
                 return null;
             }
 

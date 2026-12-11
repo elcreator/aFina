@@ -264,7 +264,8 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
 - **Waiting.** Not approved yet and unknown outcomes are tried again after 1 minute, then 2, 4 and so on, up to 60
   minutes (`capture_attempts`). Not approved is dropped after 24 tries, and a later `APPROVED` fact queues it again.
 - **Errors.** An answer that names another payment, or that the journal refuses (such as `over_capture`), records
-  nothing. The payment keeps the code in `capture_error` for the operator and is not queued again.
+  nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; no screen shows it
+  yet. A capture or failure recorded otherwise (by a notification) takes the payment off the queue.
 - **Reversals.** A `FactKind::CAPTURE_REVERSED` fact (the provider took back captured money, such as a chargeback)
   is recorded like a refund made in the provider's dashboard:
   - one `refund` row with effect `reversed`, `refunded_minor` and one `PaymentRefunded` with `reason` `capture_reversed`;
