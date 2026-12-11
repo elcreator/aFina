@@ -228,7 +228,9 @@ final class PaymentInitiator
             ->orderByDesc('id')
             ->first();
 
-        if ($latest !== null && $latest->status === PaymentStatus::PENDING && $this->refreshed($this->sameIntent($latest, $in))) {
+        if ($latest !== null && $latest->status === PaymentStatus::PENDING) {
+            $this->refresh($this->sameIntent($latest, $in));
+            // Even when this refresh changed nothing: a notification or another retry may have failed it meanwhile.
             $latest = DB::table('afina_payments')->where('id', $latest->id)->first();
         }
 
@@ -288,11 +290,12 @@ final class PaymentInitiator
      * (at most once a minute), so a checkout the provider reports expired or canceled is replaced by the next
      * attempt instead of handing out a dead one. A payment the customer finished (`processing`) is never asked here.
      */
-    private function refreshed(object $latest): bool
+    private function refresh(object $latest): void
     {
-        return $this->pending !== null && ($latest->pending_stage ?? null) === PaymentStatus::AWAITING_CUSTOMER
-            && Carbon::parse((string) $latest->created_at)->lte(Carbon::now()->subMinutes($this->pending->firstAfterMinutes()))
-            && $this->pending->refresh((string) $latest->uuid, 60);
+        if ($this->pending !== null && ($latest->pending_stage ?? null) === PaymentStatus::AWAITING_CUSTOMER
+            && Carbon::parse((string) $latest->created_at)->lte(Carbon::now()->subMinutes($this->pending->firstAfterMinutes()))) {
+            $this->pending->refresh((string) $latest->uuid, 60);
+        }
     }
 
     private static function attempt(string $key, string $attemptKey): int

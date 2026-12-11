@@ -402,3 +402,23 @@ it('keeps polling healthy providers when another cannot be resolved', function (
     expect(afinaPolled()->asked)->toHaveCount(1)
         ->and(afinaPolled()->asked[0]->payment->id)->toBe($payment);
 });
+
+it('opens the next attempt when a notification failed the payment while the checkout retry asked about it', function () {
+    $first = afinaPolledPay();
+    // The lookup still sees it open, but a notification fails the payment meanwhile.
+    afinaPolled()->answer = static function (PaymentStatusRequest $r): ProviderFacts {
+        DB::table('afina_payments')->where('uuid', $r->payment->id)->update([
+            'status' => 'failed', 'failure_code' => 'canceled', 'failure_outcome' => 'canceled', 'failure_fact_id' => 'evt_concurrent',
+            'failed_at' => '2026-12-06 10:19:00.000',
+        ]);
+
+        return ProviderFacts::none();
+    };
+    Carbon::setTestNow('2026-12-06 10:20:00');
+
+    $second = afinaPolledPay();
+
+    expect(afinaPolled()->asked)->toHaveCount(1)
+        ->and($second)->not->toBe($first)
+        ->and(afinaFinancePayment($second)->create_operation_key)->toEndWith(':attempt-2');
+});
