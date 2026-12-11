@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: an enqueue that loses the race for a job's active key inside a caller's transaction no longer aborts that
+  transaction on PostgreSQL.
 - Added: the test suite can run on PostgreSQL or MySQL with `AFINA_TEST_DB=pgsql|mysql` (see docs/development.md);
   in-memory SQLite stays the default.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.

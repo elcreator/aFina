@@ -14,6 +14,7 @@ use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\JobStatus;
+use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Jobs\MergesPendingPayload;
 use Elcreator\aFina\Jobs\PrincipalReference;
@@ -541,4 +542,20 @@ it('refuses to fold a request of another schema version into an unfinished job',
     ($this->worker)()->run();
 
     expect($this->handler->runs)->toBe([['v' => 1]])->and($this->queue->status($id)->generation)->toBe(1);
+});
+
+it('loses an enqueue race inside a caller transaction without aborting that transaction', function () {
+    $queue = $this->queue;
+    $request = afinaJob();
+    $first = $queue->enqueue($request);
+
+    // The insert a racing enqueue makes after its read missed the active row the other one took.
+    [$lost, $count] = DB::transaction(fn () => [
+        (fn () => $this->insert(DB::connection(), $request, JobTable::activeKey($request)))->call($queue),
+        DB::table('afina_jobs')->count(),
+    ]);
+
+    expect($lost)->toBeNull()
+        ->and($count)->toBe(1)
+        ->and(afinaJobRow($first)->status)->toBe(JobStatus::QUEUED);
 });
