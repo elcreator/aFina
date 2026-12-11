@@ -342,8 +342,11 @@ final class ConnectionAdmin
     private static function checkDetails(mixed $checks): array
     {
         $out = [];
+        $checks = is_array($checks) ? $checks : [];
+        // MySQL JSON reorders object keys, so sort before cutting to get the same 20 on every database.
+        ksort($checks, SORT_STRING);
 
-        foreach (is_array($checks) ? $checks : [] as $key => $value) {
+        foreach ($checks as $key => $value) {
             if (count($out) >= 20) {
                 break;
             }

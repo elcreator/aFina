@@ -109,6 +109,7 @@
   refused instead.
 - Breaking for MCP callers: a money operation through `afina.operation.run` is a destructive call and needs eMCP's
   destructive permission (`security.enable_destructive_tools`, `mcp:destructive`); normal writes are unchanged.
+- Fixed: the connection view sorts connector check details by key before keeping the first 20, so MySQL's reordered JSON keys show the same checks as SQLite and PostgreSQL.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
