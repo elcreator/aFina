@@ -143,6 +143,7 @@ flowchart LR
         kofi["`**aFinaKoFi** Ko-fi support, memberships, shop orders`"]
         bmc["`**aFinaBuymeacoffee** Buy Me a Coffee support and memberships`"]
         stripe["`**aFinaStripe** card and SEPA Direct Debit payments, refunds, subscriptions`"]
+        paypal["`**aFinaPayPal** PayPal Checkout orders, captures and refunds`"]
     end
 
     subgraph kernel["aFina kernel"]
@@ -209,6 +210,7 @@ flowchart LR
     kofi --> connectors
     bmc --> connectors
     stripe <--> finance
+    paypal <--> finance
     commerce --> finance
 
     surfaces --> governance
