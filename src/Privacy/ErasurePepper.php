@@ -47,7 +47,9 @@ final class ErasurePepper
         }
 
         if ($value === '') {
-            throw new ErasurePepperException('No erasure pepper is configured (AFINA_ERASURE_PEPPER or core/custom/afina-erasure.pepper).');
+            throw new ErasurePepperException('No erasure pepper is configured: set AFINA_ERASURE_PEPPER to '
+                . '32 random bytes encoded as base64 or hex, or make core/custom writable and run the migration '
+                . 'key_afina_erasure_marks again to create core/custom/afina-erasure.pepper.');
         }
 
         return self::fromKey($value);

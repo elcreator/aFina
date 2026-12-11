@@ -6,7 +6,8 @@
   (`AFINA_ERASURE_PEPPER`, else `core/custom/afina-erasure.pepper`), so an erased email or id cannot be confirmed by
   guessing. A migration creates the pepper file when none is configured and converts existing marks in place (new
   column `afina_erasure_marks.keyed`); it fails, leaving them unchanged, when old marks exist and no pepper is
-  available. The pepper must be backed up with the database and never rotated; without it, erasing fails closed and
+  available, or when a configured pepper is malformed; on a fresh install where no pepper can be created it only logs a
+  warning, and erasing is refused until one is set. The pepper must be backed up with the database and never rotated; without it, erasing fails closed and
   so does checking marks, except that checks answer "not erased" while no pepper is configured at all and `afina_erasure_marks` is empty
   (a configured but unusable pepper always fails closed). `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
   optional `ErasurePepper`. Run the migration with web processes and workers on the new code, or in maintenance

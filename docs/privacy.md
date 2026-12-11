@@ -54,8 +54,11 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
 
 - **Created once.** The migration that keys the marks creates the pepper file when no pepper is configured and never
   overwrites it. Marks written before that migration are converted in place; the `keyed` column records which rows are
-  done. If no usable pepper can be read or created, the migration fails and the marks stay unchanged. It never
-  creates a replacement while keyed marks exist: restore the original pepper instead.
+  done. If marks exist and no usable pepper can be read or created, the migration fails and the marks stay unchanged.
+  It never creates a replacement while keyed marks exist: restore the original pepper instead. On a fresh install
+  with no marks, no `AFINA_ERASURE_PEPPER` and a `core/custom` that is not writable, the migration only writes a
+  warning to the PHP error log and finishes; erasing is then refused until `AFINA_ERASURE_PEPPER` is set, or
+  `core/custom` is made writable and the migration is run again. A pepper that is set but malformed fails it.
 - **Not during a rolling deploy.** Code from before this migration looks marks up by their plain digest, so while
   the migration converts rows an old process no longer finds them. Run the migration with the site's web processes
   and workers already on the new code, or in maintenance mode, not while old processes keep serving.

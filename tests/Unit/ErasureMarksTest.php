@@ -236,6 +236,58 @@ it('fails the migration without a usable pepper even when there are no marks', f
         ->and(is_file(ErasurePepper::defaultFile()))->toBeFalse();
 });
 
+function afinaQa14KeyMarksUnwritable(): void
+{
+    // A pepper path in a missing directory cannot be created, as with a core/custom that is not writable.
+    $migration = require afinaPath('database/migrations/2026_12_24_000001_key_afina_erasure_marks.php');
+    $migration->pepperFile = AFINA_TEST_ROOT . '/core/custom/qa14-missing/afina-erasure.pepper';
+    $migration->up();
+}
+
+function afinaQa14CaptureErrorLog(callable $run): string
+{
+    $log = tempnam(sys_get_temp_dir(), 'qa14');
+    $previous = ini_set('error_log', $log);
+
+    try {
+        $run();
+    } finally {
+        ini_set('error_log', (string) $previous);
+    }
+
+    $written = (string) file_get_contents($log);
+    unlink($log);
+
+    return $written;
+}
+
+it('finishes the migration with a warning on a fresh install where no pepper can be created', function () {
+    afinaQa14WithoutPepper();
+
+    $log = afinaQa14CaptureErrorLog(fn () => afinaQa14KeyMarksUnwritable());
+
+    expect($log)->toContain('AFINA_ERASURE_PEPPER')->toContain('core/custom')
+        ->and(is_file(ErasurePepper::defaultFile()))->toBeFalse()
+        ->and(fn () => (new SubjectData())->erase(new SubjectSelector([], ['jana@example.com']), 'dpo', 'request'))
+        ->toThrow(ErasurePepperException::class, 'set AFINA_ERASURE_PEPPER')
+        ->and(DB::table('afina_erasure_marks')->count())->toBe(0);
+});
+
+it('fails the migration on a fresh install where no pepper can be created and the configured one is malformed', function () {
+    afinaQa14WithoutPepper();
+    putenv(ErasurePepper::ENV . '=short');
+
+    expect(fn () => afinaQa14KeyMarksUnwritable())->toThrow(ErasurePepperException::class, 'No usable erasure pepper');
+});
+
+it('fails the migration where no pepper can be created while marks exist', function () {
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false]);
+    afinaQa14WithoutPepper();
+
+    expect(fn () => afinaQa14KeyMarksUnwritable())->toThrow(ErasurePepperException::class, 'No usable erasure pepper')
+        ->and(DB::table('afina_erasure_marks')->value('identifier_hash'))->toBe(hash('sha256', 'jana@example.com'));
+});
+
 it('keeps email normalization and connection scoping with keyed marks', function () {
     $erasures = new Erasures();
     $erasures->remember('e1', [' Jana@Example.com '], [['c1', 'cus_AbC123']]);

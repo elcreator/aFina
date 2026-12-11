@@ -66,7 +66,7 @@ final class Crypt
     /** Creates the secret file with a fresh key if absent; never overwrites. Returns whether it created it. */
     public static function provisionFile(string $path): bool
     {
-        if (is_file($path)) {
+        if (is_file($path) || !is_dir(dirname($path)) || !is_writable(dirname($path))) {
             return false;
         }
 
