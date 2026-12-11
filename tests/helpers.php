@@ -57,6 +57,19 @@ function afinaLockTimeoutSql(string $driver): string
     return $driver === 'pgsql' ? "set lock_timeout = '500ms'" : 'set session innodb_lock_wait_timeout = 1';
 }
 
+/** Whether the exception is a lock wait that gave up: SQLite "locked", PostgreSQL 55P03, MySQL 1205. */
+function afinaIsLockTimeout(Throwable $e): bool
+{
+    $code = $e instanceof Illuminate\Database\QueryException ? (string) $e->getPrevious()?->getCode() : '';
+    $driver = Illuminate\Support\Facades\DB::connection()->getDriverName();
+
+    return match ($driver) {
+        'pgsql' => $code === '55P03' || str_contains($e->getMessage(), '55P03'),
+        'mysql', 'mariadb' => str_contains($e->getMessage(), '1205') || str_contains($e->getMessage(), 'Lock wait timeout'),
+        default => str_contains($e->getMessage(), 'locked'),
+    };
+}
+
 /**
  * Columns of every table: equal to the freshly migrated schema's means a test left the schema as it was.
  * With $remember, stores the current one as that baseline; returns whether it matches the baseline.

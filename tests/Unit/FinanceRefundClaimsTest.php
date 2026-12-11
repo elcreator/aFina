@@ -114,6 +114,7 @@ it('lets only one of two sessions claim a provider refund: the other cannot writ
 
         expect($won)->toBe('refund-a')
             ->and($blocked)->toBeInstanceOf(QueryException::class)
+            ->and(afinaIsLockTimeout($blocked))->toBeTrue()
             ->and($late)->toBe('refund-a')
             ->and(DB::connection('peer')->table('afina_refund_claims')->count())->toBe(1);
     } finally {

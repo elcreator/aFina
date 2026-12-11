@@ -238,8 +238,17 @@ describe('two sessions on one database', function () {
         $b = afinaOutboxEvent(['source_entity_id' => '1002']);
 
         DB::beginTransaction();
-        expect($this->sessionA->publish($a)->record->stream_seq)->toBe(1)
-            ->and(fn () => $this->sessionB->publish($b))->toThrow(QueryException::class, 'locked')
+        $first = $this->sessionA->publish($a)->record->stream_seq;
+        $blocked = null;
+
+        try {
+            $this->sessionB->publish($b);
+        } catch (QueryException $e) {
+            $blocked = $e;
+        }
+
+        expect($first)->toBe(1)
+            ->and($blocked !== null && afinaIsLockTimeout($blocked))->toBeTrue()
             ->and(afinaStreamSeqs($this->reader))->toBe([]);
         DB::commit();
 
