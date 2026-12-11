@@ -205,24 +205,29 @@ flowchart LR
     manager --> admin
     agents --> mcp
     cron --> console
-    shop --> commerce
+    shop <--> commerce
     kofi --> connectors
     bmc --> connectors
-    stripe --> finance
+    stripe <--> finance
     commerce --> finance
 
     surfaces --> governance
     connectors --> webhooks --> facts
-    intake --> core
+    intake <--> core
     finance --> core
     governance <--> core
     surfaces --> core
+    finance --> state
+    intake --> state
+    surfaces --> state
 
-    core --> state
-    core --> transport
+    core <--> state
+    core <--> transport
     core --> books
     books <--> state
     core --> paywall
     finance <--> subscriptions
     finance <--> voucher
 ```
+
+An arrow from A to B means that A sends B requests or data at runtime; a two-way arrow means both do.
