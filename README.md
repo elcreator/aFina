@@ -123,3 +123,116 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 ## License
 
 [GPL-3.0-or-later](LICENSE)
+
+## Architecture
+
+How the kernel is built and how the public aFina packages plug into it. The packages are installed separately; aFina
+runs without any of them.
+
+```mermaid
+flowchart LR
+    subgraph site["Evolution CMS site"]
+        shop["sCommerce shop (optional)"]
+        manager["Manager module"]
+        cron["Scheduler and afina:deliver"]
+        agents["AI agents via eMCP (optional)"]
+    end
+
+    subgraph kernel["aFina kernel"]
+        direction TB
+        subgraph intake["Intake"]
+            webhooks["Webhooks: verified receipts"]
+            connectors["Connectors"]
+            facts["Facts: canonical, deduplicated"]
+            commerce["Commerce and sCommerce adapter: order snapshots"]
+        end
+        subgraph core["Durable core"]
+            events["Events and outbox"]
+            delivery["Delivery: consumers, leases, parking"]
+            jobs["Jobs: task queue"]
+            operations["Operations: idempotent remote calls, recovery"]
+        end
+        subgraph state["State"]
+            connections["Connections: secrets, OAuth"]
+            refs["References and mappings"]
+            documents["Legal documents"]
+            checkpoints["Checkpoints"]
+        end
+        subgraph finance["Finance layer"]
+            payments["Payments and captures"]
+            refunds["Refunds"]
+            subs["Subscriptions"]
+            internal["Internal payments"]
+        end
+        subgraph governance["Governance"]
+            security["Permissions and secret masking"]
+            privacy["Minimisation, data subjects, retention"]
+            reviews["Reviews and digest"]
+        end
+        subgraph surfaces["Surfaces"]
+            admin["Admin operations"]
+            mcp["MCP tools"]
+            console["Console commands"]
+        end
+        transport["Optional hosted transport"]
+    end
+
+    subgraph providers["Payment providers"]
+        stripe["aFinaStripe"]
+        kofi["aFinaKoFi"]
+        bmc["aFinaBuymeacoffee"]
+    end
+    subgraph books["Invoicing and accounting"]
+        fakturoid["aFinaFakturoid"]
+        efaktura["aFinaEfaktura"]
+        zoho["aZoho"]
+        dolibarr["aDolibarr"]
+    end
+    subgraph addons["Shop add-ons"]
+        voucher["aVoucher"]
+        subscriptions["aFinaSubscriptions"]
+        paywall["aPaywall"]
+    end
+
+    shop --> commerce
+    manager --> admin
+    agents --> mcp
+    cron --> console
+
+    webhooks --> facts
+    connectors --> webhooks
+    facts --> events
+    commerce --> events
+    payments --> events
+    refunds --> events
+    subs --> events
+    internal --> events
+    events --> delivery
+    delivery --> operations
+    jobs --> operations
+    operations --> connections
+    operations --> refs
+    delivery --> transport
+    admin --> security
+    mcp --> admin
+    console --> jobs
+    privacy --> events
+    reviews --> admin
+
+    stripe --> payments
+    stripe --> refunds
+    kofi --> connectors
+    bmc --> connectors
+    fakturoid --> delivery
+    fakturoid --> documents
+    efaktura --> delivery
+    efaktura --> documents
+    zoho --> delivery
+    zoho --> refs
+    dolibarr --> delivery
+    dolibarr --> refs
+    voucher --> internal
+    subscriptions --> subs
+    subscriptions --> refunds
+    delivery --> paywall
+```
