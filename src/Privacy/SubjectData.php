@@ -405,7 +405,7 @@ final class SubjectData
             return [];
         }
 
-        $candidates = $db->table($table)->select([$key, ...$columns])->where(function (Builder $q) use ($columns, $locals) {
+        $candidates = $db->table($table)->select([$key, ...$columns])->where(function (Builder $q) use ($table, $columns, $locals) {
             foreach ($columns as $column) {
                 // Foreign JSON may spell a key or id with \u escapes that no needle matches; only JCS columns never do.
                 if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
