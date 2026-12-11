@@ -5,8 +5,12 @@
 - Fixed: a wake that finds a matching delivery running is no longer lost. `Parking::wake()`, `DeliveryOperations::wake()`
   and `wakeParked()` mark it (column `afina_deliveries.wake_pending_at`, cleared at each claim and by any outcome), and a
   park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
-  the marked deliveries as a `wake_deferred` action. A first park on a subject the running delivery is not yet
-  indexed on still relies on the recheck or `$wakeAt`.
+  the marked deliveries as a `wake_deferred` action.
+- Fixed: a `Parking::wake()` of a subject that a running delivery parks on only later in that run, such as a review
+  item it opened and an operator closed, is no longer left to the safety recheck. Non-event wakes leave a signal
+  (table `afina_wake_signals`, counter `wake_signals` in `afina_sequences`), and a park under a lease claimed before
+  the signal is due at once. The worker deletes signals older than its lease plus a day. In a transaction that both
+  publishes and wakes, publish first.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
