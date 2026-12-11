@@ -139,7 +139,7 @@ When a review is a choice between named decisions, or must not close without one
   closes the item. Throw `ReviewException` when it cannot.
 
 aFina shows each action as a button in the Reviews tab and offers it to agents as `afina.review.act`; both need
-`afina_manage`, a reason and a confirmation. It refuses an action the item does not list, and Resolve or Dismiss of
+`afina_manage` and a confirmation; the manager also needs a reason, while an agent may omit it when the owner skips it (your source then gets `''`). It refuses an action the item does not list, and Resolve or Dismiss of
 an `actions_only` item (in the manager, through MCP and through `Admin\Operations`), without calling your source.
 The digest adds how many open items of the source offer a decision. A source without the interface keeps working as
 before: actions and `closableBy` on its items are ignored.

@@ -208,7 +208,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.refund_request.approve` | destructive, money | `request`*, `amount_minor`, `reason`, `confirm`* (`afina_refund`) |
 | `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
-| `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `reason`*, `confirm`* (`afina_manage`) |
+| `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `reason` (optional; never invent one), `confirm`* (`afina_manage`) |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |

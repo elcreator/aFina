@@ -47,7 +47,7 @@ explicit even for it.
 | `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
-| `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `reason`, `confirm=true` |
+| `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `confirm=true`; `reason` optional (omit it when the owner skips it) |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |

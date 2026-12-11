@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.review.act')]
-#[Description('DESTRUCTIVE: take one of the decisions an open review offers (its `actions` in afina.reviews, such as "duplicate" or "both refunds are real"); the package applies it and usually closes the review, which cannot be undone. Needs the afina_manage permission and a reason. Only on the owner\'s explicit decision: tell them the review, the action and its warning (`confirm`), then call with confirm=true.')]
+#[Description('DESTRUCTIVE: take one of the decisions an open review offers (its `actions` in afina.reviews, such as "duplicate" or "both refunds are real"); the package applies it and usually closes the review, which cannot be undone. Needs the afina_manage permission. Only on the owner\'s explicit decision. By default tell them the review, the action and its warning, and ask before calling; if they already told you to skip confirmations, act directly. Either way pass confirm=true yourself. Give the owner\'s own reason when they gave one; if they say to skip it, omit `reason`, and never invent a placeholder such as "requested by agent".')]
 class ReviewActTool extends AfinaTool implements DestructiveSite, WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
@@ -24,7 +24,8 @@ class ReviewActTool extends AfinaTool implements DestructiveSite, WritesSite
 
     protected function run(Operations $operations, array $args): array
     {
-        return $operations->reviewAct($args);
+        // The person may tell the agent to skip the reason; the manager screen still requires one.
+        return $operations->reviewAct($args, true);
     }
 
     /**
@@ -36,8 +37,8 @@ class ReviewActTool extends AfinaTool implements DestructiveSite, WritesSite
             'source' => $schema->string()->description('Review source from afina.reviews, such as fakturoid')->required(),
             'id' => $schema->string()->description('Review id exactly as afina.reviews lists it')->required(),
             'action' => $schema->string()->description('Action key from the review\'s actions')->required(),
-            'reason' => $schema->string()->description('Why, in the owner\'s words; the package keeps it')->required(),
-            'confirm' => $schema->boolean()->description('Must be true, set only after the owner agreed to exactly this')->required(),
+            'reason' => $schema->string()->description('Optional: why, in the owner\'s own words. Omit when the owner gave none or said to skip it; never invent text'),
+            'confirm' => $schema->boolean()->description('Must be true: the explicit flag you pass after the owner agreed to exactly this, or told you to skip confirmations')->required(),
         ];
     }
 }

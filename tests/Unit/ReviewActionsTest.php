@@ -322,3 +322,20 @@ it('marks the digest decision count as a lower bound when the scan stops early',
 
     expect($mailer->sent[0])->toContain('Big: 500+ of them wait for a decision');
 });
+it('lets an agent act without a reason and keeps no filler, while the manager path requires one', function () {
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $base = ['source' => 'acting', 'id' => '1', 'action' => 'duplicate'];
+
+    $noConfirm = afinaMcpCall(ReviewActTool::class, $base + ['reason' => 'x']);
+    $ok = afinaMcpCall(ReviewActTool::class, $base + ['confirm' => true, 'reason' => "  \n "]);
+
+    expect($noConfirm['ok'])->toBeFalse()
+        ->and($ok['ok'])->toBeTrue()
+        ->and(end($this->source->calls))->toBe(['action', '1', 'duplicate', 'mcp:' . AFINA_MCP_MANAGER, ''])
+        ->and(afinaReviewFailure(fn () => afinaMcpOps()->reviewAct($base + ['confirm' => 'true']))?->error)->toBe('invalid');
+
+    $with = afinaMcpCall(ReviewActTool::class, ['id' => '2', 'action' => 'both_real', 'reason' => 'Both real', 'confirm' => true] + $base);
+
+    expect($with['ok'])->toBeTrue()
+        ->and(end($this->source->calls))->toBe(['action', '2', 'both_real', 'mcp:' . AFINA_MCP_MANAGER, 'Both real']);
+});
