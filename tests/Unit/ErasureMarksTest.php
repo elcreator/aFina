@@ -65,7 +65,7 @@ it('refuses to read marks without a pepper instead of answering not erased', fun
 
 it('reads the pepper from the environment first and provisions a file only when none is set', function () {
     $file = AFINA_TEST_ROOT . '/core/custom/qa14.pepper';
-    @unlink($file);
+    is_file($file) && unlink($file);
 
     expect(fn () => ErasurePepper::fromEnvironment($file))->toThrow(ErasurePepperException::class)
         ->and(ErasurePepper::provision($file))->toBeTrue();
@@ -76,7 +76,7 @@ it('reads the pepper from the environment first and provisions a file only when 
 
     $key = Crypt::generateKey();
     putenv(ErasurePepper::ENV . '=' . $key);
-    @unlink($file);
+    is_file($file) && unlink($file);
 
     expect(ErasurePepper::provision($file))->toBeFalse()
         ->and(is_file($file))->toBeFalse()
