@@ -309,7 +309,7 @@ class aFinaServiceProvider extends ServiceProvider
     }
 
     /** The site's logger, or its `delivery.log_channel` channel; a NullLogger when none is usable. */
-    private static function logger($app): LoggerInterface
+    public static function logger($app): LoggerInterface
     {
         try {
             $logger = $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null;

@@ -970,3 +970,24 @@ it('retries marking a refund unknown after a deadlock instead of surfacing the d
         ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
         ->and($this->mock->refunds)->toHaveCount(1);
 });
+
+it('logs the exception class of a refund that failed to recover', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $unknown = afinaRefund($payment, 12500);
+    DB::table('afina_payments')->where('uuid', $payment)->update(['connection_id' => 'missing']);
+    $log = new AfinaFinanceLog();
+    $refunder = new PaymentRefunder(
+        $this->app->make(ConnectionRepository::class),
+        $this->app->make(ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Operations\OperationRunner::class),
+        $this->app->make(PaymentJournal::class),
+        logger: $log,
+    );
+
+    expect($refunder->recover())->toBe(0)
+        ->and($log->records)->toHaveCount(1)
+        ->and($log->records[0][0])->toBe('warning')
+        ->and($log->records[0][2]['refund_id'])->toBe($unknown->refundId)
+        ->and(is_a($log->records[0][2]['exception'], Throwable::class, true))->toBeTrue();
+});

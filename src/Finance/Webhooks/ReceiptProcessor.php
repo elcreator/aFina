@@ -16,6 +16,8 @@ use Elcreator\aFina\Security\Crypt;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Settles stored webhook receipts: lease, normalize, apply facts and mark done
@@ -48,6 +50,7 @@ final class ReceiptProcessor
         private Crypt $crypt,
         private int $leaseSeconds = 120,
         private ?SubscriptionStates $subscriptions = null,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -119,7 +122,9 @@ final class ReceiptProcessor
             return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::quarantined($receipt, $e->reason) : null;
         } catch (LeaseLostException) {
             return null;
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina could not process a finance webhook receipt; it is retried.', ['receipt_id' => $id, 'exception' => $e::class]);
+
             return $this->retry($id, $token, (int) $receipt->attempts, 'processing_failed');
         }
     }

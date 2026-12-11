@@ -15,6 +15,8 @@ use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Finance payment webhook intake, separate from the kernel connector webhooks.
@@ -41,6 +43,7 @@ final class WebhookReceiver
         private Crypt $crypt,
         private ReceiptProcessor $processor,
         private bool $processInline = true,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -91,7 +94,10 @@ final class WebhookReceiver
 
         try {
             [$receiptId, $outcome] = $this->store($connection, $notification);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina could not store a verified finance webhook; the provider is asked to retry.',
+                ['connection_id' => $connection->id(), 'exception' => $e::class]);
+
             return new WebhookResponse(503, 'retry_later');
         }
 

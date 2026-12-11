@@ -123,3 +123,15 @@ function afinaFinanceDeliver(string $body, string $environment = 'test', ?array 
 
     return Container::getInstance()->make(WebhookReceiver::class)->receive($connection->publicId(), $body, $headers);
 }
+
+/** Collects log records: [level, message, context]. */
+final class AfinaFinanceLog extends Psr\Log\AbstractLogger
+{
+    /** @var list<array{0: string, 1: string, 2: array<string, mixed>}> */
+    public array $records = [];
+
+    public function log($level, string|\Stringable $message, array $context = []): void
+    {
+        $this->records[] = [(string) $level, (string) $message, $context];
+    }
+}

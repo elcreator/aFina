@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: Finance logs a warning with the exception class (never the payload) when a webhook receipt fails to process,
+  a verified webhook cannot be stored (the 503 answer) or a refund recovery attempt fails, on `delivery.log_channel`.
 - Fixed: recording a refund's status after the provider answered is retried on a database deadlock (3 attempts, as the
   journal write is) instead of failing the refund call with a raw database error.
 - Fixed: a refund replayed with its idempotency key returns the same refund after the payment gained another capture,

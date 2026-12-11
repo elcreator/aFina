@@ -34,6 +34,8 @@ use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Returns captured money through the provider (Finance spec section 8.2).
@@ -88,6 +90,7 @@ final class PaymentRefunder
         private int $staleSeconds = 900,
         private int $recoverMaxMinutes = 360,
         private int $providerPendingMaxDays = 30,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
         $this->recoverMaxMinutes = max(1, $recoverMaxMinutes);
         $this->providerPendingMaxDays = max(1, $providerPendingMaxDays);
@@ -183,7 +186,8 @@ final class PaymentRefunder
         foreach ($rows as $row) {
             try {
                 $moved = $this->recoverRow($row);
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
+                $this->logger->warning('aFina could not recover a refund; it is asked again later.', ['refund_id' => $row->uuid, 'exception' => $e::class]);
                 $moved = false; // stays reserved; asked again after the pause
             }
 
