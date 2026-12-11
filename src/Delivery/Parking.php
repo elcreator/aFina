@@ -15,8 +15,12 @@ use Illuminate\Support\Facades\DB;
  * OutboxPublisher wakes parked ones (`next_at = now`) in the transaction that stores a new event of
  * the subject, so no worker polls for it. A delivery still running when such an event commits is
  * caught when it parks again: an event of a wake subject after the stream position read at its claim
- * makes it due at once (DeliveryWorker::syncWakes()). The recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition
- * that changes without an event, or a wake() call while the delivery was running.
+ * makes it due at once (DeliveryWorker::syncWakes()). A wake() or DeliveryOperations wake that finds a matching
+ * delivery running marks it (`wake_pending_at`, cleared at each claim), and a park under that lease is due at once.
+ * A wake() also leaves a signal (`afina_wake_signals`): a delivery that parks on the subject later in the run that
+ * was claimed before the wake committed finds it and is due at once, even if the index did not have it yet.
+ * The recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition that changes
+ * without an event or a wake.
  */
 final class Parking
 {
@@ -30,6 +34,9 @@ final class Parking
         'park_checks' => 0,
         'park_release' => null,
     ];
+
+    /** The afina_sequences counter that numbers wake signals; a lease holds its value at the claim. */
+    public const SIGNALS = 'wake_signals';
 
     private const FIRST_RECHECK_SECONDS = 60;
 
@@ -118,15 +125,37 @@ final class Parking
         return self::wakeKey($this->db(), $subject->key(), Carbon::now(), $consumerId);
     }
 
-    /** Wakes the parked deliveries waiting on a subject key (an event aggregate key) that are not due yet. */
-    public static function wakeKey(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null): int
+    /**
+     * Wakes the parked deliveries waiting on a subject key (an event aggregate key) that are not due yet.
+     * A delivery in the index that is running again gets `wake_pending_at`: a park under that lease is due at once.
+     * Call it after the change it announces, in the same transaction or after its commit.
+     *
+     * The non-event path first numbers a signal under the counter row, which it holds to the caller's commit, and
+     * only then reads the wake rows: a delivery that parks on the subject after that read waits on the counter in
+     * syncWakes() and then sees the signal. In a transaction that also publishes, publish first: publishers lock
+     * the stream counter before this one, and the other order can deadlock.
+     *
+     * @param bool $pending whether to mark running ones and leave a signal; the outbox does not, as syncWakes()
+     *                      catches its events by the stream position
+     * @return int parked deliveries woken
+     */
+    public static function wakeKey(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null, bool $pending = true): int
     {
+        if ($pending) {
+            self::signal($db, $subjectKey, $now, $consumerId);
+        }
+
         // A locking read sees wake rows committed after an older snapshot of the caller's transaction; the
         // update then locks only those deliveries, by primary key, not every parked row.
         $ids = $db->table('afina_delivery_wakes')->where('subject_key', $subjectKey)->sharedLock()->pluck('delivery_id')->all();
         $woken = 0;
 
         foreach (array_chunk($ids, 500) as $chunk) {
+            // Running ones first: one that parks between the two statements is then parked for the second.
+            if ($pending) {
+                self::markPending($db, $chunk, $now, $consumerId);
+            }
+
             $woken += $db->table('afina_deliveries')
                 ->whereIn('id', $chunk)
                 ->where('status', DeliveryStatus::PARKED)
@@ -136,6 +165,83 @@ final class Parking
         }
 
         return $woken;
+    }
+
+    /**
+     * Records a non-event wake of the subject under the next value of the signal counter. Call it before reading
+     * the deliveries to wake (wakeKey()). In its own transaction, or a savepoint of the caller's, which then holds
+     * the counter row to its commit.
+     */
+    public static function signal(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null): void
+    {
+        $db->transaction(static function () use ($db, $subjectKey, $now, $consumerId) {
+            $counter = $db->table('afina_sequences')->where('name', self::SIGNALS);
+
+            // No counter row (migrations not run yet): nothing to number, and no lease can look for a signal.
+            if ($counter->increment('value') !== 1) {
+                return;
+            }
+
+            $db->table('afina_wake_signals')->insert(['seq' => (int) $counter->value('value'), 'subject_key' => $subjectKey,
+                'consumer_id' => $consumerId, 'woken_at' => $now]);
+        });
+    }
+
+    /**
+     * Whether a non-event wake of one of the subjects, for this consumer or any, has a signal after the given
+     * counter value. The caller waits on the counter row first (syncWakes()).
+     *
+     * @param list<Subject> $subjects
+     */
+    public static function signalledAfter(DbConnection $db, array $subjects, string $consumerId, int $signalSeq): bool
+    {
+        foreach (array_chunk(array_map(static fn (Subject $s) => $s->key(), $subjects), 500) as $keys) {
+            if ($db->table('afina_wake_signals')
+                ->whereIn('subject_key', $keys)
+                ->where('seq', '>', $signalSeq)
+                ->where(static fn (Builder $q) => $q->whereNull('consumer_id')->orWhere('consumer_id', $consumerId))
+                ->exists()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Deletes up to $limit signals older than $before, oldest first. A park later than that after its wake
+     * falls back to the safety recheck.
+     *
+     * @return int signals deleted
+     */
+    public static function pruneSignals(DbConnection $db, Carbon $before, int $limit = 1000): int
+    {
+        $seqs = $db->table('afina_wake_signals')->where('woken_at', '<', $before)->orderBy('seq')->limit(max(1, $limit))->pluck('seq')->all();
+
+        return $seqs === [] ? 0 : $db->table('afina_wake_signals')->whereIn('seq', $seqs)->delete();
+    }
+
+    /**
+     * Marks the running deliveries among the ids as woken during their run (DeliveryWorker::settle()).
+     * One already marked under its lease is left as it is.
+     *
+     * @param list<string> $ids
+     * @return int deliveries newly marked
+     */
+    public static function markPending(DbConnection $db, array $ids, Carbon $now, ?string $consumerId = null): int
+    {
+        $marked = 0;
+
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $marked += $db->table('afina_deliveries')
+                ->whereIn('id', $chunk)
+                ->where('status', DeliveryStatus::RUNNING)
+                ->whereNull('wake_pending_at')
+                ->when($consumerId !== null, static fn (Builder $q) => $q->where('consumer_id', $consumerId))
+                ->update(['wake_pending_at' => $now]);
+        }
+
+        return $marked;
     }
 
     /**
