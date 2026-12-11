@@ -299,3 +299,26 @@ it('gives an agent the action label and warning as text, falling back to the sup
     expect($actions[0])->toBe(['key' => 'a', 'label' => 'aFina: reviews need attention', 'confirm' => 'These reviews wait for an operator.'])
         ->and($actions[1])->toBe(['key' => 'b', 'label' => 'pkg::missing.label', 'confirm' => 'pkg::missing.warn']);
 });
+
+it('marks the digest decision count as a lower bound when the scan stops early', function () {
+    $source = new class () implements ResolvesWithAction {
+        public function key(): string { return 'big'; }
+        public function label(): string { return 'Big'; }
+        public function openCount(?DateTimeInterface $since = null): int { return 700; }
+        public function open(int $page, array $filters = []): array
+        {
+            return array_map(fn ($i) => new ReviewItem($page . '-' . $i, 'X', 'o', Carbon::parse('2026-12-01'), 'T', '', [], [['key' => 'a', 'label' => 'A']]), range(1, ReviewSource::PAGE_SIZE));
+        }
+        public function resolve(string $id, string $actor, string $reason): void {}
+        public function dismiss(string $id, string $actor, string $reason): void {}
+        public function resolveWith(string $id, string $action, string $actor, string $reason): void {}
+        public function find(string $id): ?ReviewItem { return null; }
+    };
+    $this->app->make(ReviewSources::class)->add($source);
+    $mailer = new ActionDigestMailer();
+    Carbon::setTestNow('2026-12-06 08:00:00');
+    (new ReviewDigest($this->app->make(ReviewSources::class), $mailer, $this->app->make('translator'), 'ops@example.test', 3))->run();
+    Carbon::setTestNow();
+
+    expect($mailer->sent[0])->toContain('Big: 500+ of them wait for a decision');
+});

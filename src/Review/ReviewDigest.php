@@ -73,9 +73,9 @@ final class ReviewDigest
             $seen[] = $key; // only when every count succeeded
 
             try {
-                $waiting = $open > 0 && $source instanceof ResolvesWithAction ? $this->awaitingAction($source) : 0;
+                $waiting = $open > 0 && $source instanceof ResolvesWithAction ? $this->awaitingAction($source, $open) : '0';
             } catch (\Throwable) {
-                $waiting = 0; // the hint is extra: a failing list never drops the source's counts
+                $waiting = '0'; // the hint is extra: a failing list never drops the source's counts
             }
 
             if ($open <= 0) {
@@ -84,7 +84,7 @@ final class ReviewDigest
 
             $counts[$key] = ['open' => $open, 'new' => min($open, $fresh), 'overdue' => $late];
             $labels[$key] = $this->label($source, $key);
-            $waiting > 0 && $deciding[$key] = $waiting;
+            $waiting !== '0' && $deciding[$key] = $waiting;
             $new += $counts[$key]['new'];
             $overdue += $late;
         }
@@ -99,13 +99,15 @@ final class ReviewDigest
         return ['sent' => true, 'reason' => 'sent', 'counts' => $counts];
     }
 
-    /** Open reviews that offer a decision (actions), counted over the first pages only. */
-    private function awaitingAction(ResolvesWithAction $source): int
+    /** Open reviews that offer a decision (actions), counted over the first pages only: "N+" when more were left unscanned. */
+    private function awaitingAction(ResolvesWithAction $source, int $open): string
     {
         $n = 0;
+        $scanned = 0;
 
         for ($page = 1; $page <= self::ACTION_SCAN_PAGES; $page++) {
             $items = $source->open($page);
+            $scanned += count($items);
 
             foreach ($items as $item) {
                 $n += $item->actions === [] ? 0 : 1;
@@ -116,7 +118,7 @@ final class ReviewDigest
             }
         }
 
-        return $n;
+        return $open > $scanned ? $n . '+' : (string) $n;
     }
 
     private function label(ReviewSource $source, string $key): string
@@ -145,7 +147,7 @@ final class ReviewDigest
     /**
      * @param array<string, array{open: int, new: int, overdue: int}> $counts
      * @param array<string, string> $labels
-     * @param array<string, int> $deciding open reviews per source that wait for a decision (an action)
+     * @param array<string, string> $deciding open reviews per source that wait for a decision (an action)
      */
     private function body(array $counts, array $labels, array $deciding = []): string
     {
