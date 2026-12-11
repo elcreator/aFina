@@ -610,6 +610,13 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         ->and(Operations::revision())->toStartWith('afina-');
 });
 
+it('documents confirm on the operation run tool as an optional flag for money operations', function () {
+    $confirm = (new Tools\OperationRunTool())->schema(new SchemaRecorder())['confirm']->spec;
+
+    expect($confirm)->toMatchArray(['type' => 'boolean', 'required' => false])
+        ->and($confirm['description'])->toContain('money');
+});
+
 it('answers a refusal as a ToolError result an agent can branch on', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
 

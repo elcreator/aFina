@@ -37,7 +37,7 @@ explicit even for it.
 | `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
 | `afina.deliveries.wake_parked` | write | `afina_manage` | parked of one consumer; connection; 500 per call |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
-| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
+| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` and `confirm=true` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
 | `afina.connection.test` | write (status) | `afina_manage` | |
