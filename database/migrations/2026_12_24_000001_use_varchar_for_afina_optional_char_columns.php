@@ -18,6 +18,7 @@ return new class extends Migration {
         'afina_operations' => ['connection_id' => 36, 'request_hash' => 64],
         'afina_checkpoints' => ['connection_id' => 36],
         'afina_webhook_receipts' => ['connection_id' => 36],
+        'afina_delivery_actions' => ['delivery_id' => 36], // '' for an action on a consumer, not one delivery
         'afina_facts' => ['quarantine_key' => 64],
     ];
 
