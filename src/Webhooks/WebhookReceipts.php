@@ -194,6 +194,14 @@ final class WebhookReceipts
         return $state === null ? null : (string) $state;
     }
 
+    /** Seconds until the `processing` claim on $receipt (a row) may be taken over; at least 1. */
+    public static function claimExpiresIn(object $receipt): int
+    {
+        $expires = Carbon::parse($receipt->updated_at)->addSeconds(self::CLAIM_LEASE_SECONDS);
+
+        return max(1, (int) ceil(Carbon::now()->diffInSeconds($expires, false)) + 1);
+    }
+
     /** The body the verifier wants kept (secrets removed), else the raw one. */
     public static function storedBody(VerifiedWebhook $webhook, string $rawBody): string
     {

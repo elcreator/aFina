@@ -75,6 +75,8 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   other than success then ends as `cancelled`, and so does an expired lease. Hints known at the time of the request
   are dropped; a hint that arrives afterwards still runs.
 - **Retries.** Transient failures retry with the job's backoff. A permanent failure, or the last attempt, goes `dead`.
+  `JobOutcome::deferred($reason, $seconds)` runs the job again after that wait without spending an attempt, for a
+  handler waiting on a lock held under someone else's lease.
   The remedy of a permanent failure is kept apart in `afina_jobs.remedy` and translated when shown, as for
   deliveries: `JobStatus::$remedy` holds it as stored, `remedyText()` translates it, and `afina:jobs:drain` lists the
   jobs it buried with their remedy.

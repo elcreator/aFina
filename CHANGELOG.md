@@ -10,6 +10,8 @@
   run is retried after the lease, and an abandoned claim is reclaimed instead of being reported as done.
   Each claim carries a token (new column `afina_webhook_receipts.claim_token`) that settling the receipt requires, so an
   owner whose claim was taken over after the lease can no longer overwrite the new owner's outcome.
+  A queued job that finds the receipt claimed waits for that claim's lease with the new `Jobs\JobOutcome::deferred()`,
+  which spends no attempt, so its last attempt no longer goes `dead` while the claim is still live.
 - Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
   and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
   `bad_request`.

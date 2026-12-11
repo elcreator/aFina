@@ -1033,3 +1033,29 @@ it('lets only the claim that holds a receipt settle it after a takeover', functi
         ->and($owned)->toBeTrue()
         ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'claim_token' => null]);
 });
+
+it('waits out another claim on the last attempt of a queued webhook instead of dying', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    // The previous attempt lost its job lease while a claim taken 10 s ago is still live; this run is the last one.
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'updated_at' => Carbon\Carbon::now()->subSeconds(10)]);
+    DB::table('afina_jobs')->update(['attempts' => DB::table('afina_jobs')->value('max_attempts') - 1]);
+    $start = Carbon\Carbon::now();
+
+    try {
+        $waiting = $worker->run();
+        $job = DB::table('afina_jobs')->first();
+        Carbon\Carbon::setTestNow($start->copy()->addSeconds(WebhookReceipts::CLAIM_LEASE_SECONDS));
+        $resumed = $worker->run();
+    } finally {
+        Carbon\Carbon::setTestNow();
+    }
+
+    expect($waiting->retried)->toBe(1)->and($waiting->dead)->toBe(0)
+        ->and($job->status)->toBe('retry')
+        ->and((int) $job->attempts)->toBe((int) $job->max_attempts - 1)
+        ->and(Carbon\Carbon::parse($job->available_at)->diffInSeconds($start, true))->toBeGreaterThanOrEqual(WebhookReceipts::CLAIM_LEASE_SECONDS - 10)
+        ->and($resumed->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});

@@ -42,11 +42,12 @@ final class WebhookJobHandler implements JobHandlerInterface
         $claim = $this->receipts->claim($receiptId);
 
         if ($claim === null) {
-            $state = $this->receipts->state($receiptId);
+            $held = $this->receipts->find($receiptId);
 
-            return $state === WebhookReceipts::PROCESSING
-                ? JobOutcome::retry("Webhook receipt {$receiptId} is being processed by another run.", WebhookReceipts::CLAIM_LEASE_SECONDS)
-                : JobOutcome::succeeded(['receipt' => $state]);
+            // Waiting out another claim spends no attempt, so the last one cannot die before that claim expires.
+            return $held?->state === WebhookReceipts::PROCESSING
+                ? JobOutcome::deferred("Webhook receipt {$receiptId} is being processed by another run.", WebhookReceipts::claimExpiresIn($held))
+                : JobOutcome::succeeded(['receipt' => $held?->state]);
         }
 
         if ($receipt->body_hash === WebhookReceipts::erasedHash($receiptId)) {
