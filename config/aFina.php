@@ -182,6 +182,9 @@ return [
         'overdue_days' => 3,
         // When the scheduler runs afina:reviews:digest (HH:MM, server time).
         'digest_at' => '08:00',
+        // true: the manager asks for a confirmation on every review action. false: only on actions the source flagged
+        // (a warning text, or `confirm: true`). The reason stays mandatory; afina.review.act keeps its explicit confirm.
+        'confirm_all_actions' => true,
     ],
 
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.

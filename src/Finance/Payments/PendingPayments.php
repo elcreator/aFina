@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Contracts\CapturesApproval;
 use Elcreator\aFina\Finance\Contracts\ReportsPaymentStatus;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
@@ -14,18 +15,23 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
 
 /**
  * Asks providers with ReportsPaymentStatus what became of their pending payments and applies the facts they
  * prove through the PaymentJournal, so a lookup and a notification of one state record it once. The provider is
- * called outside any transaction; each fact is then applied under the payment's row lock, which re-checks the
- * state. A payment whose lookup changed nothing is asked again after 1 minute, then 2, 4 and so on up to
+ * called outside any transaction; its answer is then applied in one transaction under the payment's row lock, which
+ * re-checks the state. A payment whose lookup changed nothing is asked again after 1 minute, then 2, 4 and so on up to
  * $maxMinutes; never before it is $firstAfterMinutes old.
  */
 final class PendingPayments
 {
-    /** Fact kinds a status lookup may report; refund and invoice facts come only from their own paths. */
-    private const KINDS = [FactKind::CAPTURE, FactKind::PENDING, FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED];
+    /**
+     * Fact kinds a status lookup may report; refund and invoice facts come only from their own paths. APPROVED only from
+     * a provider with CapturesApproval, CAPTURE_REVERSED only for a partially captured payment and naming its capture.
+     */
+    private const KINDS = [FactKind::CAPTURE, FactKind::PENDING, FactKind::APPROVED, FactKind::FAILURE, FactKind::EXPIRED,
+        FactKind::CANCELED, FactKind::CAPTURE_REVERSED];
 
     public function __construct(
         private ConnectionRepository $connections,
@@ -33,6 +39,7 @@ final class PendingPayments
         private PaymentJournal $journal,
         private int $firstAfterMinutes = 10,
         private int $maxMinutes = 360,
+        private ?LoggerInterface $logger = null,
     ) {
         if ($firstAfterMinutes < 0 || $maxMinutes < 1) {
             throw new \InvalidArgumentException('The first lookup waits 0 minutes or more and the longest pause is at least a minute.');
@@ -183,22 +190,61 @@ final class PendingPayments
             PendingPayment::fromRow($row),
         ));
         $changed = false;
+        // An approval is only queued for a capture the provider can make (as FactKind::APPROVED promises).
+        $approves = $provider instanceof CapturesApproval;
 
-        foreach ($facts->facts as $fact) {
-            if (!self::belongs($fact, $row)) {
-                continue; // a lookup speaks only for the payment it was asked about
-            }
+        // Reversals go last, so a capture they reverse that the same answer reports is journaled before them.
+        $ordered = array_merge(
+            array_filter($facts->facts, static fn (ProviderFact $f) => $f->kind !== FactKind::CAPTURE_REVERSED),
+            array_filter($facts->facts, static fn (ProviderFact $f) => $f->kind === FactKind::CAPTURE_REVERSED),
+        );
 
-            try {
-                $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid), 3);
-            } catch (QuarantineException) {
-                continue; // no receipt to quarantine: the provider still holds the state, asked again later
-            }
+        // One transaction for the whole answer, so a capture never commits without the reversals reported with it.
+        try {
+            return DB::transaction(function () use ($ordered, $row, $approves, $connection) {
+                $changed = false;
+                $reversalHeld = false;
 
-            $changed = $changed || $result === PaymentJournal::APPLIED;
+                // Before any read, so a capture a notification commits meanwhile is seen before its reversal is skipped.
+                if (in_array(FactKind::CAPTURE_REVERSED, array_map(static fn (ProviderFact $f) => $f->kind, $ordered), true)) {
+                    $this->journal->lock($row);
+                }
+
+                foreach ($ordered as $fact) {
+                    if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)
+                        || ($fact->kind === FactKind::CAPTURE_REVERSED && !self::captured($row, (string) $fact->captureRef))) {
+                        continue; // a lookup speaks only for the payment it was asked about
+                    }
+
+                    try {
+                        // A savepoint: a quarantined fact leaves no partial writes behind.
+                        $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid, true));
+                    } catch (QuarantineException $e) {
+                        // No receipt to quarantine: the provider still holds the state, asked again later.
+                        if ($fact->kind === FactKind::CAPTURE_REVERSED) {
+                            $reversalHeld = true;
+                            $this->logger?->warning('aFina: a lookup reported a capture reversal that cannot be applied.', [
+                                'payment' => $row->uuid, 'provider' => $row->provider, 'reason' => $e->reason]);
+                        }
+
+                        continue;
+                    }
+
+                    $changed = $changed || $result === PaymentJournal::APPLIED;
+                }
+
+                // A payment that is no longer polled would never be asked about the reversal again: keep the answer
+                // unapplied, so the payment stays polled and the capture and its reversal are retried together.
+                if ($reversalHeld && !in_array(DB::table('afina_payments')->where('id', $row->id)->value('status'),
+                    [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED], true)) {
+                    throw new ReversalHeld();
+                }
+
+                return $changed;
+            }, 3);
+        } catch (ReversalHeld) {
+            return false;
         }
-
-        return $changed;
     }
 
     /** The connection, when it still is the active one the payment was opened with. */
@@ -220,11 +266,23 @@ final class PendingPayments
             return false;
         }
 
+        // A reversal proves itself only against a recorded capture it names (checked when it is applied).
+        if ($fact->kind === FactKind::CAPTURE_REVERSED && $fact->captureRef === null) {
+            return false;
+        }
+
         if ($fact->paymentRef !== null) {
             return $fact->paymentRef === $row->uuid;
         }
 
         return $row->remote_payment_id !== null && $fact->remotePaymentId === $row->remote_payment_id;
+    }
+
+    /** Whether the payment has the capture recorded now, including one journaled earlier in this lookup (a locking read: not an older snapshot). */
+    private static function captured(object $row, string $captureRef): bool
+    {
+        return DB::table('afina_transactions')->where('payment_id', $row->id)->where('type', FactKind::CAPTURE->value)
+            ->where('provider_fact_id', $captureRef)->sharedLock()->value('id') !== null;
     }
 
     /** A change starts the backoff over; a lookup that changed nothing waits longer each time. */
@@ -239,3 +297,4 @@ final class PendingPayments
         return ['poll_attempts' => $attempts, 'poll_next_at' => Carbon::now()->addMinutes(self::pause($attempts, $this->maxMinutes))];
     }
 }
+
