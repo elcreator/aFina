@@ -556,3 +556,9 @@ it('prints the rows to review from find, the erase dry run and the erasure, with
     }
     expect($erased)->toContain('not erased');
 });
+
+it('lists text that is not valid UTF-8 and holds the quoted local id for review', function () {
+    afinaQa02Receipt('b4', "\"customer_id\":\"42\" \xff");
+
+    expect($this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'])->toContain(['id' => 'b4', 'reason' => 'not_json']);
+});

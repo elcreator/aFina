@@ -213,7 +213,7 @@ final class SubjectData
             $node = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
             foreach ($probes as $probe) {
-                if (preg_match('/(?<![A-Za-z0-9_])' . preg_quote($probe, '/') . '(?![A-Za-z0-9_])/u', $text) === 1) {
+                if (preg_match('/(?<![A-Za-z0-9_])' . preg_quote($probe, '/') . '(?![A-Za-z0-9_])/', $text) === 1) {
                     return 'not_json';
                 }
             }
