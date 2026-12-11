@@ -77,8 +77,10 @@ final class PendingPayments
             // Partially captured ones too, even after a failure: the rest may be reported only by a lookup.
             ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
             ->whereIn('provider', $providers)
-            ->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes))
-            ->where(static fn ($q) => $q->whereNull('poll_next_at')->orWhere('poll_next_at', '<=', $now))
+            // The first lookup waits until the payment is old enough; a scheduled one (a backoff, or a resolved capture
+            // error asking again now) is due at its time.
+            ->where(fn ($q) => $q->where(fn ($q) => $q->whereNull('poll_next_at')->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes)))
+                ->orWhere('poll_next_at', '<=', $now))
             ->orderByRaw('CASE WHEN poll_next_at IS NULL THEN 0 ELSE 1 END')
             ->orderBy('poll_next_at')
             ->orderBy('id')

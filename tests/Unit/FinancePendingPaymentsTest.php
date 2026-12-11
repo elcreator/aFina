@@ -181,6 +181,17 @@ it('looks a pending payment up only once it is old enough, then backs off while 
         ->and((string) afinaFinancePayment($payment)->poll_next_at)->toStartWith('2026-12-06 10:13:00');
 });
 
+it('asks a young payment whose lookup was scheduled for now, as a resolved capture error does', function () {
+    $payment = afinaPolledPay();
+    Carbon::setTestNow('2026-12-06 10:02:00');
+    DB::table('afina_payments')->where('uuid', $payment)->update(['poll_next_at' => Carbon::now()]);
+
+    $this->app->make(PendingPayments::class)->poll();
+
+    expect(afinaPolled()->asked)->toHaveCount(1)
+        ->and(afinaPolled()->asked[0]->payment->id)->toBe($payment);
+});
+
 it('caps the pause between lookups and asks payments never looked up first', function () {
     $old = afinaPolledPay('901');
     DB::table('afina_payments')->where('uuid', $old)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:10:00']);
