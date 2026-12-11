@@ -212,7 +212,8 @@ it('never puts a secret, raw payload, payment context or customer data into any 
         afinaMcpCall(Tools\MappingsTool::class, ['connection' => $this->connection->id()]),
         afinaMcpCall(Tools\PaymentsTool::class, ['order' => '813']),
         afinaMcpCall(Tools\OperationsTool::class),
-        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100]]),
+        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100], 'confirm' => true]),
+        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100, 'api_key' => AFINA_MCP_MARKER]]),
         afinaMcpCall(Tools\MappingsTool::class, ['connection' => 'missing']),
         afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed']),
     ];
@@ -221,7 +222,8 @@ it('never puts a secret, raw payload, payment context or customer data into any 
         ->and($answers[1]['data']['connections'][0])->toMatchArray(['provider' => 'dolibarr', 'has_credentials' => true])
         ->and($answers[7]['data']['payments'][0])->toMatchArray(['status' => 'captured', 'captured_minor' => 4990, 'order' => ['source' => 'scommerce', 'type' => 'order', 'id' => '813']])
         ->and($answers[9]['data']['result']['refund_id'])->toBe('re_1')
-        ->and($answers[10]['data']['error'])->toBe('not_found');
+        ->and($answers[10]['data']['error'])->toBe('invalid')
+        ->and($answers[11]['data']['error'])->toBe('not_found');
 
     foreach ($answers as $i => $answer) {
         // toContain() takes needles only: a message there would be a second needle and hide the failure.
@@ -413,17 +415,22 @@ it('runs an operation only within the class the manager may start and with the m
     $registry->register(new OperationDescriptor('refund_by_name', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
     $registry->register(new OperationDescriptor('close_books', 'IRREVERSIBLE', 'ledger.close', 1, 'mock'));
     $registry->register(new OperationDescriptor('sync', 'NORMAL_WRITE', 'customers.sync', 1, 'mock'));
+    $registry->register(new OperationDescriptor('tag', 'NORMAL_WRITE', 'customers.tag', 1, 'mock'));
     $handler = new AfinaMcpRefundHandler();
     $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
     $this->app->make(OperationHandlers::class)->register('mock', 'payout', $handler);
     $this->app->make(OperationHandlers::class)->register('mock', 'close_books', $handler);
     $this->app->make(OperationHandlers::class)->register('mock', 'settle', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'tag', $handler);
     $this->app->make(OperationHandlers::class)->register('mock', 'refund_by_name', $handler);
-    $run = static fn (string $op) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked'])['data'];
+    $run = static fn (string $op, array $more = ['confirm' => true]) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked'] + $more)['data'];
 
     $withoutKey = $run('refund');
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND, Permissions::CAPTURE]);
+    $unconfirmed = $run('refund', ['arguments' => ['amount_minor' => 1250, 'card_token' => 'tok_secret_1'], 'confirm' => false]);
+    $callsBeforeConfirm = count($handler->calls);
     $refund = $run('refund');
+    $tag = $run('tag', []);
     $payout = $run('payout');
     $settle = $run('settle');
     $byName = $run('refund_by_name');
@@ -433,8 +440,14 @@ it('runs an operation only within the class the manager may start and with the m
     $listed = collect(afinaMcpOps()->operations([])['operations'])->keyBy('operation');
 
     expect($withoutKey)->toMatchArray(['error' => 'forbidden'])
+        ->and($unconfirmed['error'])->toBe('invalid')
+        ->and($unconfirmed['errors'])->toHaveKey('confirm')
+        ->and($unconfirmed['message'])->toContain('mock:refund')->toContain('payments.refund')->toContain('refund')
+        ->and($unconfirmed['message'])->toContain('"amount_minor":1250')->not->toContain('tok_secret_1')
+        ->and($callsBeforeConfirm)->toBe(0)
+        ->and($tag['result']['refund_id'])->toBe('re_1')
         ->and($refund['result'])->toBe(['refund_id' => 're_1', 'api_key' => '********'])
-        ->and($handler->calls)->toBe([['refund', [], 'mcp:5', 'owner asked'], ['settle', [], 'mcp:5', 'owner asked']])
+        ->and($handler->calls)->toBe([['refund', [], 'mcp:5', 'owner asked'], ['tag', [], 'mcp:5', 'owner asked'], ['settle', [], 'mcp:5', 'owner asked']])
         ->and($payout['error'])->toBe('refused')
         ->and($payout['message'])->toContain('does not declare')
         ->and($settle['result']['refund_id'])->toBe('re_1')
@@ -442,7 +455,7 @@ it('runs an operation only within the class the manager may start and with the m
         ->and($irreversible['error'])->toBe('refused')
         ->and($noRunner['error'])->toBe('refused')
         ->and($unknown['error'])->toBe('not_found')
-        ->and(count($unknown['candidates']))->toBe(6)
+        ->and(count($unknown['candidates']))->toBe(7)
         ->and($listed['refund'])->toMatchArray(['permission' => 'afina_refund', 'runnable' => true, 'allowed_for_you' => true])
         ->and($listed['settle'])->toMatchArray(['permission' => 'afina_capture', 'runnable' => true])
         ->and($listed['refund_by_name'])->toMatchArray(['permission' => null, 'runnable' => false])

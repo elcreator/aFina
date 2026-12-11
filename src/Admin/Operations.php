@@ -1487,6 +1487,12 @@ final class Operations
             throw AdminFailure::refused("The operation {$connector}:{$name} has no runner on this site; it is listed but can only be run by its package.");
         }
 
+        if ($descriptor->operationClass() === OperationClass::FINANCIAL_WRITE) {
+            $shown = json_encode(SecretMask::tree($arguments, [], 100), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            $this->confirmed($a, "This moves money ({$descriptor->money}): {$descriptor->connector}:{$descriptor->operation} in scope {$descriptor->scope} with arguments "
+                . mb_strimwidth((string) $shown, 0, 500, '...') . '.');
+        }
+
         try {
             $result = $handler->handle($descriptor, $arguments, new LocalAuthorization($this->access->actorId(), $reason));
         } catch (\InvalidArgumentException $e) {
@@ -1901,11 +1907,16 @@ final class Operations
         return $lane === '' ? $default : $lane;
     }
 
-    /** @param array<string, mixed> $a */
-    private function confirmed(array $a): void
+    /**
+     * @param array<string, mixed> $a
+     * @param string $what what will happen, for a refusal that has to name it
+     */
+    private function confirmed(array $a, string $what = ''): void
     {
         if (!$this->flag($a, 'confirm')) {
-            throw AdminFailure::invalid('confirm', 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.');
+            throw AdminFailure::invalid('confirm', $what === ''
+                ? 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.'
+                : $what . ' Tell the owner exactly this and call again with confirm=true only after they agreed.');
         }
     }
 
