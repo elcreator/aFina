@@ -71,16 +71,20 @@ final class WebhookReceipts
     }
 
     /**
-     * Stores the body again on a redelivery of an unsettled receipt whose body expired, so its queued job can still
+     * Stores the body again on a redelivery of an unsettled or `processing` receipt whose body expired, so its queued job can still
      * run. A receipt erased for a data subject is left empty.
      */
     public function restoreBody(string $id, VerifiedWebhook $webhook, string $rawBody): void
     {
         $stored = self::storedBody($webhook, $rawBody);
 
-        DB::table(self::TABLE)->where('id', $id)->whereIn('state', self::UNSETTLED)->whereNull('body')
-            ->where('body_hash', '!=', self::erasedHash($id))
-            ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'body_stored_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+        $restore = static fn (array $states) => DB::table(self::TABLE)->where('id', $id)->whereIn('state', $states)->whereNull('body')
+            ->where('body_hash', '!=', self::erasedHash($id));
+        $body = ['body' => $stored, 'stored_body_hash' => self::hash($stored), 'body_stored_at' => Carbon::now()];
+
+        $restore(self::UNSETTLED)->update($body + ['updated_at' => Carbon::now()]);
+        // A `processing` claim's lease runs from updated_at, so it and the claim token stay as they are.
+        $restore([self::PROCESSING])->update($body);
     }
 
     /**

@@ -14,6 +14,8 @@
   which spends no attempt, so its last attempt no longer goes `dead` while the claim is still live.
   Only a settled receipt ends such a job: one found back in `received`/`failed` after a lost claim or a takeover is run
   again, instead of the job reporting success over an unprocessed event.
+  A redelivery also stores again the purged body of a receipt still `processing`, leaving its claim token and lease
+  as they are, so the job that reclaims it later finds the body; an erased receipt's body is never restored.
 - Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
   and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
   `bad_request`.

@@ -751,6 +751,41 @@ it('still processes a redelivery of a purged receipt that names no erased identi
         ->and($this->processor->results)->toHaveCount(1);
 });
 
+it('restores a purged body of a processing receipt without touching its claim', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $claimedAt = Carbon\Carbon::now()->subSeconds(10)->startOfSecond();
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'body' => null, 'updated_at' => $claimedAt]);
+
+    $status = $intake->handle($this->connection->publicId(), afinaSigned($body))->status;
+    $receipt = DB::table('afina_webhook_receipts')->first();
+
+    expect($status)->toBe(200)
+        ->and($receipt->body)->not->toBeNull()
+        ->and($receipt->claim_token)->toBe('other')
+        ->and(Carbon\Carbon::parse($receipt->updated_at)->equalTo($claimedAt))->toBeTrue();
+
+    // Once the claim is abandoned, the job reclaims the receipt and finds its body.
+    DB::table('afina_webhook_receipts')->update(['updated_at' => Carbon\Carbon::now()->subHour()]);
+    $worker->run();
+
+    expect(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('never restores the body of an erased processing receipt', function () {
+    [$intake] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $id = DB::table('afina_webhook_receipts')->value('id');
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'body' => null, 'body_hash' => WebhookReceipts::erasedHash($id)]);
+
+    $this->receipts->restoreBody($id, new VerifiedWebhook('live', 'payment', 'e1'), json_encode($body));
+
+    expect(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
+});
+
 it('gives a body restored by a redelivery a fresh retention window', function () {
     Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
     [$intake, $worker] = afinaQueuedIntake($this);

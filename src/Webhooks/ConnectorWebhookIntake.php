@@ -97,12 +97,12 @@ final class ConnectorWebhookIntake
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
             // One still `processing` goes to the handoff too, which reclaims it only once its claim has expired.
-            // The erasure check covers it as well; restoring a body would refresh its claim, so that is left out.
+            // The erasure check and the body restore cover it as well; the restore leaves its claim and lease alone.
             $unsettled = in_array($receipt['state'], WebhookReceipts::UNSETTLED, true);
 
             if (($unsettled || $receipt['state'] === WebhookReceipts::PROCESSING)
                 && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody)) {
-                if ($unsettled && $this->storeBody) {
+                if ($this->storeBody) {
                     $this->receipts->restoreBody($receipt['id'], $verified, $request->rawBody);
                 }
 
