@@ -261,10 +261,6 @@ final class PaymentJournal
     {
         $money = $fact->money;
 
-        if ($money->currency !== $payment->currency) {
-            throw new QuarantineException('currency_mismatch');
-        }
-
         $journal = TransactionJournal::findFor($payment, $fact->providerFactId, FactKind::CAPTURE);
 
         // A known capture id is a replay only of the same money of the same payment.
@@ -278,6 +274,10 @@ final class PaymentJournal
             }
 
             return self::DUPLICATE;
+        }
+
+        if ($money->currency !== $payment->currency) {
+            throw new QuarantineException('currency_mismatch');
         }
 
         $captured = (int) $payment->captured_minor + $money->amount_minor;
