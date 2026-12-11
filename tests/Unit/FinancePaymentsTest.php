@@ -621,9 +621,10 @@ it('moves an unknown payment to failed but never a pending one back', function (
         ->and(PaymentStatus::advance('failed', 'pending'))->toBe('pending');
 });
 
-it('fails only a pending payment on a provider failure', function () {
+it('fails only a pending payment on a provider failure, and a created or unknown one named by reference', function () {
     expect(array_map(PaymentStatus::fail(...), ['pending', 'created', 'unknown', 'failed', 'partially_captured', 'captured']))
-        ->toBe(['failed', 'created', 'unknown', 'failed', 'partially_captured', 'captured']);
+        ->toBe(['failed', 'created', 'unknown', 'failed', 'partially_captured', 'captured'])
+        ->and(array_map(static fn ($s) => PaymentStatus::fail($s, true), ['created', 'unknown', 'captured']))->toBe(['failed', 'failed', 'captured']);
 });
 
 it('refuses a currency the method does not take before opening a payment', function () {
