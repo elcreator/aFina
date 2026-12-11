@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[Name('afina.connection.test')]
-#[Description('Check a connection against its service, read-only there (no payment, no change at the provider), and record the outcome as its status: active, degraded, error (with the reason) or pending_auth when a required setting or secret is missing. A disabled or paused connection keeps its status. Use after the owner entered or changed credentials, or when a provider stopped working.')]
+#[Description('Check a connection against its service, read-only there (no payment, no change at the provider), and record the outcome as its status: active, degraded, error (with the reason) or pending_auth when a required setting or secret is missing. The checks in the answer hold the connector\'s details, such as the webhook address to enter at the service. A disabled or paused connection keeps its status. Use after the owner entered or changed credentials, or when a provider stopped working.')]
 #[IsDestructive(false)]
 class ConnectionTestTool extends AfinaTool implements WritesSite
 {

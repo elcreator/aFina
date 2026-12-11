@@ -58,6 +58,15 @@
                     @elseif(!$ec['last_check']['checked'])<div class="af-small af-muted">{{ $ui->t('ui_connection_not_checked') }}</div>@endif
                 @endif
             </p>
+            @if(($ec['last_check']['checks'] ?? []) !== [])
+                <h3>{{ $ui->t('ui_connection_check_details') }}</h3>
+                <dl class="af-small">
+                    @foreach($ec['last_check']['checks'] as $checkKey => $checkValue)
+                        <dt class="af-muted">{{ $checkKey }}</dt>
+                        <dd><code style="user-select:all;word-break:break-all">{{ is_bool($checkValue) ? ($checkValue ? 'true' : 'false') : (string) $checkValue }}</code></dd>
+                    @endforeach
+                </dl>
+            @endif
             @if($ec['managed_by'] === 'config')
                 <p class="af-note">{{ $ui->t('ui_connection_managed_config', ['key' => (string) $ec['config_key']]) }}</p>
             @else

@@ -12,6 +12,7 @@ use Elcreator\aFina\Manager\ModuleController;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -145,6 +146,78 @@ it('shows the reason of the last status change and a live throttle window on the
     afinaMcpAs(7, ['afina_refund']);
 
     expect(afinaManagerGet(['tab' => 'connections'])->getStatusCode())->toBe(403);
+});
+
+it('returns the connector check details redacted and bounded, and shows them on the edit panel', function () {
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $admin = fn () => new \Elcreator\aFina\Admin\ConnectionAdmin($this->app, new \Elcreator\aFina\Admin\Access(7), null);
+    $id = $this->connection->id();
+
+    // An old record without checks gives an empty map.
+    $repository->recordCheck($id, ['status' => 'active', 'checked' => true, 'message' => 'ok'], null);
+    expect($admin()->view($repository->get($id))['last_check']['checks'])->toBe([]);
+
+    $many = [];
+    for ($i = 0; $i < 30; $i++) {
+        $many['k' . $i] = $i;
+    }
+    $repository->recordCheck($id, ['status' => 'active', 'checked' => true, 'message' => 'ok', 'checks' => [
+        'webhook_url' => 'https://shop.example.test/webhooks/kofi', 'intake' => 'missing', 'flag' => true, 'none' => null,
+        'long' => str_repeat('x', 900), 'nested' => ['a'], 0 => 'skipped',
+    ] + $many], null);
+
+    $checks = $admin()->view($repository->get($id))['last_check']['checks'];
+
+    expect($checks)->toHaveCount(20)
+        ->and($checks['webhook_url'])->toBe('https://shop.example.test/webhooks/kofi')
+        ->and($checks['flag'])->toBeTrue()
+        ->and($checks['none'])->toBeNull()
+        ->and(strlen($checks['long']))->toBeLessThanOrEqual(500)
+        ->and($checks)->not->toHaveKey('nested');
+
+    afinaMcpAs(7, [Permissions::VIEW, Permissions::MANAGE]);
+    $html = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $id])->getContent();
+
+    expect($html)->toContain('Check details')->toContain('webhook_url')->toContain('https://shop.example.test/webhooks/kofi');
+
+    $repository->recordCheck($id, ['status' => 'active', 'checked' => true, 'message' => 'ok'], null);
+
+    expect((string) afinaManagerGet(['tab' => 'connections', 'edit' => $id])->getContent())->not->toContain('Check details');
+});
+
+it('answers the check details with a saved connection', function () {
+    afinaMcpAs(7, [Permissions::MANAGE]);
+    $admin = new \Elcreator\aFina\Admin\ConnectionAdmin($this->app, new \Elcreator\aFina\Admin\Access(7), null);
+    $answer = new ReflectionMethod($admin, 'answer');
+    $check = new \Elcreator\aFina\Connections\ConnectionCheck('active', 'ok', ['webhook_url' => 'https://x.test/h', 'k' => 'Bearer abcdefghijklmnopqrstuvwxyz0123456789']);
+    $out = $answer->invoke($admin, new \Elcreator\aFina\Connections\ConnectionSaved($this->connection, $check, []));
+
+    expect($out['check']['checks']['webhook_url'])->toBe('https://x.test/h')
+        ->and($out['check']['checks']['k'])->not->toContain('abcdefghijklmnopqrstuvwxyz0123456789');
+});
+
+it('masks values under secret-like check keys but keeps status words and flags', function () {
+    afinaMcpAs(7, [Permissions::MANAGE]);
+    $admin = new \Elcreator\aFina\Admin\ConnectionAdmin($this->app, new \Elcreator\aFina\Admin\Access(7), null);
+    $answer = new ReflectionMethod($admin, 'answer');
+    $check = new \Elcreator\aFina\Connections\ConnectionCheck('active', 'ok', [
+        'api_key' => 'sk_live_short1', 'Token' => 'abc123', 'client_secret' => 'hunter2', 'pin_password' => 4242,
+        'token' => 'missing', 'signature' => 'Invalid', 'auth' => 'needs_reauth', 'credentials' => true, 'access_key' => null,
+        'webhook_url' => 'https://x.test/h', 'empty_secret' => '',
+    ]);
+    $checks = $answer->invoke($admin, new \Elcreator\aFina\Connections\ConnectionSaved($this->connection, $check, []))['check']['checks'];
+
+    expect($checks['api_key'])->toBe(SecretMask::MASK)
+        ->and($checks['Token'])->toBe(SecretMask::MASK)
+        ->and($checks['client_secret'])->toBe(SecretMask::MASK)
+        ->and($checks['pin_password'])->toBe(SecretMask::MASK)
+        ->and($checks['token'])->toBe('missing')
+        ->and($checks['signature'])->toBe('Invalid')
+        ->and($checks['auth'])->toBe('needs_reauth')
+        ->and($checks['credentials'])->toBeTrue()
+        ->and($checks['access_key'])->toBeNull()
+        ->and($checks['empty_secret'])->toBe('')
+        ->and($checks['webhook_url'])->toBe('https://x.test/h');
 });
 
 it('gives the Administrator role the actions without an explicit grant, never refund or capture', function () {
