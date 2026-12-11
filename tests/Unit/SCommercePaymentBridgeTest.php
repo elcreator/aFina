@@ -29,6 +29,8 @@ use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Contracts\NeedsPayerContact;
+use Elcreator\aFina\Finance\Data\PayerContact;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
 use Elcreator\aFina\Finance\Data\ProviderFact;
@@ -131,6 +133,44 @@ final class AfinaBridgeHostedProvider implements PaymentProviderInterface
         $id = 'cs_' . substr(hash('sha256', $request->idempotencyKey), 0, 12);
 
         return new PaymentResult(OutcomeStatus::PENDING, $id, 'https://pay.example.test/' . $id);
+    }
+}
+
+/** Like Comgate: needs the payer's name and email or phone. */
+final class AfinaBridgeContactProvider implements PaymentProviderInterface, NeedsPayerContact
+{
+    /** @var list<?PayerContact> */
+    public static array $payers = [];
+
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'contact', name: 'Contact', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card']);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), $connection->accountKey());
+    }
+
+    public function payerContactFields(string $methodCode): array
+    {
+        return [PayerContact::NAME, PayerContact::EMAIL, PayerContact::PHONE];
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        self::$payers[] = $request->payer;
+
+        if ($request->payer?->name === null || ($request->payer->email === null && $request->payer->phone === null)) {
+            return new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'payer_contact_missing');
+        }
+
+        return new PaymentResult(OutcomeStatus::PENDING, 'ct_' . substr(hash('sha256', $request->idempotencyKey), 0, 12), 'https://pay.example.test/ct');
     }
 }
 
@@ -497,6 +537,34 @@ it('refuses an unknown create and recovers the payment on the next attempt', fun
         ->and(DB::table('afina_payments')->count())->toBe(1)
         ->and($mock->created)->toHaveCount(1)
         ->and($mock->recoveries)->toBe(1);
+});
+
+it('passes the order\'s contact only to a provider that asks for it, without storing or logging it', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaBridgeContactProvider::manifestDefinition(), AfinaBridgeContactProvider::class);
+    $repo = $this->app->make(ConnectionRepository::class);
+    $connection = $repo->upsert(new ConnectionChange('contact', 'payment', 'live', 'ct_demo', 'active'));
+    $repo->replaceCredentials($connection->id(), 0, ['api_key' => 'demo_fixture']);
+    AfinaBridgeContactProvider::$payers = [];
+    $contact = afinaBridgeAdd('live', 'card', [], 'contact');
+    $card = afinaBridgeAdd('live', 'card');
+
+    $paid = afinaCheckoutPay($contact['key'], afinaBridgeOrder());
+    $refused = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => ['email' => 'bob@example.com']]));
+    afinaCheckoutPay($card['key'], afinaBridgeOrder(extra: ['user_info' => ['name' => 'Cy', 'email' => 'cy@example.com']]));
+
+    // Order ingest keeps the order snapshot by design (privacy.md); every other row and every payment event must not.
+    $rows = json_encode(DB::table('afina_events')->where('source', '<>', 'scommerce')->get()->all());
+
+    foreach (DB::select("select name from sqlite_master where type = 'table' and name like 'afina_%' and name not in ('afina_events', 'afina_source_journal', 'afina_source_state')") as $table) {
+        $rows .= json_encode(DB::table($table->name)->get()->all());
+    }
+
+    expect($paid['success'])->toBeTrue()
+        ->and(DB::table('afina_events')->where('source', '<>', 'scommerce')->where('event_type', 'PaymentFailed')->count())->toBe(1)
+        ->and(AfinaBridgeContactProvider::$payers)->toEqual([new PayerContact('ann@example.com', 'Ann Buyer'), new PayerContact('bob@example.com')])
+        ->and($refused)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::DECLINED])
+        ->and(json_encode(afinaFinanceMock()->created))->not->toContain('cy@example.com')->not->toContain('Cy')
+        ->and($rows . json_encode($this->log->records))->not->toContain('ann@example.com')->not->toContain('Ann Buyer')->not->toContain('bob@example.com');
 });
 
 it('refuses a payment request that does not belong to the order', function (array $request) {
