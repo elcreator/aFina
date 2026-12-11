@@ -424,6 +424,68 @@ it('records a reversal a lookup reports with the first partial capture of a pend
         ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1);
 });
 
+it('keeps a final capture unapplied when the reversal reported with it cannot be written', function () {
+    $uuid = afinaLookupPay();
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 2000, 'cap-1')];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    afinaLookupPoll();
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 4000, 'cap-2'), afinaLookupFact(FactKind::CAPTURE_REVERSED, 4000, 'rev-2', 'cap-2')];
+    // The worker fails between the capture and its reversal.
+    DB::statement("CREATE TRIGGER afina_test_no_refund BEFORE INSERT ON afina_transactions WHEN NEW.type = 'refund' BEGIN SELECT RAISE(ABORT, 'down'); END");
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect(afinaLookupPoll())->toBe(0)
+        ->and([afinaFinancePayment($uuid)->status, (int) afinaFinancePayment($uuid)->captured_minor])->toBe([PaymentStatus::PARTIALLY_CAPTURED, 2000]);
+
+    DB::statement('DROP TRIGGER afina_test_no_refund');
+    Carbon::setTestNow('2026-12-06 10:20:00');
+
+    expect(afinaLookupPoll())->toBe(1);
+
+    $payment = afinaFinancePayment($uuid);
+
+    expect([$payment->status, (int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([PaymentStatus::CAPTURED, 6000, 4000])
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1);
+});
+
+it('keeps a final capture unapplied while the reversal reported with it is quarantined, and warns', function () {
+    $logger = new class extends \Psr\Log\AbstractLogger {
+        public array $warnings = [];
+
+        public function log($level, \Stringable|string $message, array $context = []): void
+        {
+            $level === 'warning' && $this->warnings[] = $context['reason'] ?? '';
+        }
+    };
+    $this->app->instance(PendingPayments::class, new PendingPayments($this->app->make(ConnectionRepository::class),
+        $this->app->make(ProviderRegistry::class), $this->app->make(PaymentJournal::class), 10, 360, $logger));
+    $uuid = afinaLookupPay();
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 6000, 'cap-all'), afinaLookupFact(FactKind::CAPTURE_REVERSED, 7000, 'rev-1', 'cap-all')];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect(afinaLookupPoll())->toBe(0)
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING)
+        ->and($logger->warnings)->toBe(['over_refund']);
+
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 6000, 'cap-all'), afinaLookupFact(FactKind::CAPTURE_REVERSED, 1000, 'rev-1', 'cap-all')];
+    Carbon::setTestNow('2026-12-06 10:20:00');
+
+    expect(afinaLookupPoll())->toBe(1)
+        ->and([afinaFinancePayment($uuid)->status, (int) afinaFinancePayment($uuid)->refunded_minor])->toBe([PaymentStatus::CAPTURED, 1000]);
+});
+
+it('applies a partial capture when the reversal reported with it is quarantined', function () {
+    $uuid = afinaLookupPay();
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 2000, 'cap-1'), afinaLookupFact(FactKind::CAPTURE_REVERSED, 3000, 'rev-1', 'cap-1')];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect(afinaLookupPoll())->toBe(1); // still polled, so the reversal is asked about again
+
+    $payment = afinaFinancePayment($uuid);
+
+    expect([$payment->status, (int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([PaymentStatus::PARTIALLY_CAPTURED, 2000, 0]);
+});
+
 it('ignores a capture reversal a lookup cannot tie to a recorded capture', function () {
     $pending = afinaLookupPay();
     AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE_REVERSED, 1000, 'rev-1', 'cap-part')];

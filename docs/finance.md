@@ -271,7 +271,10 @@ payment of such a provider would wait for ever, and the order could not be paid 
   approval**); a lookup repeats it on every ask, so for a payment already queued it changes nothing (neither the
   capture's backoff nor the lookup's). `CAPTURE_REVERSED` is taken only when it names a capture (`captureRef`) recorded
   for the payment, including one the same answer reports: reversals are applied after the answer's captures.
-  Deduplicated by `providerFactId` like the notification. A reversal of a
+  Deduplicated by `providerFactId` like the notification. One answer is applied in one transaction, so a capture never
+  commits without the reversals reported with it; when a reversal cannot be applied safely and the answer would leave
+  the payment captured (no longer asked about), the whole answer is left unapplied and a warning is logged, so the
+  next lookup retries both. A reversal of a
   fully captured payment comes only from a notification, as captured payments are not asked about.
 - **When.** `afina:finance:recover` asks about pending payments at least `finance.pending_poll_after_minutes` (10)
   old, and about partially captured ones until the rest is captured (also after a failure; an expiry or

@@ -15,12 +15,13 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
 
 /**
  * Asks providers with ReportsPaymentStatus what became of their pending payments and applies the facts they
  * prove through the PaymentJournal, so a lookup and a notification of one state record it once. The provider is
- * called outside any transaction; each fact is then applied under the payment's row lock, which re-checks the
- * state. A payment whose lookup changed nothing is asked again after 1 minute, then 2, 4 and so on up to
+ * called outside any transaction; its answer is then applied in one transaction under the payment's row lock, which
+ * re-checks the state. A payment whose lookup changed nothing is asked again after 1 minute, then 2, 4 and so on up to
  * $maxMinutes; never before it is $firstAfterMinutes old.
  */
 final class PendingPayments
@@ -38,6 +39,7 @@ final class PendingPayments
         private PaymentJournal $journal,
         private int $firstAfterMinutes = 10,
         private int $maxMinutes = 360,
+        private ?LoggerInterface $logger = null,
     ) {
         if ($firstAfterMinutes < 0 || $maxMinutes < 1) {
             throw new \InvalidArgumentException('The first lookup waits 0 minutes or more and the longest pause is at least a minute.');
@@ -197,22 +199,47 @@ final class PendingPayments
             array_filter($facts->facts, static fn (ProviderFact $f) => $f->kind === FactKind::CAPTURE_REVERSED),
         );
 
-        foreach ($ordered as $fact) {
-            if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)
-                || ($fact->kind === FactKind::CAPTURE_REVERSED && !self::captured($row, (string) $fact->captureRef))) {
-                continue; // a lookup speaks only for the payment it was asked about
-            }
+        // One transaction for the whole answer, so a capture never commits without the reversals reported with it.
+        try {
+            return DB::transaction(function () use ($ordered, $row, $approves, $connection) {
+                $changed = false;
+                $reversalHeld = false;
 
-            try {
-                $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid, true), 3);
-            } catch (QuarantineException) {
-                continue; // no receipt to quarantine: the provider still holds the state, asked again later
-            }
+                foreach ($ordered as $fact) {
+                    if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)
+                        || ($fact->kind === FactKind::CAPTURE_REVERSED && !self::captured($row, (string) $fact->captureRef))) {
+                        continue; // a lookup speaks only for the payment it was asked about
+                    }
 
-            $changed = $changed || $result === PaymentJournal::APPLIED;
+                    try {
+                        // A savepoint: a quarantined fact leaves no partial writes behind.
+                        $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid, true));
+                    } catch (QuarantineException $e) {
+                        // No receipt to quarantine: the provider still holds the state, asked again later.
+                        if ($fact->kind === FactKind::CAPTURE_REVERSED) {
+                            $reversalHeld = true;
+                            $this->logger?->warning('aFina: a lookup reported a capture reversal that cannot be applied.', [
+                                'payment' => $row->uuid, 'provider' => $row->provider, 'reason' => $e->reason]);
+                        }
+
+                        continue;
+                    }
+
+                    $changed = $changed || $result === PaymentJournal::APPLIED;
+                }
+
+                // A payment that is no longer polled would never be asked about the reversal again: keep the answer
+                // unapplied, so the payment stays polled and the capture and its reversal are retried together.
+                if ($reversalHeld && !in_array(DB::table('afina_payments')->where('id', $row->id)->value('status'),
+                    [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED], true)) {
+                    throw new ReversalHeld();
+                }
+
+                return $changed;
+            }, 3);
+        } catch (ReversalHeld) {
+            return false;
         }
-
-        return $changed;
     }
 
     /** The connection, when it still is the active one the payment was opened with. */
@@ -265,3 +292,4 @@ final class PendingPayments
         return ['poll_attempts' => $attempts, 'poll_next_at' => Carbon::now()->addMinutes(self::pause($attempts, $this->maxMinutes))];
     }
 }
+

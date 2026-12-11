@@ -31,6 +31,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Review\ReviewSources;
 use EvolutionCMS\ServiceProvider;
+use Psr\Log\LoggerInterface;
 
 /**
  * Finance composition, discovered on its own: the kernel provider never
@@ -72,6 +73,7 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(PaymentJournal::class),
             firstAfterMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.pending_poll_after_minutes', 10) : 10),
             maxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
+            logger: $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
         ));
         $this->app->singleton(ConnectionTester::class);
         $this->app->singleton(ApprovalCaptures::class);
