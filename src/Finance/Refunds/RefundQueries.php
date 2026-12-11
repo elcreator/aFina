@@ -3,7 +3,7 @@
 namespace Elcreator\aFina\Finance\Refunds;
 
 use Carbon\Carbon;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 

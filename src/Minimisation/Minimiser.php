@@ -14,7 +14,7 @@ use Elcreator\aFina\Events\EventValidator;
  * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency,
  * time, environment, a `backfill: true` marker and an order's `payment_method`; `allowlist` keeps the listed JSON
  * Pointers (`*` matches one segment, but never the top-level `extras`: source-specific data
- * reaches a consumer only when its policy names `/extras`) and may mask listed ones to their last
+ * reaches a consumer only when its policy names `/extras`) and may mask listed ones (strings, ints and floats, the result is a string) to their last
  * 4 characters; `full` keeps the payload. Observe and analytics drop `extras` and `fees`.
  * `analytics` is the observe view plus `method_code` and the order link of each allocation
  * (`commerce_source`, `order_local_id`): conversions with a value, nothing about the payer or
@@ -139,9 +139,22 @@ final class Minimiser
         }
 
         foreach (array_keys($payload) as $key) {
-            if (!in_array($key, ['status', 'amount_minor', 'currency', 'money', 'environment'], true) && !($key === 'backfill' && isset($view['backfill']))
-                && !($key === 'payment_method' && $method !== null)) {
-                $redactions[] = ['path' => self::pointer('', (string) $key), 'method' => 'drop'];
+            $key = (string) $key;
+            $kept = match ($key) {
+                'status' => $view['status'] === $status,
+                'amount_minor', 'currency' => !is_array($payload['money'] ?? null) && isset($view[$key]),
+                'environment', 'backfill', 'payment_method' => isset($view[$key]),
+                default => false,
+            };
+
+            if ($key === 'money' && is_array($payload['money'])) {
+                foreach (array_keys($payload['money']) as $inner) {
+                    if (!in_array($inner, ['amount_minor', 'currency'], true) || !isset($view[$inner])) {
+                        $redactions[] = ['path' => self::pointer('/money', (string) $inner), 'method' => 'drop'];
+                    }
+                }
+            } elseif (!$kept) {
+                $redactions[] = ['path' => self::pointer('', $key), 'method' => 'drop'];
             }
         }
 
@@ -284,13 +297,21 @@ final class Minimiser
         foreach ($node as $key => &$child) {
             $at = self::pointer($pointer, (string) $key);
 
-            if (self::matches($at, $mask, true) && is_string($child)) {
-                $child = strlen($child) > 4 ? str_repeat('*', strlen($child) - 4) . substr($child, -4) : str_repeat('*', strlen($child));
+            if (self::matches($at, $mask, true) && (is_string($child) || is_int($child) || is_float($child))) {
+                $child = self::maskString((string) $child);
                 $redactions[] = ['path' => $at, 'method' => 'mask'];
             } elseif (is_array($child)) {
                 self::mask($child, $at, $mask, $redactions);
             }
         }
+    }
+
+    /** Masks all but the last 4 characters (not bytes, so a multibyte one is never split). */
+    private static function maskString(string $value): string
+    {
+        $length = mb_strlen($value, 'UTF-8');
+
+        return $length > 4 ? str_repeat('*', $length - 4) . mb_substr($value, -4, null, 'UTF-8') : str_repeat('*', $length);
     }
 
     /**
