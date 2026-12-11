@@ -99,7 +99,7 @@ abstract class SubjectCommand extends Command
     /**
      * Rows holding an id of the subject without a typed match: primary key and reason only, never content.
      *
-     * @param array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}> $review
+     * @param array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next?: ?string}> $review
      */
     protected function reviewLines(array $review, bool $erased = false): void
     {
@@ -111,7 +111,7 @@ abstract class SubjectCommand extends Command
                 $this->line(sprintf('  %-17s %s %s', $location, $row['id'], $row['reason']));
             }
             if ($r['overflow'] > 0) {
-                $this->line(sprintf('  %-17s +%d more', $location, $r['overflow']));
+                $this->line(sprintf('  %-17s +%d more, next page: afina:subject:review --location=%s --after=%s', $location, $r['overflow'], $location, $r['next'] ?? ''));
             }
         }
     }

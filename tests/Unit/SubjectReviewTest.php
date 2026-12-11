@@ -1,9 +1,14 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Console\SubjectFindCommand;
+use Elcreator\aFina\Console\SubjectReviewCommand;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
+use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 /** Paging through the rows to review, reading one and deciding it. */
 
@@ -11,6 +16,16 @@ function afinaQa23Receipt(string $id, string $body): void
 {
     DB::table('afina_webhook_receipts')->insert(['id' => $id, 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_' . $id, 'body_hash' => 'sha256:aa',
         'stored_body_hash' => null, 'body_size' => strlen($body), 'body' => $body, 'state' => 'processed', 'received_at' => Carbon::now()]);
+}
+
+function afinaQa23Run($command, array $args, array $params = []): array
+{
+    $output = new BufferedOutput();
+    $input = new ArrayInput($args, $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new OutputStyle($input, $output));
+
+    return [$command->handle(...$params), $output->fetch()];
 }
 
 beforeEach(function () {
@@ -77,4 +92,23 @@ it('gives the find result a next cursor per location after its first page', func
 it('refuses an unknown location and a cursor that is not a key of the location', function () {
     expect(fn () => $this->data->review($this->jana, 'external_refs', null, 10))->toThrow(InvalidArgumentException::class)
         ->and(fn () => $this->data->review($this->jana, 'source_journal', 'abc', 10))->toThrow(InvalidArgumentException::class);
+});
+
+it('pages through the rows to review in the console and points find at the next page', function () {
+    for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 1; $i++) {
+        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42","name":"Secret Person"}');
+    }
+    $args = ['--local' => ['customer:42']];
+
+    [$code, $page] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'webhook_receipts', '--after' => 'o197', '--limit' => '2'], [$this->data]);
+    [, $last] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'webhook_receipts', '--after' => 'o199'], [$this->data]);
+    [$bad] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'nowhere'], [$this->data]);
+    [, $found] = afinaQa23Run(new SubjectFindCommand(), $args, [$this->data]);
+
+    expect($code)->toBe(0)
+        ->and(preg_split('/\R/', trim($page)))->toBe(['o198 bare_local_id', 'o199 bare_local_id', 'next: --after=o199'])
+        ->and(preg_split('/\R/', trim($last)))->toBe(['o200 bare_local_id', 'end of list'])
+        ->and($page . $last)->not->toContain('Secret Person')
+        ->and($bad)->toBe(1)
+        ->and($found)->toContain('+1 more, next page: afina:subject:review --location=webhook_receipts --after=o199');
 });

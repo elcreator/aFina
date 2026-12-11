@@ -1729,6 +1729,22 @@ final class Operations
         }, true);
     }
 
+    /**
+     * One page of the rows to review of one location for the subject (id and reason only).
+     *
+     * @param array<string, mixed> $a local, external, provider, location, after, limit, reason
+     */
+    public function subjectReview(array $a): array
+    {
+        return $this->subject('afina.subject.review', $a, function (SubjectSelector $s) use ($a) {
+            $location = $this->required($a, 'location', 32);
+            $after = $this->text($a, 'after', 64);
+
+            return ['location' => $location] + $this->subjects()->review($s, $location, $after === '' ? null : $after,
+                $this->int($a, 'limit', SubjectData::REVIEW_LIMIT, 1, SubjectData::REVIEW_PAGE_MAX));
+        }, false, ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '']);
+    }
+
     public static function subjectToolsEnabled(): bool
     {
         $app = Container::getInstance();
@@ -1742,8 +1758,9 @@ final class Operations
      *
      * @param array<string, mixed> $a
      * @param callable(SubjectSelector, string): array<string, mixed> $run
+     * @param array<string, string> $context logged with the outcome, such as the location and row id
      */
-    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false): array
+    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = []): array
     {
         $outcome = 'refused';
         $hash = null;
@@ -1778,7 +1795,7 @@ final class Operations
                 'subject' => $hash,
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
                 'outcome' => $outcome,
-            ]);
+            ] + $context);
         }
     }
 
