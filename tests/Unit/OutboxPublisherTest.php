@@ -139,9 +139,12 @@ it('takes the stream lock first, inside a transaction even without a caller one'
 
     $this->publisher->publish(afinaOutboxEvent());
 
-    expect($log[0][0])->toStartWith('update "afina_sequences" set "value" = "value" + 1')
+    // Identifier quoting differs per driver (double quotes, backticks).
+    $sql = array_map(static fn ($q) => str_replace(['"', '`'], '', $q[0]), $log);
+
+    expect($sql[0])->toStartWith('update afina_sequences set value = value + 1')
         ->and(array_unique(array_column($log, 1)))->toBe([1])
-        ->and(array_search(true, array_map(static fn ($q) => str_starts_with($q[0], 'insert into "afina_events"'), $log), true))
+        ->and(array_search(true, array_map(static fn ($q) => str_starts_with($q, 'insert into afina_events'), $sql), true))
         ->toBeGreaterThan(0);
 });
 
