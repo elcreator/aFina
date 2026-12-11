@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Webhooks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Privacy\Erasures;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +16,16 @@ use Illuminate\Support\Str;
  */
 final class WebhookReceipts
 {
+    public const RECEIVED = 'received';
+    public const PROCESSING = 'processing';
+    public const PROCESSED = 'processed';
+    public const QUARANTINED = 'quarantined';
+    public const FAILED = 'failed';
+    /** States a delivery may still be processed from. */
+    public const UNSETTLED = [self::RECEIVED, self::FAILED];
+    /** A `processing` claim older than this is taken as abandoned by a dead process and may be claimed again. */
+    public const CLAIM_LEASE_SECONDS = 600;
+
     private const TABLE = 'afina_webhook_receipts';
 
     public function __construct(private ?Erasures $erasures = null)
@@ -37,10 +48,10 @@ final class WebhookReceipts
                 'environment' => $webhook->environment, 'dedup_key' => $dedup, 'event_type' => $webhook->eventType,
                 'body_hash' => $hash, 'body_size' => strlen($rawBody), 'body' => $stored,
                 'stored_body_hash' => $stored === null ? null : self::hash($stored), 'body_stored_at' => $stored === null ? null : $now,
-                'state' => 'received', 'received_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+                'state' => self::RECEIVED, 'received_at' => $now, 'created_at' => $now, 'updated_at' => $now,
             ]);
 
-            return ['id' => $id, 'state' => 'received', 'body_hash' => $hash, 'duplicate' => false];
+            return ['id' => $id, 'state' => self::RECEIVED, 'body_hash' => $hash, 'duplicate' => false];
         } catch (UniqueConstraintViolationException) {
             return $this->existing($connectionId, $webhook, $rawBody);
         }
@@ -60,16 +71,20 @@ final class WebhookReceipts
     }
 
     /**
-     * Stores the body again on a redelivery of an unsettled receipt whose body expired, so its queued job can still
+     * Stores the body again on a redelivery of an unsettled or `processing` receipt whose body expired, so its queued job can still
      * run. A receipt erased for a data subject is left empty.
      */
     public function restoreBody(string $id, VerifiedWebhook $webhook, string $rawBody): void
     {
         $stored = self::storedBody($webhook, $rawBody);
 
-        DB::table(self::TABLE)->where('id', $id)->whereIn('state', ['received', 'failed'])->whereNull('body')
-            ->where('body_hash', '!=', self::erasedHash($id))
-            ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'body_stored_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+        $restore = static fn (array $states) => DB::table(self::TABLE)->where('id', $id)->whereIn('state', $states)->whereNull('body')
+            ->where('body_hash', '!=', self::erasedHash($id));
+        $body = ['body' => $stored, 'stored_body_hash' => self::hash($stored), 'body_stored_at' => Carbon::now()];
+
+        $restore(self::UNSETTLED)->update($body + ['updated_at' => Carbon::now()]);
+        // A `processing` claim's lease runs from updated_at, so it and the claim token stay as they are.
+        $restore([self::PROCESSING])->update($body);
     }
 
     /**
@@ -86,7 +101,7 @@ final class WebhookReceipts
 
         DB::table(self::TABLE)->where('id', $id)->update([
             'body' => null, 'body_hash' => self::erasedHash($id), 'stored_body_hash' => null,
-            'state' => 'quarantined', 'reason' => 'erased', 'processed_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+            'state' => self::QUARANTINED, 'reason' => 'erased', 'processed_at' => Carbon::now(), 'updated_at' => Carbon::now(),
         ]);
 
         return true;
@@ -102,7 +117,13 @@ final class WebhookReceipts
             ->orWhere(fn ($q) => $q->whereNull('body_stored_at')->where('received_at', '<', $before)));
         $ids = $expired()->orderBy('received_at')->limit(max(1, $limit))->pluck('id')->all();
 
-        return $ids === [] ? 0 : $expired()->whereIn('id', $ids)->update(['body' => null, 'updated_at' => Carbon::now()]);
+        if ($ids === []) {
+            return 0;
+        }
+
+        // A `processing` claim's lease runs from updated_at, so purging must not extend it.
+        return $expired()->whereIn('id', $ids)->where('state', '!=', self::PROCESSING)->update(['body' => null, 'updated_at' => Carbon::now()])
+            + $expired()->whereIn('id', $ids)->where('state', self::PROCESSING)->update(['body' => null]);
     }
 
     public function find(string $id): ?object
@@ -110,15 +131,85 @@ final class WebhookReceipts
         return DB::table(self::TABLE)->where('id', $id)->first();
     }
 
-    public function mark(string $id, string $state, ?string $reason = null): void
+    /**
+     * Takes an unsettled receipt (or one whose `processing` claim outlived CLAIM_LEASE_SECONDS) for processing.
+     * Returns the claim token that settling it requires; null when another delivery or worker holds it, or it is settled.
+     */
+    public function claim(string $id): ?string
+    {
+        $now = Carbon::now();
+        $token = Str::random(40);
+
+        $claimed = DB::table(self::TABLE)->where('id', $id)
+            ->where(fn ($q) => $q->whereIn('state', self::UNSETTLED)
+                ->orWhere(fn ($q) => $q->where('state', self::PROCESSING)->where('updated_at', '<', $now->copy()->subSeconds(self::CLAIM_LEASE_SECONDS))))
+            ->update(['state' => self::PROCESSING, 'claim_token' => $token, 'updated_at' => $now]) === 1;
+
+        return $claimed ? $token : null;
+    }
+
+    /**
+     * Moves the receipt to $state: with $claim only from `processing` held by that claim, so an owner whose claim was
+     * taken over cannot settle it; without, only from an unsettled state, so a late outcome never overwrites a settled one.
+     */
+    public function mark(string $id, string $state, ?string $reason = null, ?string $claim = null): bool
     {
         // A settled receipt is never processed again, so its body has no further use.
-        $settled = in_array($state, ['processed', 'quarantined'], true) ? ['body' => null] : [];
+        $settled = in_array($state, [self::PROCESSED, self::QUARANTINED], true) ? ['body' => null] : [];
+        $query = DB::table(self::TABLE)->where('id', $id);
+        $query = $claim === null ? $query->whereIn('state', self::UNSETTLED) : $query->where('state', self::PROCESSING)->where('claim_token', $claim);
 
-        DB::table(self::TABLE)->where('id', $id)->update($settled + [
-            'state' => $state, 'reason' => $reason === null ? null : mb_substr($reason, 0, 255),
-            'processed_at' => $state === 'received' ? null : Carbon::now(), 'updated_at' => Carbon::now(),
-        ]);
+        return $query->update($settled + [
+            'state' => $state, 'reason' => $reason === null ? null : mb_substr($reason, 0, 255), 'claim_token' => null,
+            'processed_at' => $state === self::RECEIVED ? null : Carbon::now(), 'updated_at' => Carbon::now(),
+        ]) === 1;
+    }
+
+    /**
+     * Runs a receipt this caller has claimed and settles it: no processor or an unprocessable event quarantines it,
+     * a crash leaves it `failed`. Shared by the synchronous handoff and the queued job. When the claim was taken over
+     * meanwhile, nothing is written and the state is the one the new owner left.
+     *
+     * @return array{0: string, 1: ?\Throwable} the state left and, for `failed`, the crash
+     */
+    public function processClaimed(string $id, string $claim, ?ConnectorWebhookProcessorInterface $processor, Connection $connection, VerifiedWebhook $webhook, string $body): array
+    {
+        if ($processor === null) {
+            return [$this->settle($id, $claim, self::QUARANTINED, 'no_processor'), null];
+        }
+
+        try {
+            $processor->process($connection, $webhook, $body);
+
+            return [$this->settle($id, $claim, self::PROCESSED), null];
+        } catch (UnprocessableWebhookException $e) {
+            return [$this->settle($id, $claim, self::QUARANTINED, $e->getMessage()), null];
+        } catch (\Throwable $e) {
+            $state = $this->settle($id, $claim, self::FAILED, $e::class);
+
+            return [$state, $state === self::FAILED ? $e : null];
+        }
+    }
+
+    /** Marks a claimed receipt and returns the state it is in afterwards. */
+    public function settle(string $id, string $claim, string $state, ?string $reason = null): string
+    {
+        return $this->mark($id, $state, $reason, $claim) ? $state : ($this->state($id) ?? $state);
+    }
+
+    public function state(string $id): ?string
+    {
+        $state = DB::table(self::TABLE)->where('id', $id)->value('state');
+
+        return $state === null ? null : (string) $state;
+    }
+
+    /** Seconds until the `processing` claim on $receipt (a row) may be taken over; at least 1. */
+    public static function claimExpiresIn(object $receipt): int
+    {
+        $expires = Carbon::parse($receipt->updated_at)->addSeconds(self::CLAIM_LEASE_SECONDS);
+
+        return max(1, (int) ceil(Carbon::now()->diffInSeconds($expires, false)) + 1);
     }
 
     /** The body the verifier wants kept (secrets removed), else the raw one. */

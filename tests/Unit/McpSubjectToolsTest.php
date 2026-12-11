@@ -87,6 +87,24 @@ it('refuses rather than audit with a guessable hash when no aFina secret is conf
         ->and(afinaMcpLog()->records[0]['context'])->toMatchArray(['subject' => null, 'outcome' => 'refused']);
 });
 
+it('refuses to erase and changes nothing when no erasure pepper is configured', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $pepper = \Elcreator\aFina\Privacy\ErasurePepper::defaultFile();
+    rename($pepper, $pepper . '.aside');
+
+    try {
+        $answer = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data'];
+    } finally {
+        rename($pepper . '.aside', $pepper);
+    }
+
+    expect($answer['error'])->toBe('refused')
+        ->and($answer['message'])->toContain('AFINA_ERASURE_PEPPER')
+        ->and(DB::table('afina_erasures')->count())->toBe(0)
+        ->and(DB::table('afina_events')->where('event_id', $this->event)->value('payload'))->toContain(AFINA_MCP_MARKER);
+});
+
 it('refuses an empty or malformed subject', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
 

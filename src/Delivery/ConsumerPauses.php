@@ -3,7 +3,7 @@
 namespace Elcreator\aFina\Delivery;
 
 use Carbon\Carbon;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 use Psr\Log\LogLevel;

@@ -4,7 +4,7 @@ namespace Elcreator\aFina\References;
 
 use Elcreator\aFina\Privacy\Erasures;
 use Carbon\Carbon;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;

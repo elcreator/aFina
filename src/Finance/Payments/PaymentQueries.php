@@ -3,7 +3,7 @@
 namespace Elcreator\aFina\Finance\Payments;
 
 use Carbon\Carbon;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
 /** Read-only views of payments for packages, which never query `afina_payments` themselves. */

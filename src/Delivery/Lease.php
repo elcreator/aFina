@@ -24,6 +24,8 @@ final readonly class Lease
         public ?int $streamSeq = null,
         /** The condition that ends the current park as done, checked before the subscriber runs. */
         public ?ParkRelease $parkRelease = null,
+        /** The last committed wake signal number when claimed: a later signal of a wake subject wakes a new park at once. */
+        public ?int $signalSeq = null,
     ) {
     }
 }
