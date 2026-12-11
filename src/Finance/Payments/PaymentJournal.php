@@ -185,7 +185,11 @@ final class PaymentJournal
             return self::DUPLICATE;
         }
 
-        if (PaymentStatus::fail($payment->status, $fact->paymentRef === $payment->uuid && !$this->recoversCreate((string) $payment->provider)) === $payment->status) {
+        // A created payment named by reference has its create in flight: its answer must not revive the payment.
+        $byReference = $fact->paymentRef === $payment->uuid
+            && ($payment->status === PaymentStatus::CREATED || !$this->recoversCreate((string) $payment->provider));
+
+        if (PaymentStatus::fail($payment->status, $byReference) === $payment->status) {
             return self::UNCHANGED;
         }
 

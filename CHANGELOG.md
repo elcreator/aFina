@@ -7,7 +7,7 @@
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
   checkout retry asks it about a payment still awaiting the customer, so an expired or canceled checkout is replaced
   by the next attempt. `PaymentQueries::pending()` lists a connection's pending payments with remote ids and age. A
-  failure fact naming an `unknown` create by payment reference fails it when the provider has no `RecoversCreate`. A capture of a failed or replaced payment
+  failure fact naming an `unknown` create by payment reference fails it when the provider has no `RecoversCreate`, and one naming a create still in flight fails it for any provider. A capture of a failed or replaced payment
   fires `afina.PaymentCapturedAfterFailure`.
 - Added: connection helpers for providers. `Finance\Webhooks\PaymentWebhookUrls::for($connection)` and
   `Webhooks\WebhookUrls::connector($connection)` give a connection's absolute webhook URL (null without a public id

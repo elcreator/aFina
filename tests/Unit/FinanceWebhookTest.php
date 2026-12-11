@@ -586,7 +586,23 @@ it('fails with the kind as reason when the provider names none', function (strin
     'canceled' => ['payment.canceled', 'canceled'],
 ]);
 
-it('never fails a captured payment, a create never sent, or an unknown create the fact does not name by reference or a recovery settles', function () {
+it('keeps a failure that arrives while the create call is in flight', function () {
+    afinaFinanceMock()->beforeCreateAnswer = static function ($request): void {
+        afinaFinanceDeliver(afinaFinanceBody('evt_inflight', 'payment.canceled', $request->paymentId, [
+            'payment_id' => 'mock_pay_' . substr(hash('sha256', $request->idempotencyKey), 0, 16),
+        ]));
+    };
+
+    $payment = afinaFinancePay(order: '817');
+    $row = afinaFinancePayment($payment);
+
+    expect($row->status)->toBe('failed')
+        ->and($row->failure_fact_id)->not->toBeNull()
+        ->and($row->remote_payment_id)->not->toBeNull()
+        ->and(afinaFinanceFailures())->toHaveCount(1);
+});
+
+it('never fails a captured payment, or an unknown create the fact does not name by reference or a recovery settles', function () {
     $captured = afinaFinancePay();
     afinaFinanceDeliver(afinaFinanceBody('evt_c1', 'payment.captured', $captured));
     afinaFinanceDeliver(afinaFinanceBody('evt_c2', 'payment.failed', $captured));
@@ -600,14 +616,9 @@ it('never fails a captured payment, a create never sent, or an unknown create th
     DB::table('afina_payments')->where('uuid', $recovered)->update(['status' => 'unknown']);
     afinaFinanceDeliver(afinaFinanceBody('evt_u3', 'payment.failed', $recovered));
 
-    $created = afinaFinancePay(order: '815');
-    DB::table('afina_payments')->where('uuid', $created)->update(['status' => 'created']);
-    afinaFinanceDeliver(afinaFinanceBody('evt_u2', 'payment.failed', $created));
-
     expect(afinaFinancePayment($captured)->status)->toBe('captured')
         ->and(afinaFinancePayment($captured)->failure_code)->toBeNull()
         ->and(afinaFinancePayment($unknown)->status)->toBe('unknown')
-        ->and(afinaFinancePayment($created)->status)->toBe('created')
         ->and(afinaFinancePayment($recovered)->status)->toBe('unknown')
         ->and(afinaFinanceFailures())->toBe([])
         ->and(afinaFinanceCaptures())->toHaveCount(1);

@@ -259,7 +259,8 @@ waiting for the customer (see [Pending payments](../finance.md#pending-payments)
 
 A failure notification that names an `unknown` create by `paymentRef` fails it when the provider has no
 `RecoversCreate`, so a provider without idempotency or lookup at create (GoPay, Comgate) can close a create that timed
-out once it reports `CANCELED` or `EXPIRED`. With `RecoversCreate` the next attempt's recovery settles it, as before.
+out once it reports `CANCELED` or `EXPIRED`. With `RecoversCreate` the next attempt's recovery settles it, as before. A failure
+that names a payment whose `create()` has not answered yet fails it for any provider; the late answer never revives it.
 
 `RefundRequest::$lines` lists the order lines a refund names (`line_key`, amount, quantity), empty when it names none;
 pass them on when the provider itemizes refunds.
