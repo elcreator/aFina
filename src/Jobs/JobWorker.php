@@ -8,7 +8,7 @@ use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Security\SecretMask;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
@@ -196,6 +196,15 @@ final class JobWorker
 
         if ($row->cancel_requested_at !== null) {
             return [JobStatus::CANCELLED, ['last_error' => self::error("Cancelled during attempt {$lease->attempts}. {$error}"), 'remedy' => null]];
+        }
+
+        if ($outcome->kind === JobOutcome::DEFERRED) {
+            return [JobStatus::RETRY, [
+                'attempts' => max(0, $lease->attempts - 1),
+                'available_at' => $now->copy()->addSeconds((int) $outcome->retryAfterSeconds),
+                'last_error' => self::error($error),
+                'remedy' => null,
+            ]];
         }
 
         $backoff = $lease->request->retryPolicy->backoff($this->random);

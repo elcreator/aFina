@@ -412,3 +412,25 @@ it('checks a payment connection through the Finance connection tester', function
         ->and($this->app->make(MockPaymentProvider::class)->healthChecks)->toBe(1)
         ->and(DB::table('afina_operations')->where('connection_id', $saved->connection->id())->value('scope'))->toBe('finance.provider.health');
 });
+
+it('saves settings and secrets of an update together: a credentials conflict leaves the settings as they were', function () {
+    $c = afinaFakeConnection();
+    $bumped = false;
+    // Another save of the secrets lands while the settings of this update are written.
+    DB::listen(function ($query) use (&$bumped, $c) {
+        if (!$bumped && str_starts_with(strtolower($query->sql), 'update') && str_contains($query->sql, '"afina_connections"') && in_array($c->id(), $query->bindings, true)) {
+            $bumped = true;
+            DB::table('afina_connections')->where('id', $c->id())->increment('credentials_revision');
+        }
+    });
+
+    $refused = afinaRefusal(fn () => afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test'], ['api_key' => 'second-key-1234']));
+    $stored = $this->repo->get($c->id());
+
+    expect($bumped)->toBeTrue()
+        ->and($refused->reason)->toBe(ConnectionRefused::CONFLICT)
+        ->and($refused->field)->toBe('credentials_revision')
+        ->and($stored->config())->toBe($c->config())
+        ->and($stored->configRevision())->toBe($c->configRevision())
+        ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER]);
+});

@@ -43,7 +43,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
-  `afina.mapping.delete`, `afina.scommerce.backfill` and `afina.subject.erase` also destructive tools and
+  `afina.mapping.delete`, `afina.scommerce.backfill`, `afina.review.act` and `afina.subject.erase` also destructive tools and
   `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
   secrets.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do
@@ -187,7 +187,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.consumers` | read | none |
 | `afina.mappings` | read | `connection`* |
 | `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
-| `afina.reviews` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; closing them is manager-only) |
+| `afina.reviews` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
 | `afina.refund_requests` | read | `status`, `payment`, `page`, `limit` |
 | `afina.documents` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operations` | read | none |
@@ -208,6 +208,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.refund_request.approve` | destructive, money | `request`*, `amount_minor`, `reason`, `confirm`* (`afina_refund`) |
 | `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
+| `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `reason` (optional; never invent one), `confirm`* (`afina_manage`) |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
