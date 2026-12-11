@@ -136,7 +136,8 @@ return DeliveryOutcome::park(
   due in the same transaction (`afina_delivery_wakes` is the index), without polling. An event that arrives while
   the delivery is being handled makes the park due at once. To see such an event, the worker waits after the park
   for publishers still in their transaction. On MySQL and MariaDB it waits at most 3 seconds, its session's
-  `innodb_lock_wait_timeout` for that step only, and a park whose wait gives up is made due at once. So while a shop
+  `innodb_lock_wait_timeout` for that step only (`lock_timeout` on PostgreSQL), and a park whose wait gives up is
+  made due at once. So while a shop
   transaction that has published runs long, parks on any subject run again every few seconds, and a batch of parks
   waits up to 3 seconds for each. A package whose condition is not an event, such as an
   invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery

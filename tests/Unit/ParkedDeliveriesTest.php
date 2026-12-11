@@ -723,6 +723,41 @@ it('locks the wake rows of a delivery before its row in every operator action, a
     'wake by subject' => ['wake', DeliveryStatus::PARKED, ['update']],
 ]);
 
+it('waits for locks during the wake index sync at most a few seconds on PostgreSQL, and restores the setting', function () {
+    $db = DB::connection();
+    $show = fn () => $db->selectOne("select current_setting('lock_timeout') as lock_timeout")->lock_timeout;
+    $before = $show();
+
+    $inside = Parking::withLockWait($db, 3, $show);
+    $inTransaction = $db->transaction(fn () => [Parking::withLockWait($db, 3, $show), $show()]);
+
+    expect($inside)->toBe('3s')
+        ->and($show())->toBe($before)
+        ->and($inTransaction)->toBe(['3s', $before]);
+})->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');
+
+it('gives up a wake index lock wait on PostgreSQL after its bound, as a wait the caller may treat as missed', function () {
+    afinaBoot(AFINA_TEST_ROOT . '/parked-peer.sqlite'); // on a server database the path only adds the `peer` session
+    $peer = DB::connection('peer');
+    $peer->beginTransaction();
+    $peer->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->lockForUpdate()->value('value');
+    $started = microtime(true);
+    $gaveUp = null;
+
+    try {
+        Parking::withLockWait(DB::connection(), 1, fn () => DB::table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value'));
+    } catch (Illuminate\Database\QueryException $e) {
+        $gaveUp = Parking::lockWaitGaveUp($e);
+    } finally {
+        $peer->rollBack();
+        DB::disconnect('peer');
+    }
+
+    // The test session's own lock_timeout is shorter: waiting the full second shows the bound came from withLockWait().
+    expect($gaveUp)->toBeTrue()
+        ->and(microtime(true) - $started)->toBeGreaterThan(0.9);
+})->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');
+
 it('waits for locks during the wake index sync at most a few seconds on MySQL and MariaDB, and restores the session setting', function () {
     $fake = new class (new PDO('sqlite::memory:')) extends Illuminate\Database\SQLiteConnection {
         /** @var list<string> */

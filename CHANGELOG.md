@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: on PostgreSQL the delivery worker's wake index sync waits for locks at most 3 seconds (`lock_timeout`), as on
+  MySQL and MariaDB, and a wait that gives up makes the park due at once instead of failing the completion.
 - Fixed: an enqueue that loses the race for a job's active key inside a caller's transaction no longer aborts that
   transaction on PostgreSQL.
 - Added: the test suite can run on PostgreSQL or MySQL with `AFINA_TEST_DB=pgsql|mysql` (see docs/development.md);
