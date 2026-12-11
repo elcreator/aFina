@@ -294,15 +294,26 @@ final class RefundRequests implements RefundRequestDecisions
     public function sync(int $limit = 100): int
     {
         $changed = 0;
-        $unlinked = DB::table('afina_refund_requests')->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
-            ->orderBy('id')->limit(max(1, $limit))->get(['uuid', 'payment_id'])->keyBy(static fn (object $q) => self::key($q));
-        $refunds = $unlinked->isEmpty() ? collect() : DB::table('afina_refunds')->whereIn('request_key', $unlinked->keys()->all())
-            ->get(['uuid', 'request_key', 'status', 'error_code']);
+        $after = 0;
 
-        foreach ($refunds as $r) {
-            $q = $unlinked[$r->request_key];
-            $changed += $this->attach((string) $q->uuid, DB::table('afina_payments')->where('id', $q->payment_id)->first(), (string) $r->uuid,
-                (string) $r->status, $r->error_code === null ? null : (string) $r->error_code) ? 1 : 0;
+        // Walked in pages by id: approvals that never reserved a refund (they wait for the manager) are passed over, and
+        // only linked ones count against the limit, so they never keep later ones from being linked.
+        while ($changed < max(1, $limit)) {
+            $unlinked = DB::table('afina_refund_requests')->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
+                ->where('id', '>', $after)->orderBy('id')->limit(max(1, $limit))->get(['id', 'uuid', 'payment_id'])->keyBy(static fn (object $q) => self::key($q));
+
+            if ($unlinked->isEmpty()) {
+                break;
+            }
+
+            $after = (int) $unlinked->last()->id;
+            $refunds = DB::table('afina_refunds')->whereIn('request_key', $unlinked->keys()->all())->get(['uuid', 'request_key', 'status', 'error_code']);
+
+            foreach ($refunds as $r) {
+                $q = $unlinked[$r->request_key];
+                $changed += $this->attach((string) $q->uuid, DB::table('afina_payments')->where('id', $q->payment_id)->first(), (string) $r->uuid,
+                    (string) $r->status, $r->error_code === null ? null : (string) $r->error_code) ? 1 : 0;
+            }
         }
 
         $rows = DB::table('afina_refund_requests as q')->join('afina_refunds as r', 'r.uuid', '=', 'q.refund_uuid')

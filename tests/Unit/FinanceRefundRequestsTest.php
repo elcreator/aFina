@@ -309,3 +309,20 @@ it('never reserves the amount of a stale approval after the request was approved
         ->and(DB::table('afina_refunds')->count())->toBe(0)
         ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'approvedMinor' => 1000]);
 });
+
+it('links a later stranded approval past older approvals that never reserved a refund', function () {
+    $payment = afinaRequestsCaptured();
+    $approve = static fn (string $id) => DB::table('afina_refund_requests')->where('uuid', $id)->update(['status' => 'approved', 'approved_minor' => 1000,
+        'decided_by' => 'manager:7', 'decided_at' => Carbon::now()]);
+    // Two approvals died before reserving anything, then one after reserving its refund.
+    $approve(afinaRequestCreate($payment, 1000, 'w/1')->id);
+    $approve(afinaRequestCreate($payment, 1000, 'w/2')->id);
+    $later = afinaRequestCreate($payment, 1000, 'w/3');
+    $approve($later->id);
+    $this->app->make(PaymentRefunder::class)->refund(new \Elcreator\aFina\Finance\Refunds\RefundInstruction($payment,
+        new \Elcreator\aFina\Events\Money(1000, 'EUR'), 'afina.refund_request:' . $later->id, 'manager:7', 'refund request withdrawal'));
+
+    expect(afinaRequests()->sync(2))->toBe(1)
+        ->and(afinaRequests()->find($later->id))->toMatchObject(['status' => 'refunded', 'refundId' => DB::table('afina_refunds')->value('uuid')])
+        ->and(DB::table('afina_refund_requests')->where('status', 'approved')->whereNull('refund_uuid')->count())->toBe(2);
+});
