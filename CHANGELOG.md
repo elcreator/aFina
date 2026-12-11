@@ -11,8 +11,8 @@
   (erasing customer 1 tombstoned other events holding "1"). Local ids now match in JSON only under their typed key
   (`"customer_id":"42"` at any depth and in any JSON layout, compared on the decoded value; an `evo_user` also as the
   `customer_id` of an order snapshot; an order also as the `order_local_id` of a payment allocation or document, as
-  every `<x>_local_id` member of the event and document contracts, within the sibling `commerce_source` when the
-  subject names its source) and through typed columns (event entity, source
+  every `<x>_local_id` member of the event and document contracts; each key within the sibling `commerce_source` when
+  the subject names its source) and through typed columns (event entity, source
   state, journal `aggregate_key` `type:id`); external ids match as whole JSON values from 6 characters (emails always).
   A payload that names the subject only by a bare local id under another key, as a JSON number, or in text that is not
   valid JSON, or by an external id shorter than that, is not erased but listed for review (`needs_review`). The opaque subscription `local_ref` has no type and
@@ -21,6 +21,29 @@
   `afina_source_state` rows are matched by local type, id and, when known, source.
 - Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
   local or external id with the subject (erasing customer 42 kept the refs of order 42); refs are matched by type and id.
+- Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
+  became of a pending payment; `afina:finance:recover` asks it with a backoff (config
+  `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
+  checkout retry asks it about a payment still awaiting the customer, so an expired or canceled checkout is replaced
+  by the next attempt. `PaymentQueries::pending()` lists a connection's pending payments with remote ids and age. A
+  failure fact naming an `unknown` create by payment reference fails it when the provider has no `RecoversCreate`, and one naming a create still in flight fails it for any provider. A capture of a failed or replaced payment
+  fires `afina.PaymentCapturedAfterFailure`.
+- Added: review source `late_capture` (`Finance\Payments\LateCaptures`). A capture of a failed or replaced payment
+  stamps `afina_payments.late_captured_at` and stays on the Reviews tab (`captured_after_replace` or
+  `captured_after_failure`) until an operator resolves or dismisses it with a reason (columns
+  `late_capture_reviewed_at`, `late_capture_reviewed_by`, `late_capture_review`, `late_capture_review_reason`; a later
+  capture opens it again and refuses a decision on the review id `<uuid>@<captured_minor>` listed before it; earlier
+  late captures are backfilled). `afina.payments` and the Payments tab show the
+  `late_capture` mark and, for pending and partially captured payments, the status lookups (`poll`).
+- Added: capture after the payer approved at the provider. A new `FactKind::APPROVED` queues the payment's capture
+  (`afina_payments.capture_due_at`, `capture_attempts`, `capture_not_approved`, `capture_approvals`, `capture_error`). The optional
+  `Finance\Contracts\CapturesApproval` is called once per payment through the `OperationRunner`, from the provider's
+  return route (`Payments\ApprovalCaptures::captureReturned()`) or `afina:finance:recover`, with query recovery. The
+  facts of its answer record the money at once, deduplicated with the later notification. A refused capture fails the
+  payment. `ProviderFact::toArray()`/`fromArray()`.
+- Added: `FactKind::CAPTURE_REVERSED` for money the provider took back from a recorded capture. It is recorded like a
+  dashboard refund (effect `reversed`, `PaymentRefunded` with reason `capture_reversed`); more than captured is
+  quarantined as `over_refund`.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

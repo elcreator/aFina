@@ -519,6 +519,10 @@ final class SubjectData
 
         $candidates = $db->table($table)->select([$key, ...$columns])->where(function (Builder $q) use ($columns, $locals) {
             foreach ($columns as $column) {
+                // Foreign JSON may spell a key or id with \u escapes that no needle matches; only JCS columns never do.
+                if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
+                    $this->orContains($q, $column, ['\\u']);
+                }
                 foreach ($locals as [$type, $id]) {
                     $q->orWhere(fn (Builder $q) => $q
                         ->where(fn (Builder $q) => $this->orContains($q, $column, [Jcs::encode($id), json_encode($id, JSON_THROW_ON_ERROR)]))
@@ -549,18 +553,18 @@ final class SubjectData
     /** @param array<array-key, mixed> $object the JSON object holding the key */
     private static function isIdKey(string $key, string $type, string $source, array $object): bool
     {
+        // Order 77 of another shop is another order.
+        $shop = $object['commerce_source'] ?? '';
+        if ($source !== '' && is_string($shop) && $shop !== '' && $shop !== $source) {
+            return false;
+        }
+
         if ($key === $type . '_id' || in_array($key, self::ID_KEYS[$type] ?? [], true)) {
             return true;
         }
 
         $prefix = str_ends_with($key, '_local_id') ? substr($key, 0, -strlen('_local_id')) : '';
         if (!in_array($prefix, self::localPrefixes(), true)) {
-            return false;
-        }
-
-        // Order 77 of another shop is another order.
-        $shop = $object['commerce_source'] ?? '';
-        if ($source !== '' && is_string($shop) && $shop !== '' && $shop !== $source) {
             return false;
         }
 

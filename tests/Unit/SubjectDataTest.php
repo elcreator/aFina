@@ -384,6 +384,16 @@ it('keeps whitespace inside a JSON string value when matching a typed local id',
         ->and($spaced)->toEqualCanonicalizing(['s1', 's2']);
 });
 
+it('finds a typed local id spelled with JSON unicode escapes in a foreign body', function () {
+    afinaQa02Receipt('u1', '{"customer_id":"\u0034\u0032"}');
+    afinaQa02Receipt('u2', '{"\u0063ustomer_id":"42"}');
+    afinaQa02Receipt('u3', '{"customer_id":"\u0034\u0033"}');
+
+    $ids = array_column($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '42']]))['rows']['webhook_receipts'], 'id');
+
+    expect($ids)->toContain('u1')->and($ids)->toContain('u2')->and($ids)->not->toContain('u3');
+});
+
 it('skips text that is not valid JSON for typed local ids but still matches whole external values in it', function () {
     afinaQa02Receipt('b1', '"customer_id":"42" broken');
     afinaQa02Receipt('b2', 'to="jana@example.com" "customer_id":"42"');
@@ -561,4 +571,14 @@ it('lists text that is not valid UTF-8 and holds the quoted local id for review'
     afinaQa02Receipt('b4', "\"customer_id\":\"42\" \xff");
 
     expect($this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'])->toContain(['id' => 'b4', 'reason' => 'not_json']);
+});
+
+it('does not take an order of another shop named under a plain order_id key', function () {
+    afinaQa02Receipt('o1', '{"commerce_source":"shop_a","order_id":"77"}');
+    afinaQa02Receipt('o2', '{"commerce_source":"shop_b","order_id":"77"}');
+
+    $ids = array_column($this->data->find(new SubjectSelector([['type' => 'order', 'id' => '77', 'source' => 'shop_a']]))['rows']['webhook_receipts'], 'id');
+
+    expect($ids)->toContain('o1')->and($ids)->not->toContain('o2')
+        ->and(SubjectData::namesLocal(['commerce_source' => 'shop_b', 'order_id' => '77'], [['order', '77', 'shop_a']]))->toBeFalse();
 });
