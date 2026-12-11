@@ -294,7 +294,7 @@ final class OAuthTokens
         }
 
         $profile = $this->sources->oauthProfile($connection);
-        $credentials = $this->connections->credentials($connection->id());
+        $credentials = $this->connections->peekCredentials($connection->id());
 
         if ($profile === null || !OAuthCredentials::connected($profile, $credentials)) {
             return null;

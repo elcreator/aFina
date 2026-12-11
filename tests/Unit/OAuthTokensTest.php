@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../oauth.php';
 
+use Illuminate\Database\Events\TransactionBeginning;
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\ConnectionAdmin;
@@ -403,4 +404,18 @@ it('refreshes a token that lives shorter than the margin once, at half its lifet
         ->and($renewed)->not->toBe($first)
         ->and($again)->toBe([$renewed, $renewed])
         ->and(($this->grants)())->toBe(1);
+});
+
+it('hands out a fresh stored token without opening a transaction or taking the row lock', function () {
+    OAuthTokens::for($this->books)->accessToken();
+    $opened = 0;
+    DB::connection()->getEventDispatcher()->listen(TransactionBeginning::class, function () use (&$opened) {
+        $opened++;
+    });
+
+    $token = OAuthTokens::for($this->books)->accessToken();
+    $openedByToken = $opened;
+
+    expect($openedByToken)->toBe(0)
+        ->and($token)->toBe(afinaOAuthStored($this->books)[OAuthCredentials::ACCESS_TOKEN]);
 });
