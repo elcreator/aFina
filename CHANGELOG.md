@@ -28,6 +28,10 @@
   subject reaches a final state, such as an order status; new column `afina_deliveries.park_release`.
 - OAuth: `GrantVetoingConnectionSource::acceptGrant()` lets a package refuse a new grant before it is stored; the
   old grant stays and the connect ends with `grant_refused`.
+- Connections: a schema with `deferredAccount: true` creates connections without an account key under a provisional
+  one, which the provider's package binds once with `ConnectionManager::bindAccountKey()`; rows recorded under the
+  provisional key move with it. New column `afina_connections.account_key_bound_at`; existing connections count as
+  bound.
 - Manager: `Manager\PackageTabs` lets other packages add tabs (key, permission, render callback) to the aFina module;
   the built-in tabs stay as they are.
 - Order snapshot: optional line `gtin`, `totals.discount_net` and `shipping_method` `{code, name, tax_code}`; the

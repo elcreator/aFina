@@ -9,6 +9,8 @@ final readonly class ConnectionSchema
      * @param list<string> $environments
      * @param list<ConnectionField> $fields
      * @param string $name translation key (any namespace) or plain text
+     * @param bool $deferredAccount the account id is known only after the grant: a connection created without an
+     *        account key gets a provisional one, which the provider's package binds once (ConnectionManager::bindAccountKey())
      */
     public function __construct(
         public string $provider,
@@ -16,6 +18,7 @@ final readonly class ConnectionSchema
         public array $environments,
         public array $fields,
         public string $name = '',
+        public bool $deferredAccount = false,
     ) {
         $keys = [];
 
@@ -75,6 +78,7 @@ final readonly class ConnectionSchema
             'type' => $this->type,
             'name' => $this->name,
             'environments' => $this->environments,
+            'deferred_account' => $this->deferredAccount,
             'fields' => array_map(static fn (ConnectionField $f) => $f->toArray(), $this->fields),
         ];
     }

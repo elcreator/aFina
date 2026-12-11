@@ -13,6 +13,8 @@ final class ConnectionChange
      * @param array<string, mixed>|null $config null keeps the stored config
      * @param ?int $expectedRevision required when the binding already exists
      * @param ?string $configKey set for configuration-managed bindings only
+     * @param bool $provisionalAccount create with a provisional account key (the given one is ignored), see
+     *        Connection::accountKeyProvisional()
      */
     public function __construct(
         public readonly string $provider,
@@ -23,6 +25,7 @@ final class ConnectionChange
         public readonly ?array $config = null,
         public readonly ?int $expectedRevision = null,
         public readonly ?string $configKey = null,
+        public readonly bool $provisionalAccount = false,
     ) {
     }
 }

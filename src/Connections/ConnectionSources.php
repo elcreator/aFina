@@ -93,6 +93,12 @@ final class ConnectionSources
         return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
     }
 
+    /** Whether this very source answers for the provider. */
+    public function answers(ConnectionSource $source, string $provider): bool
+    {
+        return $this->find($provider)[0] === $source;
+    }
+
     /** @return list<string> */
     public function deleteBlockers(Connection $connection): array
     {

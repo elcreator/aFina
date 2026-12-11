@@ -110,6 +110,30 @@ final class AfinaChattyPaymentProvider implements PaymentProviderInterface
     }
 }
 
+/** Reports one real account whatever key the connection holds, like a provider whose account id comes with the grant. */
+final class AfinaDeferredPaymentProvider implements PaymentProviderInterface
+{
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: 'deferredpay', name: 'Deferred', sdkVersion: '1.0', package: 'tests', version: '0.0.0');
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+
+    public function health(ConnectionInterface $connection): ProviderHealth
+    {
+        return new ProviderHealth(true, $connection->environment(), 'acct_real');
+    }
+
+    public function create(PaymentRequest $request): PaymentResult
+    {
+        return new PaymentResult(OutcomeStatus::REJECTED, errorCode: 'unused');
+    }
+}
+
 /** The same intent as afinaFinancePay() again, as a checkout retry would send it. */
 function afinaFinanceRetry(): InitiatedPayment
 {
@@ -357,6 +381,23 @@ it('keeps an ambiguous provider outcome unknown', function () {
 
     expect(afinaFinancePayment(afinaFinancePay())->status)->toBe('unknown')
         ->and(DB::table('afina_operations')->value('state'))->toBe('unknown');
+});
+
+it('opens no payment on a connection whose account key is still provisional, and checks it without comparing the key', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaDeferredPaymentProvider::manifestDefinition(), AfinaDeferredPaymentProvider::class);
+    $repo = $this->app->make(ConnectionRepository::class);
+    $connection = $repo->upsert(new ConnectionChange('deferredpay', 'payment', 'test', '', 'active', provisionalAccount: true));
+    $context = new ExecutionContext('test', $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION);
+    $initiation = new PaymentInitiation($context, new Money(100, 'EUR'), 'scommerce', 'order', '1', 'i');
+    $tester = $this->app->make(ConnectionTester::class);
+
+    expect(fn () => $this->app->make(PaymentInitiator::class)->initiate($initiation))->toThrow(FinanceException::class, 'no bound account')
+        ->and(DB::table('afina_payments')->count())->toBe(0)
+        ->and($tester->test($connection->id(), 'manager:1')->ok)->toBeTrue();
+
+    $repo->bindAccountKey($connection, 'acct_other');
+
+    expect($tester->test($connection->id(), 'manager:1')->ok)->toBeFalse();
 });
 
 it('refuses a context that does not match the connection', function () {
