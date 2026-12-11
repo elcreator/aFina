@@ -787,10 +787,8 @@ final class ConnectionManager
     {
         try {
             $this->connections->replaceCredentials($connection->id(), $expectedRevision ?? $connection->credentialsRevision(), $credentials);
-        } catch (ConnectionException $e) {
-            throw str_contains($e->getMessage(), 'revision')
-                ? new ConnectionRefused(ConnectionRefused::CONFLICT, "The credentials of connection {$connection->id()} changed meanwhile; reload and enter them again.", 'credentials_revision')
-                : $e;
+        } catch (RevisionConflictException) {
+            throw new ConnectionRefused(ConnectionRefused::CONFLICT, "The credentials of connection {$connection->id()} changed meanwhile; reload and enter them again.", 'credentials_revision');
         }
     }
 
@@ -819,8 +817,8 @@ final class ConnectionManager
             return $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->upsert(new ConnectionChange(
                 $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $current->status(), $config, $revision,
             )));
-        } catch (ConnectionException $e) {
-            throw str_contains($e->getMessage(), 'revision') ? $this->conflict($connection) : $e;
+        } catch (RevisionConflictException) {
+            throw $this->conflict($connection);
         }
     }
 
