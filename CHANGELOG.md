@@ -16,6 +16,9 @@
   payment open and `APPROVED` 15 minutes after the dispatch ends the cancel as not effective, and a provider without
   a lookup flags the payment `capture_error = cancel_unresolved` for an operator. Kernel contract
   `Payments\PaymentCancellations`. `MockPaymentProvider` implements it.
+- Fixed: connection settings are compared without regard to the key order of nested objects, so a database that
+  reorders stored JSON keys (MySQL) no longer makes a repeated config sync or an unchanged manager form save look like
+  a change and raise the config revision.
 - Fixed: a wake that finds a matching delivery running is no longer lost. `Parking::wake()`, `DeliveryOperations::wake()`
   and `wakeParked()` mark it (column `afina_deliveries.wake_pending_at`, cleared at each claim and by any outcome), and a
   park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
