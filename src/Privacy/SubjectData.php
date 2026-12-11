@@ -350,8 +350,12 @@ final class SubjectData
     /** @param list<string> $needles */
     private function orLike(Builder $q, string $column, array $needles): Builder
     {
+        $wrapped = $q->getGrammar()->wrap($column);
+        // PostgreSQL has no LIKE for json columns; their text keeps the stored bytes.
+        $text = $q->getConnection()->getDriverName() === 'pgsql' ? "cast({$wrapped} as text)" : $wrapped;
+
         foreach ($needles as $needle) {
-            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
+            $q->orWhereRaw($text . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
         }
 
         return $q;
