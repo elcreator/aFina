@@ -39,6 +39,9 @@ final class DeliveryOperations
     /** Most parked deliveries one wakeParked() call makes due; a repeat takes the next ones. */
     public const WAKE_PARKED_BATCH = 500;
 
+    /** Most batches wakeParkedFor() takes per consumer. */
+    public const WAKE_PARKED_FOR_BATCHES = 20;
+
     /** The actor recorded for the kernel's own wakeParked() calls. */
     public const KERNEL_ACTOR = 'afina';
 
@@ -238,6 +241,17 @@ final class DeliveryOperations
         $operator = $actorId !== null;
         [$actorId, $reason] = self::operator($actorId ?? self::KERNEL_ACTOR, $reason ?? ($operator ? '' : self::WAKE_PARKED));
         $connectionId = $connectionId === null || trim($connectionId) === '' ? null : trim($connectionId);
+
+        return $this->wakeParkedBatch($consumerId, $connectionId, $reason, $actorId, $operator)[0];
+    }
+
+    /**
+     * One wakeParked() batch.
+     *
+     * @return array{int, bool} deliveries changed, and whether a parked or running batch was full (more may be left)
+     */
+    private function wakeParkedBatch(string $consumerId, ?string $connectionId, string $reason, string $actorId, bool $operator): array
+    {
         $db = $this->db();
 
         return $db->transaction(function () use ($db, $consumerId, $connectionId, $reason, $actorId, $operator) {
@@ -272,7 +286,7 @@ final class DeliveryOperations
                 $this->record($db, '', $consumerId, self::WAKE_DEFERRED, DeliveryStatus::RUNNING, $actorId, $reason, $now, $deferred, $scope);
             }
 
-            return $changed;
+            return [$changed, count($running) === self::WAKE_PARKED_BATCH || count($ids) - count($running) === self::WAKE_PARKED_BATCH];
         });
     }
 
@@ -281,15 +295,24 @@ final class DeliveryOperations
      * id, of the default mapping scope of an environment) may concern: the consumers bound to it,
      * and the consumers bound to no connection in that environment, such as a package that routes
      * orders between its connections. The kernel's own call: not recorded unless something woke.
+     * Takes batch after batch while one is full, up to WAKE_PARKED_FOR_BATCHES per consumer; the
+     * safety recheck covers any left beyond that.
      *
      * @return int deliveries changed
      */
     public function wakeParkedFor(SubscriptionRegistry $subscriptions, string $connectionId, string $environment, string $reason): int
     {
         $woken = 0;
+        [$actorId, $why] = self::operator(self::KERNEL_ACTOR, $reason);
+        $scope = trim($connectionId) === '' ? null : trim($connectionId);
 
         foreach (self::consumersOfConnection($subscriptions, $connectionId, $environment) as $consumerId) {
-            $woken += $this->wakeParked($consumerId, $connectionId === '' ? null : $connectionId, $reason);
+            $batches = 0;
+
+            do {
+                [$changed, $full] = $this->wakeParkedBatch($consumerId, $scope, $why, $actorId, false);
+                $woken += $changed;
+            } while ($full && ++$batches < self::WAKE_PARKED_FOR_BATCHES);
         }
 
         return $woken;

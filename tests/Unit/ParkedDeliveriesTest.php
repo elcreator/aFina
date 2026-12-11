@@ -1459,6 +1459,27 @@ it('marks running deliveries past the first batch when wakeParked is called agai
         ->toBe([DeliveryOperations::WAKE_PARKED_BATCH, 1]);
 });
 
+it('drains every running and parked batch of a consumer in one automatic wake', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+
+    for ($i = 0; $i <= DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('r-' . $i);
+    }
+
+    DB::table('afina_deliveries')->update(['status' => DeliveryStatus::RUNNING, 'lease_token' => 't', 'lease_until' => Carbon::now()->addMinute()]);
+
+    for ($i = 0; $i <= DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('p-' . $i);
+    }
+
+    DB::table('afina_deliveries')->where('status', '!=', DeliveryStatus::RUNNING)
+        ->update(['status' => DeliveryStatus::PARKED, 'next_at' => Carbon::now()->addDay()]);
+
+    expect($this->ops->wakeParkedFor($this->subscriptions, '', 'live', 'mapping_saved'))->toBe(DeliveryOperations::WAKE_PARKED_BATCH + 1)
+        ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::RUNNING)->whereNull('wake_pending_at')->count())->toBe(0)
+        ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::PARKED)->where('next_at', '>', Carbon::now())->count())->toBe(0);
+});
+
 it('wakes parked deliveries in the same call when a full batch of running ones is marked', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
     $parked = ($this->publish)('parked');
