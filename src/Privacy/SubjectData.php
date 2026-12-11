@@ -144,7 +144,7 @@ final class SubjectData
 
     /**
      * Rows not found that still hold a local id of the subject as a JSON value (string or number) under any key,
-     * a short external id as a whole string value, or either id in text that is not valid JSON. An event is read
+     * a short external id as a whole string value, or any id in text that is not valid JSON. An event is read
      * by its payload only: its envelope holds a schema version and other entities' ids.
      *
      * @param array<string, list<array<string, mixed>>> $found
@@ -157,7 +157,9 @@ final class SubjectData
         $ids = array_values(array_unique(array_filter(array_map(static fn (array $l) => $l[1], $locals), static fn (string $id) => $id !== '')));
         $short = array_values(array_unique(array_filter(array_map(static fn (array $e) => $e[1], $externals),
             static fn (string $id) => $id !== '' && mb_strlen($id) < self::NEEDLE_MIN && !str_contains($id, '@'))));
-        $probes = array_values(array_unique([...$ids, ...$short]));
+        // Text that is not valid JSON is matched on every external id, a JSON value only on the short ones.
+        $all = array_filter(array_map(static fn (array $e) => $e[1], $externals), static fn (string $id) => $id !== '');
+        $probes = array_values(array_unique([...$ids, ...$all]));
         $review = [];
 
         foreach (self::REVIEWED as $location => [$key, $columns]) {

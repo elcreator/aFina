@@ -501,6 +501,17 @@ it('lists text that is not valid JSON and holds the quoted local id for review',
         ->and(array_column($review, 'id'))->not->toContain('b3');
 });
 
+it('scans invalid JSON for long external ids and emails of the subject', function () {
+    afinaQa02Receipt('l1', 'customer cus_123456 broken');
+    afinaQa02Receipt('l2', 'customer cus_1234567 broken');
+    afinaQa02Receipt('l3', 'mail jana@example.test broken');
+
+    $ids = fn (array $e) => array_column($this->data->find(new SubjectSelector([], $e))['needs_review']['webhook_receipts']['rows'], 'id');
+
+    expect($ids(['cus_123456']))->toBe(['l1'])
+        ->and($ids(['jana@example.test']))->toBe(['l3']);
+});
+
 it('lists a whole JSON value equal to a short external id of the subject for review', function () {
     afinaQa02Receipt('x1', '{"payer":"cus_J"}');
     afinaQa02Receipt('x2', '{"payer":"cus_JX"}');
