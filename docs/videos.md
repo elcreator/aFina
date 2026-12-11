@@ -193,3 +193,37 @@ The export waits while the ERP is stopped; the wait is cut from the clip.
 One sales order after the ERP returns.
 
 [![ERP back: exported once](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/44-dolibarr-back-exported-once.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/44-dolibarr-back-exported-once.mp4)
+
+## Architecture walkthroughs
+
+Animated from the [architecture diagram](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/architecture.svg), not recorded on a stand. The SVG and the clips are in [elcreator/videoassets](https://github.com/elcreator/videoassets/tree/main/aFina).
+
+### Tour
+
+Each area in turn, from the payment providers to the packages that receive events.
+
+[![Tour](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/01-overview.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/01-overview.mp4)
+
+### Card or PayPal payment to accounting
+
+Checkout, an idempotent payment request, the signed webhook kept as a verified receipt, the PaymentCaptured event, delivery to invoicing and ERP packages, and the issued document in the register.
+
+[![Card or PayPal payment to accounting](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/02-card-payment-to-accounting.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/02-card-payment-to-accounting.mp4)
+
+### Ko-fi and Buy Me a Coffee webhooks
+
+Connector, verified receipt, one deduplicated fact, references and the event.
+
+[![Ko-fi and Buy Me a Coffee webhooks](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/03-support-webhooks.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/03-support-webhooks.mp4)
+
+### Reliable delivery
+
+A failing service is retried with backoff or parked, an unknown outcome is recovered, and the idempotency key keeps the retry from being applied twice.
+
+[![Reliable delivery](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/04-reliable-delivery.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/04-reliable-delivery.mp4)
+
+### Operators and AI agents
+
+The manager, eMCP agents and the scheduler act through the same operations, under permissions, secret masking, confirmations and data minimisation.
+
+[![Operators and AI agents](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/05-operators-and-agents.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/05-operators-and-agents.mp4)

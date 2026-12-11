@@ -8,10 +8,12 @@ use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
+use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
 use Elcreator\aFina\Finance\Payments\LateCaptures;
+use Elcreator\aFina\Finance\Payments\PaymentCancels;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
@@ -27,9 +29,11 @@ use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Review\ReviewSources;
 use EvolutionCMS\ServiceProvider;
+use Psr\Log\LoggerInterface;
 
 /**
  * Finance composition, discovered on its own: the kernel provider never
@@ -71,8 +75,12 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(PaymentJournal::class),
             firstAfterMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.pending_poll_after_minutes', 10) : 10),
             maxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
+            logger: $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
         ));
         $this->app->singleton(ConnectionTester::class);
+        $this->app->singleton(ApprovalCaptures::class);
+        $this->app->singleton(PaymentCancels::class);
+        $this->app->bind(PaymentCancellations::class, PaymentCancels::class);
         // As callAfterResolving(): also when the sources were resolved before Finance registered.
         $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(LateCaptures::KEY) === null
             && $sources->add(new LateCaptures($app->bound('translator') ? $app->make('translator') : null)));
@@ -101,7 +109,7 @@ class FinanceServiceProvider extends ServiceProvider
     {
         require __DIR__ . '/routes.php';
         $this->commands([ProcessReceiptsCommand::class, RecoverCommand::class]);
-        // Stored receipts and unclear refunds settle only through these runs.
+        // Stored receipts, unclear refunds and owed captures settle only through these runs.
         Schedules::everyMinute($this->app, 'afina:finance-receipts');
         Schedules::everyMinute($this->app, 'afina:finance:recover');
     }
