@@ -22,6 +22,7 @@ use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
+use Elcreator\aFina\Finance\Payments\CaptureErrors;
 use Elcreator\aFina\Finance\Payments\LateCaptures;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
@@ -800,3 +801,40 @@ it('opens a reviewed late capture again on a later capture of a payment failed b
         ->and($reviews->openCount())->toBe(1);
 });
 
+
+it('keeps a dismissed capture error closed while lookups repeat its code, reopens it on another code and retries the lookup on resolve', function () {
+    $reviews = new CaptureErrors();
+    $other = afinaPolledPay('900');
+    $payment = afinaPolledPay();
+    $otherRemote = (string) afinaFinancePayment($other)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $otherRemote, $other, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:shared',
+        (string) $r->payment->remotePaymentId, null, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $this->app->make(PendingPayments::class)->refresh($payment);
+    $reviews->dismiss($payment . '@1', '7', 'Looking into it with the provider.');
+
+    $this->app->make(PendingPayments::class)->refresh($payment);
+
+    expect($reviews->openCount())->toBe(0)->and((int) afinaFinancePayment($payment)->capture_error_seq)->toBe(1);
+
+    // Another code is a new error: the review opens again under a new id.
+    DB::table('afina_payments')->where('uuid', $payment)->update(['capture_error' => 'capture_mismatch']);
+    $this->app->make(PendingPayments::class)->refresh($payment);
+
+    expect(array_map(static fn ($i) => $i->id, $reviews->open(1)))->toBe([$payment . '@2']);
+
+    // The provider now reports the payment's own capture: resolve makes the next poll ask at once.
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:own',
+        (string) $r->payment->remotePaymentId, null, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    $reviews->resolve($payment . '@2', '7', 'The provider corrected the capture id.');
+
+    expect(afinaFinancePayment($payment)->poll_next_at)->toBe('2026-12-06 10:20:00')
+        ->and(afinaFinancePayment($payment)->capture_due_at)->toBeNull()
+        ->and($this->app->make(PendingPayments::class)->poll())->toBe(1)
+        ->and(afinaFinancePayment($payment)->status)->toBe('captured')
+        ->and(afinaFinancePayment($payment)->capture_error)->toBeNull()
+        ->and($reviews->openCount())->toBe(0);
+});

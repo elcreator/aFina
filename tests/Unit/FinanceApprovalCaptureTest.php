@@ -29,6 +29,7 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
+use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
@@ -748,4 +749,44 @@ it('lists payments whose capture answer was not recorded for review, by code and
         ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, ['code' => 'over_capture'])), 'id'))->toBe([$second . '@1'])
         ->and($reviews->open(1, ['code' => 'other']))->toBe([])
         ->and($reviews->open(2))->toBe([]);
+});
+
+it('retries a stopped capture on resolve, records the decision and opens the review again when it stops anew', function () {
+    $reviews = new CaptureErrors();
+    $uuid = afinaApprovalStopped();
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect(fn () => $reviews->resolve($uuid . '@1', '42', ' '))->toThrow(ReviewException::class)
+        ->and(fn () => $reviews->resolve($uuid . '@0', '42', 'stale'))->toThrow(ReviewException::class)
+        ->and(fn () => $reviews->resolve($uuid, '42', 'no counter'))->toThrow(ReviewException::class);
+
+    $reviews->resolve($uuid . '@1', '42', 'The provider fixed the capture.');
+    $row = afinaFinancePayment($uuid);
+
+    expect($reviews->openCount())->toBe(0)
+        ->and([$row->capture_error, $row->capture_due_at, (int) $row->capture_attempts])->toBe([null, '2026-12-06 10:10:00', 0])
+        ->and([$row->capture_error_review, $row->capture_error_reviewed_by, $row->capture_error_review_reason])
+        ->toBe(['retried', '42', 'The provider fixed the capture.'])
+        ->and($row->capture_error_reviewed_at)->not->toBeNull()
+        ->and(fn () => $reviews->dismiss($uuid . '@1', '42', 'again'))->toThrow(ReviewException::class);
+
+    // The sweep asks again; the stored answer still names another payment, so it stops anew and the review reopens.
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and(afinaFinancePayment($uuid)->capture_error)->toBe('capture_fact_mismatch')
+        ->and(array_map(static fn ($i) => $i->id, $reviews->open(1)))->toBe([$uuid . '@2'])
+        ->and(fn () => $reviews->dismiss($uuid . '@1', '42', 'decided on the first error'))->toThrow(ReviewException::class);
+});
+
+it('dismisses a stopped capture: the payment stays stopped and the review closed', function () {
+    $reviews = new CaptureErrors();
+    $uuid = afinaApprovalStopped();
+    $reviews->dismiss($uuid . '@1', '7', 'Captured by hand at the provider.');
+    $row = afinaFinancePayment($uuid);
+
+    expect($reviews->openCount())->toBe(0)->and($reviews->open(1))->toBe([])
+        ->and([$row->capture_error, $row->capture_due_at, $row->capture_error_review, $row->capture_error_reviewed_by, $row->capture_error_review_reason])
+        ->toBe(['capture_fact_mismatch', null, 'dismissed', '7', 'Captured by hand at the provider.'])
+        ->and(afinaApprovalApprove($uuid))->toBe(PaymentJournal::UNCHANGED)
+        ->and(afinaApprovalSweep())->toBe(0)
+        ->and(fn () => $reviews->dismiss($uuid . '@1', '7', 'again'))->toThrow(ReviewException::class);
 });

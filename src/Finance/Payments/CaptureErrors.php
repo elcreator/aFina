@@ -57,14 +57,55 @@ final class CaptureErrors implements ReviewSource
             ->get()->map(fn ($p) => $this->item($p))->all();
     }
 
+    /**
+     * Retries: clears capture_error and makes the status lookup due at once, and the capture sweep too when an
+     * approval was recorded. A capture answer the operation stored is journaled again, so this helps once the cause
+     * (such as another payment's journal) is fixed; otherwise the payment stops anew and the review opens again.
+     */
     public function resolve(string $id, string $actor, string $reason): void
     {
-        throw new ReviewException('Not supported yet.');
+        DB::transaction(function () use ($id, $actor, $reason) {
+            $payment = $this->close('retried', $id, $actor, $reason, ['capture_error' => null, 'capture_error_at' => null]);
+
+            if (!in_array($payment->status, [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED], true)) {
+                return;
+            }
+
+            $now = Carbon::now();
+            DB::table('afina_payments')->where('id', $payment->id)->update(['poll_next_at' => $now]
+                + ((int) $payment->capture_approvals > 0 ? ['capture_due_at' => $now, 'capture_attempts' => 0, 'capture_not_approved' => 0] : []));
+        }, 3);
     }
 
+    /** Leaves the payment stopped as it is. */
     public function dismiss(string $id, string $actor, string $reason): void
     {
-        throw new ReviewException('Not supported yet.');
+        $this->close('dismissed', $id, $actor, $reason);
+    }
+
+    private function close(string $how, string $id, string $actor, string $reason, array $extra = []): object
+    {
+        if (trim($reason) === '') {
+            throw new ReviewException('A capture error decision needs a reason.');
+        }
+
+        // The id carries the error counter the operator saw: a decision made before a newer error closes nothing.
+        [$uuid, $seen] = str_contains($id, self::SEEN) ? explode(self::SEEN, $id, 2) : [$id, ''];
+        $now = Carbon::now();
+        // One conditional update: of two operators closing it at once, only one wins.
+        $closed = ctype_digit($seen) ? $this->query()->where('uuid', $uuid)->where('capture_error_seq', (int) $seen)->update($extra + [
+            'capture_error_reviewed_at' => $now,
+            'capture_error_reviewed_by' => mb_substr($actor, 0, 191),
+            'capture_error_review' => $how,
+            'capture_error_review_reason' => mb_substr($reason, 0, 2000),
+            'updated_at' => $now,
+        ]) : 0;
+
+        if ($closed !== 1) {
+            throw new ReviewException('Capture error review ' . mb_substr($id, 0, 64) . ' is unknown, not open or changed by a newer error.');
+        }
+
+        return DB::table('afina_payments')->where('uuid', $uuid)->first();
     }
 
     private function query()
