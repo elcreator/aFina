@@ -1,8 +1,8 @@
 # Finance
 
 `Elcreator\aFina\Finance` is an optional layer for payment providers, with its own service provider. The kernel
-never references it. It covers opening payments, recording verified captures and refunds. Capture and deposit
-operations come later.
+never references it. It covers opening payments, the capture a payment owes once its payer approved it at the
+provider, and recording verified captures and refunds. Authorize/void and deposit operations come later.
 
 ## Payment providers
 
@@ -21,7 +21,8 @@ operations come later.
   a create that timed out is looked up on the next attempt instead of staying `unknown`. Money is recorded only from
   verified provider facts. Once the intent's payment has `failed` (its create was refused, or the provider failed
   it), the same intent opens a new payment under the key `<intent key>:attempt-<n>`; an `unknown` or `pending` one is
-  never replaced. A refused create stores the provider's error code as the payment's `failure_code` and publishes
+  never replaced while it stands. A provider with `ReportsPaymentStatus` is asked first about a payment still
+  `awaiting_customer`, so a checkout it reports expired or canceled fails and is replaced (see **Pending payments**). A refused create stores the provider's error code as the payment's `failure_code` and publishes
   one `PaymentFailed` with `outcome` `rejected` (see **Failure facts**; `provider_ref` is null). After
   `finance.max_failed_attempts` declined or refused attempts (5 by default; 0: no limit) within the last
   `finance.failed_attempts_window_minutes` (1440) the intent opens no more: `initiate()` throws
@@ -84,9 +85,12 @@ operations come later.
   `CANCELED`. It gives a stable `providerFactId` (one per failure, e.g. `<event kind>:<session id>`), the remote
   payment id and/or the payment reference, the provider time and, as `reason`, a lowercase code of at most 64 bytes
   such as `insufficient_funds`, never message text (empty: `payment_failed`, `expired` or `canceled`). Money is not
-  needed. Only a `pending` payment fails: a captured one, or one whose create is still `unknown` or `created`, stays
-  as it is. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
-  revive it, and money that arrives after all is still captured. Each failure publishes one `PaymentFailed`
+  needed. Only a `pending` payment fails, and an `unknown` create when the fact names it by its payment reference and
+  its provider has no `RecoversCreate` (the remote payment that create opened failed, e.g. a GoPay create that timed
+  out and later reports `CANCELED`), and a `created` one the fact names by its payment reference (its create call is
+  still in flight, for any provider): a captured one, an `unknown` one linked only by remote id, or one its provider's recovery settles on the next attempt stays as it is. A create answer that arrives after such a failure never revives the payment. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
+  revive it, and money that arrives after all is still captured; it also fires `afina.PaymentCapturedAfterFailure`
+  (see [events](events.md)), since the order may now be paid twice. Each failure publishes one `PaymentFailed`
   through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused
   create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
   `failed_at`, `ledger_kind`, `method_code`, `environment`, `allocations` (`commerce_source`, `order_local_id`) and
@@ -249,8 +253,83 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   `recover_next_at`). Refunds never looked at come first, then those due longest, so refunds that stay unclear for
   days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
   whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
-- **Payments.** `afina:finance:recover` handles refunds only. An `unknown` payment create is looked up on the
-  checkout's next attempt with the same intent (see **Payments** above).
+- **Payments.** An `unknown` payment create is looked up on the checkout's next attempt with the same intent (see
+  **Payments** above). `afina:finance:recover` also looks up pending payments (see **Pending payments** below) and
+  runs the captures approved payments owe (see **Capture after approval** below).
+
+## Pending payments
+
+Some providers notify only on success (Przelewy24) or say nothing when an unpaid checkout expires (PayPal). A pending
+payment of such a provider would wait for ever, and the order could not be paid again with the same method and amount.
+
+- **Status lookups.** A provider that implements the optional `Finance\Contracts\ReportsPaymentStatus` reads the
+  remote state of one pending or partially captured payment: `paymentStatus(PaymentStatusRequest): ProviderFacts`. The facts go through
+  the same journal as notifications, each under the payment's row lock, so a lookup and a notification of one state
+  record it once (same `providerFactId`). A fact that names another payment, a refund or invoice fact, and one that
+  cannot be applied safely are skipped; the provider still holds the state, so the next lookup reports it again.
+- **When.** `afina:finance:recover` asks about pending payments at least `finance.pending_poll_after_minutes` (10)
+  old, and about partially captured ones until the rest is captured (also after a failure; an expiry or
+  cancel reported for one leaves it partially captured and changes nothing, so it is asked ever more rarely), no more than `--limit` per run, those never
+  asked first. A lookup that changed nothing waits 1 minute, then 2,
+  4 and so on up to `finance.recover_max_minutes` (360); a change starts over (`afina_payments.poll_attempts`,
+  `poll_next_at`). The next lookup is scheduled before the provider is called, so of a poll and a checkout retry
+  that read the same payment due only one asks. A provider that throws or a connection no longer active and bound as the payment was is asked
+  again after the pause.
+- **Replacing an abandoned checkout.** When a checkout retries an intent whose payment is still `awaiting_customer`
+  and old enough, `PaymentInitiator` asks the provider first (at most once a minute per payment). If it reports the
+  payment `EXPIRED`, `CANCELED` or failed, the payment fails and the retry opens the next attempt. A payment the
+  customer finished (`processing`) is never asked about or replaced there. Expired and canceled attempts do not count
+  towards `finance.max_failed_attempts`. aFina never decides alone that a checkout is abandoned.
+- **Late success.** Money for a failed or replaced attempt that arrives after all is recorded like any capture, with
+  its `PaymentCaptured`, and fires `afina.PaymentCapturedAfterFailure` (`replaced: true` when a newer attempt of the
+  intent exists). The order may now be paid twice, so the capture also stamps `afina_payments.late_captured_at` and
+  opens a review of the source `late_capture` (Reviews tab, `afina.reviews`, the daily digest and health): code
+  `captured_after_replace` when a newer attempt exists, else `captured_after_failure`, with the payment, order,
+  provider, remote id, failure outcome and the captured and refunded amounts. Check the order at the provider, refund
+  one payment if it is paid twice, then resolve the review with what you did, or dismiss it when the second payment
+  is wanted. The decision, actor and reason stay on the payment (`late_capture_review`, `late_capture_reviewed_by`,
+  `late_capture_review_reason`, `late_capture_reviewed_at`). A later capture of the same payment (another partial
+  capture) clears `late_capture_reviewed_at` and so opens the review again; the last decision stays shown. The review
+  id is `<payment uuid>@<captured_minor>`, so a decision on an id listed before a later capture is refused as a
+  conflict and the operator reloads the review. Late captures stored before this column are backfilled from the payment's last
+  change. `afina.payments` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
+  and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
+  changed nothing and `next_at`).
+- **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
+  payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
+  package that sweeps its own; it never reads `afina_payments` itself.
+
+## Capture after approval
+
+Some providers move money only after the merchant's server captures a payment the payer approved at the provider. A
+PayPal order is one. Such a provider implements the optional `Finance\Contracts\CapturesApproval` (see
+[the provider contract](integration/payment-provider.md#a-payment-provider)).
+
+- **Triggers.** A `FactKind::APPROVED` fact is recorded like `PENDING` (stage `processing`, no event). It also queues
+  the payment's capture in the same transaction: `afina_payments.capture_due_at`. The provider's return route may call
+  `Payments\ApprovalCaptures::captureReturned()` when the payer comes back. `afina:finance:recover` runs the queued
+  captures that are due (`sweep()`, up to `--limit`). Only a `pending` payment of a provider connection with no
+  `capture_error` is captured; a failed one, such as an approval the provider reversed, is never queued.
+- **Once.** Under the payment lock the payment is checked and committed. `captureApproval()` then runs through the
+  `OperationRunner` as a financial write, with one key per payment (`afina.payment.capture:<connection>:<payment uuid>`)
+  and query recovery. Repeated and concurrent triggers therefore call the provider once. An unclear outcome is looked
+  up with `findApprovalCapture()` and sent again with the same key only when the provider proves it absent.
+- **Money from the answer.** The facts of a captured answer are journaled, and the payment taken off the queue, in
+  one transaction under the payment lock. They are deduplicated with the provider's notification by `providerFactId`,
+  so either order gives one journal row and one `PaymentCaptured`. A refused capture fails the payment once, with the
+  provider's code (outcome `failure`, one `PaymentFailed`).
+- **Waiting.** Not approved yet and unknown outcomes are tried again after 1 minute, then 2, 4 and so on, up to 60
+  minutes (`capture_attempts`). After 24 not-approved answers in a row
+  (`capture_not_approved`) the entry is dropped; an unknown outcome or an `APPROVED` fact restarts that count, and a
+  later `APPROVED` fact queues a dropped one again. An `APPROVED` fact recorded while a try is in flight
+  (`capture_approvals` counts them) keeps the capture due at once instead of taking that try's backoff.
+- **Errors.** An answer that names another payment, or that the journal refuses (such as `over_capture`), records
+  nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; no screen shows it
+  yet. A capture or failure recorded otherwise (by a notification) takes the payment off the queue.
+- **Reversals.** A `FactKind::CAPTURE_REVERSED` fact (the provider took back captured money, such as a chargeback)
+  is recorded like a refund made in the provider's dashboard:
+  - one `refund` row with effect `reversed`, `refunded_minor` and one `PaymentRefunded` with `reason` `capture_reversed`;
+  - more than the capture, or a capture not recorded yet, is quarantined (`over_refund`, `refund_parent_unknown`).
 
 ## Internal payment sources
 
