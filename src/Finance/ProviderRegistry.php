@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance;
 
+use Elcreator\aFina\Finance\Contracts\CapturesApproval;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\RecurringProvider;
 use Elcreator\aFina\Finance\Contracts\Refundable;
@@ -120,6 +121,18 @@ final class ProviderRegistry
         $provider = $this->provider($id);
 
         return $provider instanceof Refundable ? $provider : null;
+    }
+
+    /** The provider, if it is registered and captures payments its payer approved (CapturesApproval). */
+    public function approvalProvider(string $id): ?CapturesApproval
+    {
+        if (!$this->has($id)) {
+            return null;
+        }
+
+        $provider = $this->provider($id);
+
+        return $provider instanceof CapturesApproval ? $provider : null;
     }
 
     /** The provider, if it is registered and bills subscriptions. */

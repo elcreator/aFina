@@ -142,6 +142,21 @@
                     · {{ $ui->time($p['created_at']) }}
                     @if($p['remote_payment_id']) · {{ $ui->t('ui_remote_id') }} <code>{{ $p['remote_payment_id'] }}</code>@endif
                 </p>
+                @if($p['late_capture'] ?? null)
+                    @php $late = $p['late_capture']; @endphp
+                    <p class="af-small">
+                        <span class="af-badge {{ $late['open'] ? 'is-bad' : '' }}">{{ $ui->t($late['replaced'] ? 'ui_late_capture_replaced' : 'ui_late_capture_failed') }}</span>
+                        @if($late['failure_outcome']) <code>{{ $late['failure_outcome'] }}</code>@endif · {{ $ui->time($late['at']) }}
+                        @if($late['open'])
+                            · <a href="{{ $ui->url(['tab' => 'reviews', 'source' => 'late_capture']) }}">{{ $ui->t('ui_late_capture_review') }}</a>
+                        @elseif($late['review'])
+                            · {{ $ui->t('ui_late_capture_reviewed', ['decision' => $late['review']['decision'], 'by' => $late['review']['by']]) }}: {{ $late['review']['reason'] }}
+                        @endif
+                    </p>
+                @endif
+                @if($p['poll'] ?? null)
+                    <p class="af-small af-muted">{{ $ui->t('ui_poll', ['n' => $p['poll']['attempts']]) }}@if($p['poll']['next_at']) · {{ $ui->t('ui_poll_next') }} {{ $ui->time($p['poll']['next_at']) }}@endif</p>
+                @endif
                 @if($p['failure'])
                     <p class="af-small">{{ $ui->t('ui_failure') }}: <code>{{ $p['failure']['reason'] }}</code> ({{ $p['failure']['source'] }})@if($p['failure']['at']) · {{ $ui->time($p['failure']['at']) }}@endif</p>
                 @endif
