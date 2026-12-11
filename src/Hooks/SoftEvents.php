@@ -114,7 +114,7 @@ final class SoftEvents
         ]);
     }
 
-    /** @param string $code the quarantine code, such as `unknown_payment` or `binding_mismatch` */
+    /** @param string $code the quarantine code, such as `unknown_payment`, `binding_mismatch` or `binding_timeout` */
     public static function financeReceiptQuarantined(int $receiptId, string $connectionId, string $provider, string $environment, string $eventType,
         string $code): void
     {

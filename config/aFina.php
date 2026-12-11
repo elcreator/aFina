@@ -117,6 +117,9 @@ return [
         // Business days a refund usually takes to reach the buyer's account after it is sent (bank and card practice,
         // not a legal term). RefundRequestDecided carries it as `bank_days` for the buyer's email.
         'refund_bank_days' => 10,
+        // A payment webhook verified before the connection's account key is bound waits this many days for the
+        // binding (then it is processed once); after that it is quarantined as binding_timeout for the operator.
+        'awaiting_binding_days' => 7,
     ],
 
     'subscriptions' => [

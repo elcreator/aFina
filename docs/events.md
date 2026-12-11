@@ -44,8 +44,9 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
 - **`afina.FinanceReceiptQuarantined`**: a verified payment notification went into quarantine (see **Webhooks** under
   "Finance"), so a mailer or chat package can tell the operator. Fired once when a receipt moves into quarantine, after
   that is stored, from the webhook route or a receipts worker; it carries no IP. `code` is the reason,
-  such as `unknown_payment`, `binding_mismatch`, `body_hash_mismatch`, `processing_failed` or a provider's own code;
-  no notification content, payment or customer.
+  such as `unknown_payment`, `binding_mismatch`, `binding_timeout`, `body_hash_mismatch`, `processing_failed` or a
+  provider's own code; no notification content, payment or customer. A receipt waiting for its connection's account
+  binding (`awaiting_binding`) fires nothing until it times out.
 - **IP rule.** The IP comes from `request()->ip()` and nothing else: never from `ClientIp::fromServer()`, `REMOTE_ADDR`
   or forwarded headers read directly. Behind a proxy or CDN, the trusted proxy setup (aCloudflare does it for
   Cloudflare) makes `request()->ip()` correct. Outside a request, such as a console worker, `ip` is null. Code

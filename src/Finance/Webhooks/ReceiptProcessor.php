@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\Webhooks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
@@ -96,6 +97,7 @@ final class ReceiptProcessor
                 512,
                 JSON_THROW_ON_ERROR,
             ));
+            self::checkBinding($connection, $notification);
             $normalized = $provider->normalize($notification);
 
             return DB::transaction(function () use ($id, $token, $connection, $normalized) {
@@ -119,6 +121,24 @@ final class ReceiptProcessor
             return null;
         } catch (\Throwable) {
             return $this->retry($id, $token, (int) $receipt->attempts, 'processing_failed');
+        }
+    }
+
+    /**
+     * Intake compares the account only once it is bound; a receipt that waited for the binding is compared here,
+     * with the real key, and nothing is applied while the key is still provisional.
+     *
+     * @throws QuarantineException
+     */
+    private static function checkBinding(Connection $connection, VerifiedNotification $notification): void
+    {
+        if ($connection->accountKeyProvisional()) {
+            throw new QuarantineException(PrebindReceipts::AWAITING);
+        }
+
+        if ($notification->environment !== $connection->environment()
+            || ($notification->accountKey !== '' && $notification->accountKey !== $connection->accountKey())) {
+            throw new QuarantineException('binding_mismatch');
         }
     }
 
