@@ -856,6 +856,30 @@ it('sends again only the recorded failed orders, and repeating it sends nothing 
         ->and(collect(afinaK32Events())->where('type', 'OrderCreated')->pluck('id')->sort()->values()->all())->toBe(['1', '2', '3', '4']);
 });
 
+it('does not count an order another path published during the automatic retry', function () {
+    afinaK32History(2);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => 1], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    expect($run->status()['failed'])->toHaveKey(2);
+
+    // Another path publishes the order between the retry's known() check and its ingest.
+    $armed = true;
+    $db = \Illuminate\Support\Facades\DB::connection();
+    $db->listen(function ($query) use (&$armed, $db) {
+        if ($armed && str_contains($query->sql, 's_orders') && str_contains($query->sql, 'in (')) {
+            $armed = false;
+            $row = (array) $db->table('s_orders')->where('id', 2)->first();
+            (new \Elcreator\aFina\SCommerce\OrderIngest($this->app->make(EventPublisher::class)))->ingest($row, true);
+        }
+    });
+    afinaQa18Drain($run);
+
+    expect($run->status())->toMatchArray(['status' => 'done', 'published' => 1, 'failed' => []]);
+});
+
 it('refuses a retry of failed orders while a run is active', function () {
     afinaK32History(2);
     $this->app->make(OrderScanner::class)->scan();

@@ -393,9 +393,9 @@ final class OrderBackfill
             }
 
             try {
-                $this->ingest->ingest($order->getAttributes(), true);
+                $sent = $this->ingest->ingest($order->getAttributes(), true) !== null;
                 unset($failed[$id]);
-                $recovered++;
+                $recovered += $sent ? 1 : 0;
             } catch (\Throwable $e) {
                 $failed[$id] = $e::class;
                 $lastError = $e::class;
