@@ -71,6 +71,9 @@
   conflict no longer leaves the new settings saved behind the reported failure.
 - Added: `Connections\RevisionConflictException` (a `ConnectionException`), thrown by `ConnectionRepository` for a
   stale config or credentials revision; `ConnectionManager` no longer recognises conflicts by the message text.
+- Fixed: the observe view now lists in `transport.redactions` every payload value it drops, also a malformed `status`, `amount_minor`, `currency`, `environment` or `backfill` and the unused keys of `money`.
+- Changed: the minimiser masks an int or float on a masked path as a string (last 4 characters visible) instead of passing it through unmasked.
+- Fixed: the minimiser's `mask` works on characters, not bytes, so a masked multibyte value (Cyrillic, emoji) is no longer cut mid-character and the delivery no longer fails on invalid UTF-8.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
