@@ -119,3 +119,19 @@ it('refuses an empty or malformed subject', function () {
         expect($error)->toBe('invalid');
     }
 });
+
+it('returns the rows to review from find, export and erase', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    DB::table('afina_webhook_receipts')->insert(['id' => 'u1', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_u1', 'body_hash' => 'sha256:aa',
+        'body_size' => 30, 'body' => '{"buyer":"42","name":"Secret Person"}', 'state' => 'processed', 'received_at' => Carbon::now()]);
+    $row = [['id' => 'u1', 'reason' => 'bare_local_id']];
+
+    $found = afinaMcpCall(Tools\SubjectFindTool::class, $this->subject)['data'];
+    $exported = afinaMcpCall(Tools\SubjectExportTool::class, $this->subject + ['reason' => 'request'])['data'];
+    $erased = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data'];
+
+    expect($found['needs_review']['webhook_receipts']['rows'])->toBe($row)
+        ->and(json_encode($found['needs_review']))->not->toContain('Secret Person')
+        ->and($exported['export']['needs_review']['webhook_receipts']['rows'])->toBe($row)
+        ->and($erased['erasure']['needs_review']['webhook_receipts']['rows'])->toBe($row);
+});

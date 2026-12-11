@@ -112,6 +112,11 @@
 - Fixed: the connection view sorts connector check details by key before keeping the first 20, so MySQL's reordered JSON keys show the same checks as SQLite and PostgreSQL.
 - Fixed: `afina_events.correlation_id` and `afina_transactions.correlation_id` are `varchar(64)` (were `char(36)`), so a
   correlation id of up to 64 bytes fits and is not padded on PostgreSQL.
+- Added: subject find, export and erase list the rows that hold an id of the subject without a typed match as
+  `needs_review` (location, primary key and a reason: `bare_local_id`, `short_external_id` or `not_json`; never the
+  row content), at most 200 per location plus an overflow count. Those rows are never erased. The console commands
+  print them, the admin and MCP subject tools return them, and an erasure keeps them in the new nullable JSON column
+  `afina_erasures.needs_review` for an operator to check later.
 - Fixed: a subject erasure or export no longer takes any stored JSON string equal to a short id of the subject
   (erasing customer 1 tombstoned other events holding "1"). Local ids now match in JSON only under their typed key
   (`"customer_id":"42"` at any depth and in any JSON layout, compared on the decoded value; an `evo_user` also as the
@@ -120,7 +125,7 @@
   the subject names its source) and through typed columns (event entity, source
   state, journal `aggregate_key` `type:id`); external ids match as whole JSON values from 6 characters (emails always).
   A payload that names the subject only by a bare local id under another key, as a JSON number, or in text that is not
-  valid JSON, or by an external id shorter than that, is not found. The opaque subscription `local_ref` has no type and
+  valid JSON, or by an external id shorter than that, is not erased but listed for review (`needs_review`). The opaque subscription `local_ref` has no type and
   matches only when passed as an external id of 6 or more characters.
 - Fixed: a subject erasure or export no longer takes the source state of another entity type with the same local id;
   `afina_source_state` rows are matched by local type, id and, when known, source.

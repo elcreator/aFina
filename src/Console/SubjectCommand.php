@@ -96,6 +96,26 @@ abstract class SubjectCommand extends Command
     }
 
     /** Said only where a package listens, so a site without one sees no change. */
+    /**
+     * Rows holding an id of the subject without a typed match: primary key and reason only, never content.
+     *
+     * @param array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}> $review
+     */
+    protected function reviewLines(array $review, bool $erased = false): void
+    {
+        $total = array_sum(array_map(static fn (array $r) => count($r['rows']) + $r['overflow'], $review));
+        $this->line(sprintf('%-17s %d%s', 'needs_review', $total, $total > 0 && $erased ? ' (not erased: check these rows by hand)' : ''));
+
+        foreach ($review as $location => $r) {
+            foreach ($r['rows'] as $row) {
+                $this->line(sprintf('  %-17s %s %s', $location, $row['id'], $row['reason']));
+            }
+            if ($r['overflow'] > 0) {
+                $this->line(sprintf('  %-17s +%d more', $location, $r['overflow']));
+            }
+        }
+    }
+
     protected function notShared(): void
     {
         if (SharedSubject::hasListeners()) {

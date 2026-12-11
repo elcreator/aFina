@@ -472,6 +472,146 @@ it('does not take an order of another shop with the same local id', function () 
         ->and(array_column($any, 'event_id'))->toEqualCanonicalizing([$own->event_id, $other->event_id]);
 });
 
+it('lists a row naming the bare local id under an unknown key for review and does not erase it', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","note":"Jana Novakova"}');
+    afinaQa02Receipt('u2', '{"ref":{"who":42}}');
+    afinaQa02Receipt('u3', '{"buyer":"420","qty":4200}');
+    afinaQa02Receipt('t1', '{"customer_id":"42"}');
+
+    $found = $this->data->find($this->jana);
+    $review = $found['needs_review'];
+
+    expect(array_column($found['rows']['webhook_receipts'], 'id'))->toContain('t1')->not->toContain('u1')
+        ->and($review['webhook_receipts']['rows'])->toEqualCanonicalizing([['id' => 'u1', 'reason' => 'bare_local_id'], ['id' => 'u2', 'reason' => 'bare_local_id']])
+        ->and($review['webhook_receipts']['overflow'])->toBe(0);
+
+    $this->data->erase($this->jana, 'dpo', 'subject request');
+
+    expect(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBe('{"buyer":"42","note":"Jana Novakova"}')
+        ->and(DB::table('afina_webhook_receipts')->where('id', 't1')->value('body'))->toBeNull();
+});
+
+it('lists text that is not valid JSON and holds the quoted local id for review', function () {
+    afinaQa02Receipt('b1', '"customer_id":"42" broken');
+    afinaQa02Receipt('b3', 'order 420 broken');
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toContain(['id' => 'b1', 'reason' => 'not_json'])
+        ->and(array_column($review, 'id'))->not->toContain('b3');
+});
+
+it('scans invalid JSON for long external ids and emails of the subject', function () {
+    afinaQa02Receipt('l1', 'customer cus_123456 broken');
+    afinaQa02Receipt('l2', 'customer cus_1234567 broken');
+    afinaQa02Receipt('l3', 'mail jana@example.test broken');
+
+    $ids = fn (array $e) => array_column($this->data->find(new SubjectSelector([], $e))['needs_review']['webhook_receipts']['rows'], 'id');
+
+    expect($ids(['cus_123456']))->toBe(['l1'])
+        ->and($ids(['jana@example.test']))->toBe(['l3']);
+});
+
+it('lists a numeric id decoded as an integral float for review, but not other floats', function () {
+    afinaQa02Receipt('f1', '{"buyer":42.0}');
+    afinaQa02Receipt('f2', '{"buyer":42.5}');
+    afinaQa02Receipt('f3', '{"buyer":420.0}');
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'f1', 'reason' => 'bare_local_id']]);
+});
+
+it('lists a long numeric id written as a whole-number decimal for review', function () {
+    afinaQa02Receipt('g1', '{"buyer":1234567890123456.0}');
+    afinaQa02Receipt('g2', '{"buyer":1234567890123457.0}');
+
+    $review = $this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '1234567890123456']]))['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'g1', 'reason' => 'bare_local_id']]);
+});
+
+it('lists foreign JSON that spells a bare local id with unicode escapes for review', function () {
+    afinaQa02Receipt('e1', '{"buyer":"\\u0034\\u0032"}');
+    afinaQa02Receipt('e2', '{"buyer":"\\u0034\\u0033"}');
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'e1', 'reason' => 'bare_local_id']]);
+});
+
+it('lists a whole JSON value equal to a short external id of the subject for review', function () {
+    afinaQa02Receipt('x1', '{"payer":"cus_J"}');
+    afinaQa02Receipt('x2', '{"payer":"cus_JX"}');
+
+    $review = $this->data->find(new SubjectSelector([], ['cus_J']))['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'x1', 'reason' => 'short_external_id']]);
+});
+
+it('reads only the payload of an event for review, not its envelope', function () {
+    $this->publisher->publish(afinaQa02Event('product', '9', ['status' => 'active', 'quantity' => 1]));
+    $this->publisher->publish(afinaQa02Event('product', '8', ['status' => 'active', 'note' => 'none']));
+
+    $rows = $this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '1']]))['needs_review']['events']['rows'];
+
+    expect($rows)->toHaveCount(1)->and($rows[0]['reason'])->toBe('bare_local_id');
+});
+
+it('bounds the review list per location and counts the rest', function () {
+    for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 3; $i++) {
+        afinaQa02Receipt('o' . $i, '{"buyer":"42"}');
+    }
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts'];
+
+    expect($review['rows'])->toHaveCount(SubjectData::REVIEW_LIMIT)->and($review['overflow'])->toBe(3);
+});
+
+it('never puts row content into the review list', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+
+    $review = $this->data->find($this->jana)['needs_review'];
+
+    expect(json_encode($review))->not->toContain('Secret Person')->not->toContain('buyer')
+        ->and(array_keys($review))->toBe(['events', 'webhook_receipts', 'facts', 'source_state', 'source_journal', 'documents'])
+        ->and(array_keys($review['webhook_receipts']['rows'][0]))->toBe(['id', 'reason']);
+});
+
+it('returns the review list with the export and the erasure and keeps it with the erasure record', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+
+    $export = $this->data->export($this->jana);
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+    $stored = DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('needs_review');
+
+    expect($export['needs_review']['webhook_receipts']['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
+        ->and($result['needs_review']['webhook_receipts']['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
+        ->and(json_decode($stored, true))->toBe($result['needs_review'])
+        ->and($stored)->not->toContain('Secret Person')
+        ->and(DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('summary'))->not->toContain('needs_review');
+});
+
+it('prints the rows to review from find, the erase dry run and the erasure, without their content', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    $args = ['--local' => ['customer:42']];
+
+    [, $found] = afinaK10Run(new SubjectFindCommand(), $args, [$this->data]);
+    [, $dry] = afinaK10Run(new SubjectEraseCommand(), $args, [$this->data]);
+    [, $erased] = afinaK10Run(new SubjectEraseCommand(), $args + ['--force' => true, '--actor' => 'dpo', '--reason' => 'request'], [$this->data]);
+
+    foreach ([$found, $dry, $erased] as $out) {
+        expect($out)->toContain('needs_review      1')->toContain('webhook_receipts  u1 bare_local_id')->not->toContain('Secret Person');
+    }
+    expect($erased)->toContain('not erased');
+});
+
+it('lists text that is not valid UTF-8 and holds the quoted local id for review', function () {
+    afinaQa02Receipt('b4', "\"customer_id\":\"42\" \xff");
+
+    expect($this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'])->toContain(['id' => 'b4', 'reason' => 'not_json']);
+});
+
 it('does not take an order of another shop named under a plain order_id key', function () {
     afinaQa02Receipt('o1', '{"commerce_source":"shop_a","order_id":"77"}');
     afinaQa02Receipt('o2', '{"commerce_source":"shop_b","order_id":"77"}');

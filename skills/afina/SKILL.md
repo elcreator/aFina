@@ -224,7 +224,8 @@ to `true` in the site's `core/custom/config/cms/settings/aFina.php`. They send c
 shop owner is responsible for that (GDPR). Use them only on the owner's explicit
 request for a data subject request, ask before every export and erasure, and do
 not keep or repeat exported data beyond what the owner asked for. Erasure cannot
-be undone.
+be undone. Rows in `needs_review` (id and reason only) hold the person's id without a
+typed match and are not erased: tell the owner to check them.
 
 ## Limitations
 
