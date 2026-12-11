@@ -13,6 +13,16 @@ external refs, webhook receipts, deliveries, facts, events and source copies. `e
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 
+Connector webhook receipts keep a body only with `webhooks.store_body`, and only until the receipt is processed or
+quarantined, or at most `webhooks.body_retention_hours` (default 24) for one still waiting or failed
+(`afina:webhooks:purge-bodies`, hourly). A connector's verifier can store a copy without its secrets
+(`VerifiedWebhook::$storedBody`). A body still held is found by the subject commands and cleared by `erase`; its
+hash and size stay. A redelivery of a receipt still waiting or failed whose body names an erased subject in a JSON
+string is not processed and its receipt is quarantined as `erased`, which also covers a body purged before the
+erasure could match it. Only identifiers that name a person count here: an email (in any case), or an external id or
+dedup key the erasure found in the same connection; a string under 6 characters or of digits only, such as a local
+id, never does, so an unrelated event is not dropped.
+
 `--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
 an external id and the user as the local identity `evo_user:42`; `--local=evo_user:42` names the user to them too.
 The event carries one user: while other packages would be asked, two different users in one run are refused before
@@ -33,3 +43,13 @@ with its exception class, never its message, and the other listeners still run. 
 
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
+
+## Payer contact for payment providers
+
+Some payment APIs need the payer's contact to open a payment (Przelewy24 an email; Comgate a name and an email or a
+phone). Such a provider declares the fields per method through `Finance\Contracts\NeedsPayerContact`. Only then does
+the sCommerce bridge read the buyer's `email`, `name` and `phone` from the order snapshot, and Finance passes the
+provider only the fields it declared; never an address, a company id or anything else. Other providers get no
+contact. aFina sends the contact to the provider for that one call and keeps nothing beyond what the order already
+holds: it is not stored in payments, operations or events, not logged, and dumps of `PayerContact` hide its values.
+The provider receives it as a processor of the shop; name it in the shop's privacy notice.
