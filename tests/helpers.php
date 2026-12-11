@@ -77,6 +77,12 @@ function afinaRealSCommerce(): bool
     return PHP_VERSION_ID >= 80400 && class_exists('Seiger\\sCommerce\\Models\\sOrder');
 }
 
+/** False on an sCommerce older than 1.5: the refund tests of the bridge need its delegated payment operations. */
+function afinaDelegatedOperations(): bool
+{
+    return interface_exists('Seiger\\sCommerce\\Interfaces\\DelegatedPaymentOperationsInterface');
+}
+
 /** Moves the test clock forward. */
 function afinaAdvance(int $seconds): void
 {
