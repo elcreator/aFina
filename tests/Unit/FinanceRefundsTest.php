@@ -935,3 +935,17 @@ it('reads the caller key of an aFina refund and none for a provider refund', fun
         ['afina', 'refund/813/1/nonce-k', null],
     ]);
 });
+
+it('returns the refund of a replayed key after the payment gained a second capture', function () {
+    $payment = afinaRefundsCaptured();
+    $first = afinaRefund($payment, 5000, 'refund/813/1/nonce-a');
+    $capture = (array) DB::table('afina_transactions')->where('type', 'capture')->first();
+    unset($capture['id']);
+    DB::table('afina_transactions')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'fact_id' => $capture['fact_id'] . '-2', 'provider_fact_id' => 'cap_2'] + $capture);
+
+    expect(afinaRefund($payment, 5000, 'refund/813/1/nonce-a'))->toEqual($first)
+        ->and(afinaRefund($payment, 5000, 'refund/813/1/nonce-a', ['capture' => 'cap_1']))->toEqual($first)
+        ->and(afinaRefundRefusal(fn () => afinaRefund($payment, 5000, 'refund/813/1/nonce-a', ['capture' => 'cap_2'])))->toBe(RefundRefusedException::CONFLICT)
+        ->and(afinaRefundRefusal(fn () => afinaRefund($payment, 5000, 'refund/813/1/nonce-b')))->toBe(RefundRefusedException::CAPTURE_REQUIRED)
+        ->and($this->mock->refunds)->toHaveCount(1);
+});

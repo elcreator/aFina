@@ -293,24 +293,24 @@ final class PaymentRefunder
         return DB::transaction(function () use ($paymentId, $in, $key, $partial) {
             $payment = DB::table('afina_payments')->where('id', $paymentId)->lockForUpdate()->first();
             $captures = DB::table('afina_transactions')->where('payment_id', $paymentId)->where('type', FactKind::CAPTURE->value);
-            $capture = $in->captureRef !== null
-                ? (clone $captures)->where('provider_fact_id', $in->captureRef)->first()
-                : ((clone $captures)->count() === 1 ? (clone $captures)->first() : null);
-
-            if ($capture === null) {
-                throw new RefundRefusedException(RefundRefusedException::CAPTURE_REQUIRED);
-            }
-
+            $named = $in->captureRef !== null ? (clone $captures)->where('provider_fact_id', $in->captureRef)->first() : null;
+            // Looked up before the capture is resolved: a later capture must not turn a replay into CAPTURE_REQUIRED.
             $existing = DB::table('afina_refunds')->where('idempotency_key', $key)->first();
 
             if ($existing !== null) {
-                if ((int) $existing->payment_id !== $paymentId || $existing->parent_fact_id !== $capture->fact_id
+                if ((int) $existing->payment_id !== $paymentId || ($in->captureRef !== null && $existing->parent_fact_id !== $named?->fact_id)
                     || (int) $existing->amount_minor !== $in->money->amount_minor || $existing->currency !== $in->money->currency
                     || $existing->reason !== $in->reason || ($existing->lines ?? null) !== self::encodeLines($in->lines)) {
                     throw new RefundRefusedException(RefundRefusedException::CONFLICT);
                 }
 
                 return $existing;
+            }
+
+            $capture = $in->captureRef !== null ? $named : ((clone $captures)->count() === 1 ? (clone $captures)->first() : null);
+
+            if ($capture === null) {
+                throw new RefundRefusedException(RefundRefusedException::CAPTURE_REQUIRED);
             }
 
             if ($in->guard !== null) {
