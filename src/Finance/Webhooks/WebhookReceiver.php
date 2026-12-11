@@ -44,8 +44,11 @@ final class WebhookReceiver
     ) {
     }
 
-    /** @param array<string, string|list<string>> $headers */
-    public function receive(string $publicId, string $rawBody, array $headers): WebhookResponse
+    /**
+     * @param array<string, string|list<string>> $headers
+     * @param string|null $clientIp the route passes `request()->ip()`; it reaches the provider only, never the receipt
+     */
+    public function receive(string $publicId, string $rawBody, array $headers, ?string $clientIp = null): WebhookResponse
     {
         if (strlen($rawBody) > self::MAX_BODY_BYTES) {
             return self::rejected(new WebhookResponse(413, 'too_large'), null, $publicId, 'too_large');
@@ -69,6 +72,7 @@ final class WebhookReceiver
             self::headers($headers),
             Carbon::now()->toDateTimeImmutable(),
             new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
+            $clientIp === '' ? null : $clientIp,
         );
 
         try {

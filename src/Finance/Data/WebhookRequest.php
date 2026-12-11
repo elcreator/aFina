@@ -11,13 +11,18 @@ use Elcreator\aFina\Connections\ConnectionInterface;
  */
 final readonly class WebhookRequest
 {
-    /** @param array<string, string> $headers lowercase names */
+    /**
+     * @param array<string, string> $headers lowercase names
+     * @param string|null $clientIp as the site's trusted proxy setup resolves it (`request()->ip()`); null when unknown,
+     *                              so a provider that whitelists source IPs must refuse
+     */
     public function __construct(
         public ConnectionInterface $connection,
         public string $rawBody,
         public array $headers,
         public \DateTimeImmutable $receivedAt,
         public ScopedCredentials $credentials,
+        public ?string $clientIp = null,
     ) {
     }
 
