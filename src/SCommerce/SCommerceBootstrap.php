@@ -88,6 +88,8 @@ final class SCommerceBootstrap
             $app->make(CheckpointRepository::class),
             $app->bound(TaskQueue::class) ? $app->make(TaskQueue::class) : new DatabaseTaskQueue($app->make(JobHandlerRegistry::class)),
             $app->make(SubscriptionRegistry::class),
+            null,
+            $app->bound(\Psr\Log\LoggerInterface::class) ? $app->make(\Psr\Log\LoggerInterface::class) : null,
         ));
 
         // As Schedules: also when the registry was resolved before this boot.

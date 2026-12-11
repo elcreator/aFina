@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: an order whose `meta.integration` context has no `environment` is `test` in the event mapper too, as in the
+  checkout payments and sCommerce (it was `live` there). The unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` code is gone.
+- Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
+  error class in the run state (`last_error`).
+
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled
