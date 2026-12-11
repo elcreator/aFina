@@ -17,6 +17,8 @@ final readonly class ReviewItem
      * @param string $remedy what to do, as finished text in the operator's language
      * @param array<string, scalar|null> $details safe facts (amounts, ids, dates)
      */
+    public const MAX_ID_BYTES = 1024;
+
     public function __construct(
         public string $id,
         public string $code,
@@ -26,6 +28,10 @@ final readonly class ReviewItem
         public string $remedy = '',
         public array $details = [],
     ) {
+        // the id goes back to resolve()/dismiss() as shown, so it is never cut: a source keeps it within the limit
+        if ($id === '' || strlen($id) > self::MAX_ID_BYTES) {
+            throw new \InvalidArgumentException('A review id is 1 to ' . self::MAX_ID_BYTES . ' bytes.');
+        }
     }
 
     /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>} */
@@ -40,7 +46,7 @@ final readonly class ReviewItem
         }
 
         return [
-            'id' => mb_substr($this->id, 0, 191),
+            'id' => $this->id,
             'code' => mb_substr($this->code, 0, 64),
             'subject' => SecretMask::redact($this->subject, 191),
             'created_at' => \DateTimeImmutable::createFromInterface($this->createdAt)->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),

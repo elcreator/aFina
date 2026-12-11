@@ -59,6 +59,7 @@ use Elcreator\aFina\SCommerce\OrderBackfillException;
 use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\Security\Crypt;
@@ -1128,7 +1129,7 @@ final class Operations
         $this->writeGate(true);
         $this->access->require(Permissions::MANAGE);
         $key = $this->required($a, 'source', 64);
-        $id = $this->required($a, 'id', 191);
+        $id = $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
         $reason = $this->reason($a);
         $this->confirmed($a);
         $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');

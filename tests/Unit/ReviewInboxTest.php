@@ -303,3 +303,43 @@ it('keeps every source in the filter and survives a failing label', function () 
         ->and($page)->toContain('<option value="other"')
         ->and(array_column($all['sources'], 'label'))->toContain('nolabel');
 });
+
+it('keeps the digest going when a source label throws and falls back to the source key', function () {
+    $labelless = new class implements ReviewSource {
+        public function key(): string { return 'nolabel'; }
+        public function label(): string { throw new RuntimeException('x'); }
+        public function openCount(?DateTimeInterface $since = null): int { return 1; }
+        public function open(int $page, array $filters = []): array { return []; }
+        public function resolve(string $id, string $actor, string $reason): void {}
+        public function dismiss(string $id, string $actor, string $reason): void {}
+    };
+    $this->app->make(ReviewSources::class)->add($labelless);
+    Carbon::setTestNow('2026-12-06 08:00:00');
+    $run = $this->app->make(ReviewDigest::class)->run();
+
+    expect($run['sent'])->toBeTrue()->and($run['counts'])->toHaveKeys(['fake', 'nolabel'])
+        ->and($this->mailer->sent[0][2])->toContain('Fake invoices: 2 open')->and($this->mailer->sent[0][2])->toContain('nolabel: 1 open');
+});
+
+it('reports the existing reviews of a source registered after the last digest', function () {
+    Carbon::setTestNow('2026-12-06 08:00:00');
+    $this->app->make(ReviewDigest::class)->run();
+    $late = new FakeReviewSource('late');
+    $late->rows = ['7' => ['code' => 'X', 'at' => '2026-12-05 07:00:00', 'open' => true]];
+    $this->app->make(ReviewSources::class)->add($late);
+    Carbon::setTestNow('2026-12-06 09:00:00');
+    $second = $this->app->make(ReviewDigest::class)->run();
+
+    expect($second['counts']['late'])->toBe(['open' => 1, 'new' => 1, 'overdue' => 0])
+        ->and($second['counts']['fake']['new'])->toBe(0);
+});
+
+it('keeps a long review id whole so the list and the close action agree', function () {
+    $id = str_repeat('a', 300);
+    $this->source->rows[$id] = ['code' => 'LONG', 'at' => '2026-12-05 07:00:00', 'open' => true];
+    $ops = afinaMcpOps();
+    $shown = array_column($ops->reviews(['source' => 'fake', 'code' => 'LONG'])['sources'][0]['items'], 'id');
+
+    expect($shown)->toBe([$id])
+        ->and(fn () => new ReviewItem(str_repeat('a', ReviewItem::MAX_ID_BYTES + 1), 'X', 's', Carbon::now(), 't'))->toThrow(InvalidArgumentException::class);
+});

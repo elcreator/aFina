@@ -51,6 +51,7 @@ final class ReviewDigest
         $counts = [];
         $labels = [];
         $failed = [];
+        $seen = [];
         $new = 0;
         $overdue = 0;
 
@@ -59,6 +60,8 @@ final class ReviewDigest
 
             try {
                 $open = $source->openCount(null);
+
+                $seen[] = $key;
 
                 if ($open <= 0) {
                     continue;
@@ -73,7 +76,7 @@ final class ReviewDigest
             }
 
             $counts[$key] = ['open' => $open, 'new' => min($open, $fresh), 'overdue' => $late];
-            $labels[$key] = $source->label();
+            $labels[$key] = $this->label($source, $key);
             $new += $counts[$key]['new'];
             $overdue += $late;
         }
@@ -83,18 +86,27 @@ final class ReviewDigest
         }
 
         $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels));
-        DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($failed === [] ? $counts : $counts + ['_failed' => $failed], JSON_THROW_ON_ERROR)]);
+        DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($counts + ['_seen' => $seen] + ($failed === [] ? [] : ['_failed' => $failed]), JSON_THROW_ON_ERROR)]);
 
         return ['sent' => true, 'reason' => 'sent', 'counts' => $counts];
     }
 
-    /** The newest digest that really looked at this source: a digest it failed in does not move its "since". */
+    private function label(ReviewSource $source, string $key): string
+    {
+        try {
+            return $source->label();
+        } catch (\Throwable) {
+            return $key; // as the Reviews tab does
+        }
+    }
+
+    /** The newest digest that really looked at this source: one it failed in, or was not registered for, does not move its "since". */
     private function since(array $rows, string $key): ?Carbon
     {
         foreach ($rows as $row) {
             $data = json_decode((string) $row->counts, true);
 
-            if (!is_array($data) || !in_array($key, (array) ($data['_failed'] ?? []), true)) {
+            if (is_array($data) && in_array($key, (array) ($data['_seen'] ?? []), true)) {
                 return Carbon::parse($row->sent_at);
             }
         }
