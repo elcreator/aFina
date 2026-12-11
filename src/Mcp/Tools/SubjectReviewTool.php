@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.subject.review')]
-#[Description('Personal data, opt-in. Page through the needs_review rows of one location for one person (id and reason only, in id order). Pass the next cursor of the previous page as after; next is null at the end. Off unless the owner enabled mcp.subject_tools.')]
+#[Description('Personal data, opt-in. Page through the needs_review rows of one location for one person, or those an erasure left (by erasure id; refs are gone after an erasure, so use it then), id and reason only, in id order. Pass the next cursor of the previous page as after; next is null at the end. Off unless the owner enabled mcp.subject_tools.')]
 #[IsReadOnly]
 class SubjectReviewTool extends AfinaTool
 {
@@ -37,6 +37,7 @@ class SubjectReviewTool extends AfinaTool
             'local' => $schema->array()->items($schema->string())->description('Local identities as type:id, such as customer:42'),
             'external' => $schema->array()->items($schema->string())->description('External ids, such as a provider customer id'),
             'provider' => $schema->string()->description('Limit external references to this provider'),
+            'erasure' => $schema->string()->description('Erasure id instead of a person: the rows that erasure left'),
             'location' => $schema->string()->description('events, webhook_receipts, facts, source_state, source_journal or documents')->required(),
             'after' => $schema->string()->description('The next cursor of the previous page'),
             'limit' => $schema->integer()->description('Rows per page, 1-500, default 200'),

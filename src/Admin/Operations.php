@@ -1732,31 +1732,33 @@ final class Operations
     /**
      * One page of the rows to review of one location for the subject (id and reason only).
      *
-     * @param array<string, mixed> $a local, external, provider, location, after, limit, reason
+     * Given `erasure` instead of a subject, the rows that erasure left.
+     *
+     * @param array<string, mixed> $a local, external, provider or erasure, location, after, limit, reason
      */
     public function subjectReview(array $a): array
     {
-        return $this->subject('afina.subject.review', $a, function (SubjectSelector $s) use ($a) {
+        return $this->subject('afina.subject.review', $a, function (SubjectSelector|string $s) use ($a) {
             $location = $this->required($a, 'location', 32);
             $after = $this->text($a, 'after', 64);
 
             return ['location' => $location] + $this->subjects()->review($s, $location, $after === '' ? null : $after,
                 $this->int($a, 'limit', SubjectData::REVIEW_LIMIT, 1, SubjectData::REVIEW_PAGE_MAX));
-        }, false, ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '']);
+        }, false, ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : ''], true);
     }
 
     /**
      * The stored content of one row on the subject's review list, so an assistant can decide it. Personal data: same
      * rule as export (reason required); the audit line names the location and row id, never the content.
      *
-     * @param array<string, mixed> $a local, external, provider, location, id, reason
+     * @param array<string, mixed> $a local, external, provider or erasure, location, id, reason
      */
     public function subjectReviewRow(array $a): array
     {
         $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
             'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : ''];
 
-        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector $s) use ($a) {
+        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector|string $s) use ($a) {
             $row = $this->subjects()->reviewRow($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64));
 
             if ($row === null) {
@@ -1764,7 +1766,7 @@ final class Operations
             }
 
             return ['row' => SecretMask::tree($row, [], 20000)];
-        }, true, $context);
+        }, true, $context, true);
     }
 
     public static function subjectToolsEnabled(): bool
@@ -1781,8 +1783,9 @@ final class Operations
      * @param array<string, mixed> $a
      * @param callable(SubjectSelector, string): array<string, mixed> $run
      * @param array<string, string> $context logged with the outcome, such as the location and row id
+     * @param bool $byErasure an `erasure` id may name the scope instead of a subject; it is passed to $run as a string
      */
-    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = []): array
+    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = [], bool $byErasure = false): array
     {
         $outcome = 'refused';
         $hash = null;
@@ -1794,14 +1797,21 @@ final class Operations
             }
 
             $this->access->require(Permissions::MANAGE);
-            $subject = $this->selector($a);
-            $hash = $this->subjectHash($subject);
+            $erasure = $byErasure ? $this->text($a, 'erasure', 36) : '';
+
+            if ($erasure !== '') {
+                $context['erasure'] = $erasure;
+                $subject = $erasure;
+            } else {
+                $subject = $this->selector($a);
+                $hash = $this->subjectHash($subject);
+            }
             $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
 
             $result = $run($subject, $reason);
             $outcome = 'ok';
 
-            return $result + ['subject' => $hash];
+            return $result + ['subject' => $hash] + ($erasure === '' ? [] : ['erasure' => $erasure]);
         } catch (AdminFailure $e) {
             $outcome = $e->error;
 

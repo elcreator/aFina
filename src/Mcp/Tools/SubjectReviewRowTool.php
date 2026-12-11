@@ -37,6 +37,7 @@ class SubjectReviewRowTool extends AfinaTool
             'local' => $schema->array()->items($schema->string())->description('Local identities as type:id, such as customer:42'),
             'external' => $schema->array()->items($schema->string())->description('External ids, such as a provider customer id'),
             'provider' => $schema->string()->description('Limit external references to this provider'),
+            'erasure' => $schema->string()->description('Erasure id instead of a person: the rows that erasure left'),
             'location' => $schema->string()->description('Location of the row, as listed by afina.subject.review')->required(),
             'id' => $schema->string()->description('Row id, as listed by afina.subject.review')->required(),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),

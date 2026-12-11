@@ -113,15 +113,28 @@ final class SubjectData
     /**
      * One page of the rows of $location to review for the subject, in primary key order after the cursor $after,
      * matched as `needs_review` is; `next` is the cursor of the following page, null at the end. Never row content.
+     * Given an erasure id instead, the rows that erasure left, as kept at erase time (its refs are gone by then).
      *
      * @return array{rows: list<array{id: string, reason: string}>, next: ?string}
      */
-    public function review(SubjectSelector $subject, string $location, ?string $after = null, int $limit = self::REVIEW_LIMIT): array
+    public function review(SubjectSelector|string $subject, string $location, ?string $after = null, int $limit = self::REVIEW_LIMIT): array
     {
         self::checkPage($location, $after);
         $db = $this->db();
+        $limit = max(1, min($limit, self::REVIEW_PAGE_MAX));
+
+        if (is_string($subject)) {
+            $rows = $this->left($db, $subject, $location)->when($after !== null, fn (Builder $q) => $q->where('row_id', '>', $after))
+                ->orderBy('row_id')->limit($limit + 1)->get(['row_id', 'reason'])
+                ->map(static fn ($r) => ['id' => (string) $r->row_id, 'reason' => (string) $r->reason])->all();
+            $more = count($rows) > $limit;
+            $rows = array_slice($rows, 0, $limit);
+
+            return ['rows' => $rows, 'next' => $more ? $rows[$limit - 1]['id'] : null];
+        }
+
         [, $rows, $locals, $externals] = $this->locate($db, $subject);
-        $page = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), $after, max(1, min($limit, self::REVIEW_PAGE_MAX)));
+        $page = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), $after, $limit);
 
         return ['rows' => $page['rows'], 'next' => $page['next']];
     }
@@ -133,14 +146,31 @@ final class SubjectData
      *
      * @return ?array{id: string, reason: string, content: array<string, mixed>}
      */
-    public function reviewRow(SubjectSelector $subject, string $location, string $id): ?array
+    public function reviewRow(SubjectSelector|string $subject, string $location, string $id): ?array
     {
         self::checkPage($location, $id);
         $db = $this->db();
+
+        if (is_string($subject)) {
+            $reason = $this->left($db, $subject, $location)->where('row_id', $id)->value('reason');
+
+            return $reason === null ? null : ['id' => $id, 'reason' => (string) $reason, 'content' => $this->content($db, $location, $id)];
+        }
+
         [, $rows, $locals, $externals] = $this->locate($db, $subject);
         $listed = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), null, 1, false, $id)['rows'][0] ?? null;
 
         return $listed === null ? null : $listed + ['content' => $this->content($db, $location, $id)];
+    }
+
+    /** The outstanding review rows of an erasure in one location. */
+    private function left(DbConnection $db, string $erasureId, string $location): Builder
+    {
+        if (!$db->table('afina_erasures')->where('id', $erasureId)->exists()) {
+            throw new \InvalidArgumentException('No erasure has that id.');
+        }
+
+        return $db->table('afina_erasure_review')->where('erasure_id', $erasureId)->where('location', $location);
     }
 
     /** @return array<string, mixed> */
@@ -389,8 +419,18 @@ final class SubjectData
 
         $removed = [];
         $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed) {
-            $found = $this->find($subject);
-            $rows = $found['rows'];
+            [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
+            $match = self::probes($locals, $externals);
+            $left = [];
+            $review = [];
+
+            foreach (array_keys(self::REVIEWED) as $location) {
+                $left[$location] = $this->scan($db, $location, $rows[$location], $match, null, PHP_INT_MAX)['rows'];
+                $first = array_slice($left[$location], 0, self::REVIEW_LIMIT);
+                $overflow = count($left[$location]) - count($first);
+                $review[$location] = ['rows' => $first, 'overflow' => $overflow, 'next' => $overflow > 0 ? $first[self::REVIEW_LIMIT - 1]['id'] : null];
+            }
+
             $now = Carbon::now();
             $summary = array_fill_keys(self::LOCATIONS, 0);
 
@@ -437,11 +477,20 @@ final class SubjectData
 
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
-                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($found['needs_review'], JSON_THROW_ON_ERROR), 'created_at' => $now,
+                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($review, JSON_THROW_ON_ERROR), 'created_at' => $now,
             ]);
-            $this->erasures->remember($erasureId, $found['identifiers'], $this->scopedExternals($subject, $rows));
+            $entries = [];
+            foreach ($left as $location => $list) {
+                foreach ($list as $row) {
+                    $entries[] = ['erasure_id' => $erasureId, 'location' => $location, 'row_id' => $row['id'], 'reason' => $row['reason']];
+                }
+            }
+            foreach (array_chunk($entries, 200) as $chunk) {
+                $db->table('afina_erasure_review')->insert($chunk);
+            }
+            $this->erasures->remember($erasureId, $identifiers, $this->scopedExternals($subject, $rows));
 
-            return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $found['needs_review']];
+            return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
 
         // After the outermost commit: a rollback must not leave rows pointing at removed bytes.

@@ -170,3 +170,21 @@ it('reads the stored content of a row on the subject\'s review list for an assis
         ->and(json_encode($log))->not->toContain('Secret Person')
         ->and((new Tools\SubjectReviewRowTool())->shouldRegister())->toBeTrue();
 });
+
+it('lists and reads the review rows of an erasure by its id, audited with the erasure', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
+
+    $listed = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts'])['data'];
+    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'request'])['data'];
+    $unknown = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => 'nope', 'location' => 'webhook_receipts'])['data'];
+    $findByErasure = afinaMcpCall(Tools\SubjectFindTool::class, ['erasure' => $erasure])['data'];
+
+    expect($listed['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
+        ->and($listed['erasure'])->toBe($erasure)
+        ->and($read['row']['content']['body']['name'])->toBe('Secret Person')
+        ->and($unknown['error'])->toBe('invalid')
+        ->and($findByErasure['error'])->toBe('invalid')
+        ->and(afinaMcpLog()->records[2]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'subject' => null, 'erasure' => $erasure, 'id' => 'u1', 'outcome' => 'ok']);
+});

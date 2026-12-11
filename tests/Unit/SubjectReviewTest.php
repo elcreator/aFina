@@ -123,3 +123,45 @@ it('reads one row on the review list, the payload of an event, and nothing off t
         ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 't1'))->toBeNull()
         ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'missing'))->toBeNull();
 });
+
+it('keeps every review row of an erasure, so they can be listed and read later by erasure id', function () {
+    (new \Elcreator\aFina\References\ExternalReferenceRepository())->attach(new \Elcreator\aFina\References\ReferenceBinding(
+        new \Elcreator\aFina\References\ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_JANA42'));
+    for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 3; $i++) {
+        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42"}');
+    }
+    afinaQa23Receipt('x1', 'payer cus_JANA42 broken');
+
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+    $id = $result['erasure_id'];
+    $stored = json_decode(DB::table('afina_erasures')->where('id', $id)->value('needs_review'), true);
+    $seen = [];
+    $after = null;
+    do {
+        $page = $this->data->review($id, 'webhook_receipts', $after, 150);
+        $seen = [...$seen, ...array_column($page['rows'], 'id')];
+        $after = $page['next'];
+    } while ($after !== null && count($seen) < 1000);
+
+    expect($result['needs_review']['webhook_receipts']['rows'])->toHaveCount(SubjectData::REVIEW_LIMIT)
+        ->and($result['needs_review']['webhook_receipts']['overflow'])->toBe(4)
+        ->and($result['needs_review']['webhook_receipts']['next'])->toBe('o199')
+        ->and($stored)->toBe($result['needs_review'])
+        ->and($seen)->toBe([...array_map(static fn ($i) => sprintf('o%03d', $i), range(0, 202)), 'x1'])
+        ->and($this->data->review($id, 'facts', null, 10))->toBe(['rows' => [], 'next' => null])
+        ->and($this->data->reviewRow($id, 'webhook_receipts', 'x1'))->toBe(['id' => 'x1', 'reason' => 'not_json', 'content' => ['body' => 'payer cus_JANA42 broken']])
+        ->and($this->data->reviewRow($id, 'webhook_receipts', 'r9'))->toBeNull()
+        ->and(fn () => $this->data->review('00000000-0000-0000-0000-000000000000', 'webhook_receipts', null, 10))->toThrow(InvalidArgumentException::class);
+});
+
+it('lists the review rows of an erasure in the console by erasure id', function () {
+    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+
+    [$code, $out] = afinaQa23Run(new SubjectReviewCommand(), ['--erasure' => $id, '--location' => 'webhook_receipts'], [$this->data]);
+    [$bad] = afinaQa23Run(new SubjectReviewCommand(), ['--erasure' => 'nope', '--location' => 'webhook_receipts'], [$this->data]);
+
+    expect($code)->toBe(0)
+        ->and(preg_split('/\R/', trim($out)))->toBe(['u1 bare_local_id', 'end of list'])
+        ->and($bad)->toBe(1);
+});
