@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with
+  `CapturesApproval`, queueing one capture, so an approval whose notification was lost is still captured before the
+  provider reverses it. A lookup repeating the approval leaves a queued capture and its backoff as they are. A lookup
+  also applies `CAPTURE_REVERSED` naming its capture for a partially captured payment.
 - Added: operator cancel of a pending payment. Optional `Finance\Contracts\CancelsPayment` (`cancelPayment()`,
   answers `PaymentCancelResult::canceled()`, `alreadyFinal()` or `unknown()`) lets a provider close a payment still
   open; `Finance\Payments\PaymentCancels` calls it once per payment through the `OperationRunner` (financial write,

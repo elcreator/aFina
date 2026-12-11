@@ -252,8 +252,12 @@ waiting for the customer (see [Pending payments](../finance.md#pending-payments)
   is unclear.
 - Return the facts the remote state proves now: `CAPTURE` (money taken), `PENDING` (the customer finished, money on
   its way), `EXPIRED` or `CANCELED` (it can no longer be paid, e.g. a checkout past its time limit or an order the
-  provider no longer finds), `FAILURE` (declined). Each names the payment asked by its remote id or by
-  `paymentRef` = `$request->payment->id`.
+  provider no longer finds), `FAILURE` (declined). With `CapturesApproval`, also `APPROVED` (the payer approved and
+  the order waits for its capture); aFina queues the capture and never captures from the lookup itself; without it
+  an `APPROVED` fact is ignored. `CAPTURE_REVERSED` with `captureRef` set to the capture's `providerFactId`,
+  in any order with the capture in the same answer; one without `captureRef`, or naming no capture recorded or
+  reported, is ignored. Each names
+  the payment asked by its remote id or by `paymentRef` = `$request->payment->id`.
 - Give each fact the same `providerFactId` a notification of that state would carry. That is what keeps a capture
   reported by both a lookup and a notification to one journal row and one event.
 - `EXPIRED` or `CANCELED` fails the payment and lets the order open the next attempt. Report it only when the
@@ -384,7 +388,9 @@ aFina records it like a dashboard refund:
 - a refund row of origin `provider`, counted against the capture.
 
 A repeat is a duplicate. A reversal of more than is left, or of a capture aFina has not recorded, is quarantined
-(`over_refund`, `refund_parent_unknown`) for an operator.
+(`over_refund`, `refund_parent_unknown`) for an operator. A status lookup has no receipt to quarantine: when it reports
+a final capture with a reversal that cannot be applied, neither is recorded (a warning is logged) until the answer
+is consistent.
 
 **Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
 an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
