@@ -4,8 +4,8 @@ namespace Elcreator\aFina\Finance\Contracts;
 
 /**
  * Optional for a payment provider whose API requires the payer's contact to open a payment (e.g. an email on every
- * transaction). Finance then passes PaymentRequest::$payer with only the fields named here, as the order holds them;
- * any field may still be null. A provider without this interface always gets a null payer.
+ * transaction). Finance then passes PaymentRequest::$payer with only the fields named here, as the order holds them:
+ * never null when the method names a field, though any field may be null. Otherwise the payer is null.
  */
 interface NeedsPayerContact
 {

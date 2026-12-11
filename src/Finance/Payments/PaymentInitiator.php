@@ -176,16 +176,19 @@ final class PaymentInitiator
         return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result, $operation->error), $operation, $result);
     }
 
-    /** Only the contact fields the provider declares for the method; none for a provider that declares nothing. */
+    /**
+     * Only the contact fields the provider declares for the method, never null once it declares any (an order without
+     * a contact gives an empty one); null for a provider that declares none.
+     */
     private static function payer(object $provider, string $methodCode, ?PayerContact $payer): ?PayerContact
     {
-        if ($payer === null || !$provider instanceof NeedsPayerContact) {
+        if (!$provider instanceof NeedsPayerContact) {
             return null;
         }
 
         $fields = array_values(array_intersect(PayerContact::FIELDS, $provider->payerContactFields($methodCode)));
 
-        return $fields === [] ? null : $payer->only($fields);
+        return $fields === [] ? null : ($payer ?? new PayerContact())->only($fields);
     }
 
     /** What the runner stores for a create() answer: only a usable payment counts as done. */

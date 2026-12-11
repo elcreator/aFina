@@ -551,6 +551,7 @@ it('passes the order\'s contact only to a provider that asks for it, without sto
     $paid = afinaCheckoutPay($contact['key'], afinaBridgeOrder());
     $refused = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => ['email' => 'bob@example.com']]));
     afinaCheckoutPay($card['key'], afinaBridgeOrder(extra: ['user_info' => ['name' => 'Cy', 'email' => 'cy@example.com']]));
+    $anonymous = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => []]));
 
     // Order ingest keeps the order snapshot by design (privacy.md); every other row and every payment event must not.
     $rows = json_encode(DB::table('afina_events')->where('source', '<>', 'scommerce')->get()->all());
@@ -560,9 +561,10 @@ it('passes the order\'s contact only to a provider that asks for it, without sto
     }
 
     expect($paid['success'])->toBeTrue()
-        ->and(DB::table('afina_events')->where('source', '<>', 'scommerce')->where('event_type', 'PaymentFailed')->count())->toBe(1)
-        ->and(AfinaBridgeContactProvider::$payers)->toEqual([new PayerContact('ann@example.com', 'Ann Buyer'), new PayerContact('bob@example.com')])
+        ->and(DB::table('afina_events')->where('source', '<>', 'scommerce')->where('event_type', 'PaymentFailed')->count())->toBe(2)
+        ->and(AfinaBridgeContactProvider::$payers)->toEqual([new PayerContact('ann@example.com', 'Ann Buyer'), new PayerContact('bob@example.com'), new PayerContact()])
         ->and($refused)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::DECLINED])
+        ->and($anonymous)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::DECLINED])
         ->and(json_encode(afinaFinanceMock()->created))->not->toContain('cy@example.com')->not->toContain('Cy')
         ->and($rows . json_encode($this->log->records))->not->toContain('ann@example.com')->not->toContain('Ann Buyer')->not->toContain('bob@example.com');
 });

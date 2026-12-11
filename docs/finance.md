@@ -31,7 +31,8 @@ operations come later.
 - **Payer contact.** A provider that implements `Finance\Contracts\NeedsPayerContact` names the contact fields
   (`email`, `name`, `phone`) a method needs. A caller passes the order's contact as `PaymentInitiation::$payer`
   (`Finance\Data\PayerContact`); `PaymentInitiator` hands the provider `PaymentRequest::$payer` with only the
-  declared fields, and null to any other provider. The contact is not part of the operation body, the payment row,
+  declared fields (an empty contact when the order has none), and null when the method declares no field or the
+  provider has no such interface. The contact is not part of the operation body, the payment row,
   `PaymentRequest::toArray()` or any event, so a contact changed between retries keeps the same payment. A missing
   field is the provider's to refuse; Finance never refuses or fills one in. See [privacy](privacy.md#payer-contact-for-payment-providers).
 ## Webhook receipts

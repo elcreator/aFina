@@ -158,10 +158,17 @@ it('hands a declaring provider only the fields it asks for, and stores none of t
 it('gives no payer to a provider without the contract or for a method that needs none', function () {
     afinaPayerPay(AfinaPayerPlainProvider::ID, $this->payer);
     afinaPayerPay(AfinaPayerContactProvider::ID, $this->payer, 'blik');
-    afinaPayerPay(AfinaPayerContactProvider::ID, null, 'card', '901');
 
     expect(afinaPayerProvider(AfinaPayerPlainProvider::ID)->payers)->toBe([null])
-        ->and(afinaPayerProvider(AfinaPayerContactProvider::ID)->payers)->toBe([null, null]);
+        ->and(afinaPayerProvider(AfinaPayerContactProvider::ID)->payers)->toBe([null]);
+});
+
+it('gives a declaring provider an empty contact when the caller has none, so it can refuse', function () {
+    $initiated = afinaPayerPay(AfinaPayerContactProvider::ID, null);
+
+    expect(afinaPayerProvider(AfinaPayerContactProvider::ID)->payers)->toEqual([new PayerContact()])
+        ->and($initiated->status)->toBe('failed')
+        ->and(DB::table('afina_payments')->where('uuid', $initiated->paymentId)->value('failure_code'))->toBe('payer_contact_missing');
 });
 
 it('lets the provider refuse a payment whose order has no email', function () {
