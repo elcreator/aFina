@@ -20,7 +20,7 @@ need it.
 ## Static analysis
 
 PHPStan runs at level 5 over `src/`. `tests/phpstan/bootstrap.php` borrows the core autoloader (`EVO_CORE_PATH`, else
-`EVO_CORE_PATH_TEST`), `tests/phpstan/stubs.php` and the test stubs declare the optional dependencies (sCommerce, eMCP,
+`EVO_CORE_PATH_TEST`; without either it uses this package's own `vendor/` after `composer install`), `tests/phpstan/stubs.php` and the test stubs declare the optional dependencies (sCommerce, eMCP,
 laravel/json-schema), and `tests/phpstan/baseline.neon` holds what is left. Fix new errors rather than extending the
 baseline.
 

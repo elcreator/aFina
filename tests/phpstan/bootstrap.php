@@ -8,14 +8,18 @@
 
 $core = getenv('EVO_CORE_PATH') ?: getenv('EVO_CORE_PATH_TEST') ?: dirname(__DIR__, 3) . '/evolution/core';
 $core = rtrim(str_replace('\\', '/', $core), '/');
+// After a `composer install` in this package its own autoloader carries the dependencies.
+$package = dirname(__DIR__, 2) . '/vendor/autoload.php';
 
-if (!is_file($core . '/vendor/autoload.php')) {
-    fwrite(STDERR, "PHPStan needs an Evolution CMS core to borrow an autoloader from.\n"
-        . "Looked in: {$core}\nSet EVO_CORE_PATH to point at one.\n");
+if (is_file($core . '/vendor/autoload.php')) {
+    require $core . '/vendor/autoload.php';
+} elseif (is_file($package)) {
+    require $package;
+} else {
+    fwrite(STDERR, "PHPStan needs an autoloader: run `composer install` here or set EVO_CORE_PATH to an Evolution CMS core.\n"
+        . "Looked in: {$core}\n");
     exit(1);
 }
-
-require $core . '/vendor/autoload.php';
 
 spl_autoload_register(static function (string $class): void {
     $prefix = 'Elcreator\\aFina\\';
