@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Operator review inbox: optional `Review\ReviewSource` (registered in `Review\ReviewSources`) lets a package hand over
+  cases a person must look at. A Reviews tab in the module (filter by source and code, Resolve and Dismiss with a
+  reason and confirmation under `afina_manage`), `reviews_open` in `afina.health`, the read-only MCP tool
+  `afina.reviews`, and the daily command `afina:reviews:digest` mailing counts to the new `operator_email` (new
+  table `afina_review_digests`; config `reviews.overdue_days`, `reviews.digest_at`).
 - Finance webhooks verified before a connection's account key is bound wait as `awaiting_binding` (no alert) instead of
   `binding_mismatch`; `bindAccountKey()` releases them in its transaction and the receipts run processes each once,
   checking the reported account against the real key. Config `finance.awaiting_binding_days` (default 7): after it,

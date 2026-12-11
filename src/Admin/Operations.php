@@ -58,6 +58,10 @@ use Elcreator\aFina\SCommerce\OrderBackfill;
 use Elcreator\aFina\SCommerce\OrderBackfillException;
 use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewSource;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -189,7 +193,94 @@ final class Operations
             ],
             'finance' => Schema::hasTable('afina_payments'),
             'remote_transport' => $this->remoteEnabled(),
+            'reviews_open' => $this->reviewCounts(),
         ];
+    }
+
+    /**
+     * Open reviews per source (Review\ReviewSource); a source that fails is left out. Needs afina_view.
+     *
+     * @return array<string, int>
+     */
+    public function reviewCounts(): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $out = [];
+
+        foreach ($this->reviewSources()->all() as $key => $source) {
+            try {
+                $out[$key] = max(0, $source->openCount(null));
+            } catch (\Throwable) {
+                // one package's table never breaks health or a badge
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The open reviews of every source, or of one (`source`) or one code (`code`), a page each (`page`, from 1).
+     * What a source reports is cut and scrubbed (ReviewItem); a failing source is shown as failed.
+     *
+     * @param array<string, mixed> $a
+     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int, choices: list<array{source: string, label: string}>}
+     */
+    public function reviews(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $only = $this->text($a, 'source', 64);
+        $code = $this->text($a, 'code', 64);
+        $page = $this->int($a, 'page', 1, 1, 100000);
+        $sources = $this->reviewSources()->all();
+
+        if ($only !== '' && !isset($sources[$only])) {
+            throw AdminFailure::invalid('source', 'Unknown review source "' . SecretMask::redact($only, 64) . '"; known: ' . implode(', ', array_keys($sources)) . '.');
+        }
+
+        $out = [];
+        $choices = [];
+        $total = 0;
+
+        foreach ($sources as $key => $source) {
+            $label = $this->reviewLabel($key, $source);
+            $choices[] = ['source' => $key, 'label' => $label];
+            $entry = ['source' => $key, 'label' => $label, 'open' => 0, 'items' => [], 'has_more' => false, 'failed' => false];
+
+            try {
+                $entry['open'] = max(0, $source->openCount(null));
+                $total += $entry['open'];
+
+                if ($only === '' || $only === $key) {
+                    $items = array_slice($source->open($page, $code === '' ? [] : ['code' => $code]), 0, ReviewSource::PAGE_SIZE);
+                    $entry['items'] = array_map(static fn ($item) => $item->toArray(), $items);
+                    $entry['has_more'] = count($items) >= ReviewSource::PAGE_SIZE;
+                }
+            } catch (\Throwable $e) {
+                $entry['failed'] = true;
+                $this->logger()->warning('aFina review source failed.', ['source' => $key, 'error' => $e::class]);
+            }
+
+            if ($only === '' || $only === $key) {
+                $out[] = $entry;
+            }
+        }
+
+        return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices];
+    }
+
+    /** A source whose label fails is shown by its key, not as a broken tab. */
+    private function reviewLabel(string $key, ReviewSource $source): string
+    {
+        try {
+            return $source->label();
+        } catch (\Throwable) {
+            return $key;
+        }
+    }
+
+    private function reviewSources(): ReviewSources
+    {
+        return $this->app->make(ReviewSources::class);
     }
 
     /** @param array<string, mixed> $a */
@@ -1010,6 +1101,49 @@ final class Operations
         }
 
         return ['document' => $document, 'deadline' => $waived->toArray(true)];
+    }
+
+    /**
+     * Closes an open review as done (the cause was dealt with). The source records the manager and the reason.
+     *
+     * @param array<string, mixed> $a source, id, reason, confirm
+     */
+    public function reviewResolve(array $a): array
+    {
+        return $this->reviewClose($a, 'resolved');
+    }
+
+    /**
+     * Closes an open review without acting on it (judged harmless). The source records the manager and the reason.
+     *
+     * @param array<string, mixed> $a source, id, reason, confirm
+     */
+    public function reviewDismiss(array $a): array
+    {
+        return $this->reviewClose($a, 'dismissed');
+    }
+
+    /** @param array<string, mixed> $a */
+    private function reviewClose(array $a, string $status): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $key = $this->required($a, 'source', 64);
+        $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['id']; // as listed: a source id is never trimmed
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
+
+        try {
+            $status === 'resolved' ? $source->resolve($id, $this->access->actorId(), $reason) : $source->dismiss($id, $this->access->actorId(), $reason);
+        } catch (ReviewException $e) {
+            throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        }
+
+        $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => $status, 'actor' => $this->access->actorId()]);
+
+        return ['source' => $key, 'id' => $id, 'status' => $status];
     }
 
     /**
