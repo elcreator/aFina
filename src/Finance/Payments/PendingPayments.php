@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\Contracts\CapturesApproval;
 use Elcreator\aFina\Finance\Contracts\ReportsPaymentStatus;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
@@ -24,8 +25,12 @@ use Illuminate\Support\Facades\DB;
  */
 final class PendingPayments
 {
-    /** Fact kinds a status lookup may report; refund and invoice facts come only from their own paths. */
-    private const KINDS = [FactKind::CAPTURE, FactKind::PENDING, FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED];
+    /**
+     * Fact kinds a status lookup may report; refund and invoice facts come only from their own paths. APPROVED only from
+     * a provider with CapturesApproval, CAPTURE_REVERSED only for a partially captured payment and naming its capture.
+     */
+    private const KINDS = [FactKind::CAPTURE, FactKind::PENDING, FactKind::APPROVED, FactKind::FAILURE, FactKind::EXPIRED,
+        FactKind::CANCELED, FactKind::CAPTURE_REVERSED];
 
     public function __construct(
         private ConnectionRepository $connections,
@@ -183,14 +188,16 @@ final class PendingPayments
             PendingPayment::fromRow($row),
         ));
         $changed = false;
+        // An approval is only queued for a capture the provider can make (as FactKind::APPROVED promises).
+        $approves = $provider instanceof CapturesApproval;
 
         foreach ($facts->facts as $fact) {
-            if (!self::belongs($fact, $row)) {
+            if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)) {
                 continue; // a lookup speaks only for the payment it was asked about
             }
 
             try {
-                $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid), 3);
+                $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid, true), 3);
             } catch (QuarantineException) {
                 continue; // no receipt to quarantine: the provider still holds the state, asked again later
             }
@@ -217,6 +224,11 @@ final class PendingPayments
     private static function belongs(ProviderFact $fact, object $row): bool
     {
         if ($fact->invoice !== null || !in_array($fact->kind, self::KINDS, true)) {
+            return false;
+        }
+
+        // A reversal proves itself only against a recorded capture; a pending payment has none.
+        if ($fact->kind === FactKind::CAPTURE_REVERSED && ($fact->captureRef === null || $row->status !== PaymentStatus::PARTIALLY_CAPTURED)) {
             return false;
         }
 
