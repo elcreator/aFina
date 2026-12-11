@@ -1,8 +1,8 @@
 # Finance
 
 `Elcreator\aFina\Finance` is an optional layer for payment providers, with its own service provider. The kernel
-never references it. It covers opening payments, recording verified captures and refunds. Capture and deposit
-operations come later.
+never references it. It covers opening payments, the capture a payment owes once its payer approved it at the
+provider, and recording verified captures and refunds. Authorize/void and deposit operations come later.
 
 ## Payment providers
 
@@ -254,7 +254,8 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
   whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
 - **Payments.** An `unknown` payment create is looked up on the checkout's next attempt with the same intent (see
-  **Payments** above). `afina:finance:recover` also looks up pending payments (see **Pending payments** below).
+  **Payments** above). `afina:finance:recover` also looks up pending payments (see **Pending payments** below) and
+  runs the captures approved payments owe (see **Capture after approval** below).
 
 ## Pending payments
 
@@ -297,6 +298,38 @@ payment of such a provider would wait for ever, and the order could not be paid 
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
   package that sweeps its own; it never reads `afina_payments` itself.
+
+## Capture after approval
+
+Some providers move money only after the merchant's server captures a payment the payer approved at the provider. A
+PayPal order is one. Such a provider implements the optional `Finance\Contracts\CapturesApproval` (see
+[the provider contract](integration/payment-provider.md#a-payment-provider)).
+
+- **Triggers.** A `FactKind::APPROVED` fact is recorded like `PENDING` (stage `processing`, no event). It also queues
+  the payment's capture in the same transaction: `afina_payments.capture_due_at`. The provider's return route may call
+  `Payments\ApprovalCaptures::captureReturned()` when the payer comes back. `afina:finance:recover` runs the queued
+  captures that are due (`sweep()`, up to `--limit`). Only a `pending` payment of a provider connection with no
+  `capture_error` is captured; a failed one, such as an approval the provider reversed, is never queued.
+- **Once.** Under the payment lock the payment is checked and committed. `captureApproval()` then runs through the
+  `OperationRunner` as a financial write, with one key per payment (`afina.payment.capture:<connection>:<payment uuid>`)
+  and query recovery. Repeated and concurrent triggers therefore call the provider once. An unclear outcome is looked
+  up with `findApprovalCapture()` and sent again with the same key only when the provider proves it absent.
+- **Money from the answer.** The facts of a captured answer are journaled, and the payment taken off the queue, in
+  one transaction under the payment lock. They are deduplicated with the provider's notification by `providerFactId`,
+  so either order gives one journal row and one `PaymentCaptured`. A refused capture fails the payment once, with the
+  provider's code (outcome `failure`, one `PaymentFailed`).
+- **Waiting.** Not approved yet and unknown outcomes are tried again after 1 minute, then 2, 4 and so on, up to 60
+  minutes (`capture_attempts`). After 24 not-approved answers in a row
+  (`capture_not_approved`) the entry is dropped; an unknown outcome or an `APPROVED` fact restarts that count, and a
+  later `APPROVED` fact queues a dropped one again. An `APPROVED` fact recorded while a try is in flight
+  (`capture_approvals` counts them) keeps the capture due at once instead of taking that try's backoff.
+- **Errors.** An answer that names another payment, or that the journal refuses (such as `over_capture`), records
+  nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; no screen shows it
+  yet. A capture or failure recorded otherwise (by a notification) takes the payment off the queue.
+- **Reversals.** A `FactKind::CAPTURE_REVERSED` fact (the provider took back captured money, such as a chargeback)
+  is recorded like a refund made in the provider's dashboard:
+  - one `refund` row with effect `reversed`, `refunded_minor` and one `PaymentRefunded` with `reason` `capture_reversed`;
+  - more than the capture, or a capture not recorded yet, is quarantined (`over_refund`, `refund_parent_unknown`).
 
 ## Internal payment sources
 

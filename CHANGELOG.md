@@ -16,6 +16,15 @@
   capture opens it again and refuses a decision on the review id `<uuid>@<captured_minor>` listed before it; earlier
   late captures are backfilled). `afina.payments` and the Payments tab show the
   `late_capture` mark and, for pending and partially captured payments, the status lookups (`poll`).
+- Added: capture after the payer approved at the provider. A new `FactKind::APPROVED` queues the payment's capture
+  (`afina_payments.capture_due_at`, `capture_attempts`, `capture_not_approved`, `capture_approvals`, `capture_error`). The optional
+  `Finance\Contracts\CapturesApproval` is called once per payment through the `OperationRunner`, from the provider's
+  return route (`Payments\ApprovalCaptures::captureReturned()`) or `afina:finance:recover`, with query recovery. The
+  facts of its answer record the money at once, deduplicated with the later notification. A refused capture fails the
+  payment. `ProviderFact::toArray()`/`fromArray()`.
+- Added: `FactKind::CAPTURE_REVERSED` for money the provider took back from a recorded capture. It is recorded like a
+  dashboard refund (effect `reversed`, `PaymentRefunded` with reason `capture_reversed`); more than captured is
+  quarantined as `over_refund`.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

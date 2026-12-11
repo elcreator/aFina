@@ -53,6 +53,9 @@ use Illuminate\Support\Str;
  * refund row for a provider refund another row holds links nothing and is quarantined as
  * `refund_mismatch`, with QuarantineException::$claimedBy naming the holder.
  *
+ * An approved fact is recorded as a pending one and queues the payment's capture (capture_due_at). A capture
+ * reversal is recorded as a refund made outside aFina, with effect `reversed`.
+ *
  * A fact that carries a subscription invoice (ProviderFact::$invoice) needs no payment opened before: a capture
  * opens one payment per invoice and publishes SubscriptionInvoicePaid, and its PaymentCaptured waits until the
  * invoice is allocated to an order (see SubscriptionInvoices); a failure publishes SubscriptionInvoiceFailed and
@@ -92,11 +95,14 @@ final class PaymentJournal
         return match ($fact->kind) {
             // A failure the provider proved is final: a late or replayed pending notice does not revive it.
             FactKind::PENDING => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact, self::processing($payment)),
+            FactKind::APPROVED => $payment->failure_fact_id !== null ? self::UNCHANGED
+                : $this->advance($payment, PaymentStatus::PENDING, $fact, self::processing($payment) + self::captureDue($payment)),
             FactKind::CAPTURE => $this->capture($payment, $connection, $fact, $causationId),
             FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED => $this->fail($payment, $fact, $causationId),
             FactKind::REFUND => $this->refund($payment, $connection, $fact, $causationId),
             FactKind::REFUND_FAILED => $this->refundFailed($payment, $connection, $fact),
             FactKind::REFUND_PENDING => $this->refundPending($payment, $connection, $fact),
+            FactKind::CAPTURE_REVERSED => $this->refund($payment, $connection, self::reversalAsRefund($fact), $causationId, true),
         };
     }
 
@@ -179,6 +185,35 @@ final class PaymentJournal
             && ($payment->pending_stage ?? null) !== PaymentStatus::PROCESSING ? ['pending_stage' => PaymentStatus::PROCESSING] : [];
     }
 
+    /**
+     * An approved payment that stays pending owes one capture: queued for ApprovalCaptures now. A payment already
+     * queued is due now and restarts its not-approved count, so neither the backoff of an earlier not-approved answer
+     * delays the capture nor a try in flight that answers not approved drops this approval.
+     * One whose capture answer could not be recorded (capture_error, for an operator) is left as it is.
+     */
+    private static function captureDue(object $payment): array
+    {
+        if (PaymentStatus::advance($payment->status, PaymentStatus::PENDING) !== PaymentStatus::PENDING || ($payment->capture_error ?? null) !== null) {
+            return [];
+        }
+
+        $approvals = (int) ($payment->capture_approvals ?? 0) + 1;
+
+        if (($payment->capture_due_at ?? null) !== null) {
+            return ['capture_due_at' => Carbon::now(), 'capture_not_approved' => 0, 'capture_approvals' => $approvals];
+        }
+
+        return ['capture_due_at' => Carbon::now(), 'capture_attempts' => 0, 'capture_not_approved' => 0, 'capture_approvals' => $approvals];
+    }
+
+    /** A reversal is journaled as a refund made outside aFina, under the reversal's own provider id. */
+    private static function reversalAsRefund(ProviderFact $fact): ProviderFact
+    {
+        return new ProviderFact(FactKind::REFUND, $fact->providerFactId, $fact->remotePaymentId, $fact->paymentRef, $fact->money,
+            $fact->occurredAt, $fact->methodCode, $fact->evidence, $fact->reason !== '' ? $fact->reason : FactKind::CAPTURE_REVERSED->value,
+            null, $fact->captureRef, $fact->fees);
+    }
+
     private function fail(object $payment, ProviderFact $fact, string $causationId): string
     {
         if ($payment->failure_fact_id !== null) {
@@ -210,6 +245,7 @@ final class PaymentJournal
             'failure_outcome' => $fact->kind->value,
             'failure_fact_id' => $fact->providerFactId,
             'failed_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
+            'capture_due_at' => null, // a failed payment owes no capture
             'version' => (int) $payment->version + 1,
             'updated_at' => $now,
         ]);
@@ -286,7 +322,7 @@ final class PaymentJournal
             'event_id' => $eventId,
         ]);
 
-        $extra = ['captured_minor' => $captured];
+        $extra = ['captured_minor' => $captured] + ($captured >= (int) $payment->amount_minor ? ['capture_due_at' => null] : []);
 
         // The failure stays recorded once a first partial capture moved the status on, so each later capture is reported too;
         // a failure stored before failure_outcome existed has only failure_code, or only the late capture stamp.
@@ -350,7 +386,7 @@ final class PaymentJournal
         }
     }
 
-    private function refund(object $payment, ConnectionInterface $connection, ProviderFact $fact, string $causationId): string
+    private function refund(object $payment, ConnectionInterface $connection, ProviderFact $fact, string $causationId, bool $reversal = false): string
     {
         $money = $fact->money;
 
@@ -451,7 +487,7 @@ final class PaymentJournal
             'currency' => $money->currency,
             'provider_fact_id' => $fact->providerFactId,
             'parent_fact_id' => $capture->fact_id,
-            'effect_code' => 'refunded',
+            'effect_code' => $reversal ? 'reversed' : 'refunded',
             'occurred_at' => Timestamp::parse($fact->occurredAt)->format('Y-m-d H:i:s.v'),
             'recorded_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v'),
             'evidence_hash' => Jcs::hash($fact->evidence === [] ? new \stdClass() : $fact->evidence),
