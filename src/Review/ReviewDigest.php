@@ -60,18 +60,17 @@ final class ReviewDigest
 
             try {
                 $open = $source->openCount(null);
-
-                $seen[] = $key;
-
-                if ($open <= 0) {
-                    continue;
-                }
-
-                $fresh = $since === null ? $open : $source->openCount($since);
-                $late = max(0, $open - $source->openCount($cutoff));
+                $fresh = $open <= 0 || $since === null ? $open : $source->openCount($since);
+                $late = $open <= 0 ? 0 : max(0, $open - $source->openCount($cutoff));
             } catch (\Throwable) {
                 $failed[] = $key; // a broken source never stops the others' digest
 
+                continue;
+            }
+
+            $seen[] = $key; // only when every count succeeded
+
+            if ($open <= 0) {
                 continue;
             }
 

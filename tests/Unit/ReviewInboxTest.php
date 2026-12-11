@@ -22,6 +22,7 @@ final class FakeReviewSource implements ReviewSource
     public array $rows = [];
     public array $closed = [];
     public bool $broken = false;
+    public bool $sinceBroken = false;
 
     public function __construct(private string $key = 'fake')
     {
@@ -40,6 +41,7 @@ final class FakeReviewSource implements ReviewSource
     public function openCount(?DateTimeInterface $since = null): int
     {
         $this->broken && throw new RuntimeException('db down');
+        $since !== null && $this->sinceBroken && throw new RuntimeException('db down');
 
         return count(array_filter($this->rows, fn ($r) => $r['open'] && ($since === null || Carbon::parse($r['at'])->gte($since))));
     }
@@ -342,4 +344,20 @@ it('keeps a long review id whole so the list and the close action agree', functi
 
     expect($shown)->toBe([$id])
         ->and(fn () => new ReviewItem(str_repeat('a', ReviewItem::MAX_ID_BYTES + 1), 'X', 's', Carbon::now(), 't'))->toThrow(InvalidArgumentException::class);
+});
+
+it('does not advance the watermark of a source whose later count failed', function () {
+    $other = new FakeReviewSource('other');
+    $other->rows = ['9' => ['code' => 'X', 'at' => '2026-12-06 07:00:00', 'open' => true]];
+    $other->sinceBroken = true;
+    $this->app->make(ReviewSources::class)->add($other);
+
+    Carbon::setTestNow('2026-12-06 08:00:00');
+    $first = $this->app->make(ReviewDigest::class)->run();
+    $other->sinceBroken = false;
+    Carbon::setTestNow('2026-12-07 08:00:00');
+    $second = $this->app->make(ReviewDigest::class)->run();
+
+    expect($first['counts'])->not->toHaveKey('other')
+        ->and($second['counts']['other'])->toBe(['open' => 1, 'new' => 1, 'overdue' => 0]);
 });
