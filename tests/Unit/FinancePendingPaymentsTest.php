@@ -902,5 +902,6 @@ it('never leaves a stopped payment with a closed review when an operator decides
 
     expect($seen)->not->toBeNull()
         ->and($row->capture_error)->toBe('capture_fact_conflict')
-        ->and($row->capture_error_reviewed_at === null || $seen === $row->capture_error)->toBeTrue();
+        ->and($row->capture_error_reviewed_at === null || $seen === $row->capture_error)->toBeTrue()
+        ->and([$seen, (int) $row->capture_error_seq])->toBe(['capture_fact_conflict', 2]);
 });

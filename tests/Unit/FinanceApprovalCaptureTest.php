@@ -841,7 +841,9 @@ it('requeues the capture on resolve when the return route met a provider that ca
 
     $reviews->resolve($uuid . '@1', '42', 'The provider now supports captures.');
 
-    expect(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull();
+    expect(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull()
+        ->and(afinaApprovalSweep())->toBe(1)
+        ->and(array_map(static fn ($i) => $i->id, $reviews->open(1)))->toBe([$uuid . '@2']);
 });
 
 it('does not requeue a resolved capture that a newer error stopped again during the decision', function () {
