@@ -458,6 +458,8 @@ return [
     'ui_refund_request_amount_minor' => 'Amount in minor units (1250 = 12.50)',
     'ui_refund_request_confirm' => 'Return this amount in :currency to the payer now; this cannot be undone',
     'ui_refund_request_approve' => 'Approve and refund',
+    'ui_refund_request_retry' => 'Send the approved refund',
+    'ui_refund_request_retry_hint' => 'The approval was stored but its refund was never reserved. Sending repeats the same refund with the approved amount, so the money goes back at most once.',
     'ui_refund_request_reject' => 'Reject',
     'ui_refund_request_requested' => 'waiting',
     'ui_refund_request_approved' => 'approved, refund in progress',

@@ -102,6 +102,17 @@
                                         <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_refund_request_reject') }}</button>
                                     </form>
                                 </details>
+                            @elseif($canRefund && $q['status'] === 'approved' && $q['refund'] === null)
+                                {{-- An approval whose call died before the refund was reserved: approving again replays the stored decision under the same key. --}}
+                                <details class="af-act"><summary>{{ $ui->t('ui_refund_request_retry') }}</summary>
+                                    <form class="af-form" method="post" action="{{ $ui->action('payments/refund-requests/approve') }}">
+                                        @include('aFina::manager.partials.form')
+                                        <input type="hidden" name="request" value="{{ $q['id'] }}">
+                                        <p class="af-small">{{ $ui->t('ui_refund_request_retry_hint') }}</p>
+                                        <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_refund_request_confirm', ['currency' => $q['currency']]) }}</label>
+                                        <button type="submit" class="af-btn">{{ $ui->t('ui_refund_request_retry') }}</button>
+                                    </form>
+                                </details>
                             @endif
                         </td>
                     </tr>

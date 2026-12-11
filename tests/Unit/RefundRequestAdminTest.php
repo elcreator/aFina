@@ -127,3 +127,24 @@ it('shows waiting requests in the Payments tab and decides them with afina_refun
     expect($rejected->headers->get('Location'))->toContain('notice=refund_request_rejected')
         ->and(afinaManagerGet(['tab' => 'payments', 'request_status' => 'rejected'])->getContent())->toContain('outside the period');
 });
+
+it('lets a manager finish an approval that died before its refund was reserved, under the same key, once', function () {
+    $id = afinaAdminRequest();
+    $mock = afinaFinanceMock();
+    // The approving call stored its decision and died before PaymentRefunder reserved anything.
+    DB::table('afina_refund_requests')->where('uuid', $id)->update(['status' => 'approved', 'approved_minor' => 3000, 'decided_by' => 'manager:9',
+        'decided_at' => Carbon::now()]);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::REFUND]);
+
+    expect(afinaManagerGet(['tab' => 'payments'])->getContent())->toContain('Send the approved refund');
+
+    $done = afinaManagerPost('refundRequestApprove', ['request' => $id, 'confirm' => '1']);
+
+    expect($done->headers->get('Location'))->toContain('notice=refund_request_refunded')
+        ->and(afinaManagerPost('refundRequestApprove', ['request' => $id, 'confirm' => '1'])->headers->get('Location'))->toContain('notice=refund_request_refunded')
+        ->and(DB::table('afina_refunds')->get(['amount_minor', 'request_key'])->map(fn ($r) => (array) $r)->all())
+        ->toBe([['amount_minor' => 3000, 'request_key' => 'afina.refund_request:' . $id]])
+        ->and($mock->refunds)->toHaveCount(1)
+        ->and(DB::table('afina_refund_requests')->value('decided_by'))->toBe('manager:9')
+        ->and(afinaManagerGet(['tab' => 'payments'])->getContent())->not->toContain('Send the approved refund');
+});
