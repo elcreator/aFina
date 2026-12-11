@@ -3,7 +3,7 @@
 namespace Elcreator\aFina\Delivery;
 
 use Carbon\Carbon;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -307,7 +307,7 @@ final class Parking
      */
     public static function withLockWait(DbConnection $db, int $seconds, \Closure $sync): mixed
     {
-        if (!$db instanceof \Illuminate\Database\Connection || !in_array($db->getDriverName(), ['mysql', 'mariadb'], true)) {
+        if (!in_array($db->getDriverName(), ['mysql', 'mariadb'], true)) {
             return $sync();
         }
 

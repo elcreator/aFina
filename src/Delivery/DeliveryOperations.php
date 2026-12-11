@@ -5,7 +5,7 @@ namespace Elcreator\aFina\Delivery;
 use Carbon\Carbon;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Security\SecretMask;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;

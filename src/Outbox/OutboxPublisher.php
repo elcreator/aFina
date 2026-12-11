@@ -16,7 +16,7 @@ use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Minimisation\ForbiddenDataException;
 use Elcreator\aFina\Minimisation\PanScanner;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 

@@ -5,7 +5,7 @@ namespace Elcreator\aFina\Documents;
 use Carbon\Carbon;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\SecretMask;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 
 /**
  * The rows of `afina_document_deadlines`, one per document and kind: what the package declared and the

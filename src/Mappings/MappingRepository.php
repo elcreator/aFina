@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Mappings;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Security\SecretMask;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Throwable;
