@@ -24,6 +24,7 @@ use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
+use Elcreator\aFina\Finance\Payments\PaymentCancels;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
@@ -31,9 +32,12 @@ use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationResult;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Outbox\EventStore;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
@@ -177,6 +181,30 @@ function afinaApprovalEvents(string $type): array
 function afinaApprovalOperation(string $uuid): ?object
 {
     return DB::table('afina_operations')->where('scope', ApprovalCaptures::SCOPE)->where('target', 'payment:' . $uuid)->first();
+}
+
+/** An operator's cancel of the payment in $state, as PaymentCancels leaves it while its provider call is on its way. */
+function afinaApprovalCancelOperation(string $uuid, string $state, ?Carbon $leaseUntil): void
+{
+    $payment = afinaFinancePayment($uuid);
+    $target = 'payment:' . $uuid;
+
+    if (!DB::table('afina_operations')->where('scope', PaymentCancels::SCOPE)->where('target', $target)->exists()) {
+        (new DatabaseOperationRunner(60))->prepare(new OperationRequest(
+            idempotencyKey: 'afina.payment.cancel:' . $payment->connection_id . ':' . $uuid,
+            class: OperationClass::FINANCIAL_WRITE,
+            body: ['payment_id' => $uuid],
+            scope: PaymentCancels::SCOPE,
+            connectionId: $payment->connection_id,
+            environment: $payment->environment,
+            accountKey: $payment->account_key,
+            target: $target,
+            recovery: RecoveryStrategy::QUERY,
+        ));
+    }
+
+    DB::table('afina_operations')->where('scope', PaymentCancels::SCOPE)->where('target', $target)
+        ->update(['state' => $state, 'lease_until' => $leaseUntil]);
 }
 
 beforeEach(function () {
@@ -603,6 +631,42 @@ it('sends no capture for a payment a notification captured or failed after it wa
         ->and(afinaFinancePayment($uuid)->capture_due_at)->toBeNull();
 })->with(['capture', 'failure']);
 
+it('holds a capture back while a cancel of the payment is in flight and still once the cancel ends unclear', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;
+    AfinaApprovalProvider::$answers = [afinaApprovalCaptured($uuid, $remote)];
+    // The cancel goes running after claim() and before the capture is dispatched.
+    $captures = afinaApprovalCapturesHooked(fn () => afinaApprovalCancelOperation($uuid, 'running', Carbon::now()->addMinutes(5)));
+
+    expect($captures->captureReturned(afinaApprovalConnection(), $remote))->toBe(ApprovalCaptures::BUSY)
+        ->and(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaApprovalOperation($uuid)->state)->toBe('pending');
+    $waiting = afinaFinancePayment($uuid);
+    expect([$waiting->status, $waiting->capture_due_at, (int) $waiting->capture_not_approved])->toBe([PaymentStatus::PENDING, '2026-12-06 10:01:00', 0]);
+
+    afinaApprovalCancelOperation($uuid, 'unknown', null);
+    Carbon::setTestNow(Carbon::now()->addMinutes(2));
+
+    // The cancel may still take effect at the provider (FinanceCancelCaptureTest covers how it is settled).
+    afinaApprovalSweep();
+
+    expect(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING);
+});
+
+it('is held back by a running cancel whose lease ran out', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;
+    AfinaApprovalProvider::$answers = [afinaApprovalCaptured($uuid, $remote)];
+    afinaApprovalCancelOperation($uuid, 'running', Carbon::now()->subSecond());
+    afinaApprovalSweep();
+
+    expect(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING);
+});
+
 it('runs a due capture behind queue entries that no longer owe one', function () {
     $stale = [afinaApprovalPayment('901'), afinaApprovalPayment('902')];
 
@@ -640,6 +704,17 @@ it('queues an approval from a verified notification and stops for a provider wit
         ->and(afinaFinancePayment($uuid)->capture_due_at)->toBe('2026-12-06 10:00:00')
         ->and(afinaApprovalSweep())->toBe(1)
         ->and([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->capture_error])->toBe([PaymentStatus::PENDING, 'capture_unsupported']);
+});
+
+it('counts a notification delivered again as the same approval', function () {
+    $uuid = afinaFinancePay();
+    $body = afinaFinanceBody('evt_approved_1', 'payment.approved', $uuid);
+    afinaFinanceDeliver($body);
+    afinaAdvance(30);
+    afinaFinanceDeliver($body);
+
+    expect((int) afinaFinancePayment($uuid)->capture_approvals)->toBe(1)
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->toBe('2026-12-06 10:00:00');
 });
 
 it('runs owed captures from afina:finance:recover', function () {

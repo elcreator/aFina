@@ -404,3 +404,7 @@ it('refreshes a token that lives shorter than the margin once, at half its lifet
         ->and($again)->toBe([$renewed, $renewed])
         ->and(($this->grants)())->toBe(1);
 });
+
+it('keeps no expiry of the token handed out, which nothing read', function () {
+    expect(property_exists(OAuthTokens::class, 'expiresAt'))->toBeFalse();
+});

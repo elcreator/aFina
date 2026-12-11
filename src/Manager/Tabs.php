@@ -12,8 +12,6 @@ use Elcreator\aFina\Admin\Operations;
  */
 final class Tabs
 {
-    public const PAGE_SIZE = 50;
-
     public function __construct(private Operations $operations)
     {
     }
@@ -45,14 +43,14 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function deliveries(array $filters): array
     {
-        $list = $this->operations->deliveries(array_intersect_key($filters, array_flip(['consumer', 'status', 'code', 'order', 'page'])) + ['limit' => self::PAGE_SIZE]);
+        $list = $this->operations->deliveries(array_intersect_key($filters, array_flip(['consumer', 'status', 'code', 'order', 'page'])) + ['limit' => Operations::PAGE_LIMIT]);
         [$show, $showFailure] = isset($filters['delivery'])
             ? self::attempt(fn () => $this->operations->deliveryShow(['delivery' => $filters['delivery']])['delivery'])
             : [null, null];
 
         return [
             'list' => $list,
-            'consumers' => array_column($this->operations->consumers([])['consumers'], 'consumer'),
+            'consumers' => $this->operations->consumerIds(),
             'show' => $show,
             'show_failure' => $showFailure,
         ];
@@ -71,16 +69,16 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function payments(array $filters): array
     {
-        [$list, $failure] = self::attempt(fn () => $this->operations->payments(array_intersect_key($filters, array_flip(['order', 'status', 'page'])) + ['limit' => self::PAGE_SIZE]));
+        [$list, $failure] = self::attempt(fn () => $this->operations->payments(array_intersect_key($filters, array_flip(['order', 'status', 'page'])) + ['limit' => Operations::PAGE_LIMIT]));
 
         // The only refusal of payments(): no Finance tables on this site.
         if ($failure !== null && $failure->error !== 'refused') {
             throw $failure;
         }
 
-        $receipts = $failure === null ? $this->operations->financeReceipts(['limit' => self::PAGE_SIZE]) : null;
+        $receipts = $failure === null ? $this->operations->financeReceipts(['limit' => Operations::PAGE_LIMIT]) : null;
         // Its table came later than the payments table: a site whose migrations have not run shows no requests.
-        [$requests, $refused] = $failure === null ? self::attempt(fn () => $this->operations->refundRequests(['limit' => self::PAGE_SIZE]
+        [$requests, $refused] = $failure === null ? self::attempt(fn () => $this->operations->refundRequests(['limit' => Operations::PAGE_LIMIT]
             + (isset($filters['request_status']) ? ['status' => $filters['request_status']] : []) + (isset($filters['request_page']) ? ['page' => $filters['request_page']] : []))) : [null, null];
 
         if ($refused !== null && $refused->error !== 'refused') {
@@ -93,7 +91,7 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function documents(array $filters): array
     {
-        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'deadline', 'page'])) + ['limit' => self::PAGE_SIZE]));
+        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'deadline', 'page'])) + ['limit' => Operations::PAGE_LIMIT]));
 
         // The only refusal of documents(): no documents table yet.
         if ($failure !== null && $failure->error !== 'refused') {

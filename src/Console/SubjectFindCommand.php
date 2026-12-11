@@ -20,9 +20,11 @@ class SubjectFindCommand extends SubjectCommand
             return self::FAILURE;
         }
 
-        foreach ($data->counts($subject) as $location => $count) {
-            $this->line(sprintf('%-17s %d', $location, $count));
+        $found = $data->find($subject);
+        foreach ($found['rows'] as $location => $rows) {
+            $this->line(sprintf('%-17s %d', $location, count($rows)));
         }
+        $this->reviewLines($found['needs_review']);
 
         $this->packageLines($shared->ask('find', $this->sharedSubject(), false));
 

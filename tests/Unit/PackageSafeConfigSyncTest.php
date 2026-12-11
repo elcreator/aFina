@@ -359,3 +359,22 @@ it('renders structured settings as JSON in the manager form, never insists on a 
         ->and($stored->config())->toBe($c->config())
         ->and($stored->configRevision())->toBe($c->configRevision());
 });
+
+it('treats stored nested settings that only differ in key order as unchanged, in sync and in the manager', function () {
+    $structured = ['label' => 'Main', 'data_centre' => 'eu', 'extra' => ['flags' => ['a' => true, 'b' => false], 'mappings_file' => 'zoho.json']];
+    ($this->sync)([['config' => $structured] + $this->entry]);
+    $c = $this->repo->findByConfigKey('crm-main');
+    $reordered = ['mappings_file' => 'zoho.json', 'flags' => ['b' => false, 'a' => true]];
+    DB::table('afina_connections')->where('id', $c->id())->update(['config' => json_encode(['extra' => $reordered] + $c->config())]);
+    $revision = $this->repo->get($c->id())->configRevision();
+
+    $again = ($this->sync)([['config' => $structured] + $this->entry]);
+    $ui = afinaConnections()->create('k43crm', '', 'test', 'ui-acct', $structured)->connection;
+    DB::table('afina_connections')->where('id', $ui->id())->update(['config' => json_encode(['extra' => $reordered] + $ui->config())]);
+    $saved = afinaConnections()->update($ui->id(), $ui->configRevision(), $structured);
+
+    expect($saved->connection->configRevision())->toBe($ui->configRevision())
+        ->and($again['unchanged'])->toBe(['crm-main'])
+        ->and($again['updated'])->toBe([])
+        ->and($this->repo->get($c->id())->configRevision())->toBe($revision);
+});

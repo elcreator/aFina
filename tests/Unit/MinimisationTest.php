@@ -246,3 +246,35 @@ it('refuses card data in a view even for a full-mode consumer', function () {
 
     expect(fn () => (new Minimiser(['erp' => ['mode' => 'full']]))->project($record, 'erp'))->toThrow(ForbiddenDataException::class);
 });
+
+function afinaQa05Mask(array $payload, array $mask): EventRecord
+{
+    $minimiser = new Minimiser(['erp' => ['mode' => 'allowlist', 'allow' => ['/customer'], 'mask' => $mask]]);
+
+    return $minimiser->project(afinaK10Record(afinaK10Event($payload)), 'erp');
+}
+
+it('masks by characters so a multibyte value is never split', function () {
+    $view = afinaQa05Mask(['customer' => ['name' => "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43C}\u{438}\u{440}", 'tag' => "ab\u{1F600}\u{1F600}cd", 'short' => "\u{44F}\u{436}"]], ['/customer/name', '/customer/tag', '/customer/short']);
+
+    expect($view->event->payload['customer'])->toBe(['name' => "****** \u{43C}\u{438}\u{440}", 'tag' => '**' . "\u{1F600}\u{1F600}cd", 'short' => '**'])
+        ->and(json_decode($view->toJson(), true, 512, JSON_THROW_ON_ERROR))->toBeArray();
+});
+
+it('masks an int or float on a masked path as a string', function () {
+    $view = afinaQa05Mask(['customer' => ['pin' => 1234567, 'rate' => 12.5, 'flag' => true, 'none' => null]], ['/customer/pin', '/customer/rate', '/customer/flag', '/customer/none']);
+
+    expect($view->event->payload['customer'])->toBe(['pin' => '***4567', 'rate' => '****', 'flag' => true, 'none' => null])
+        ->and(array_column($view->redactions, 'path'))->toBe(['/customer/pin', '/customer/rate']);
+});
+
+it('lists every observe-view drop, also of malformed kept-looking keys', function () {
+    $payload = ['status' => 7, 'amount_minor' => '500', 'currency' => 'EUR', 'environment' => 'prod', 'backfill' => false, 'money' => ['amount_minor' => 5, 'currency' => 'EUR', 'fx' => 1]];
+    $view = (new Minimiser())->project(afinaK10Record(afinaK10Event($payload)), 'anyone');
+
+    expect(array_column($view->redactions, 'path'))->toBe(['/status', '/amount_minor', '/currency', '/environment', '/backfill', '/money/fx']);
+
+    $flat = (new Minimiser())->project(afinaK10Record(afinaK10Event(['status' => 'paid', 'amount_minor' => '500', 'currency' => 'EUR', 'money' => 'x'])), 'anyone');
+
+    expect(array_column($flat->redactions, 'path'))->toBe(['/amount_minor', '/currency', '/money']);
+});
