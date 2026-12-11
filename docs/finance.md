@@ -267,7 +267,8 @@ payment of such a provider would wait for ever, and the order could not be paid 
   record it once (same `providerFactId`). A fact that names another payment, a refund or invoice fact, and one that
   cannot be applied safely are skipped; the provider still holds the state, so the next lookup reports it again.
 - **When.** `afina:finance:recover` asks about pending payments at least `finance.pending_poll_after_minutes` (10)
-  old, no more than `--limit` per run, those never asked first. A lookup that changed nothing waits 1 minute, then 2,
+  old, and about partially captured ones until the rest is captured, no more than `--limit` per run, those never
+  asked first. A lookup that changed nothing waits 1 minute, then 2,
   4 and so on up to `finance.recover_max_minutes` (360); a change starts over (`afina_payments.poll_attempts`,
   `poll_next_at`). A provider that throws or a connection no longer active and bound as the payment was is asked
   again after the pause.

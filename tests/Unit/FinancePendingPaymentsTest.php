@@ -444,3 +444,26 @@ it('reports each partial capture that arrives after a failure', function () {
         ->and($seen->getArrayCopy())->toHaveCount(2)
         ->and(array_column($seen->getArrayCopy(), 'failure_outcome'))->toBe(['canceled', 'canceled']);
 });
+
+it('keeps asking about a partially captured payment until the rest is captured', function () {
+    $payment = afinaPolledPay();
+    $part = static fn (string $id, int $minor) => static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE,
+        $id . ':' . $r->payment->remotePaymentId, $r->payment->remotePaymentId, null, new Money($minor, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    $pending = $this->app->make(PendingPayments::class);
+    afinaPolled()->answer = $part('capture-a', 1500);
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($pending->poll())->toBe(1)->and(afinaFinancePayment($payment)->status)->toBe('partially_captured');
+
+    afinaPolled()->answer = $part('capture-b', 2500); // the rest, captured without a notification
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect($pending->poll())->toBe(1)
+        ->and(afinaFinancePayment($payment)->status)->toBe('captured')
+        ->and(DB::table('afina_transactions')->where('payment_id', afinaFinancePayment($payment)->id)->count())->toBe(2);
+
+    Carbon::setTestNow('2026-12-06 12:00:00');
+    $pending->poll();
+
+    expect(afinaPolled()->asked)->toHaveCount(2); // captured in full: no longer asked
+});

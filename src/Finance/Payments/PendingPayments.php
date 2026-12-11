@@ -55,7 +55,8 @@ final class PendingPayments
     }
 
     /**
-     * Looks up at most $limit due pending payments: those never asked first, then those due longest.
+     * Looks up at most $limit due pending payments, and partially captured ones until the rest is captured: those
+     * never asked first, then those due longest.
      *
      * @return int payments that changed
      */
@@ -72,7 +73,7 @@ final class PendingPayments
 
         $now = Carbon::now();
         $rows = DB::table('afina_payments')
-            ->where('status', PaymentStatus::PENDING)
+            ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
             ->whereIn('provider', $providers)
             ->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes))
             ->where(static fn ($q) => $q->whereNull('poll_next_at')->orWhere('poll_next_at', '<=', $now))
