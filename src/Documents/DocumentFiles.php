@@ -5,7 +5,7 @@ namespace Elcreator\aFina\Documents;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Filesystem\Filesystem;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 
 /**
  * Files of legal documents on aFina's disk (`documents.disk`, never a public one). put() hashes and

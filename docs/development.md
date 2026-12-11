@@ -17,6 +17,24 @@ EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 tests/smoke.php
 `AFINA_PATH_TEST`, the aFina checkout whose source they load, else a sibling `aFina/`. aFina's own suite does not
 need it.
 
+## Static analysis
+
+PHPStan runs at level 5 over `src/`. `tests/phpstan/bootstrap.php` borrows the core autoloader (`EVO_CORE_PATH`, else
+`EVO_CORE_PATH_TEST`; without either it uses this package's own `vendor/` after `composer install`), `tests/phpstan/stubs.php` and the test stubs declare the optional dependencies (sCommerce, eMCP,
+laravel/json-schema), and `tests/phpstan/baseline.neon` holds what is left. Fix new errors rather than extending the
+baseline.
+
+```sh
+EVO_CORE_PATH=/path/to/evolution/core php8.3 /path/to/phpstan.phar analyse --memory-limit=2G
+```
+
+A borrowed core does not carry `elcreator/hybridauth`. The bootstrap finds it the same way the test suite does
+(`tests/Support/hybridauth.php`): `HYBRIDAUTH_PATH_TEST` pointing at a checkout of the fork, this package's own
+`vendor/`, or the `vendor/` of a sibling package that installs it; without one of them the analysis stops at bootstrap.
+
+Where Composer is run on this package, `composer phpstan` does the same. The MySQL/MariaDB test lane is the server
+database switch of the suite itself, not a separate setup.
+
 Tests use an isolated in-memory SQLite database by default, whose schema comes from the package's migrations as they
 are added.
 

@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Jobs;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Remedy;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;

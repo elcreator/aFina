@@ -431,6 +431,28 @@ it('retries with backoff and goes dead when the attempts run out', function () {
         ->and($this->handler->runs)->toHaveCount(3);
 });
 
+it('defers a job without spending an attempt, also on its last one', function () {
+    $this->handler = new AfinaTestJobHandler(fn (JobRequest $r, JobRuntime $rt, int $n) => $n === 1 ? JobOutcome::deferred('held elsewhere', 500) : JobOutcome::succeeded());
+    $this->registry->register('test.sync', $this->handler);
+    $id = $this->queue->enqueue(afinaJob(maxAttempts: 1));
+
+    $first = ($this->worker)()->run();
+    $deferred = $this->queue->status($id);
+    afinaAdvance(499);
+    $tooEarly = ($this->worker)()->run()->claimed;
+    afinaAdvance(1);
+    $second = ($this->worker)()->run();
+
+    expect($first->retried)->toBe(1)->and($first->dead)->toBe(0)
+        ->and($deferred->state)->toBe(JobStatus::RETRY)
+        ->and($deferred->attempts)->toBe(0)
+        ->and($deferred->availableAt->toDateTimeString())->toBe('2026-12-06 10:08:20')
+        ->and($deferred->lastError)->toContain('held elsewhere')
+        ->and($tooEarly)->toBe(0)
+        ->and($second->succeeded)->toBe(1)
+        ->and($this->queue->status($id)->attempts)->toBe(1);
+});
+
 it('buries a permanent failure at once with its remedy', function (Closure $body) {
     $this->registry->register('test.sync', new AfinaTestJobHandler($body));
     $id = $this->queue->enqueue(afinaJob());

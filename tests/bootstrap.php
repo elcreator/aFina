@@ -14,6 +14,8 @@ require __DIR__ . '/Support/hybridauth.php';
 $root = str_replace('\\', '/', sys_get_temp_dir()) . '/afina-tests-' . getmypid();
 @mkdir($root . '/core/custom', 0775, true);
 @mkdir($root . '/storage', 0775, true);
+// Erasure marks need a pepper; tests that check a missing one move this file aside.
+file_put_contents($root . '/core/custom/afina-erasure.pepper', base64_encode(random_bytes(32)) . "\n");
 
 define('AFINA_TEST_ROOT', $root);
 define('EVO_BASE_PATH', AFINA_TEST_ROOT . '/');

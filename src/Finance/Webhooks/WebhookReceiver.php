@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\BestEffortLog;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
@@ -15,6 +16,8 @@ use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Finance payment webhook intake, separate from the kernel connector webhooks.
@@ -41,6 +44,7 @@ final class WebhookReceiver
         private Crypt $crypt,
         private ReceiptProcessor $processor,
         private bool $processInline = true,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -80,8 +84,11 @@ final class WebhookReceiver
         } catch (WebhookVerificationException) {
             // A stale signed timestamp fails here too: providers do not tell it apart from a bad signature.
             return self::rejected(new WebhookResponse(401, 'unverified'), $connection->provider(), $publicId, 'signature');
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
             // Could not check (e.g. the secret was unreadable): not a rejection, so the provider retries.
+            BestEffortLog::warning($this->logger, 'aFina could not verify a finance webhook; the provider is asked to retry.',
+                ['connection_id' => $connection->id(), 'exception' => $e::class]);
+
             return new WebhookResponse(503, 'retry_later');
         }
 
@@ -91,7 +98,10 @@ final class WebhookReceiver
 
         try {
             [$receiptId, $outcome] = $this->store($connection, $notification);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            BestEffortLog::warning($this->logger, 'aFina could not store a verified finance webhook; the provider is asked to retry.',
+                ['connection_id' => $connection->id(), 'exception' => $e::class]);
+
             return new WebhookResponse(503, 'retry_later');
         }
 

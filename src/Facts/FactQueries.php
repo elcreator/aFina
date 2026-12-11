@@ -5,7 +5,7 @@ namespace Elcreator\aFina\Facts;
 use Carbon\Carbon;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Timestamp;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
 /**
