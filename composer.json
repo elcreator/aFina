@@ -1,6 +1,6 @@
 {
   "name": "elcreator/afina",
-  "description": "aFina — the finance integration kernel for Evolution CMS: payments, refunds, invoices and accounting records moved reliably between a shop and payment, invoicing and accounting services.",
+  "description": "aFina helps Evolution CMS shop owners and package authors move payments, refunds and legal documents reliably between the site and payment, invoicing and accounting services by storing every change as a durable event and delivering it through retried, idempotent operations.",
   "type": "evolutioncms-plugin",
   "keywords": ["evo", "evocms", "evolution", "evolution-cms", "integration", "erp", "accounting", "payments", "webhooks"],
   "license": "GPL-3.0-or-later",

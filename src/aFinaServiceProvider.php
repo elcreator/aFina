@@ -333,10 +333,11 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
-            Console\ReviewsDigestCommand::class]);
+            Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
+        Schedules::every($this->app, 'afina:webhooks:purge-bodies', 60);
         Schedules::daily($this->app, 'afina:reviews:digest', (string) $this->app['config']->get('cms.settings.' . self::NAME . '.reviews.digest_at', '08:00'));
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.

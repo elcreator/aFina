@@ -260,8 +260,12 @@ return [
         'max_seconds' => 20,
         // Accepted clock difference for schemes with a signed timestamp.
         'replay_tolerance_seconds' => 300,
-        // Keep the raw body in the receipt. Off: only its hash and size are kept.
+        // Keep the body in the receipt (the verifier's sanitised copy when it gives one) until the receipt is
+        // processed or quarantined. Off: only its hash and size are kept.
         'store_body' => false,
+        // A stored body still unsettled (received, failed) is dropped this many hours after receipt by
+        // afina:webhooks:purge-bodies (hourly). Keep it longer than your queue can stall.
+        'body_retention_hours' => 24,
         // sync: process within the request. queued: on afina:jobs:drain; needs store_body.
         'handoff' => 'sync',
     ],
@@ -299,7 +303,7 @@ return [
             'legal_documents' => ['days' => null],
             // Aliases, idempotency keys, operation records.
             'replay_safety' => ['days' => null],
-            // Webhook receipt bodies, when stored.
+            // Raw webhook receipts kept as evidence. Connector webhook bodies go sooner: webhooks.body_retention_hours.
             'raw_receipts' => ['days' => 30],
             // Optional diagnostic payloads and provider raw objects.
             'diagnostic_payloads' => ['days' => 7],
