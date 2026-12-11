@@ -50,6 +50,23 @@
   budget (`waits`, `first_wait_at` and the park columns are reset), like an operator redelivery.
 - Fixed: `afina:deliver` claims a batch consumer's deliveries only when their batch is sent, so a slow single
   delivery of another consumer in the same round no longer lets a claimed batch run past its lease.
+- Fixed: the synchronous connector webhook handoff claims a receipt (`received`/`failed` -> new state `processing`)
+  before running the processor, so concurrent deliveries of one event are processed once; the other is answered 503 and
+  comes back later. `WebhookReceipts::mark()` only moves a receipt from an expected prior state, so a late `failed` no
+  longer overwrites `processed`. A claim older than `WebhookReceipts::CLAIM_LEASE_SECONDS` (600) counts as abandoned
+  and a redelivery takes it over. The queued `WebhookJobHandler` claims the receipt the same way: one held by another
+  run is retried after the lease, and an abandoned claim is reclaimed instead of being reported as done.
+  Each claim carries a token (new column `afina_webhook_receipts.claim_token`) that settling the receipt requires, so an
+  owner whose claim was taken over after the lease can no longer overwrite the new owner's outcome.
+  A queued job that finds the receipt claimed waits for that claim's lease with the new `Jobs\JobOutcome::deferred()`,
+  which spends no attempt, so its last attempt no longer goes `dead` while the claim is still live.
+  Only a settled receipt ends such a job: one found back in `received`/`failed` after a lost claim or a takeover is run
+  again, instead of the job reporting success over an unprocessed event.
+  A redelivery also stores again the purged body of a receipt still `processing`, leaving its claim token and lease
+  as they are, so the job that reclaims it later finds the body; an erased receipt's body is never restored.
+- Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
+  and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
+  `bad_request`.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
