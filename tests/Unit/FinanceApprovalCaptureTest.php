@@ -284,6 +284,19 @@ it('keeps an approval that arrives while the last not-approved try is in flight'
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
 });
 
+it('makes a queued capture due at once when the approval arrives during its backoff', function () {
+    $uuid = afinaApprovalPayment();
+    AfinaApprovalProvider::$answers = [ApprovalCaptureResult::notApproved()];
+
+    expect(afinaApprovalReturned($uuid))->toBe(ApprovalCaptures::NOT_APPROVED);
+    afinaAdvance(10);
+    afinaApprovalApprove($uuid);
+
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and(AfinaApprovalProvider::$captures)->toHaveCount(2)
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
+});
+
 it('reaches the provider once for repeated and concurrent triggers', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);

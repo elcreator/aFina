@@ -182,7 +182,8 @@ final class PaymentJournal
 
     /**
      * An approved payment that stays pending owes one capture: queued for ApprovalCaptures now. A payment already
-     * queued restarts its not-approved count, so a try in flight that answers not approved does not drop this approval.
+     * queued is due now and restarts its not-approved count, so neither the backoff of an earlier not-approved answer
+     * delays the capture nor a try in flight that answers not approved drops this approval.
      * One whose capture answer could not be recorded (capture_error, for an operator) is left as it is.
      */
     private static function captureDue(object $payment): array
@@ -192,7 +193,7 @@ final class PaymentJournal
         }
 
         if (($payment->capture_due_at ?? null) !== null) {
-            return (int) ($payment->capture_not_approved ?? 0) > 0 ? ['capture_not_approved' => 0] : [];
+            return ['capture_due_at' => Carbon::now(), 'capture_not_approved' => 0];
         }
 
         return ['capture_due_at' => Carbon::now(), 'capture_attempts' => 0, 'capture_not_approved' => 0];
