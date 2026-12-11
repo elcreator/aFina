@@ -12,7 +12,7 @@ use Elcreator\aFina\Jobs\JobRuntime;
 /**
  * Processes a webhook queued by QueuedWebhookHandoff, with the outcomes of the synchronous
  * handoff: no processor or an unprocessable event quarantines the receipt; a crash marks it
- * `failed` and the job retries. A settled receipt is left alone, so reruns are harmless.
+ * `failed` and the job retries. A missing body leaves it `failed` for a redelivery to restore. A settled receipt is left alone, so reruns are harmless.
  */
 final class WebhookJobHandler implements JobHandlerInterface
 {
@@ -38,12 +38,25 @@ final class WebhookJobHandler implements JobHandlerInterface
             return JobOutcome::succeeded(['receipt' => $receipt->state]);
         }
 
-        // The stored copy may be sanitised, so it is checked against its own hash; rows from before that column against body_hash.
-        if ($receipt->body === null || 'sha256:' . hash('sha256', $receipt->body) !== ($receipt->stored_body_hash ?? $receipt->body_hash)) {
-            $this->receipts->mark($receiptId, 'quarantined', 'body_unavailable');
+        if ($receipt->body_hash === WebhookReceipts::erasedHash($receiptId)) {
+            $this->receipts->mark($receiptId, 'quarantined', 'erased');
 
-            return JobOutcome::permanent('The receipt holds no intact body.',
-                'Enable webhooks.store_body before switching to the queued handoff, and keep webhooks.body_retention_hours longer than the queue can stall.');
+            return JobOutcome::succeeded(['receipt' => 'quarantined']);
+        }
+
+        if ($receipt->body === null) {
+            // Left `failed`, not settled: a redelivery stores the body again and queues the receipt anew.
+            $this->receipts->mark($receiptId, 'failed', 'body_unavailable');
+
+            return JobOutcome::permanent('The receipt holds no body.',
+                'Enable webhooks.store_body before switching to the queued handoff, and keep webhooks.body_retention_hours longer than the queue can stall; a redelivery by the sender runs it again.');
+        }
+
+        // The stored copy may be sanitised, so it is checked against its own hash; rows from before that column against body_hash.
+        if ('sha256:' . hash('sha256', $receipt->body) !== ($receipt->stored_body_hash ?? $receipt->body_hash)) {
+            $this->receipts->mark($receiptId, 'quarantined', 'body_mismatch');
+
+            return JobOutcome::permanent('The receipt holds no intact body.', 'The stored body does not match its hash; check what changed the row.');
         }
 
         try {

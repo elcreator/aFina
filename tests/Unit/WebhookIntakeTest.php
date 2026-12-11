@@ -564,15 +564,15 @@ it('folds a stale redelivery of a failed queued webhook into its job', function 
         ->and($this->processor->results)->toHaveCount(1);
 });
 
-it('quarantines a queued webhook whose receipt holds no body', function () {
+it('leaves a queued webhook whose receipt holds no body failed, not settled', function () {
     [$intake, $worker] = afinaQueuedIntake($this, false);
 
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
 
     expect($worker->run()->dead)->toBe(1)
-        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('quarantined')
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed')
         ->and(DB::table('afina_webhook_receipts')->value('reason'))->toBe('body_unavailable')
-        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('no intact body')
+        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('no body')
         ->and(DB::table('afina_jobs')->value('remedy'))->toContain('store_body')
         ->and($this->processor->results)->toBe([]);
 });
@@ -642,3 +642,30 @@ it('does not restore a body erased for a data subject on a natural-key redeliver
         ->and($again->status)->toBe(200)->and(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
 });
 
+it('runs a queued webhook whose body expired before the worker once the sender redelivers it', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $stalled = $worker->run();
+    $state = DB::table('afina_webhook_receipts')->value('state');
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($stalled->dead)->toBe(1)->and($state)->toBe('failed')->and($again->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('quarantines a queued webhook whose stored body no longer matches its hash', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['body' => '{"id":"e1","type":"payment","receipt":"r1","amount":9}']);
+
+    expect($worker->run()->dead)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'body_mismatch'])
+        ->and($this->processor->results)->toBe([]);
+});
