@@ -708,3 +708,51 @@ it('hands the Finance webhook services the site logger', function () {
 
     expect(array_column($log->records, 1))->toBe(['aFina could not process a finance webhook receipt; it is retried.']);
 });
+
+it('keeps retrying a receipt and answering 503 when the logger itself throws', function () {
+    $log = new AfinaFinanceThrowingLog();
+    $processor = new ReceiptProcessor(
+        $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class),
+        $this->app->make(\Elcreator\aFina\Finance\ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Finance\Payments\PaymentJournal::class),
+        $this->app->make(\Elcreator\aFina\Security\Crypt::class),
+        logger: $log,
+    );
+    $processor->process(afinaFinanceBrokenReceipt());
+
+    expect(DB::table('afina_finance_webhook_receipts')->value('last_error_code'))->toBe('processing_failed');
+
+    $receiver = new \Elcreator\aFina\Finance\Webhooks\WebhookReceiver(
+        $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class),
+        $this->app->make(\Elcreator\aFina\Finance\ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Security\Crypt::class),
+        $processor,
+        logger: $log,
+    );
+    DB::listen(function ($query) {
+        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, '"afina_finance_webhook_receipts"')) {
+            throw new Illuminate\Database\QueryException('sqlite', $query->sql, [], new PDOException('disk I/O error'));
+        }
+    });
+    $body = afinaFinanceBody('evt_3', 'payment.captured', afinaFinancePay());
+    $connection = afinaFinanceConnectionFor('test');
+
+    expect($receiver->receive($connection->publicId(), $body, ['X-Mock-Signature' => MockPaymentProvider::sign($body, AFINA_FINANCE_SECRET . '_test', Carbon::now()->getTimestamp())])->status)->toBe(503);
+});
+
+it('logs and answers 503 when verification itself throws', function () {
+    $log = new AfinaFinanceLog();
+    $connection = afinaFinanceConnectionFor('test');
+    DB::table('afina_connections')->where('id', $connection->id())->update(['credentials' => 'corrupt']);
+    $receiver = new \Elcreator\aFina\Finance\Webhooks\WebhookReceiver(
+        $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class),
+        $this->app->make(\Elcreator\aFina\Finance\ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Security\Crypt::class),
+        $this->app->make(ReceiptProcessor::class),
+        logger: $log,
+    );
+
+    expect($receiver->receive($connection->publicId(), '{}', ['X-Mock-Signature' => 't=1,v1=' . str_repeat('0', 64)])->status)->toBe(503)
+        ->and($log->records)->toHaveCount(1)
+        ->and($log->records[0][2])->toBe(['connection_id' => $connection->id(), 'exception' => \Elcreator\aFina\Security\CryptException::class]);
+});

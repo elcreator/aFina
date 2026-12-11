@@ -10,6 +10,7 @@ use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Payments\PaymentLine;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\BestEffortLog;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
@@ -187,7 +188,7 @@ final class PaymentRefunder
             try {
                 $moved = $this->recoverRow($row);
             } catch (\Throwable $e) {
-                $this->logger->warning('aFina could not recover a refund; it is asked again later.', ['refund_id' => $row->uuid, 'exception' => $e::class]);
+                BestEffortLog::warning($this->logger, 'aFina could not recover a refund; it is asked again later.', ['refund_id' => $row->uuid, 'exception' => $e::class]);
                 $moved = false; // stays reserved; asked again after the pause
             }
 
@@ -581,7 +582,7 @@ final class PaymentRefunder
                 'updated_at' => Carbon::now()] + ($row->status === RefundStatus::UNKNOWN ? [] : RefundStatus::RECOVER_RESET));
 
             return $row->status !== RefundStatus::UNKNOWN;
-        });
+        }, 3); // same deadlock retry as mark(): the provider has already answered
     }
 
     /** Moves the row forward only (see RefundStatus::advance), under its lock. */
