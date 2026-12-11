@@ -467,3 +467,37 @@ it('keeps asking about a partially captured payment until the rest is captured',
 
     expect(afinaPolled()->asked)->toHaveCount(2); // captured in full: no longer asked
 });
+
+it('asks the provider once when a poll and a checkout retry look the same payment up concurrently', function () {
+    $payment = afinaPolledPay();
+    $pending = $this->app->make(PendingPayments::class);
+    $nested = null;
+    // While the provider answers, a second poll and a checkout retry read the payment due as well.
+    afinaPolled()->answer = static function (PaymentStatusRequest $r) use ($pending, &$nested): ProviderFacts {
+        if ($nested === null) {
+            $nested = [];
+            $nested = [$pending->poll(), $pending->refresh($r->payment->id, 60)];
+        }
+
+        return ProviderFacts::none();
+    };
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($pending->poll())->toBe(0)
+        ->and($nested)->toBe([0, false])
+        ->and(afinaPolled()->asked)->toHaveCount(1)
+        ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(1)
+        ->and((string) afinaFinancePayment($payment)->poll_next_at)->toStartWith('2026-12-06 10:11:00');
+});
+
+it('lets only one of the callers that read the same due payment ask the provider', function () {
+    $payment = afinaPolledPay();
+    $pending = $this->app->make(PendingPayments::class);
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $stale = DB::table('afina_payments')->where('uuid', $payment)->first();
+    $pending->poll();
+    $ask = new ReflectionMethod(PendingPayments::class, 'ask');
+
+    expect($ask->invoke($pending, $stale))->toBeFalse()
+        ->and(afinaPolled()->asked)->toHaveCount(1);
+});

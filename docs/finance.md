@@ -270,7 +270,8 @@ payment of such a provider would wait for ever, and the order could not be paid 
   old, and about partially captured ones until the rest is captured, no more than `--limit` per run, those never
   asked first. A lookup that changed nothing waits 1 minute, then 2,
   4 and so on up to `finance.recover_max_minutes` (360); a change starts over (`afina_payments.poll_attempts`,
-  `poll_next_at`). A provider that throws or a connection no longer active and bound as the payment was is asked
+  `poll_next_at`). The next lookup is scheduled before the provider is called, so of a poll and a checkout retry
+  that read the same payment due only one asks. A provider that throws or a connection no longer active and bound as the payment was is asked
   again after the pause.
 - **Replacing an abandoned checkout.** When a checkout retries an intent whose payment is still `awaiting_customer`
   and old enough, `PaymentInitiator` asks the provider first (at most once a minute per payment). If it reports the

@@ -135,15 +135,34 @@ final class PendingPayments
             return false; // nothing to ask, so no lookup is scheduled either
         }
 
+        if (!$this->claim($row)) {
+            return false; // a concurrent poll or checkout retry asks it now
+        }
+
         try {
             $changed = $this->lookup($row, $provider);
         } catch (\Throwable) {
             $changed = false; // asked again after the pause
         }
 
-        $this->schedule($row, $changed);
+        if ($changed) {
+            $this->schedule($row->id, 0);
+        }
 
         return $changed;
+    }
+
+    /**
+     * Schedules the next lookup as if this one changes nothing, but only while the row is as it was read, so of
+     * concurrent callers that read the same row only one calls the provider.
+     */
+    private function claim(object $row): bool
+    {
+        return DB::table('afina_payments')->where('id', $row->id)
+            ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
+            ->where('poll_attempts', $row->poll_attempts ?? null)
+            ->where('poll_next_at', $row->poll_next_at ?? null)
+            ->update($this->next((int) ($row->poll_attempts ?? 0) + 1)) === 1;
     }
 
     private function lookup(object $row, ReportsPaymentStatus $provider): bool
@@ -207,11 +226,14 @@ final class PendingPayments
     }
 
     /** A change starts the backoff over; a lookup that changed nothing waits longer each time. */
-    private function schedule(object $row, bool $changed): void
+    private function schedule(int|string $id, int $attempts): void
     {
-        $attempts = $changed ? 0 : (int) ($row->poll_attempts ?? 0) + 1;
+        DB::table('afina_payments')->where('id', $id)->update($this->next($attempts));
+    }
 
-        DB::table('afina_payments')->where('id', $row->id)
-            ->update(['poll_attempts' => $attempts, 'poll_next_at' => Carbon::now()->addMinutes(self::pause($attempts, $this->maxMinutes))]);
+    /** @return array{poll_attempts: int, poll_next_at: Carbon} */
+    private function next(int $attempts): array
+    {
+        return ['poll_attempts' => $attempts, 'poll_next_at' => Carbon::now()->addMinutes(self::pause($attempts, $this->maxMinutes))];
     }
 }
