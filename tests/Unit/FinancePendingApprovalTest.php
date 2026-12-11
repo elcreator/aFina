@@ -467,6 +467,12 @@ it('keeps a final capture unapplied while the reversal reported with it is quara
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING)
         ->and($logger->warnings)->toBe(['over_refund']);
 
+    Carbon::setTestNow('2026-12-06 10:12:00');
+
+    expect(afinaLookupPoll())->toBe(0) // held for as long as the provider repeats it, warning each time
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING)
+        ->and($logger->warnings)->toBe(['over_refund', 'over_refund']);
+
     AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 6000, 'cap-all'), afinaLookupFact(FactKind::CAPTURE_REVERSED, 1000, 'rev-1', 'cap-all')];
     Carbon::setTestNow('2026-12-06 10:20:00');
 

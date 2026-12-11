@@ -373,7 +373,9 @@ aFina records it like a dashboard refund:
 - a refund row of origin `provider`, counted against the capture.
 
 A repeat is a duplicate. A reversal of more than is left, or of a capture aFina has not recorded, is quarantined
-(`over_refund`, `refund_parent_unknown`) for an operator.
+(`over_refund`, `refund_parent_unknown`) for an operator. A status lookup has no receipt to quarantine: when it reports
+a final capture with a reversal that cannot be applied, neither is recorded (a warning is logged) until the answer
+is consistent.
 
 **Quarantine from `normalize()`.** A verified notification that `normalize()` cannot read safely (an unknown status,
 an amount that contradicts the invoice) throws `Finance\Payments\QuarantineException` with a lowercase code, such as
