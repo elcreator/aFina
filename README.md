@@ -128,6 +128,7 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 How the kernel is built and how the public aFina packages plug into it. The packages are installed separately; aFina
 runs without any of them.
+Animated walkthroughs of the main flows are in [Videos](docs/videos.md#architecture-walkthroughs).
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
@@ -143,6 +144,7 @@ flowchart LR
         kofi["`**aFinaKoFi** Ko-fi support, memberships, shop orders`"]
         bmc["`**aFinaBuymeacoffee** Buy Me a Coffee support and memberships`"]
         stripe["`**aFinaStripe** card and SEPA Direct Debit payments, refunds, subscriptions`"]
+        paypal["`**aFinaPayPal** PayPal Checkout orders, captures and refunds`"]
     end
 
     subgraph kernel["aFina kernel"]
@@ -169,6 +171,7 @@ flowchart LR
             refunds["Refunds"]
             subs["Subscriptions"]
             payments["Payments and captures"]
+            receipts["Provider webhooks: verified receipts"]
             internal["Internal payments"]
         end
 
@@ -204,23 +207,30 @@ flowchart LR
     manager --> admin
     agents --> mcp
     cron --> console
-    shop --> commerce
+    shop <--> commerce
     kofi --> connectors
     bmc --> connectors
-    stripe --> finance
+    stripe <--> finance
+    paypal <--> finance
+    commerce --> finance
 
     surfaces --> governance
     connectors --> webhooks --> facts
-    intake --> core
+    intake <--> core
     finance --> core
-    governance --> core
+    governance <--> core
     surfaces --> core
+    finance --> state
+    intake --> state
+    surfaces --> state
 
-    core --> state
-    core --> transport
+    core <--> state
+    core <--> transport
     core --> books
     books <--> state
     core --> paywall
     finance <--> subscriptions
     finance <--> voucher
 ```
+
+An arrow from A to B means that A sends B requests or data at runtime; a two-way arrow means both do.
