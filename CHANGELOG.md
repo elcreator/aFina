@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Breaking: a `financial_write` connector operation (manifest or `OperationDescriptor`) must declare the money it
+  moves, `'money' => 'refund'` or `'capture'`; `afina.operation.run` takes the agent permission from that kind instead
+  of looking for "refund" or "capture" in the operation name or scope, and refuses money operations without one.
+  An unknown kind, or a kind on a non-financial operation, is an invalid manifest.
+- Breaking for MCP callers: `afina.operation.run` of a money operation needs `confirm: true`; without it the call is
+  refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and masked arguments would run.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

@@ -68,9 +68,13 @@ connection, secret field names, reason, outcome), never a value.
 
 `afina.operation.run` starts a registered connector operation only if its package registered a runner for it in
 `Operations\OperationHandlers` (an `OperationHandlerInterface`); listed operations without one are refused. Read and
-normal-write operations need `afina_manage`; financial operations need `afina_refund` (refunds) or `afina_capture`
-(captures), other money moves and irreversible operations are refused, and so are checkout-only scopes. The handler
-gets a `LocalAuthorization` with the manager and the reason.
+normal-write operations need `afina_manage`. A `FINANCIAL_WRITE` operation declares the money it moves (`money` is
+`refund` or `capture`, see [the connector manifest](integration.md#the-connector-manifest)) and needs `afina_refund` or
+`afina_capture` to match; the name or scope plays no part. Money operations without a declared kind, irreversible
+operations and checkout-only scopes are refused. A money operation also needs `confirm: true`: called without it, the
+answer is `invalid` with `errors.confirm`, and its message says what would run (money kind, operation, scope and the
+arguments with secret-named fields masked), so the agent can ask the owner first. The handler gets a
+`LocalAuthorization` with the manager and the reason.
 
 **Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
 `core/custom/config/cms/settings/aFina.php`; there is no settings screen) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on
