@@ -159,30 +159,30 @@ flowchart LR
         end
 
         subgraph intake["Intake"]
-            connectors["Connectors"]
-            webhooks["Webhooks: verified receipts"]
             facts["Facts: canonical, deduplicated"]
+            webhooks["Webhooks: verified receipts"]
+            connectors["Connectors"]
             commerce["Commerce and sCommerce adapter: order snapshots"]
         end
 
         subgraph finance["Finance layer"]
-            payments["Payments and captures"]
             refunds["Refunds"]
             subs["Subscriptions"]
+            payments["Payments and captures"]
             internal["Internal payments"]
         end
 
         subgraph core["Durable core"]
-            events["Events and outbox"]
             delivery["Delivery: consumers, leases, parking"]
             jobs["Jobs: task queue"]
+            events["Events and outbox"]
             operations["Operations: idempotent remote calls, recovery"]
         end
 
         subgraph state["State"]
-            connections["Connections: secrets, OAuth"]
             refs["References and mappings"]
             documents["Legal documents"]
+            connections["Connections: secrets, OAuth"]
             checkpoints["Checkpoints"]
         end
 
@@ -208,30 +208,18 @@ flowchart LR
     kofi --> connectors
     bmc --> connectors
     stripe --> finance
-    finance ~~~ connectors
-    finance ~~~ mcp
-    finance ~~~ console
 
-    mcp --> admin
-    admin --> security
-    admin --> reviews
-    console --> jobs
-    privacy --> events
+    surfaces --> governance
+    intake --> core
+    finance --> core
+    governance --> core
+    surfaces --> core
 
-    connectors --> webhooks --> facts --> events
-    commerce --> events
-    finance --> events
-
-    events --> delivery --> operations
-    jobs --> operations
-    operations --> connections
-    operations --> refs
-    delivery --> transport
-
-    delivery --> books
-    books <--> documents
-    books <--> refs
-    delivery --> paywall
+    core --> state
+    core --> transport
+    core --> books
+    books <--> state
+    core --> paywall
     finance <--> subscriptions
     finance <--> voucher
 ```
