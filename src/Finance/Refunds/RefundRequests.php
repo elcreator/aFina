@@ -167,7 +167,8 @@ final class RefundRequests implements RefundRequestDecisions
             // keeps the approval) or will find the reset decision in its guard and reserve nothing.
             DB::transaction(function () use ($row, $e) {
                 DB::table('afina_payments')->where('id', $row->payment_id)->lockForUpdate()->first();
-                DB::table('afina_refund_requests')->where('id', $row->id)->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
+                // Only the decision this call was built from: a stale refusal never undoes a newer approval.
+                self::sameDecision(DB::table('afina_refund_requests')->where('id', $row->id), $row)->whereNull('refund_uuid')
                     ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('request_key', self::key($row)))->update([
                     'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decided_at' => null, 'decision_reason' => '',
                     'error_code' => $e->reason, 'updated_at' => Carbon::now(),
@@ -188,12 +189,16 @@ final class RefundRequests implements RefundRequestDecisions
      */
     private function stillDecided(object $row): void
     {
-        $now = DB::table('afina_refund_requests')->where('id', $row->id)->lockForUpdate()->first();
-
-        if ($now === null || $now->status !== RefundRequestRecord::APPROVED || (int) $now->approved_minor !== (int) $row->approved_minor
-            || (string) $now->decision_reason !== (string) $row->decision_reason) {
+        if (!self::sameDecision(DB::table('afina_refund_requests')->where('id', $row->id), $row)->lockForUpdate()->exists()) {
             throw new RefundRequestException(RefundRequestException::CONFLICT, 'The decision of this request changed meanwhile.');
         }
+    }
+
+    /** Narrows a query of the request to its stored approval as $row holds it: amount, reason, actor and time. */
+    private static function sameDecision(\Illuminate\Database\Query\Builder $query, object $row): \Illuminate\Database\Query\Builder
+    {
+        return $query->where('status', RefundRequestRecord::APPROVED)->where('approved_minor', (int) $row->approved_minor)
+            ->where('decision_reason', (string) $row->decision_reason)->where('decided_by', $row->decided_by)->where('decided_at', $row->decided_at);
     }
 
     /** Links an approved request to its refund and settles it by the refund's status; announced once, when first linked. */

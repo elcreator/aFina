@@ -342,3 +342,36 @@ it('never sends a reserved, unlinked refund again when the approval is repeated 
         ->and(DB::table('afina_refunds')->count())->toBe(1)
         ->and($this->mock->refunds)->toHaveCount(1);
 });
+
+it('never lets a stale refusal undo an approval made again meanwhile', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    $publisher = $this->app->make(\Elcreator\aFina\Events\EventPublisher::class);
+    // While this call is on its way, another one was refused and reset, and a manager approved again for less; then this call is refused.
+    $refunder = $this->app->make(PaymentRefunder::class, ['permitted' => function () use ($request) {
+        DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['approved_minor' => 1000, 'decided_by' => 'manager:8',
+            'decision_reason' => 'partial', 'decided_at' => Carbon::now()->addMinute()]);
+
+        return false;
+    }]);
+
+    expect(afinaRequestFailure(fn () => (new RefundRequests($refunder, $publisher, static fn () => true))->approve($request->id, 'manager:7'))?->reason)
+        ->toBe(RefundRequestException::REFUSED)
+        ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'approvedMinor' => 1000, 'decidedBy' => 'manager:8']);
+});
+
+it('never reserves a stale approval after the request was approved again by another manager for the same amount', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    $publisher = $this->app->make(\Elcreator\aFina\Events\EventPublisher::class);
+    $refunder = $this->app->make(PaymentRefunder::class, ['permitted' => function () use ($request) {
+        DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['decided_by' => 'manager:8', 'decided_at' => Carbon::now()->addMinute()]);
+
+        return true;
+    }]);
+
+    expect(afinaRequestFailure(fn () => (new RefundRequests($refunder, $publisher, static fn () => true))->approve($request->id, 'manager:7'))?->reason)
+        ->toBe(RefundRequestException::CONFLICT)
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'decidedBy' => 'manager:8']);
+});
