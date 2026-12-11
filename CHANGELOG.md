@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: an internal capture and the canonical fact registry look for a row with a plain read and lock it only once
+  found, so two first writes of one capture or fact no longer deadlock on InnoDB gap locks.
 - Fixed: a capture fact whose provider fact id is journaled for another payment of the provider account
   (`capture_fact_conflict`) or for another amount or currency (`capture_mismatch`) is quarantined instead of read as
   a duplicate, on every path: notification, status lookup (the payment keeps the code in `capture_error`), capture
