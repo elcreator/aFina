@@ -652,7 +652,7 @@ it('runs owed captures from afina:finance:recover', function () {
     $command->setInput($input);
     $command->setOutput(new OutputStyle($input, $output));
 
-    expect($command->handle($this->app->make(PaymentRefunder::class), null, $this->app->make(ApprovalCaptures::class)))->toBe(0)
+    expect($command->handle($this->app->make(PaymentRefunder::class), captures: $this->app->make(ApprovalCaptures::class)))->toBe(0)
         ->and(trim($output->fetch()))->toBe('[afina:finance:recover] resolved 0. Captures settled: 1.')
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
 });

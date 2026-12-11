@@ -234,11 +234,34 @@ The registry checks that the class implements the contract of every declared cap
 | `WebhookPaymentProvider` (capability `webhooks`) | `verify(WebhookRequest): VerifiedNotification`, `normalize(VerifiedNotification): ProviderFacts` | `verify()` checks the signature of the raw body; `normalize()` accepts only verified input, possibly much later from the stored receipt, and returns `ProviderFact`s (`FactKind::CAPTURE`, `PENDING`, `FAILURE`, `REFUND`, `REFUND_PENDING`, ...). |
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `CapturesApproval` (optional) | `captureApproval(ApprovalCaptureRequest): ApprovalCaptureResult`, `findApprovalCapture(ApprovalCaptureRequest): ?ApprovalCaptureResult` | For a payer who approves at the provider while the merchant server captures afterwards (a PayPal order). See **Capture after the payer approved** below. |
+| `ReportsPaymentStatus` (optional) | `paymentStatus(PaymentStatusRequest): ProviderFacts` | Reads what became of one pending payment (`$request->payment`, a `PendingPayment` with its remote id and age). See [Pending payment status](#pending-payment-status). |
 | `NeedsPayerContact` (optional) | `payerContactFields(string $methodCode): list<string>` | For an API that requires the payer's contact to open a payment. Name the fields the method needs (`PayerContact::EMAIL`, `NAME`, `PHONE`); `create()` and `recovery()` then get `$request->payer` with only those fields: it is non-null exactly when the method names a field, though any field may be null (an order without a contact gives an empty one). When a required one is missing, answer REJECTED (e.g. `payer_contact_missing`) without calling the remote; never invent a value. The payer is personal data: send it only to the provider, never log, store or echo it in `PaymentResult`. Without this interface `$request->payer` is always null. See [Data minimisation](../privacy.md#payer-contact-for-payment-providers). |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
 | `RecurringProvider` (capability `recurring`, needs `webhooks`) | `checkout()`, `changePriceNow()`, `schedulePriceChange()`, `cancel()`, `resume()`, `subscription()` | Mutations run through the `OperationRunner`, once per key; answer `SubscriptionResult::unknown()` when unsure. Report `SubscriptionCheckout::$expiresAt` when the provider names one, and a trial as `trialing`. See [Recurring payments and one order per period](subscriptions-saas.md#recurring-payments-and-one-order-per-period). |
 | `ExpiresCheckout` (optional, extends `RecurringProvider`) | `expireCheckout(CheckoutExpiryRequest): SubscriptionCheckout` | Closes a hosted checkout early; REJECTED `checkout_completed` when the customer finished it. See [Optional provider capabilities](subscriptions-saas.md#optional-provider-capabilities). |
 | `ChangesPriceWhenPaid` (optional, extends `RecurringProvider`) | `changePriceWhenPaid(SubscriptionRequest): SubscriptionResult` | The price moves only once the prorated top-up is paid; PENDING with `SubscriptionState::$pendingUpdate` until then. Without it, aFina refuses such a change instead of upgrading unpaid. |
+
+### Pending payment status
+
+Implement `ReportsPaymentStatus` when the provider notifies only on success, or not when an unpaid checkout expires.
+`afina:finance:recover` calls `paymentStatus()` with a backoff, and a checkout retry calls it for a payment still
+waiting for the customer (see [Pending payments](../finance.md#pending-payments)).
+
+- Only read the remote; throw on a transport error. Return no facts while the payment is still open or the answer
+  is unclear.
+- Return the facts the remote state proves now: `CAPTURE` (money taken), `PENDING` (the customer finished, money on
+  its way), `EXPIRED` or `CANCELED` (it can no longer be paid, e.g. a checkout past its time limit or an order the
+  provider no longer finds), `FAILURE` (declined). Each names the payment asked by its remote id or by
+  `paymentRef` = `$request->payment->id`.
+- Give each fact the same `providerFactId` a notification of that state would carry. That is what keeps a capture
+  reported by both a lookup and a notification to one journal row and one event.
+- `EXPIRED` or `CANCELED` fails the payment and lets the order open the next attempt. Report it only when the
+  remote payment can no longer take money; money that arrives after all is still recorded and reported for review.
+
+A failure notification that names an `unknown` create by `paymentRef` fails it when the provider has no
+`RecoversCreate`, so a provider without idempotency or lookup at create (GoPay, Comgate) can close a create that timed
+out once it reports `CANCELED` or `EXPIRED`. With `RecoversCreate` the next attempt's recovery settles it, as before. A failure
+that names a payment whose `create()` has not answered yet fails it for any provider; the late answer never revives it.
 
 `RefundRequest::$lines` lists the order lines a refund names (`line_key`, amount, quantity), empty when it names none;
 pass them on when the provider itemizes refunds.

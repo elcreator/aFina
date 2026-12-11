@@ -12,9 +12,11 @@ use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
+use Elcreator\aFina\Finance\Payments\LateCaptures;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\Payments\PendingPayments;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRequests;
@@ -27,6 +29,7 @@ use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
+use Elcreator\aFina\Review\ReviewSources;
 use EvolutionCMS\ServiceProvider;
 
 /**
@@ -61,9 +64,20 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(EventPublisher::class),
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.max_failed_attempts', 5) : 5),
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.failed_attempts_window_minutes', 1440) : 1440),
+            $app->make(PendingPayments::class),
+        ));
+        $this->app->singleton(PendingPayments::class, static fn ($app) => new PendingPayments(
+            $app->make(ConnectionRepository::class),
+            $app->make(ProviderRegistry::class),
+            $app->make(PaymentJournal::class),
+            firstAfterMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.pending_poll_after_minutes', 10) : 10),
+            maxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
         ));
         $this->app->singleton(ConnectionTester::class);
         $this->app->singleton(ApprovalCaptures::class);
+        // As callAfterResolving(): also when the sources were resolved before Finance registered.
+        $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(LateCaptures::KEY) === null
+            && $sources->add(new LateCaptures($app->bound('translator') ? $app->make('translator') : null)));
         $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
             new FinanceConnectionSource($app->make(ProviderRegistry::class), static fn () => $app->make(ConnectionTester::class)),
         ));

@@ -15,11 +15,15 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\Events\PaymentRefunded;
+use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\ProviderException;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundClaims;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -65,7 +69,8 @@ final class PaymentJournal
 
     private SubscriptionInvoices $invoices;
 
-    public function __construct(private EventPublisher $publisher, ?SubscriptionInvoices $invoices = null)
+    /** @param ProviderRegistry|null $providers tells which providers settle an unknown create by recovery; null: all do */
+    public function __construct(private EventPublisher $publisher, ?SubscriptionInvoices $invoices = null, private ?ProviderRegistry $providers = null)
     {
         $this->invoices = $invoices ?? new SubscriptionInvoices($publisher);
     }
@@ -215,7 +220,11 @@ final class PaymentJournal
             return self::DUPLICATE;
         }
 
-        if (PaymentStatus::fail($payment->status) === $payment->status) {
+        // A created payment named by reference has its create in flight: its answer must not revive the payment.
+        $byReference = $fact->paymentRef === $payment->uuid
+            && ($payment->status === PaymentStatus::CREATED || !$this->recoversCreate((string) $payment->provider));
+
+        if (PaymentStatus::fail($payment->status, $byReference) === $payment->status) {
             return self::UNCHANGED;
         }
 
@@ -313,11 +322,23 @@ final class PaymentJournal
             'event_id' => $eventId,
         ]);
 
+        $extra = ['captured_minor' => $captured] + ($captured >= (int) $payment->amount_minor ? ['capture_due_at' => null] : []);
+
+        // The failure stays recorded once a first partial capture moved the status on, so each later capture is reported too;
+        // a failure stored before failure_outcome existed has only failure_code, or only the late capture stamp.
+        if ($payment->status === PaymentStatus::FAILED || ($payment->failure_outcome ?? null) !== null
+            || ($payment->failure_code ?? null) !== null || ($payment->late_captured_at ?? null) !== null) {
+            self::capturedAfterFailure($payment);
+            // Opens (again) its LateCaptures review; clearing the stamp, not comparing times, so a capture in the second of a decision reopens it.
+            $extra['late_captured_at'] = $now;
+            $extra['late_capture_reviewed_at'] = null;
+        }
+
         $this->advance(
             $payment,
             $captured >= (int) $payment->amount_minor ? PaymentStatus::CAPTURED : PaymentStatus::PARTIALLY_CAPTURED,
             $fact,
-            ['captured_minor' => $captured] + ($captured >= (int) $payment->amount_minor ? ['capture_due_at' => null] : []),
+            $extra,
         );
 
         if ($fact->invoice !== null) {
@@ -330,6 +351,39 @@ final class PaymentJournal
         }
 
         return self::APPLIED;
+    }
+
+    /** A provider with RecoversCreate settles an unknown create by its lookup on the next attempt, never by a failure fact. */
+    private function recoversCreate(string $provider): bool
+    {
+        if ($this->providers === null) {
+            return true;
+        }
+
+        try {
+            return $this->providers->provider($provider) instanceof RecoversCreate;
+        } catch (ProviderException) {
+            return true; // uninstalled package: leave the create for an operator
+        }
+    }
+
+    /**
+     * Money for a payment that had failed (expired, canceled or replaced) is recorded like any capture; the order may now be
+     * paid twice, so it is reported once committed, naming whether a newer attempt of its intent exists. The durable
+     * review is LateCaptures, from `late_captured_at`.
+     */
+    private static function capturedAfterFailure(object $payment): void
+    {
+        $replaced = LateCaptures::replaced($payment);
+        $fire = static fn () => SoftEvents::paymentCapturedAfterFailure((string) $payment->uuid, (string) $payment->connection_id,
+            (string) $payment->provider, (string) $payment->environment, (string) $payment->commerce_source, (string) $payment->order_local_id,
+            (string) $payment->failure_outcome, $replaced);
+
+        try {
+            DB::afterCommit($fire);
+        } catch (\RuntimeException) {
+            $fire(); // no transactions manager to wait for the commit
+        }
     }
 
     private function refund(object $payment, ConnectionInterface $connection, ProviderFact $fact, string $causationId, bool $reversal = false): string
