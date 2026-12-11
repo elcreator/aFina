@@ -204,3 +204,11 @@ Consumers to move to `park` in their own repositories:
 - aDolibarr: `AWAITING_PAYMENT_RECORD`, which is now a retryable error that spends attempts, parked with a wake on
   the order.
 - aZoho: the payment defer of up to 60 days while the invoice does not exist yet (§16).
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [Retry with a reason](videos.md#retry-with-a-reason)
+- [ERP outage: export paused](videos.md#erp-outage-export-paused)
+- [ERP back: exported once](videos.md#erp-back-exported-once)
