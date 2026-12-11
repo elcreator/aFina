@@ -40,13 +40,6 @@ final class LateCaptures implements ReviewSource
             ->where('create_operation_key', 'like', $intent . PaymentInitiator::ATTEMPT . '%')->exists();
     }
 
-    /** Whether the payment has a late capture its operator has not reviewed since. */
-    public static function isOpen(object $payment): bool
-    {
-        return ($payment->late_captured_at ?? null) !== null && (($payment->late_capture_reviewed_at ?? null) === null
-            || Carbon::parse((string) $payment->late_capture_reviewed_at)->lt(Carbon::parse((string) $payment->late_captured_at)));
-    }
-
     public function key(): string
     {
         return self::KEY;
