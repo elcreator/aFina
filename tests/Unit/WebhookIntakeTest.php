@@ -701,6 +701,28 @@ it('runs a redelivery that restores the body while the worker fails the bodiless
         ->and($this->processor->results)->toHaveCount(1);
 });
 
+it('processes a queued webhook whose body a redelivery restored between its first read and its claim', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $stored = DB::table('afina_webhook_receipts')->first(['body', 'stored_body_hash']);
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $restored = false;
+    // The handler has already read the bodiless row; the body comes back right as it claims.
+    DB::listen(function ($query) use (&$restored, $stored) {
+        if (!$restored && str_contains($query->sql, 'update') && str_contains($query->sql, 'claim_token')) {
+            $restored = true;
+            DB::table('afina_webhook_receipts')->update(['body' => $stored->body, 'stored_body_hash' => $stored->stored_body_hash]);
+        }
+    });
+
+    $report = $worker->run();
+
+    expect($restored)->toBeTrue()
+        ->and($report->succeeded)->toBe(1)->and($report->dead)->toBe(0)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
 it('quarantines a queued webhook whose stored body no longer matches its hash', function () {
     [$intake, $worker] = afinaQueuedIntake($this);
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));

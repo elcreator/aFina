@@ -47,6 +47,9 @@ final class WebhookJobHandler implements JobHandlerInterface
             return $this->afterLostClaim($receiptId);
         }
 
+        // Read again under the claim: a redelivery may have restored the body after the first read.
+        $receipt = $this->receipts->find($receiptId) ?? $receipt;
+
         if ($receipt->body_hash === WebhookReceipts::erasedHash($receiptId)) {
             $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'erased', $claim);
 
