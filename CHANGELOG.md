@@ -3,11 +3,11 @@
 ## Unreleased
 
 - Added: capture after the payer approved at the provider. A new `FactKind::APPROVED` queues the payment's capture
-  (`afina_payments.capture_due_at`, `capture_attempts`, `capture_error`). The optional `Finance\Contracts\CapturesApproval`
-  is called once per payment through the `OperationRunner`, from the provider's return route
-  (`Payments\ApprovalCaptures::captureReturned()`) or `afina:finance:recover`, with query recovery. The facts of its
-  answer record the money at once, deduplicated with the later notification. A refused capture fails the payment.
-  `ProviderFact::toArray()`/`fromArray()`.
+  (`afina_payments.capture_due_at`, `capture_attempts`, `capture_not_approved`, `capture_error`). The optional
+  `Finance\Contracts\CapturesApproval` is called once per payment through the `OperationRunner`, from the provider's
+  return route (`Payments\ApprovalCaptures::captureReturned()`) or `afina:finance:recover`, with query recovery. The
+  facts of its answer record the money at once, deduplicated with the later notification. A refused capture fails the
+  payment. `ProviderFact::toArray()`/`fromArray()`.
 - Added: `FactKind::CAPTURE_REVERSED` for money the provider took back from a recorded capture. It is recorded like a
   dashboard refund (effect `reversed`, `PaymentRefunded` with reason `capture_reversed`); more than captured is
   quarantined as `over_refund`.

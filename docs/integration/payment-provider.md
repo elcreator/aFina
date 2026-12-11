@@ -320,7 +320,8 @@ Such a provider implements `Finance\Contracts\CapturesApproval`. A provider with
     is a duplicate: one journal row and one `PaymentCaptured`. Answer "already captured" (`ORDER_ALREADY_CAPTURED`)
     with `captured()` as well.
   - `notApproved()`: the payer has not approved, and nothing happened. The key stays unused. aFina tries again after
-    1, 2, 4… up to 60 minutes and drops the entry after 24 tries; a later `APPROVED` fact queues it again.
+    1, 2, 4… up to 60 minutes and drops the entry after 24 such answers in a row (an unknown outcome or an
+    `APPROVED` fact restarts the count); a later `APPROVED` fact queues it again.
   - `rejected($code)`: the capture was refused for good, such as a declined funding source. The payment fails with
     that code as `failure_code` (outcome `failure`, one `PaymentFailed`).
   - `unknown()`: you cannot tell, for example after a timeout. aFina then asks `findApprovalCapture()` on later runs,

@@ -273,7 +273,9 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
   so either order gives one journal row and one `PaymentCaptured`. A refused capture fails the payment once, with the
   provider's code (outcome `failure`, one `PaymentFailed`).
 - **Waiting.** Not approved yet and unknown outcomes are tried again after 1 minute, then 2, 4 and so on, up to 60
-  minutes (`capture_attempts`). Not approved is dropped after 24 tries, and a later `APPROVED` fact queues it again.
+  minutes (`capture_attempts`). After 24 not-approved answers in a row
+  (`capture_not_approved`) the entry is dropped; an unknown outcome or an `APPROVED` fact restarts that count, and a
+  later `APPROVED` fact queues a dropped one again.
 - **Errors.** An answer that names another payment, or that the journal refuses (such as `over_capture`), records
   nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; no screen shows it
   yet. A capture or failure recorded otherwise (by a notification) takes the payment off the queue.

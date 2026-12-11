@@ -146,7 +146,7 @@ final class ApprovalCaptures
             if ($payment === null || $payment->status !== PaymentStatus::PENDING || $payment->collection_owner !== 'afina'
                 || $payment->connection_id === '' || $payment->remote_payment_id === null || $payment->capture_error !== null) {
                 if ($payment !== null && $payment->capture_due_at !== null) {
-                    DB::table('afina_payments')->where('id', $paymentId)->update(['capture_due_at' => null, 'capture_attempts' => 0]);
+                    DB::table('afina_payments')->where('id', $paymentId)->update(['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0]);
                 }
 
                 return null;
@@ -158,7 +158,7 @@ final class ApprovalCaptures
 
             if ($returned && $payment->capture_due_at === null) {
                 $now = Carbon::now();
-                DB::table('afina_payments')->where('id', $paymentId)->update(['capture_due_at' => $now, 'capture_attempts' => 0, 'updated_at' => $now]);
+                DB::table('afina_payments')->where('id', $paymentId)->update(['capture_due_at' => $now, 'capture_attempts' => 0, 'capture_not_approved' => 0, 'updated_at' => $now]);
             }
 
             return $payment;
@@ -283,7 +283,7 @@ final class ApprovalCaptures
                     $this->journal->apply($connection, $fact, 'capture:' . $payment->uuid);
                 }
 
-                DB::table('afina_payments')->where('id', $payment->id)->update(['capture_due_at' => null, 'capture_attempts' => 0]);
+                DB::table('afina_payments')->where('id', $payment->id)->update(['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0]);
 
                 return DB::table('afina_payments')->where('id', $payment->id)->value('status');
             }, 3);
@@ -299,8 +299,9 @@ final class ApprovalCaptures
     }
 
     /**
-     * The next try after a backoff (1 minute, doubling up to an hour). Without the payer's approval the entry is dropped
-     * after MAX_NOT_APPROVED tries; an unknown outcome is asked again for as long as it stays unknown.
+     * The next try after a backoff (1 minute, doubling up to an hour). After MAX_NOT_APPROVED not-approved answers in a
+     * row the entry is dropped; an unknown outcome restarts that count and is asked again for as long as it stays unknown.
+     * An APPROVED fact that arrives meanwhile restarts it too (PaymentJournal), so an approval is never dropped.
      *
      * @return string $outcome
      */
@@ -314,11 +315,12 @@ final class ApprovalCaptures
             }
 
             $attempts = (int) $row->capture_attempts;
+            $notApproved = $mayDrop ? (int) $row->capture_not_approved + 1 : 0;
             $now = Carbon::now();
-            DB::table('afina_payments')->where('id', $payment->id)->update($mayDrop && $attempts + 1 >= self::MAX_NOT_APPROVED
-                ? ['capture_due_at' => null, 'capture_attempts' => 0, 'updated_at' => $now]
+            DB::table('afina_payments')->where('id', $payment->id)->update($notApproved >= self::MAX_NOT_APPROVED
+                ? ['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0, 'updated_at' => $now]
                 : ['capture_due_at' => $now->copy()->addMinutes(min(self::MAX_BACKOFF_MINUTES, 2 ** min($attempts, 10))),
-                    'capture_attempts' => $attempts + 1, 'updated_at' => $now]);
+                    'capture_attempts' => $attempts + 1, 'capture_not_approved' => $notApproved, 'updated_at' => $now]);
         });
 
         return $outcome;

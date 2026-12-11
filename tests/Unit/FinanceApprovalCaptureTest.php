@@ -236,6 +236,30 @@ it('gives up a capture the payer never approves after the most tries, until an a
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
 });
 
+it('counts only not-approved answers in a row towards giving up, not unknown outcomes', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    // 23 unknown outcomes (one capture, then lookups that stay unclear), then a lookup proves it absent and the
+    // capture answers not approved once.
+    AfinaApprovalProvider::$answers = [ApprovalCaptureResult::unknown(), ApprovalCaptureResult::notApproved()];
+    AfinaApprovalProvider::$found = array_merge(array_fill(0, 22, null), [ApprovalCaptureResult::absent()]);
+
+    for ($i = 0; $i < 24; $i++) {
+        afinaApprovalSweep();
+        afinaAdvance(3600);
+    }
+
+    $waiting = afinaFinancePayment($uuid);
+
+    expect(AfinaApprovalProvider::$captures)->toHaveCount(2)
+        ->and([(int) $waiting->capture_attempts, (int) $waiting->capture_not_approved])->toBe([24, 1])
+        ->and($waiting->capture_due_at)->not->toBeNull();
+
+    // The payer approves later without another notification: the next sweep still captures.
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
+});
+
 it('reaches the provider once for repeated and concurrent triggers', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);
