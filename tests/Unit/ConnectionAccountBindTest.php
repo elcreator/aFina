@@ -229,6 +229,22 @@ it('stores operations and facts written with a stale provisional key under the k
         ->and(fn () => $runner->run($operation('acct_2', 'op-1'), fn () => 'other'))->toThrow(OperationConflictException::class);
 });
 
+it('matches a retry with a stale provisional key against an operation first recorded after the binding', function () {
+    $stale = ($this->create)();
+    $other = ($this->create)();
+    $runner = new DatabaseOperationRunner(60);
+    $operation = fn (string $account, string $connectionId) => new OperationRequest(idempotencyKey: 'op-1', class: OperationClass::NORMAL_WRITE,
+        body: ['order' => '1'], scope: 'test.write', connectionId: $connectionId, environment: 'live', accountKey: $account);
+
+    $this->manager->bindAccountKey($stale->id(), 'acct_1', $this->source);
+    $first = $runner->run($operation('acct_1', $stale->id()), fn () => 'done');
+
+    expect($first->executed)->toBeTrue()
+        ->and($runner->run($operation($stale->accountKey(), $stale->id()), fn () => 'again')->executed)->toBeFalse()
+        ->and(fn () => $runner->run($operation($other->accountKey(), $other->id()), fn () => 'other'))->toThrow(OperationConflictException::class)
+        ->and(fn () => $runner->run($operation($other->accountKey(), $stale->id()), fn () => 'other'))->toThrow(OperationConflictException::class);
+});
+
 it('rolls the binding back, rows included, when the real key collides while it is written', function () {
     $connection = ($this->create)();
     $now = Carbon::now();

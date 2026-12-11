@@ -127,7 +127,8 @@ final class DatabaseOperationRunner implements OperationRunner
 
         // Strict comparison as well: MySQL collations pad trailing spaces.
         if ((string) $row->idempotency_key !== $request->idempotencyKey
-            || (!hash_equals((string) $row->request_hash, $request->hash) && !self::recordedBeforeBinding($row, $request))) {
+            || (!hash_equals((string) $row->request_hash, $request->hash) && !self::recordedBeforeBinding($row, $request)
+                && !self::retriedWithStaleKey($db, $row, $request))) {
             throw new OperationConflictException("Idempotency key {$request->idempotencyKey} is already used by a different request.");
         }
 
@@ -144,6 +145,23 @@ final class DatabaseOperationRunner implements OperationRunner
         return $request->connectionId !== '' && (string) $row->connection_id === $request->connectionId
             && (string) $row->account_key === $request->accountKey
             && hash_equals((string) $row->request_hash, $request->hashWith(Connection::provisionalAccountKey($request->connectionId)));
+    }
+
+    /**
+     * The same request from a caller that loaded its connection before the binding, while the row was first recorded
+     * after it under the bound key: the retry matches under the key its provisional key resolves to now.
+     */
+    private static function retriedWithStaleKey(DbConnection $db, object $row, OperationRequest $request): bool
+    {
+        if ($request->connectionId === '' || (string) $row->connection_id !== $request->connectionId
+            || $request->accountKey !== Connection::provisionalAccountKey($request->connectionId)) {
+            return false;
+        }
+
+        $current = ConnectionRepository::currentAccountKey($db, $request->accountKey);
+
+        return $current !== $request->accountKey && (string) $row->account_key === $current
+            && hash_equals((string) $row->request_hash, $request->hashWith($current));
     }
 
     /** A running row whose lease ran out may have reached the remote: it becomes unknown, never claimable. */
