@@ -477,8 +477,8 @@ final class OrderMapper
     {
         $context = $meta['integration'] ?? null;
 
-        // sCommerce: no context means live; any stored value other than "live" is test.
-        return is_array($context) && ($context['environment'] ?? 'live') !== 'live' ? 'test' : 'live';
+        // As sCommerce CheckoutContext: no context is live; a stored context is live only when it says "live".
+        return !is_array($context) || ($context['environment'] ?? null) === 'live' ? 'live' : 'test';
     }
 
     private static function time(mixed $value): string
