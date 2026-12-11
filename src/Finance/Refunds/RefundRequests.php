@@ -21,7 +21,8 @@ use Illuminate\Support\Str;
  *
  * requested → approved → refunded | failed, or requested → rejected | cancelled. An approval is stored before the refund
  * is sent; a refusal of PaymentRefunder (nothing reserved) puts the request back to `requested` with the refusal as its
- * error code. A refund still pending or unknown keeps the request `approved` until sync() sees its outcome.
+ * error code. A refund still pending or unknown keeps the request `approved` until sync() sees its outcome. The refund is
+ * reserved only while the request still holds the decision it was built from, so a stale approval never sends money.
  */
 final class RefundRequests implements RefundRequestDecisions
 {
@@ -160,14 +161,18 @@ final class RefundRequests implements RefundRequestDecisions
 
         try {
             $outcome = $this->refunder->refund(new RefundInstruction((string) $payment->uuid, new Money((int) $row->approved_minor, (string) $row->currency),
-                self::key($row), $actorId, self::refundReason($row)));
+                self::key($row), $actorId, self::refundReason($row), guard: fn () => $this->stillDecided($row)));
         } catch (RefundRefusedException $e) {
-            // A refund already reserved under this key (an earlier attempt that died before attaching it) keeps the approval.
-            DB::table('afina_refund_requests')->where('id', $row->id)->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
-                ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('request_key', self::key($row)))->update([
-                'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decided_at' => null, 'decision_reason' => '',
-                'error_code' => $e->reason, 'updated_at' => Carbon::now(),
-            ]);
+            // Under the payment lock the reservation takes too: a concurrent approval either reserved already (its refund
+            // keeps the approval) or will find the reset decision in its guard and reserve nothing.
+            DB::transaction(function () use ($row, $e) {
+                DB::table('afina_payments')->where('id', $row->payment_id)->lockForUpdate()->first();
+                DB::table('afina_refund_requests')->where('id', $row->id)->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
+                    ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('request_key', self::key($row)))->update([
+                    'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decided_at' => null, 'decision_reason' => '',
+                    'error_code' => $e->reason, 'updated_at' => Carbon::now(),
+                ]);
+            });
 
             throw new RefundRequestException(RefundRequestException::REFUSED, $e->getMessage(), refusal: $e->reason);
         }
@@ -175,6 +180,20 @@ final class RefundRequests implements RefundRequestDecisions
         $this->attach($requestId, $payment, $outcome->refundId, $outcome->status, $outcome->errorCode);
 
         return $this->find($requestId);
+    }
+
+    /**
+     * The reservation guard of an approval: the request is still approved with the decision the instruction was built
+     * from. A stale call (reset, rejected or approved again meanwhile) reserves nothing and keeps the current decision.
+     */
+    private function stillDecided(object $row): void
+    {
+        $now = DB::table('afina_refund_requests')->where('id', $row->id)->lockForUpdate()->first();
+
+        if ($now === null || $now->status !== RefundRequestRecord::APPROVED || (int) $now->approved_minor !== (int) $row->approved_minor
+            || (string) $now->decision_reason !== (string) $row->decision_reason) {
+            throw new RefundRequestException(RefundRequestException::CONFLICT, 'The decision of this request changed meanwhile.');
+        }
     }
 
     /** Links an approved request to its refund and settles it by the refund's status; announced once, when first linked. */

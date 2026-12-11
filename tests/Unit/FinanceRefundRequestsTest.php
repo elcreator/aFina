@@ -272,3 +272,40 @@ it('reports the request times in UTC on a site in another time zone', function (
         date_default_timezone_set($zone);
     }
 });
+
+it('never reserves a refund for an approval whose decision was reset and rejected while it was on its way', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    $publisher = $this->app->make(\Elcreator\aFina\Events\EventPublisher::class);
+    $requests = null;
+    // Runs inside refund() before the reservation: a concurrent approval was refused and rolled back, then a manager rejected.
+    $refunder = $this->app->make(PaymentRefunder::class, ['permitted' => function () use (&$requests, $request) {
+        DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['status' => 'requested', 'approved_minor' => null, 'decided_by' => null,
+            'decided_at' => null]);
+        $requests->reject($request->id, 'manager:8', 'outside the period');
+
+        return true;
+    }]);
+    $requests = new RefundRequests($refunder, $publisher, static fn () => true);
+
+    expect(afinaRequestFailure(fn () => $requests->approve($request->id, 'manager:7'))?->reason)->toBe(RefundRequestException::CONFLICT)
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and($this->mock->refunds)->toBe([])
+        ->and(afinaRequests()->find($request->id)->status)->toBe('rejected');
+});
+
+it('never reserves the amount of a stale approval after the request was approved again for another amount', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    $publisher = $this->app->make(\Elcreator\aFina\Events\EventPublisher::class);
+    $refunder = $this->app->make(PaymentRefunder::class, ['permitted' => function () use ($request) {
+        DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['approved_minor' => 1000]);
+
+        return true;
+    }]);
+
+    expect(afinaRequestFailure(fn () => (new RefundRequests($refunder, $publisher, static fn () => true))->approve($request->id, 'manager:7'))?->reason)
+        ->toBe(RefundRequestException::CONFLICT)
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'approvedMinor' => 1000]);
+});

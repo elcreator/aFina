@@ -186,7 +186,9 @@ request that a manager decides; nothing is approved automatically. `Finance\Refu
   `afina.refund_request:<request uuid>`, so approving again (or after a crash) repeats the same refund and never
   returns money twice; a later call's amount and reason are ignored. A refusal of `PaymentRefunder` (nothing reserved,
   such as `exceeds_refundable` after a direct refund) puts the request back to `requested` with the refusal as its error
-  code (`RefundRequestException` `refused`). `RefundRequests::reject($requestId, $actorId, $reason)` needs a reason and
+  code (`RefundRequestException` `refused`). The refund is reserved only while the request still holds the decision
+  the call was built from: a call whose decision was reset, rejected or changed meanwhile reserves nothing
+  (`conflict`). `RefundRequests::reject($requestId, $actorId, $reason)` needs a reason and
   refunds nothing. A rejected or cancelled request takes no other decision; an approved one cannot be rejected.
 - **Statuses.** `requested` → `approved` → `refunded` or `failed`, or `requested` → `rejected` or `cancelled`. An
   approval whose refund is pending or unknown stays `approved`; `afina:finance:recover` moves it on with

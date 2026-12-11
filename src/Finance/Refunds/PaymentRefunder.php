@@ -313,6 +313,10 @@ final class PaymentRefunder
                 return $existing;
             }
 
+            if ($in->guard !== null) {
+                ($in->guard)();
+            }
+
             if (!$partial && $in->money->amount_minor !== (int) $capture->amount_minor) {
                 throw new RefundRefusedException(RefundRefusedException::PARTIAL_UNSUPPORTED);
             }
