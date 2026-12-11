@@ -40,6 +40,7 @@ use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 
@@ -429,6 +430,30 @@ it('opens the next attempt when a notification failed the payment while the chec
     expect(afinaPolled()->asked)->toHaveCount(1)
         ->and($second)->not->toBe($first)
         ->and(afinaFinancePayment($second)->create_operation_key)->toEndWith(':attempt-2');
+});
+
+it('opens a fresh attempt when a concurrent retry replaced the payment and its attempt failed during the lookup', function () {
+    $first = afinaPolledPay();
+    // Meanwhile another retry fails attempt 1, opens attempt 2, and attempt 2 fails too.
+    afinaPolled()->answer = static function (PaymentStatusRequest $r): ProviderFacts {
+        $failed = ['status' => 'failed', 'failure_code' => 'canceled', 'failure_outcome' => 'canceled', 'failed_at' => '2026-12-06 10:19:00.000'];
+        DB::table('afina_payments')->where('uuid', $r->payment->id)->update($failed + ['failure_fact_id' => 'evt_concurrent_1']);
+        $row = (array) DB::table('afina_payments')->where('uuid', $r->payment->id)->first();
+        unset($row['id']);
+        DB::table('afina_payments')->insert(array_merge($row, $failed, [
+            'uuid' => (string) Str::uuid(), 'create_operation_key' => $row['create_operation_key'] . ':attempt-2',
+            'remote_payment_id' => null, 'failure_fact_id' => 'evt_concurrent_2',
+        ]));
+
+        return ProviderFacts::none();
+    };
+    Carbon::setTestNow('2026-12-06 10:20:00');
+
+    $third = afinaPolledPay();
+
+    expect($third)->not->toBe($first)
+        ->and(afinaFinancePayment($third)->create_operation_key)->toEndWith(':attempt-3')
+        ->and(afinaFinancePayment($third)->status)->not->toBe('failed');
 });
 
 it('reports each partial capture that arrives after a failure', function () {
