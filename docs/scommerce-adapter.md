@@ -263,8 +263,9 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   `scommerce:<order>:<kind>:<installment>:<method key>:<amount minor><currency>`: the same method and amount reach the
   same payment, while another method or a changed total opens a new one, and so does the same method after the
   payment failed or expired. The answer is `{success: true, afina_payment_id, redirectTo?}`, or
-  `{success: false, message, error_code}`; sCommerce stores it in `payment_info`. The provider gets only an opaque order
-  reference (the order uuid), never a name or email. `payButton()` renders a form that posts the order identifier to
+  `{success: false, message, error_code}`; sCommerce stores it in `payment_info`. The provider gets an opaque order
+  reference (the order uuid). It gets the buyer's email, name or phone from the order only when it declares
+  `NeedsPayerContact` for the method, and only the fields it names (see [privacy](privacy.md#payer-contact-for-payment-providers)). `payButton()` renders a form that posts the order identifier to
   the sCommerce pay link and shows the server-side amount.
 - **Return URLs.** Hosted payment pages (Stripe Checkout and the like) need to know where to send the customer
   back. The provider gets `success_url` and `cancel_url` in the payment metadata: absolute URLs on this site from

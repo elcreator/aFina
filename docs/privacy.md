@@ -33,3 +33,13 @@ with its exception class, never its message, and the other listeners still run. 
 
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
+
+## Payer contact for payment providers
+
+Some payment APIs need the payer's contact to open a payment (Przelewy24 an email; Comgate a name and an email or a
+phone). Such a provider declares the fields per method through `Finance\Contracts\NeedsPayerContact`. Only then does
+the sCommerce bridge read the buyer's `email`, `name` and `phone` from the order snapshot, and Finance passes the
+provider only the fields it declared; never an address, a company id or anything else. Other providers get no
+contact. aFina sends the contact to the provider for that one call and keeps nothing beyond what the order already
+holds: it is not stored in payments, operations or events, not logged, and dumps of `PayerContact` hide its values.
+The provider receives it as a processor of the shop; name it in the shop's privacy notice.
