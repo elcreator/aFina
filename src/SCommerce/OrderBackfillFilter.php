@@ -24,16 +24,16 @@ final readonly class OrderBackfillFilter
     ) {
         foreach (['from' => $from, 'to' => $to] as $key => $day) {
             if ($day !== null && !self::isDay($day)) {
-                throw new \InvalidArgumentException("{$key} is a date as YYYY-MM-DD.");
+                throw new InvalidOrderBackfillFilter($key, "{$key} is a date as YYYY-MM-DD.");
             }
         }
 
         if ($from !== null && $to !== null && $from > $to) {
-            throw new \InvalidArgumentException('from is after to.');
+            throw new InvalidOrderBackfillFilter('from', 'from is after to.');
         }
 
         if (count($ids) > self::MAX_IDS) {
-            throw new \InvalidArgumentException('At most ' . self::MAX_IDS . ' order ids.');
+            throw new InvalidOrderBackfillFilter('ids', 'At most ' . self::MAX_IDS . ' order ids.');
         }
     }
 
@@ -107,7 +107,7 @@ final readonly class OrderBackfillFilter
             }
 
             if (!ctype_digit($item)) {
-                throw new \InvalidArgumentException("{$key} is a whole number or a comma-separated list of them.");
+                throw new InvalidOrderBackfillFilter($key === 'id' ? 'ids' : $key, "{$key} is a whole number or a comma-separated list of them.");
             }
 
             $out[(int) $item] = (int) $item;

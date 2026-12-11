@@ -52,7 +52,8 @@ return [
             'recheck_max_minutes' => 360,
             'max_days_by_consumer' => [],
         ],
-        // Log channel for delivery logs (pauses, probes, dead deliveries); empty uses the site's default logger.
+        // Log channel for delivery logs (pauses, probes, dead deliveries) and Finance failures (receipts, webhook
+        // storage, refund recovery); empty uses the site's default logger.
         'log_channel' => '',
     ],
 
@@ -181,6 +182,9 @@ return [
         'overdue_days' => 3,
         // When the scheduler runs afina:reviews:digest (HH:MM, server time).
         'digest_at' => '08:00',
+        // true: the manager asks for a confirmation on every review action. false: only on actions the source flagged
+        // (a warning text, or `confirm: true`). The reason stays mandatory; afina.review.act keeps its explicit confirm.
+        'confirm_all_actions' => true,
     ],
 
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.

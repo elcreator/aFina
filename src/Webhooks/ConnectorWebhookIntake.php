@@ -6,15 +6,18 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Hooks\SoftEvents;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
  * raw body, environment binding, replay window, durable receipt, handoff. Only the last two happen
  * after authentication, and the 2xx answer is returned only once the receipt is written. A handoff
- * that reports (ReportingWebhookHandoff) leaving the receipt `failed` answers 503, so the sender
- * redelivers and the redelivery retries it, even past the replay window: a stale delivery is
+ * that reports (ReportingWebhookHandoff) leaving the receipt `failed`, or finding it `processing` by another
+ * delivery, answers 503, so the sender redelivers and the redelivery retries it, even past the replay window: a stale delivery is
  * accepted only as a redelivery of an existing receipt.
- * Unknown connections, unusable states and unregistered providers all answer a bare 404.
+ * Unknown connections, unusable states and unregistered providers all answer a bare 404. A body the verifier reports
+ * as malformed answers 400; any other verifier crash is logged (provider and exception class only) and answers 503.
  * Size, connection, signature and replay refusals also fire `afina.WebhookRejected` (no body, no headers).
  */
 final class ConnectorWebhookIntake
@@ -30,6 +33,7 @@ final class ConnectorWebhookIntake
         private int $maxBodyBytes = 262144,
         private int $replayToleranceSeconds = 300,
         private bool $storeBody = false,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -60,8 +64,13 @@ final class ConnectorWebhookIntake
             $verified = $verifier->verify($request, $connection);
         } catch (WebhookRejectedException) {
             return self::rejected(new WebhookResponse(401, ['error' => 'invalid_signature']), $connection->provider(), $publicId, 'signature');
-        } catch (\Throwable) {
+        } catch (MalformedWebhookException) {
             return new WebhookResponse(400, ['error' => 'bad_request']);
+        } catch (\Throwable $e) {
+            // The message may quote the payload, so only the class is logged.
+            $this->logger->error('aFina webhook verification crashed.', ['provider' => $connection->provider(), 'exception' => $e::class]);
+
+            return new WebhookResponse(503, ['error' => 'verification_failed']);
         }
 
         if ($verified->environment !== $connection->environment()) {
@@ -87,13 +96,17 @@ final class ConnectorWebhookIntake
             }
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
-            if (in_array($receipt['state'], ['received', 'failed'], true)
+            // One still `processing` goes to the handoff too, which reclaims it only once its claim has expired.
+            // The erasure check and the body restore cover it as well; the restore leaves its claim and lease alone.
+            $unsettled = in_array($receipt['state'], WebhookReceipts::UNSETTLED, true);
+
+            if (($unsettled || $receipt['state'] === WebhookReceipts::PROCESSING)
                 && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody)) {
                 if ($this->storeBody) {
                     $this->receipts->restoreBody($receipt['id'], $verified, $request->rawBody);
                 }
 
-                if ($this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+                if (self::unfinished($this->handOff($receipt['id'], $connection, $verified, $request->rawBody))) {
                     return self::retryLater();
                 }
             }
@@ -101,7 +114,7 @@ final class ConnectorWebhookIntake
             return new WebhookResponse(200, ['status' => 'duplicate']);
         }
 
-        if ($this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+        if (self::unfinished($this->handOff($receipt['id'], $connection, $verified, $request->rawBody))) {
             return self::retryLater();
         }
 
@@ -134,6 +147,12 @@ final class ConnectorWebhookIntake
         $this->handoff->handoff($receiptId, $connection, $webhook, $rawBody);
 
         return null;
+    }
+
+    /** A handoff that crashed, or found the receipt claimed by another delivery still processing it. */
+    private static function unfinished(?string $state): bool
+    {
+        return $state === WebhookReceipts::FAILED || $state === WebhookReceipts::PROCESSING;
     }
 
     private static function retryLater(): WebhookResponse
