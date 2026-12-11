@@ -268,7 +268,11 @@ final class OrderBackfill
                 $errors++;
                 $lastError = $e::class;
                 $failed[(int) $order->getKey()] = $e::class;
-                ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+                try {
+                    ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+                } catch (\Throwable) {
+                    // The warning is best-effort: a failing logger must not stop the batch before its checkpoint.
+                }
             }
         }
 
@@ -346,7 +350,11 @@ final class OrderBackfill
             } catch (\Throwable $e) {
                 $failed[$id] = $e::class;
                 $lastError = $e::class;
-                ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order on retry.', ['order' => (string) $id, 'exception' => $e::class]);
+                try {
+                    ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order on retry.', ['order' => (string) $id, 'exception' => $e::class]);
+                } catch (\Throwable) {
+                    // Best-effort, like the warning in the main batch.
+                }
             }
         }
 

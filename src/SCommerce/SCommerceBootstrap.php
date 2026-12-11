@@ -89,7 +89,7 @@ final class SCommerceBootstrap
             $app->bound(TaskQueue::class) ? $app->make(TaskQueue::class) : new DatabaseTaskQueue($app->make(JobHandlerRegistry::class)),
             $app->make(SubscriptionRegistry::class),
             null,
-            $app->bound(\Psr\Log\LoggerInterface::class) ? $app->make(\Psr\Log\LoggerInterface::class) : null,
+            self::logger($app),
         ));
 
         // As Schedules: also when the registry was resolved before this boot.
@@ -170,5 +170,17 @@ final class SCommerceBootstrap
                 return null;
             }
         };
+    }
+
+    /** The site's logger; null when its binding is missing or cannot be resolved. */
+    private static function logger($app): ?\Psr\Log\LoggerInterface
+    {
+        try {
+            $logger = $app->bound(\Psr\Log\LoggerInterface::class) ? $app->make(\Psr\Log\LoggerInterface::class) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $logger instanceof \Psr\Log\LoggerInterface ? $logger : null;
     }
 }
