@@ -46,7 +46,7 @@ final class ModuleController
 
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
-        'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled',
+        'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
         'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
@@ -148,6 +148,14 @@ final class ModuleController
     {
         return $this->change($request, 'scommerce', static fn (Operations $o, array $in) => [
             $o->scommerceBackfill(self::pick($in, ['from', 'to', 'status', 'ids', 'reason', 'confirm'])), 'backfill_started',
+        ]);
+    }
+
+    /** Sends again only the orders the last backfill could not send. */
+    public function backfillRetryFailed(Request $request): HttpResponse
+    {
+        return $this->change($request, 'scommerce', static fn (Operations $o, array $in) => [
+            $o->scommerceBackfillRetryFailed(self::pick($in, ['reason', 'confirm'])), 'backfill_retry_started',
         ]);
     }
 

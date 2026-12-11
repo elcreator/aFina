@@ -240,7 +240,8 @@ it('records nothing and flags the payment for review when a cancel answer report
     $payment = afinaFinancePayment($uuid);
 
     expect(afinaCancel($uuid))->toBe(PaymentCancellations::UNKNOWN)
-        ->and(afinaFinancePayment($uuid))->toMatchObject(['status' => PaymentStatus::PENDING, 'captured_minor' => 0, 'capture_error' => 'capture_fact_conflict'])
+        ->and(afinaFinancePayment($uuid))->toMatchObject(['status' => PaymentStatus::PENDING, 'captured_minor' => 0, 'capture_error' => 'capture_fact_conflict', 'capture_error_seq' => 1])
+        ->and(afinaFinancePayment($uuid)->capture_error_at)->not->toBeNull()
         ->and(DB::table('afina_transactions')->where('payment_id', $payment->id)->count())->toBe(0)
         ->and(DB::table('afina_transactions')->where('payment_id', afinaFinancePayment($other)->id)->count())->toBe(1)
         ->and(afinaCancelEvents('PaymentCaptured'))->toBe(1);

@@ -359,3 +359,26 @@ function afinaRunCommand(Illuminate\Console\Command $command, array $options, mi
 
     return [$command->handle(...$dependencies), trim($output->fetch())];
 }
+
+/**
+ * Records the statements run from now on, with locking reads marked `/* for update *\/` (SQLite drops the lock
+ * clause), so a test can tell a locking read from a plain one.
+ *
+ * @return ArrayObject<int, string>
+ */
+function afinaLockedStatements(): ArrayObject
+{
+    $db = Illuminate\Support\Facades\DB::connection();
+    $db->setQueryGrammar(new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+        {
+            return $value === true ? '/* for update */' : '';
+        }
+    });
+    $seen = new ArrayObject();
+    $db->listen(static function ($query) use ($seen): void {
+        $seen[] = strtolower($query->sql);
+    });
+
+    return $seen;
+}

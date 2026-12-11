@@ -30,9 +30,11 @@ class SubjectEraseCommand extends SubjectCommand
         }
 
         if (!$this->option('force')) {
-            foreach ($data->counts($subject) as $location => $count) {
-                $this->line(sprintf('%-17s %d', $location, $count));
+            $found = $data->find($subject);
+            foreach ($found['rows'] as $location => $rows) {
+                $this->line(sprintf('%-17s %d', $location, count($rows)));
             }
+            $this->reviewLines($found['needs_review'], true);
 
             $this->shared($shared, true);
             $this->warn('Nothing erased. Repeat with --force, --actor and --reason to erase.');
@@ -53,6 +55,7 @@ class SubjectEraseCommand extends SubjectCommand
         foreach ($result['summary'] as $location => $count) {
             $this->line(sprintf('%-17s %d', $location, $count));
         }
+        $this->reviewLines($result['needs_review'], true, $result['erasure_id']);
 
         $this->shared($shared, false, [
             'actor' => trim((string) $this->option('actor')),

@@ -333,6 +333,30 @@ it('quarantines verified notifications it cannot bind or link', function (string
         ->and(afinaFinancePayment($payment)->status)->toBe('pending');
 })->with(['live notification on the test connection', 'unknown payment', 'currency mismatch', 'over capture']);
 
+it('quarantines a capture whose id is journaled for another payment instead of reading it as a duplicate', function () {
+    $first = afinaFinancePay();
+    $second = afinaFinancePay(order: '814');
+    afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $first));
+
+    $response = afinaFinanceDeliver(afinaFinanceBody('evt_2', 'payment.captured', $second));
+
+    expect($response->outcome)->not->toBe('duplicate')
+        ->and(DB::table('afina_finance_webhook_receipts')->where('status', 'quarantined')->value('last_error_code'))->toBe('capture_fact_conflict')
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and(afinaFinancePayment($second)->status)->toBe('pending');
+});
+
+it('quarantines a replayed capture id whose amount differs from the journaled capture', function () {
+    $payment = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $payment, ['amount_minor' => 5000]));
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_2', 'payment.captured', $payment, ['amount_minor' => 6000]));
+
+    expect(DB::table('afina_finance_webhook_receipts')->where('status', 'quarantined')->value('last_error_code'))->toBe('capture_mismatch')
+        ->and(DB::table('afina_transactions')->count())->toBe(1)
+        ->and((int) afinaFinancePayment($payment)->captured_minor)->toBe(5000);
+});
+
 it('keeps every notification waiting while the connection\'s account key is provisional', function () {
     $payment = afinaFinancePay();
     DB::table('afina_connections')->where('id', afinaFinanceConnectionFor('test')->id())->update(['account_key_bound_at' => null]);
