@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- Fixed: an order whose `meta.integration` context has no `environment` is `test` in the event mapper too, as in the
-  checkout payments and sCommerce (it was `live` there). The unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` code is gone.
+- Removed: the unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` refusal of the checkout payments.
 - Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
   error class in the run state (`last_error`).
 
