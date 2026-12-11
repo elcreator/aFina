@@ -111,8 +111,9 @@ final class OutboxPublisher implements EventPublisher
             ->where('source', $event->source)
             ->where('source_entity_type', $event->source_entity_type)
             ->where('source_entity_id', $event->source_entity_id)
-            ->lockForUpdate()
-            ->max('aggregate_seq');
+            ->orderByDesc('aggregate_seq')
+            ->lockForUpdate() // PostgreSQL refuses FOR UPDATE on an aggregate, so lock the newest row instead
+            ->value('aggregate_seq');
 
         $record = EventRecord::forEvent($event, $streamSeq, $this->residency, $aggregateSeq);
         $now = Carbon::now();
