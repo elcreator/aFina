@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a subject erasure or export no longer takes the source state of another entity type with the same local id;
+  `afina_source_state` rows are matched by local type, id and, when known, source.
 - Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
   local or external id with the subject (erasing customer 42 kept the refs of order 42); refs are matched by type and id.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.

@@ -249,3 +249,20 @@ it('follows the local identity of an external-only subject to its other refs, ty
 
     expect($refs)->toEqualCanonicalizing(['cus_JANA', 'crm_JANA']);
 });
+
+function afinaQa02State(string $type, string $id, string $snapshot): void
+{
+    DB::table('afina_source_state')->insert(['source' => 'shop', 'environment' => 'live', 'local_type' => $type, 'local_id' => $id, 'revision' => 1,
+        'last_fingerprint' => 'sha256:' . str_repeat('0', 64), 'last_snapshot' => $snapshot, 'created_at' => '2026-12-06 10:00:00', 'updated_at' => '2026-12-06 10:00:00']);
+}
+
+it('erases the source state of the subject, not that of another type sharing its id', function () {
+    afinaQa02State('customer', '42', '{"name":"Jana"}');
+    afinaQa02State('order', '42', '{"total":"9.00"}');
+
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+
+    expect($result['summary']['source_state'])->toBe(1)
+        ->and(DB::table('afina_source_state')->where('local_type', 'customer')->value('last_snapshot'))->toBeNull()
+        ->and(DB::table('afina_source_state')->where('local_type', 'order')->value('last_snapshot'))->toBe('{"total":"9.00"}');
+});

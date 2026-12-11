@@ -78,7 +78,7 @@ final class SubjectData
                 ->orWhereIn('receipt_id', $identifiers)->orWhereIn('evidence_ref', $identifiers)->orWhereIn('canonical_event_id', $eventIds))->get(),
             'events' => $events,
             'source_state' => $db->table('afina_source_state')->where(fn (Builder $q) => $this->orLike($q, 'last_snapshot', $needles)
-                ->orWhereIn('local_id', $identifiers))->get(),
+                ->orWhere(fn (Builder $q) => $this->orLocal($q, $locals)))->get(),
             'source_journal' => $db->table('afina_source_journal')->where(function (Builder $q) use ($needles, $eventIds) {
                 $this->orLike($q, 'before', $needles);
                 $this->orLike($q, 'after', $needles);
@@ -203,11 +203,7 @@ final class SubjectData
             return collect();
         }
 
-        $linked = $db->table('afina_document_links')->where('type', 'order')->where(function (Builder $q) use ($locals) {
-            foreach ($locals as [$type, $id, $source]) {
-                $q->orWhere(fn (Builder $q) => $q->where('target_id', $id)->where('local_type', $type)->when($source !== '', fn (Builder $q) => $q->where('source', $source)));
-            }
-        })->select('document_id');
+        $linked = $db->table('afina_document_links')->where('type', 'order')->where(fn (Builder $q) => $this->orLocal($q, $locals, 'target_id'))->select('document_id');
 
         return $db->table('afina_documents')->where(fn (Builder $q) => $this->orLike($q, 'recipient', $needles)
             ->when($locals !== [], fn (Builder $q) => $q->orWhereIn('id', $linked)))->orderBy('id')->get();
@@ -355,6 +351,20 @@ final class SubjectData
         }
 
         return array_values(array_unique($needles));
+    }
+
+    /**
+     * Rows of one of the local identities: type, id and, when known, the source.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     */
+    private function orLocal(Builder $q, array $locals, string $idColumn = 'local_id'): Builder
+    {
+        foreach ($locals as [$type, $id, $source]) {
+            $q->orWhere(fn (Builder $q) => $q->where($idColumn, $id)->where('local_type', $type)->when($source !== '', fn (Builder $q) => $q->where('source', $source)));
+        }
+
+        return $q;
     }
 
     /** @param list<string> $needles */
