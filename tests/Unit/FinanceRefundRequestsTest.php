@@ -225,3 +225,50 @@ it('binds the decisions contract to the refund requests through the Finance serv
         ->and($app->make(RefundRequestDecisions::class))->toBeInstanceOf(RefundRequests::class)
         ->and($app->make(RefundRequestDecisions::class))->toBe($app->make(RefundRequests::class));
 });
+
+it('links an approval whose call died after the refund was reserved, and never reverts it on a later refusal', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    // The approving call stored its decision and reserved the refund, then died before linking it.
+    DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['status' => 'approved', 'approved_minor' => 4000, 'decided_by' => 'manager:7',
+        'decided_at' => Carbon::now()]);
+    $this->app->make(PaymentRefunder::class)->refund(new \Elcreator\aFina\Finance\Refunds\RefundInstruction($payment,
+        new \Elcreator\aFina\Events\Money(4000, 'EUR'), 'afina.refund_request:' . $request->id, 'manager:7', 'refund request withdrawal'));
+    DB::table('afina_connections')->update(['status' => 'disabled']);
+
+    expect(afinaRequestFailure(fn () => afinaRequests()->approve($request->id, 'manager:7'))?->refusal)->toBe('connection_unavailable')
+        ->and(afinaRequests()->find($request->id)->status)->toBe('approved')
+        ->and(afinaRequests()->sync())->toBe(1)
+        ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'refunded', 'refundId' => DB::table('afina_refunds')->value('uuid')])
+        ->and(afinaRequests()->sync())->toBe(0)
+        ->and(afinaRequestEvents('RefundRequestDecided'))->toHaveCount(1)
+        ->and(afinaRequestEvents('RefundRequestDecided')[0]->payload)->toMatchArray(['decision' => 'approved', 'refund_status' => 'confirmed'])
+        ->and($this->mock->refunds)->toHaveCount(1);
+});
+
+it('announces an approval the provider refused at once with refund_status failed', function () {
+    $payment = afinaRequestsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::REJECTED;
+    $failed = afinaRequests()->approve(afinaRequestCreate($payment)->id, 'manager:7');
+
+    expect($failed)->toMatchObject(['status' => 'failed', 'errorCode' => 'refund_declined'])
+        ->and(afinaRequestEvents('RefundRequestDecided')[0]->payload)->toMatchArray(['decision' => 'approved', 'refund_status' => 'failed']);
+});
+
+it('reports the request times in UTC on a site in another time zone', function () {
+    $zone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Bratislava');
+
+    try {
+        Carbon::setTestNow('2026-12-06 11:00:00');
+        $request = afinaRequestCreate(afinaRequestsCaptured());
+        $decided = afinaRequests()->reject($request->id, 'manager:7', 'no');
+
+        expect($request->createdAt)->toBe('2026-12-06T10:00:00.000Z')
+            ->and($decided->decidedAt)->toBe('2026-12-06T10:00:00.000Z')
+            ->and(afinaRequestEvents('RefundRequested')[0]->occurred_at)->toBe('2026-12-06T10:00:00.000Z')
+            ->and(afinaRequestEvents('RefundRequestDecided')[0]->occurred_at)->toBe('2026-12-06T10:00:00.000Z');
+    } finally {
+        date_default_timezone_set($zone);
+    }
+});

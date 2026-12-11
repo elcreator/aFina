@@ -20,7 +20,7 @@ final class RefundRequestEvents
     /** @param object $request afina_refund_requests row; @param object $payment afina_payments row */
     public static function requested(object $request, object $payment): IntegrationEvent
     {
-        return self::event(self::REQUESTED, $request, $payment, Timestamp::format(Carbon::parse((string) $request->created_at, 'UTC')), [
+        return self::event(self::REQUESTED, $request, $payment, Timestamp::format(Carbon::parse((string) $request->created_at)), [
             'amount_minor' => (int) $request->amount_minor,
             'full' => (bool) $request->full,
             'requested_by' => (string) $request->requested_by,
@@ -30,17 +30,19 @@ final class RefundRequestEvents
     /**
      * @param string $decision approved or rejected
      * @param int $bankDays for an approval: business days the refund usually takes to reach the buyer (`finance.refund_bank_days`)
+     * @param string|null $refundStatus for an approval: the refund's status when it was sent (a RefundStatus value); `failed`
+     *        means the provider refused it and no money goes back
      */
-    public static function decided(object $request, object $payment, string $decision, int $bankDays = 0): IntegrationEvent
+    public static function decided(object $request, object $payment, string $decision, int $bankDays = 0, ?string $refundStatus = null): IntegrationEvent
     {
         $approved = $decision === 'approved';
 
-        return self::event(self::DECIDED, $request, $payment, Timestamp::format(Carbon::parse((string) $request->decided_at, 'UTC')), [
+        return self::event(self::DECIDED, $request, $payment, Timestamp::format(Carbon::parse((string) $request->decided_at)), [
             'decision' => $decision,
             'amount_minor' => $approved ? (int) $request->approved_minor : (int) $request->amount_minor,
             'reason' => (string) $request->decision_reason,
             'decided_by' => (string) $request->decided_by,
-        ] + ($approved ? ['refund_id' => (string) $request->refund_uuid, 'bank_days' => $bankDays] : []));
+        ] + ($approved ? ['refund_id' => (string) $request->refund_uuid, 'refund_status' => (string) $refundStatus, 'bank_days' => $bankDays] : []));
     }
 
     /** @param array<string, mixed> $members */

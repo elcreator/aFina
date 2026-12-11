@@ -162,7 +162,9 @@ final class RefundRequests implements RefundRequestDecisions
             $outcome = $this->refunder->refund(new RefundInstruction((string) $payment->uuid, new Money((int) $row->approved_minor, (string) $row->currency),
                 self::key($row), $actorId, self::refundReason($row)));
         } catch (RefundRefusedException $e) {
-            DB::table('afina_refund_requests')->where('id', $row->id)->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')->update([
+            // A refund already reserved under this key (an earlier attempt that died before attaching it) keeps the approval.
+            DB::table('afina_refund_requests')->where('id', $row->id)->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
+                ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('request_key', self::key($row)))->update([
                 'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decided_at' => null, 'decision_reason' => '',
                 'error_code' => $e->reason, 'updated_at' => Carbon::now(),
             ]);
@@ -170,24 +172,31 @@ final class RefundRequests implements RefundRequestDecisions
             throw new RefundRequestException(RefundRequestException::REFUSED, $e->getMessage(), refusal: $e->reason);
         }
 
-        DB::transaction(function () use ($requestId, $payment, $outcome) {
+        $this->attach($requestId, $payment, $outcome->refundId, $outcome->status, $outcome->errorCode);
+
+        return $this->find($requestId);
+    }
+
+    /** Links an approved request to its refund and settles it by the refund's status; announced once, when first linked. */
+    private function attach(string $requestId, object $payment, string $refundId, string $refundStatus, ?string $errorCode): bool
+    {
+        return DB::transaction(function () use ($requestId, $payment, $refundId, $refundStatus, $errorCode) {
             $row = $this->locked($requestId);
 
             if ($row->status !== RefundRequestRecord::APPROVED) {
-                return;
+                return false;
             }
 
-            DB::table('afina_refund_requests')->where('id', $row->id)->update(self::settled($outcome->status, $outcome->errorCode) + [
-                'refund_uuid' => $outcome->refundId, 'updated_at' => Carbon::now(),
+            DB::table('afina_refund_requests')->where('id', $row->id)->update(self::settled($refundStatus, $errorCode) + [
+                'refund_uuid' => $refundId, 'updated_at' => Carbon::now(),
             ]);
 
-            // Announced once: when the approval first gets its refund.
             if ($row->refund_uuid === null) {
-                $this->publisher->publish(RefundRequestEvents::decided($this->row($requestId), $payment, RefundRequestRecord::APPROVED, $this->bankDays));
+                $this->publisher->publish(RefundRequestEvents::decided($this->row($requestId), $payment, RefundRequestRecord::APPROVED, $this->bankDays, $refundStatus));
             }
-        });
 
-        return $this->find($requestId);
+            return true;
+        });
     }
 
     public function reject(string $requestId, string $actorId, string $reason): RefundRequestRecord
@@ -258,12 +267,25 @@ final class RefundRequests implements RefundRequestDecisions
     }
 
     /**
-     * Moves approved requests whose refund settled later (a notification, afina:finance:recover) to refunded or failed.
+     * Moves approved requests whose refund settled later (a notification, afina:finance:recover) to refunded or failed,
+     * and links an approval whose refund was reserved but never linked (the approving call died meanwhile) to that refund.
      *
      * @return int requests that changed
      */
     public function sync(int $limit = 100): int
     {
+        $changed = 0;
+        $unlinked = DB::table('afina_refund_requests')->where('status', RefundRequestRecord::APPROVED)->whereNull('refund_uuid')
+            ->orderBy('id')->limit(max(1, $limit))->get(['uuid', 'payment_id'])->keyBy(static fn (object $q) => self::key($q));
+        $refunds = $unlinked->isEmpty() ? collect() : DB::table('afina_refunds')->whereIn('request_key', $unlinked->keys()->all())
+            ->get(['uuid', 'request_key', 'status', 'error_code']);
+
+        foreach ($refunds as $r) {
+            $q = $unlinked[$r->request_key];
+            $changed += $this->attach((string) $q->uuid, DB::table('afina_payments')->where('id', $q->payment_id)->first(), (string) $r->uuid,
+                (string) $r->status, $r->error_code === null ? null : (string) $r->error_code) ? 1 : 0;
+        }
+
         $rows = DB::table('afina_refund_requests as q')->join('afina_refunds as r', 'r.uuid', '=', 'q.refund_uuid')
             ->where('q.status', RefundRequestRecord::APPROVED)->whereIn('r.status', [RefundStatus::CONFIRMED, RefundStatus::FAILED])
             ->orderBy('q.id')->limit(max(1, $limit))->get(['q.id', 'r.status', 'r.error_code']);
@@ -273,7 +295,7 @@ final class RefundRequests implements RefundRequestDecisions
                 ->update(self::settled((string) $row->status, $row->error_code === null ? null : (string) $row->error_code) + ['updated_at' => Carbon::now()]);
         }
 
-        return count($rows);
+        return $changed + count($rows);
     }
 
     /** The PaymentRefunder key of a request's refund. */
@@ -326,7 +348,8 @@ final class RefundRequests implements RefundRequestDecisions
 
     private static function record(object $r): RefundRequestRecord
     {
-        $time = static fn ($v) => $v === null ? null : Carbon::parse((string) $v, 'UTC')->utc()->format('Y-m-d\TH:i:s.v\Z');
+        // Stored as Carbon::now() wrote them, in the site's zone.
+        $time = static fn ($v) => $v === null ? null : Carbon::parse((string) $v)->utc()->format('Y-m-d\TH:i:s.v\Z');
         $evidence = $r->evidence === null ? [] : json_decode((string) $r->evidence, true);
 
         return new RefundRequestRecord(

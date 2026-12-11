@@ -126,15 +126,17 @@ evidence what the customer confirmed, such as an acknowledged waiver), and a man
 Payments tab or over MCP ([Refund requests](../finance.md#refund-requests)). The package then:
 
 - emails the customer that the request was received on `RefundRequested`, and the decision on `RefundRequestDecided`:
-  for `approved` the amount and `bank_days` (the text `aFina::global.refund_bank_delay`), for `rejected` the
-  manager's `reason`;
+  for `rejected` the manager's `reason`; for `approved` the amount and `bank_days` (the text
+  `aFina::global.refund_bank_delay`) only when `refund_status` is not `failed`, or once `PaymentRefunded` of that
+  `refund_id` arrives. A refund that fails later (pending, then failed) publishes no second decision: watch the refund;
 - ends access or credit of an approved request from the refund itself (`PaymentRefunded` with the `invoice_ref`), and
   cancels at the provider as below;
 - cancels its own waiting request with `RefundRequests::cancel()` when the customer takes it back.
 
 A refund made in the provider's dashboard creates no request: aFina records it as before, and the package sees it in
-`PaymentRefunded` and `RefundQueries::forInvoice()`. What happens to credit or access after such a refund is the
-package's decision; it may propose one to the manager in its own screen instead of acting alone.
+`PaymentRefunded` and `RefundQueries::forInvoice()`. The package does not revoke credit or access for such a refund on
+its own: it proposes a revocation proportional to the refunded share of the period, rounded in the customer's favour,
+and a manager confirms it in the package's screen.
 
 ## Reference
 
