@@ -54,9 +54,13 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
 
 - **Created once.** The migration that keys the marks creates the pepper file when no pepper is configured and never
   overwrites it. Marks written before that migration are converted in place; the `keyed` column records which rows are
-  done. If old marks exist and no pepper can be read or created, the migration fails and the marks stay unchanged.
-  When the environment variable is used, set it for both the web server and the console (migrations, workers), or
-  the two compute different marks.
+  done. If no usable pepper can be read or created, the migration fails and the marks stay unchanged. It never
+  creates a replacement while keyed marks exist: restore the original pepper instead.
+- **Readable by every process.** The file is created with mode 0600 by the OS user that runs the migration, like
+  the encryption secret helper. If the web server or the workers run as another user, give that user read access
+  (for example change the file's owner or group), or set `AFINA_ERASURE_PEPPER` for all of them instead. When the
+  environment variable is used, set it for both the web server and the console (migrations, workers), or the two
+  compute different marks.
 - **Never rotated.** Every mark depends on it; a different pepper silently stops matching the existing marks.
 - **Back it up with the database.** Keep the file out of version control and web-readable backups, but restore it
   whenever the database is restored.
