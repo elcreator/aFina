@@ -50,6 +50,10 @@ explicit even for it.
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
+| `afina.subject.review` | read, personal data | `afina_manage` | `mcp.subject_tools`; one page of review rows (id and reason) |
+| `afina.subject.review.row` | read, personal data | `afina_manage` | `mcp.subject_tools`, `reason`; only a listed row; its content goes to the AI provider |
+| `afina.subject.review.keep` | write, personal data | `afina_manage` | `mcp.subject_tools`, `erasure`, `reason` |
+| `afina.subject.review.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `erasure`, `reason`, `confirm=true` |
 
 Write tools need eMCP's write tools enabled and the `mcp:write` scope; destructive ones also the destructive switch
 and `mcp:destructive`. On an eMCP too old to gate writes they are refused.
