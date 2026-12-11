@@ -50,6 +50,7 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Payments\RefundRequestRecord;
+use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
@@ -1732,6 +1733,10 @@ final class Operations
             $outcome = $e->error;
 
             throw $e;
+        } catch (ErasurePepperException $e) {
+            $outcome = 'refused';
+
+            throw AdminFailure::refused($e->getMessage());
         } catch (\InvalidArgumentException $e) {
             $outcome = 'invalid';
 
