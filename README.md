@@ -215,7 +215,7 @@ flowchart LR
     connectors --> webhooks --> facts
     intake --> core
     finance --> core
-    governance --> core
+    governance <--> core
     surfaces --> core
 
     core --> state
