@@ -498,17 +498,7 @@ final class ConnectionAdmin
 
     private function revision(array $a, string $key): ?int
     {
-        $value = $a[$key] ?? null;
-
-        if ($value === null || $value === '') {
-            return null;
-        }
-
-        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
-            throw AdminFailure::invalid($key, "{$key} is a number.");
-        }
-
-        return (int) $value;
+        return Input::revision($a, $key);
     }
 
     private function text(array $a, string $key, int $max): string

@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance;
 
+use Elcreator\aFina\Finance\Contracts\CancelsPayment;
 use Elcreator\aFina\Finance\Contracts\CapturesApproval;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
 use Elcreator\aFina\Finance\Contracts\RecurringProvider;
@@ -133,6 +134,18 @@ final class ProviderRegistry
         $provider = $this->provider($id);
 
         return $provider instanceof CapturesApproval ? $provider : null;
+    }
+
+    /** The provider, if it is registered and can cancel an open payment. */
+    public function cancelProvider(string $id): ?CancelsPayment
+    {
+        if (!$this->has($id)) {
+            return null;
+        }
+
+        $provider = $this->provider($id);
+
+        return $provider instanceof CancelsPayment ? $provider : null;
     }
 
     /** The provider, if it is registered and bills subscriptions. */

@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Outbox;
 
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
 /** Reads stored event records, rebuilt from their canonical envelope bytes. */
