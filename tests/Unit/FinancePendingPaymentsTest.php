@@ -879,7 +879,7 @@ it('keeps a dismissed capture error closed while lookups repeat its code, reopen
     Carbon::setTestNow('2026-12-06 10:20:00');
     $reviews->resolve($payment . '@2', '7', 'The provider corrected the capture id.');
 
-    expect(afinaFinancePayment($payment)->poll_next_at)->toBe('2026-12-06 10:20:00')
+    expect(Carbon::parse(afinaFinancePayment($payment)->poll_next_at)->equalTo(Carbon::now()))->toBeTrue()
         ->and(afinaFinancePayment($payment)->capture_due_at)->toBeNull()
         ->and($this->app->make(PendingPayments::class)->poll())->toBe(1)
         ->and(afinaFinancePayment($payment)->status)->toBe('captured')

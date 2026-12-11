@@ -414,7 +414,7 @@ it('refuses an issued report for a draft that was cancelled without being issued
 it('takes the stream counter before the wake signal counter when it records a document linked to an order', function () {
     $counters = [];
     DB::listen(function ($query) use (&$counters) {
-        if (str_starts_with(strtolower($query->sql), 'update "afina_sequences"') && !in_array($query->bindings[0] ?? null, $counters, true)) {
+        if (str_starts_with(afinaPlainSql(strtolower($query->sql)), 'update afina_sequences') && !in_array($query->bindings[0] ?? null, $counters, true)) {
             $counters[] = $query->bindings[0] ?? null;
         }
     });

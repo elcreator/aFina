@@ -386,3 +386,39 @@ function afinaLockedStatements(): ArrayObject
 
     return $seen;
 }
+
+/**
+ * Makes every insert into $table whose $column is $value fail: a real trigger on SQLite and PostgreSQL, a thrown
+ * QueryException before the statement on MySQL (a trigger there needs privileges a test user may lack). Call the
+ * returned closure to stop.
+ */
+function afinaRefuseInserts(string $table, string $column, string $value): Closure
+{
+    $db = Illuminate\Support\Facades\DB::connection();
+    $name = 'afina_test_refuse_' . $column;
+    $quoted = $db->getPdo()->quote($value);
+
+    if ($db->getDriverName() === 'sqlite') {
+        $db->unprepared("CREATE TRIGGER {$name} BEFORE INSERT ON {$table} WHEN NEW.{$column} = {$quoted} BEGIN SELECT RAISE(ABORT, 'down'); END");
+
+        return static fn () => $db->unprepared("DROP TRIGGER {$name}");
+    }
+
+    if ($db->getDriverName() === 'pgsql') {
+        $db->unprepared("CREATE FUNCTION {$name}() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN IF NEW.{$column} = {$quoted} THEN RAISE EXCEPTION 'down'; END IF; RETURN NEW; END \$\$;"
+            . " CREATE TRIGGER {$name} BEFORE INSERT ON {$table} FOR EACH ROW EXECUTE FUNCTION {$name}()");
+
+        return static fn () => $db->unprepared("DROP TRIGGER {$name} ON {$table}; DROP FUNCTION {$name}()");
+    }
+
+    $on = true;
+    $db->beforeExecuting(static function (string $sql, array $bindings, $connection) use (&$on, $table, $value): void {
+        if ($on && str_starts_with(afinaPlainSql(strtolower($sql)), "insert into {$table} ") && in_array($value, $bindings, true)) {
+            throw new Illuminate\Database\QueryException($connection->getName(), $sql, $bindings, new PDOException('down'));
+        }
+    });
+
+    return static function () use (&$on): void {
+        $on = false;
+    };
+}

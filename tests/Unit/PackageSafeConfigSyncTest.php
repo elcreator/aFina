@@ -174,7 +174,7 @@ it('takes structured settings typed by the schema, from arrays or JSON, and a se
             'overrides' => ['tax_code' => 'VAT20', 'rounding' => 2], 'extra' => ['mappings_file' => 'zoho.json', 'flags' => ['a' => true]]]))
         ->and($again['unchanged'])->toBe(['crm-main'])
         // An empty object or list counts as left out.
-        ->and($json->config())->toBe(['data_centre' => 'com', 'services' => ['crm']]);
+        ->and(afinaCanon($json->config()))->toBe(['data_centre' => 'com', 'services' => ['crm']]);
 });
 
 it('refuses a structured value that does not fit its schema before anything is written', function (array $config, string $field) {

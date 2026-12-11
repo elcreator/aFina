@@ -730,7 +730,7 @@ it('logs the exception class when a verified notification cannot be stored and a
         logger: $log,
     );
     DB::listen(function ($query) {
-        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, '"afina_finance_webhook_receipts"')) {
+        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains(afinaPlainSql($query->sql), 'afina_finance_webhook_receipts ')) {
             throw new Illuminate\Database\QueryException('sqlite', $query->sql, [], new PDOException('SQLSTATE[HY000]: General error: disk I/O error'));
         }
     });
@@ -776,7 +776,7 @@ it('keeps retrying a receipt and answering 503 when the logger itself throws', f
         logger: $log,
     );
     DB::listen(function ($query) {
-        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, '"afina_finance_webhook_receipts"')) {
+        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains(afinaPlainSql($query->sql), 'afina_finance_webhook_receipts ')) {
             throw new Illuminate\Database\QueryException('sqlite', $query->sql, [], new PDOException('disk I/O error'));
         }
     });

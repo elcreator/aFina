@@ -1490,7 +1490,8 @@ it('wakes a delivery that parks between the wake\'s read of running deliveries a
     $lease = $worker->claimNext();
     $parked = false;
     DB::listen(function ($query) use (&$parked, $worker, $lease) {
-        if (!$parked && str_starts_with(strtolower($query->sql), 'select') && in_array(DeliveryStatus::RUNNING, $query->bindings, true)) {
+        // A server grammar wraps the parts of a union in parentheses.
+        if (!$parked && str_starts_with(ltrim(strtolower($query->sql), '('), 'select') && in_array(DeliveryStatus::RUNNING, $query->bindings, true)) {
             $parked = true;
             $worker->complete($lease, afinaParkOutcome('p-1'));
         }
@@ -1509,7 +1510,7 @@ it('wakes a delivery that parks between a read of parked and of running candidat
     $parked = false;
     // Parks right after the first candidate read that looks for parked deliveries, as another worker could.
     DB::listen(function ($query) use (&$parked, $worker, $lease) {
-        if (!$parked && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'afina_deliveries')
+        if (!$parked && str_starts_with(ltrim(strtolower($query->sql), '('), 'select') && str_contains($query->sql, 'afina_deliveries')
             && in_array(DeliveryStatus::PARKED, $query->bindings, true)) {
             $parked = true;
             $worker->complete($lease, afinaParkOutcome('p-1'));
@@ -1539,7 +1540,7 @@ it('marks running deliveries past the first batch when wakeParked is called agai
 
     expect(DB::table('afina_deliveries')->whereNull('wake_pending_at')->count())->toBe(0)
         ->and(DB::table('afina_delivery_actions')->where('action', 'wake_deferred')->pluck('affected')->map(fn ($n) => (int) $n)->all())
-        ->toBe([DeliveryOperations::WAKE_PARKED_BATCH, 1]);
+        ->toEqualCanonicalizing([DeliveryOperations::WAKE_PARKED_BATCH, 1]); // ids are random: no order
 });
 
 it('drains every running and parked batch of a consumer in one automatic wake', function () {
@@ -1610,13 +1611,13 @@ it('makes a first park due at once when its subject is woken during the run, bef
     });
     $eventId = ($this->publish)();
     DB::listen(function ($query) use ($at, $wake, &$woken) {
-        $sql = strtolower($query->sql);
+        $sql = afinaPlainSql(strtolower($query->sql));
 
         if ($woken === null && match ($at) {
             // After the PARKED update, before the wake rows are written (Parking::remember() reads the stored ones first).
-            'after the park update' => str_starts_with($sql, 'select') && str_contains($sql, '"afina_delivery_wakes"') && str_contains($sql, '"delivery_id" = ?'),
+            'after the park update' => str_starts_with($sql, 'select') && str_contains($sql, 'afina_delivery_wakes') && str_contains($sql, 'delivery_id = ?'),
             // After the wake rows are written, before the barrier and the signal check.
-            'after the wake rows' => str_starts_with($sql, 'insert') && str_contains($sql, '"afina_delivery_wakes"'),
+            'after the wake rows' => str_starts_with($sql, 'insert') && str_contains($sql, 'afina_delivery_wakes'),
             default => false,
         }) {
             $wake();
@@ -1631,11 +1632,11 @@ it('makes a first park due at once when its subject is woken during the run, bef
 it('numbers the signal under the counter row before it reads the wake rows', function () {
     $log = [];
     DB::listen(function ($query) use (&$log) {
-        $sql = strtolower($query->sql);
+        $sql = afinaPlainSql(strtolower($query->sql));
         $log[] = match (true) {
-            str_starts_with($sql, 'update "afina_sequences"') => 'counter',
-            str_starts_with($sql, 'insert into "afina_wake_signals"') => 'signal',
-            str_starts_with($sql, 'select') && str_contains($sql, '"afina_delivery_wakes"') => 'index',
+            str_starts_with($sql, 'update afina_sequences') => 'counter',
+            str_starts_with($sql, 'insert into afina_wake_signals') => 'signal',
+            str_starts_with($sql, 'select') && str_contains($sql, 'afina_delivery_wakes') => 'index',
             default => null,
         };
     });
@@ -1648,10 +1649,10 @@ it('numbers the signal under the counter row before it reads the wake rows', fun
 it('numbers a signal in a transaction of its own, so concurrent wakes outside one never take the same number', function () {
     $levels = [];
     DB::listen(function ($query) use (&$levels) {
-        $sql = strtolower($query->sql);
+        $sql = afinaPlainSql(strtolower($query->sql));
 
-        if (str_starts_with($sql, 'update "afina_sequences"') || str_starts_with($sql, 'select "value" from "afina_sequences"')
-            || str_starts_with($sql, 'insert into "afina_wake_signals"')) {
+        if (str_starts_with($sql, 'update afina_sequences') || str_starts_with($sql, 'select value from afina_sequences')
+            || str_starts_with($sql, 'insert into afina_wake_signals')) {
             $levels[] = $query->connection->transactionLevel();
         }
     });

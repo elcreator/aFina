@@ -418,7 +418,7 @@ it('saves settings and secrets of an update together: a credentials conflict lea
     $bumped = false;
     // Another save of the secrets lands while the settings of this update are written.
     DB::listen(function ($query) use (&$bumped, $c) {
-        if (!$bumped && str_starts_with(strtolower($query->sql), 'update') && str_contains($query->sql, '"afina_connections"') && in_array($c->id(), $query->bindings, true)) {
+        if (!$bumped && str_starts_with(strtolower($query->sql), 'update') && str_contains(afinaPlainSql($query->sql), 'afina_connections') && in_array($c->id(), $query->bindings, true)) {
             $bumped = true;
             DB::table('afina_connections')->where('id', $c->id())->increment('credentials_revision');
         }

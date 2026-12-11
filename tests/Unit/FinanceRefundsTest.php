@@ -941,7 +941,7 @@ it('returns the refund of a replayed key after the payment gained a second captu
     $first = afinaRefund($payment, 5000, 'refund/813/1/nonce-a');
     $capture = (array) DB::table('afina_transactions')->where('type', 'capture')->first();
     unset($capture['id']);
-    DB::table('afina_transactions')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'fact_id' => $capture['fact_id'] . '-2', 'provider_fact_id' => 'cap_2'] + $capture);
+    DB::table('afina_transactions')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'fact_id' => (string) Illuminate\Support\Str::uuid(), 'provider_fact_id' => 'cap_2'] + $capture);
 
     expect(afinaRefund($payment, 5000, 'refund/813/1/nonce-a'))->toEqual($first)
         ->and(afinaRefund($payment, 5000, 'refund/813/1/nonce-a', ['capture' => 'cap_1']))->toEqual($first)
@@ -955,7 +955,7 @@ it('retries marking a refund unknown after a deadlock instead of surfacing the d
     $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
     $thrown = false;
     DB::listen(function ($query) use (&$thrown) {
-        if (!$thrown && str_starts_with(strtolower($query->sql), 'update "afina_refunds" set "status"')) {
+        if (!$thrown && str_starts_with(afinaPlainSql(strtolower($query->sql)), 'update afina_refunds set status')) {
             $thrown = true;
 
             throw new Illuminate\Database\QueryException('sqlite', $query->sql, $query->bindings,
