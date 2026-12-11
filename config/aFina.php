@@ -107,7 +107,11 @@ return [
         'failed_attempts_window_minutes' => 1440,
         // afina:finance:recover looks up an unclear refund again 1 minute after a lookup that settled nothing, then
         // twice as long each time, up to this many minutes.
+        // The same pause caps the status lookups of pending payments (providers with ReportsPaymentStatus).
         'recover_max_minutes' => 360,
+        // A pending payment is first looked up at its provider (ReportsPaymentStatus) once it is this many minutes old,
+        // by afina:finance:recover or when the checkout retries its intent.
+        'pending_poll_after_minutes' => 10,
         // A refund the provider reported pending that aFina did not send (e.g. one started in the provider's dashboard)
         // is never looked up; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
         'provider_pending_max_days' => 30,
