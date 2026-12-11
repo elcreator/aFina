@@ -993,3 +993,16 @@ it('does not let a queued crash overwrite a receipt settled meanwhile', function
 
     expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'reason' => null]);
 });
+
+it('does not process an abandoned claim whose redelivery names an erased subject', function () {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'customer' => ['email' => 'jana@example.com']];
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned($body));
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'updated_at' => Carbon\Carbon::now()->subHour()]);
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    $again = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($again->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])
+        ->and($this->processor->results)->toBe([]);
+});

@@ -13,8 +13,8 @@ use Psr\Log\NullLogger;
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
  * raw body, environment binding, replay window, durable receipt, handoff. Only the last two happen
  * after authentication, and the 2xx answer is returned only once the receipt is written. A handoff
- * that reports (ReportingWebhookHandoff) leaving the receipt `failed` answers 503, so the sender
- * redelivers and the redelivery retries it, even past the replay window: a stale delivery is
+ * that reports (ReportingWebhookHandoff) leaving the receipt `failed`, or finding it `processing` by another
+ * delivery, answers 503, so the sender redelivers and the redelivery retries it, even past the replay window: a stale delivery is
  * accepted only as a redelivery of an existing receipt.
  * Unknown connections, unusable states and unregistered providers all answer a bare 404. A body the verifier reports
  * as malformed answers 400; any other verifier crash is logged (provider and exception class only) and answers 503.
@@ -97,10 +97,11 @@ final class ConnectorWebhookIntake
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
             // One still `processing` goes to the handoff too, which reclaims it only once its claim has expired.
+            // The erasure check covers it as well; restoring a body would refresh its claim, so that is left out.
             $unsettled = in_array($receipt['state'], WebhookReceipts::UNSETTLED, true);
 
-            if (($unsettled && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody))
-                || $receipt['state'] === WebhookReceipts::PROCESSING) {
+            if (($unsettled || $receipt['state'] === WebhookReceipts::PROCESSING)
+                && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody)) {
                 if ($unsettled && $this->storeBody) {
                     $this->receipts->restoreBody($receipt['id'], $verified, $request->rawBody);
                 }
