@@ -19,6 +19,10 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ProviderFacts;
 use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
+use Elcreator\aFina\Finance\Payments\LateCaptures;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
@@ -28,6 +32,10 @@ use Elcreator\aFina\Finance\Payments\PendingPayments;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Hooks\SoftEvents;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewSources;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
 use Illuminate\Events\Dispatcher;
@@ -544,3 +552,129 @@ it('keeps asking about a payment partially captured after a failure until the re
         ->and(afinaFinancePayment($payment)->status)->toBe('captured')
         ->and(DB::table('afina_transactions')->where('payment_id', afinaFinancePayment($payment)->id)->count())->toBe(2);
 });
+
+/** Fails the payment of $order (canceled) and captures $minor of it afterwards, at the current test time. */
+function afinaPolledLateCapture(string $payment, int $minor = 4000, string $part = 'a'): void
+{
+    $remote = afinaFinancePayment($payment)->remote_payment_id;
+    $journal = Container::getInstance()->make(PaymentJournal::class);
+
+    if (afinaFinancePayment($payment)->failure_fact_id === null) {
+        DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+            new ProviderFact(FactKind::CANCELED, 'canceled:' . $remote, $remote, $payment, null, '2026-12-06T10:01:00.000Z'), 'finance-receipt:c' . $payment));
+    }
+
+    DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture-' . $part . ':' . $remote, $remote, $payment, new Money($minor, 'EUR'), '2026-12-06T10:02:00.000Z'), 'finance-receipt:' . $part . $payment));
+}
+
+it('keeps a late capture open for review, by whether a newer attempt replaced the payment', function () {
+    $reviews = new LateCaptures();
+    $failed = afinaPolledPay('901');
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    afinaPolledLateCapture($failed);
+
+    $first = afinaPolledPay('902');
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::EXPIRED));
+    Carbon::setTestNow('2026-12-06 10:40:00');
+    $second = afinaPolledPay('902');
+    afinaPolled()->answer = null;
+    afinaPolledLateCapture($first);
+
+    $items = array_map(static fn ($i) => $i->toArray(), $reviews->open(1));
+
+    expect($second)->not->toBe($first)
+        ->and($reviews->openCount())->toBe(2)
+        ->and($reviews->openCount(Carbon::parse('2026-12-06 10:30:00')))->toBe(1)
+        ->and(array_column($items, 'id'))->toBe([$failed, $first])
+        ->and(array_column($items, 'code'))->toBe([LateCaptures::AFTER_FAILURE, LateCaptures::AFTER_REPLACE])
+        ->and($items[1])->toMatchArray(['subject' => 'order:902', 'title' => 'Money arrived for a replaced payment attempt: 40.00 EUR'])
+        ->and($items[1]['details'])->toMatchArray(['failure_outcome' => 'expired', 'captured_minor' => '4000', 'order' => 'scommerce order 902'])
+        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, ['code' => LateCaptures::AFTER_REPLACE])), 'id'))->toBe([$first])
+        ->and($reviews->open(1, ['code' => 'other']))->toBe([])
+        ->and($reviews->open(2))->toBe([])
+        // The second attempt was never failed: its capture is no review.
+        ->and(afinaFinancePayment($second)->late_captured_at)->toBeNull();
+});
+
+it('resolves and dismisses a late capture once, with the actor and reason, and opens it again on a later capture', function () {
+    $reviews = new LateCaptures();
+    $payment = afinaPolledPay();
+    afinaPolledLateCapture($payment, 1500, 'a');
+
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $reviews->resolve($payment, '42', 'Refunded the second payment at the provider.');
+    $row = afinaFinancePayment($payment);
+
+    expect($reviews->openCount())->toBe(0)
+        ->and($row->late_capture_review)->toBe('resolved')
+        ->and($row->late_capture_reviewed_by)->toBe('42')
+        ->and($row->late_capture_review_reason)->toBe('Refunded the second payment at the provider.')
+        ->and(fn () => $reviews->dismiss($payment, '42', 'again'))->toThrow(ReviewException::class)
+        ->and(fn () => $reviews->resolve('no-such-payment', '42', 'x'))->toThrow(ReviewException::class);
+
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    afinaPolledLateCapture($payment, 1500, 'b');
+
+    expect($reviews->openCount())->toBe(1)->and(afinaFinancePayment($payment)->captured_minor)->toBe(3000);
+
+    Carbon::setTestNow('2026-12-06 10:30:00');
+    $reviews->dismiss($payment, '7', 'The customer paid the rest on purpose.');
+
+    expect($reviews->openCount())->toBe(0)->and(afinaFinancePayment($payment)->late_capture_review)->toBe('dismissed');
+});
+
+it('shows lookups of pending payments and late captures with their review in afina.payments', function () {
+    $pending = afinaPolledPay('901');
+    $late = afinaPolledPay('902');
+    afinaPolledLateCapture($late);
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    $this->app->make(PendingPayments::class)->poll();
+
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_view'];
+    $operations = new Operations($this->app, new Access(42));
+    $byId = static fn (array $list) => array_column($list['payments'], null, 'id');
+    $list = $byId($operations->payments([]));
+
+    expect($list[$pending]['poll'])->toBe(['attempts' => 1, 'next_at' => '2026-12-06T10:21:00.000Z'])
+        ->and($list[$pending]['late_capture'])->toBeNull()
+        ->and($list[$late]['poll'])->toBeNull()
+        ->and($list[$late]['late_capture'])->toMatchArray(['at' => '2026-12-06T10:00:00.000Z', 'failure_outcome' => 'canceled', 'replaced' => false, 'open' => true, 'review' => null]);
+
+    (new LateCaptures())->dismiss($late, '42', 'Paid on purpose.');
+
+    expect($byId($operations->payments([]))[$late]['late_capture'])->toMatchArray(['open' => false])
+        ->and($byId($operations->payments([]))[$late]['late_capture']['review'])->toMatchArray(['decision' => 'dismissed', 'by' => '42', 'reason' => 'Paid on purpose.']);
+});
+
+it('registers the late capture review source with Finance', function () {
+    $this->app->singleton(ReviewSources::class);
+    (new FinanceServiceProvider($this->app))->register();
+
+    expect($this->app->make(ReviewSources::class)->get(LateCaptures::KEY))->toBeInstanceOf(LateCaptures::class);
+});
+
+it('backfills late captures stored before the review columns', function () {
+    $payment = afinaPolledPay('901');
+    $plain = afinaPolledPay('902');
+    afinaPolledLateCapture($payment);
+    $row = afinaFinancePayment($plain);
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:' . $row->remote_payment_id, $row->remote_payment_id, $plain, new Money(4000, 'EUR'), '2026-12-06T10:02:00.000Z'), 'finance-receipt:p'));
+
+    Schema::table('afina_payments', static function (Blueprint $table) {
+        $table->dropIndex('afina_payments_late_capture');
+    });
+    Schema::table('afina_payments', static function (Blueprint $table) {
+        $table->dropColumn(['late_captured_at', 'late_capture_reviewed_at', 'late_capture_reviewed_by', 'late_capture_review', 'late_capture_review_reason']);
+    });
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2026_12_24_000001_add_afina_finance_late_capture_review.php';
+    $migration->up();
+    $migration->up();
+
+    expect(afinaFinancePayment($payment)->late_captured_at)->not->toBeNull()
+        ->and(afinaFinancePayment($plain)->late_captured_at)->toBeNull()
+        ->and((new LateCaptures())->openCount())->toBe(1);
+});
+

@@ -286,16 +286,19 @@ final class PaymentJournal
             'event_id' => $eventId,
         ]);
 
+        $extra = ['captured_minor' => $captured];
+
         // The failure stays recorded once a first partial capture moved the status on, so each later capture is reported too.
         if ($payment->status === PaymentStatus::FAILED || ($payment->failure_outcome ?? null) !== null) {
             self::capturedAfterFailure($payment);
+            $extra['late_captured_at'] = $now; // opens (again) its LateCaptures review
         }
 
         $this->advance(
             $payment,
             $captured >= (int) $payment->amount_minor ? PaymentStatus::CAPTURED : PaymentStatus::PARTIALLY_CAPTURED,
             $fact,
-            ['captured_minor' => $captured],
+            $extra,
         );
 
         if ($fact->invoice !== null) {
@@ -326,14 +329,12 @@ final class PaymentJournal
 
     /**
      * Money for a payment that had failed (expired, canceled or replaced) is recorded like any capture; the order may now be
-     * paid twice, so it is reported for review or refund once committed, naming whether a newer attempt of its intent exists.
+     * paid twice, so it is reported once committed, naming whether a newer attempt of its intent exists. The durable
+     * review is LateCaptures, from `late_captured_at`.
      */
     private static function capturedAfterFailure(object $payment): void
     {
-        $key = (string) $payment->create_operation_key;
-        $intent = str_contains($key, PaymentInitiator::ATTEMPT) ? substr($key, 0, (int) strpos($key, PaymentInitiator::ATTEMPT)) : $key;
-        $replaced = $key !== '' && DB::table('afina_payments')->where('id', '>', $payment->id)
-            ->where('create_operation_key', 'like', $intent . PaymentInitiator::ATTEMPT . '%')->exists();
+        $replaced = LateCaptures::replaced($payment);
         $fire = static fn () => SoftEvents::paymentCapturedAfterFailure((string) $payment->uuid, (string) $payment->connection_id,
             (string) $payment->provider, (string) $payment->environment, (string) $payment->commerce_source, (string) $payment->order_local_id,
             (string) $payment->failure_outcome, $replaced);
