@@ -205,7 +205,7 @@ it('records a provider rejection as a failed payment, not an unknown one', funct
     $payment = afinaFinancePayment(afinaFinancePay());
 
     expect($payment->status)->toBe('failed')
-        ->and([$payment->failure_code, $payment->failure_fact_id, $payment->failed_at])->toBe(['declined', null, '2026-12-06 10:00:00.000'])
+        ->and([$payment->failure_code, $payment->failure_fact_id, Carbon::parse($payment->failed_at)->format('Y-m-d H:i:s.v')])->toBe(['declined', null, '2026-12-06 10:00:00.000'])
         ->and(DB::table('afina_operations')->value('state'))->toBe('failed');
 });
 

@@ -97,7 +97,7 @@ it('exports every location that holds the subject and nothing of others', functi
     expect($export['identifiers'])->toContain('42', 'cus_JANA')->not->toContain('420')
         ->and(array_keys($export['locations']))->toBe(SubjectData::LOCATIONS)
         ->and(array_column($export['locations']['external_refs'], 'external_id'))->toBe(['cus_JANA'])
-        ->and(array_column($export['locations']['webhook_receipts'], 'id'))->toBe(['r1'])
+        ->and(array_map('rtrim', array_column($export['locations']['webhook_receipts'], 'id')))->toBe(['r1'])
         ->and(array_column($export['locations']['facts'], 'receipt_id'))->toBe(['ch_1'])
         ->and(array_column($export['locations']['events'], 'event_id'))->toBe([$this->jana_event ?? $export['locations']['events'][0]['event_id']])
         ->and($export['locations']['events'])->toHaveCount(1)

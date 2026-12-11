@@ -906,7 +906,7 @@ it('runs the barrier of a park completion within the short lock wait', function 
 
     expect($worker->complete($lease, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED)
         ->and($fake->log)->toBe(['read', 'set session innodb_lock_wait_timeout = 3', 'barrier', 'set session innodb_lock_wait_timeout = 50']);
-});
+})->skip(afinaOnServer(), 'drives a fake SQLite connection');
 
 it('runs the operator actions from afina:deliveries', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));

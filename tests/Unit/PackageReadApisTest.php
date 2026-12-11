@@ -397,11 +397,11 @@ it('lists the payments of an order in one environment, newest first, and none wi
     $payments = new PaymentQueries();
     $live = $payments->forOrder('813', 'live');
 
-    expect(array_map(static fn ($p) => $p->id, $live))->toBe(['p-3', 'p-1'])
+    expect(array_map(static fn ($p) => rtrim($p->id), $live))->toBe(['p-3', 'p-1'])
         ->and($live[1])->toMatchObject(['connectionId' => 'c-1', 'provider' => 'stripe', 'environment' => 'live', 'commerceSource' => 'scommerce', 'orderLocalType' => 'order',
             'orderLocalId' => '813', 'amountMinor' => 1500, 'currency' => 'EUR', 'status' => 'captured', 'capturedMinor' => 1500, 'refundedMinor' => 500])
-        ->and(array_map(static fn ($p) => $p->id, $payments->forOrder('813', 'live', 'scommerce')))->toBe(['p-1'])
-        ->and(array_map(static fn ($p) => $p->id, $payments->forOrder('813', 'live', limit: 1)))->toBe(['p-3'])
+        ->and(array_map(static fn ($p) => rtrim($p->id), $payments->forOrder('813', 'live', 'scommerce')))->toBe(['p-1'])
+        ->and(array_map(static fn ($p) => rtrim($p->id), $payments->forOrder('813', 'live', limit: 1)))->toBe(['p-3'])
         ->and($payments->forOrder('', 'live'))->toBe([]);
 });
 
@@ -416,7 +416,7 @@ it('tells orders of another type apart and pages past the limit', function () {
     $row('p-3', 'order');
     $row('p-4', 'order');
     $payments = new PaymentQueries();
-    $ids = static fn (array $list) => array_map(static fn ($p) => $p->id, $list);
+    $ids = static fn (array $list) => array_map(static fn ($p) => rtrim($p->id), $list);
 
     expect($ids($payments->forOrder('813', 'live', 'scommerce', 'order')))->toBe(['p-4', 'p-3', 'p-1'])
         ->and($ids($payments->forOrder('813', 'live', 'scommerce', 'subscription')))->toBe(['p-2'])

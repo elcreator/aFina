@@ -556,7 +556,7 @@ it('fails a pending payment once with one minimised PaymentFailed, whatever repe
 
     expect(array_column($responses, 'outcome'))->toBe(['accepted', 'duplicate', 'accepted', 'accepted'])
         ->and(DB::table('afina_finance_webhook_receipts')->pluck('status')->unique()->values()->all())->toBe(['done'])
-        ->and([$row->status, $row->failure_code, $row->failure_fact_id, $row->failed_at])
+        ->and([$row->status, $row->failure_code, $row->failure_fact_id, Carbon::parse($row->failed_at)->format('Y-m-d H:i:s.v')])
         ->toBe(['failed', 'insufficient_funds', 'failure:' . $row->remote_payment_id, '2026-12-06 09:59:00.000'])
         ->and(afinaFinanceFailures())->toHaveCount(1)
         ->and(DB::table('afina_transactions')->count())->toBe(0)

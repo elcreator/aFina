@@ -117,6 +117,8 @@ function afinaLaneCounts(): array
         $counts[$row->lane][$row->status] = ($counts[$row->lane][$row->status] ?? 0) + 1;
     }
 
+    ksort($counts);
+
     return $counts;
 }
 
@@ -574,11 +576,11 @@ it('keeps the late answer and receipt of a history delivery that none cancelled 
 
     afinaAdvance(5);
 
-    expect($worker->complete($byEvent[$ids[0]], DeliveryOutcome::succeeded(['status' => 'accepted'], 41, 'sha256:ab')))->toBe(DeliveryWorker::FENCED)
+    expect($worker->complete($byEvent[$ids[0]], DeliveryOutcome::succeeded(['status' => 'accepted'], 41, 'sha256:' . str_repeat('ab', 32))))->toBe(DeliveryWorker::FENCED)
         ->and($worker->complete($byEvent[$ids[1]], DeliveryOutcome::permanent('Rejected by the service: schema', '', 'rejected')))->toBe(DeliveryWorker::FENCED)
         ->and($worker->complete($byEvent[$ids[2]], DeliveryOutcome::retry('timeout')))->toBe(DeliveryWorker::FENCED)
         ->and(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::HELD, 'ledger_index' => 41,
-            'entry_hash' => 'sha256:ab', 'remote_receipt' => '{"status":"accepted"}', 'lease_token' => null, 'lease_until' => null, 'completed_at' => $cancelledAt])
+            'entry_hash' => 'sha256:' . str_repeat('ab', 32), 'remote_receipt' => '{"status":"accepted"}', 'lease_token' => null, 'lease_until' => null, 'completed_at' => $cancelledAt])
         ->and(afinaLaneRow($ids[1]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::NOT_HELD, 'ledger_index' => null, 'lease_token' => null])
         ->and(afinaLaneRow($ids[2]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::UNKNOWN, 'last_error' => 'timeout', 'lease_token' => null])
         // A second answer under the same lease changes nothing.

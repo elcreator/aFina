@@ -554,7 +554,7 @@ it('leaves events that already have a remote delivery alone', function () {
 
     expect($this->app->make(RemoteBackfill::class)->catchUp())->toBe(2)
         ->and(afinaRemoteRow($ids[0])->status)->toBe(DeliveryStatus::QUEUED)
-        ->and(afinaRemoteRow($ids[1])->id)->toBe('earlier')
+        ->and(rtrim(afinaRemoteRow($ids[1])->id))->toBe('earlier')
         ->and(afinaRemoteRow($ids[1])->status)->toBe(DeliveryStatus::SUCCEEDED)
         ->and(afinaRemoteRow($ids[2])->status)->toBe(DeliveryStatus::QUEUED);
 });

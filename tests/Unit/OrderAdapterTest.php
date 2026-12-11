@@ -69,7 +69,7 @@ function afinaSourceTables(): void
         $t->char('currency', 3)->default('EUR');
         $t->integer('payment_status')->default(0);
         $t->integer('status')->default(1);
-        $t->text('meta')->nullable();
+        $t->json('meta')->nullable();
         $t->timestamps();
         $t->softDeletes();
     });

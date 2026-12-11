@@ -286,7 +286,7 @@ it('holds later events of an aggregate behind a failing one, for that consumer o
     foreach ([$first, $second, $other] as $eventId) {
         foreach (['audit', 'erp'] as $consumer) {
             DB::table('afina_deliveries')->insert([
-                'id' => "{$consumer}-{$eventId}", 'event_id' => $eventId, 'consumer_id' => $consumer,
+                'id' => substr("{$consumer}-{$eventId}", 0, 36), 'event_id' => $eventId, 'consumer_id' => $consumer,
                 'status' => 'queued', 'attempts' => 0, 'next_at' => Carbon::now(),
             ]);
         }
@@ -311,7 +311,7 @@ it('holds later events of an aggregate behind a failing one, for that consumer o
     afinaAdvance(3600);
     expect($worker->run()->claimed)->toBe(0);
 
-    (new DeliveryOperations())->ignore("erp-{$first}", 'operator:7', 'Posted by hand in the ERP');
+    (new DeliveryOperations())->ignore(substr("erp-{$first}", 0, 36), 'operator:7', 'Posted by hand in the ERP');
     $worker->run();
 
     expect(afinaDeliveryRow('erp', $second)->status)->toBe(DeliveryStatus::SUCCEEDED)
@@ -516,7 +516,7 @@ it('buries a delivery whose stored event cannot be read', function () {
     expect($row->status)->toBe(DeliveryStatus::DEAD)
         ->and($row->last_error)->toStartWith('JsonException:')
         ->and($row->remedy)->toBe('Restore the stored event or ignore the delivery.');
-});
+})->skip(afinaOnServer(), 'a server json column refuses the malformed text this test stores');
 
 it('keeps an error message that is not valid UTF-8', function () {
     ($this->subscribe)('erp', fn () => throw new RuntimeException("caf\xE9 down, password=s3cret"));

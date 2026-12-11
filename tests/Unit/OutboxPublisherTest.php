@@ -1,5 +1,6 @@
 <?php
 
+use Carbon\Carbon;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
@@ -71,7 +72,7 @@ it('stores the event and one queued delivery per subscribed consumer', function 
 
     $row = DB::table('afina_events')->first();
     expect($row->connection_id)->toBeNull()
-        ->and($row->occurred_at)->toBe('2026-10-19 10:00:00.000')
+        ->and(Carbon::parse($row->occurred_at)->format('Y-m-d H:i:s.v'))->toBe('2026-10-19 10:00:00.000')
         ->and($row->canonical_bytes)->toBe($event->toJson())
         ->and($row->canonical_hash)->toBe('sha256:' . hash('sha256', $event->toJson()))
         ->and($this->store->find($event->event_id)->toArray())->toEqual($result->record->toArray());

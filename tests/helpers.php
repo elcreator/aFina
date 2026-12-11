@@ -163,6 +163,16 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
     $connection->statement('set foreign_key_checks = 1');
 }
 
+/** After explicit-id inserts, move a PostgreSQL serial past the largest id so the next generated id is free. */
+function afinaSyncSequence(string $table, string $column = 'id'): void
+{
+    $connection = \Illuminate\Support\Facades\DB::connection();
+
+    if ($connection->getDriverName() === 'pgsql') {
+        $connection->statement("select setval(pg_get_serial_sequence('{$table}', '{$column}'), coalesce(max({$column}), 1)) from {$table}");
+    }
+}
+
 /** Whether the suite runs on a server database instead of in-memory SQLite. */
 function afinaOnServer(): bool
 {
