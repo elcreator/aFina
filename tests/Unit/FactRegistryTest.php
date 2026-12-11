@@ -137,3 +137,21 @@ it('records a new fact and a quarantine without a locking read of fact rows not 
     expect(array_values($locked))->toHaveCount(1) // the accepted fact the quarantined replay is compared with
         ->and(DB::table('afina_facts')->count())->toBe(2);
 });
+
+it('reads the aliases it attaches with a lock on the retry after a lost race', function () {
+    $first = $this->registry->record(afinaCandidate(['aliases' => ['charge' => 'ch_1']]));
+    $statements = afinaLockedStatements();
+
+    // The retry record() makes after a unique violation: a plain read there may miss the winner's rows on InnoDB.
+    $result = (fn (FactCandidate $c) => $this->attempt($c, true))
+        ->call($this->registry, afinaCandidate(['receipt' => 'rcpt-2', 'aliases' => ['charge' => 'ch_1']]));
+
+    $aliasReads = array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
+        && str_contains($sql, 'afina_event_aliases'));
+
+    expect($result->status)->toBe(CanonicalFactResult::EXISTING)
+        ->and($result->factId)->toBe($first->factId)
+        ->and($aliasReads)->not->toBe([])
+        ->and(array_filter($aliasReads, static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([])
+        ->and(DB::table('afina_event_aliases')->where('fact_id', $first->factId)->count())->toBe(3);
+});

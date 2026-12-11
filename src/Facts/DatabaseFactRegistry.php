@@ -81,7 +81,7 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
                 $result = $this->compare($db, $c, $fact, 'alias:' . reset($hits), $locking);
 
                 if ($result->status === CanonicalFactResult::EXISTING) {
-                    $this->attachAliases($db, $c, $fact->fact_id);
+                    $this->attachAliases($db, $c, $fact->fact_id, $locking);
                 }
 
                 return $result;
@@ -167,15 +167,17 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
         return [self::RECEIPT_ALIAS => $c->receiptId] + $c->aliases;
     }
 
-    private function attachAliases(DbConnection $db, FactCandidate $c, string $factId): void
+    /** $locking (the retry after a lost race) reads current rows: the older snapshot may miss the winner's aliases. */
+    private function attachAliases(DbConnection $db, FactCandidate $c, string $factId, bool $locking = false): void
     {
         $now = Carbon::now();
 
         foreach ($this->aliasesOf($c) as $type => $value) {
-            $exists = $db->table('afina_event_aliases')
+            $query = $db->table('afina_event_aliases')
                 ->where('provider', $c->provider)->where('account_key', $c->accountKey)
                 ->where('environment', $c->environment)->where('kind', $c->kind)
-                ->where('alias_type', $type)->where('alias_value', $value)->exists();
+                ->where('alias_type', $type)->where('alias_value', $value);
+            $exists = $locking ? $query->lockForUpdate()->first() !== null : $query->exists();
 
             if (!$exists) {
                 $db->table('afina_event_aliases')->insert([
