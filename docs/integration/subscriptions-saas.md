@@ -127,7 +127,8 @@ Payments tab or over MCP ([Refund requests](../finance.md#refund-requests)). The
 
 - emails the customer that the request was received on `RefundRequested`, and the decision on `RefundRequestDecided`:
   for `rejected` the manager's `reason`; for `approved` the amount and `bank_days` (the text
-  `aFina::global.refund_bank_delay`) only when `refund_status` is not `failed`, or once `PaymentRefunded` of that
+  `aFina::global.refund_bank_delay`) only when `refund_status` is not `failed` (an approval is announced only once its
+  refund was sent or failed, never while it is only reserved), or once `PaymentRefunded` of that
   `refund_id` arrives. A refund that fails later (pending, then failed) publishes no second decision: watch the refund;
 - ends access or credit of an approved request from the refund itself (`PaymentRefunded` with the `invoice_ref`), and
   cancels at the provider as below;

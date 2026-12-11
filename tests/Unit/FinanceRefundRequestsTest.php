@@ -246,6 +246,33 @@ it('links an approval whose call died after the refund was reserved, and never r
         ->and($this->mock->refunds)->toHaveCount(1);
 });
 
+it('announces a stranded approval only once its reserved refund left requested, and only once', function (string $outcome, ?string $error, string $settled) {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['status' => 'approved', 'approved_minor' => 4000, 'decided_by' => 'manager:7',
+        'decided_at' => Carbon::now()]);
+    $this->app->make(PaymentRefunder::class)->refund(new \Elcreator\aFina\Finance\Refunds\RefundInstruction($payment,
+        new \Elcreator\aFina\Events\Money(4000, 'EUR'), 'afina.refund_request:' . $request->id, 'manager:7', 'refund request withdrawal'));
+    // Reserved but never dispatched: the approving call died before the provider call.
+    DB::table('afina_refunds')->update(['status' => 'requested', 'error_code' => null]);
+
+    expect(afinaRequests()->sync())->toBe(0)
+        ->and(afinaRequestEvents('RefundRequestDecided'))->toBe([])
+        ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'refundId' => null]);
+
+    DB::table('afina_refunds')->update(['status' => $outcome, 'error_code' => $error]);
+
+    expect(afinaRequests()->sync())->toBe(1)
+        ->and(afinaRequests()->sync())->toBe(0)
+        ->and(afinaRequests()->find($request->id)->status)->toBe($settled)
+        ->and(afinaRequestEvents('RefundRequestDecided'))->toHaveCount(1)
+        ->and(afinaRequestEvents('RefundRequestDecided')[0]->payload)->toMatchArray(['decision' => 'approved', 'refund_status' => $outcome])
+        ->and($this->mock->refunds)->toHaveCount(1);
+})->with([
+    'dispatched' => ['pending', null, 'approved'],
+    'never dispatched' => ['failed', 'not_dispatched', 'failed'],
+]);
+
 it('announces an approval the provider refused at once with refund_status failed', function () {
     $payment = afinaRequestsCaptured();
     $this->mock->nextRefund = OutcomeStatus::REJECTED;

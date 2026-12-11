@@ -201,9 +201,17 @@ final class RefundRequests implements RefundRequestDecisions
             ->where('decision_reason', (string) $row->decision_reason)->where('decided_by', $row->decided_by)->where('decided_at', $row->decided_at);
     }
 
-    /** Links an approved request to its refund and settles it by the refund's status; announced once, when first linked. */
+    /**
+     * Links an approved request to its refund and settles it by the refund's status; announced once, when first linked.
+     * A refund still `requested` (reserved, never sent) stays unlinked so nothing tells the buyer money is on its way:
+     * sync() links it once it was sent or failed.
+     */
     private function attach(string $requestId, object $payment, string $refundId, string $refundStatus, ?string $errorCode): bool
     {
+        if ($refundStatus === RefundStatus::REQUESTED) {
+            return false;
+        }
+
         return DB::transaction(function () use ($requestId, $payment, $refundId, $refundStatus, $errorCode) {
             $row = $this->locked($requestId);
 

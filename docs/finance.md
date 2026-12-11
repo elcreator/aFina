@@ -193,13 +193,13 @@ request that a manager decides; nothing is approved automatically. `Finance\Refu
 - **Statuses.** `requested` → `approved` → `refunded` or `failed`, or `requested` → `rejected` or `cancelled`. An
   approval whose refund is pending or unknown stays `approved`; `afina:finance:recover` moves it on with
   `RefundRequests::sync()` once its refund is confirmed or failed (the refund's error code is kept). `sync()` also links
-  an approval whose approving call died after the refund was reserved, and a refusal never puts such an approval back
-  to `requested`. A `failed` request stays failed: the manager refunds directly if the money should still go back.
+  an approval whose approving call died after the refund was reserved, once that refund was sent or failed, and a
+  refusal never puts such an approval back to `requested`. A `failed` request stays failed: the manager refunds directly if the money should still go back.
 - **Audit.** The request row keeps who decided, when, the approved amount and the reason; the refund row names the same
   actor. The module and MCP also log `aFina refund request decision` (request, decision, actor, amount, reason, outcome).
 - **Events.** `RefundRequested` (on create) and `RefundRequestDecided` (on a rejection, and on an approval once its
-  refund was sent) through the outbox, entity `refund_request`: `request_id`, `payment_id`, `currency`, `reason_code`,
-  `source`, `environment`; `RefundRequested` adds `amount_minor`, `full` and `requested_by`; `RefundRequestDecided` adds
+  refund was sent or failed, never while it is only reserved) through the outbox, entity `refund_request`:
+  `request_id`, `payment_id`, `currency`, `reason_code`, `source`, `environment`; `RefundRequested` adds `amount_minor`, `full` and `requested_by`; `RefundRequestDecided` adds
   `decision` (`approved` or `rejected`), `amount_minor` (the approved amount, or the requested one for a rejection),
   `reason` (the manager's, for the customer), `decided_by` and, for an approval, `refund_id`, `refund_status` (the
   refund's status when it was sent: `failed` means the provider refused it and no money goes back) and `bank_days`
