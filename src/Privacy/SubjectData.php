@@ -67,12 +67,16 @@ final class SubjectData
         $db = $this->db();
         [$identifiers, $typed, $locals, $externals] = $this->expand($db, $subject);
         $needles = $this->needles($locals, $externals);
+        // Receipt keys and fact references hold external ids, never a local id.
+        $externalIds = array_values(array_unique(array_map(static fn (array $e) => $e[1], $externals)));
 
         $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
             ->orWhere(function (Builder $q) use ($typed) {
+                // An external id named without an entity type is no entity id of any type.
                 foreach ($typed as [$type, $id]) {
-                    $q->orWhere(fn (Builder $q) => $q->where('source_entity_id', $id)
-                        ->when($type !== null, fn (Builder $q) => $q->where('source_entity_type', $type)));
+                    if ($type !== null) {
+                        $q->orWhere(fn (Builder $q) => $q->where('source_entity_id', $id)->where('source_entity_type', $type));
+                    }
                 }
             }))->get();
         $eventIds = $events->pluck('event_id')->all();
@@ -80,10 +84,10 @@ final class SubjectData
         $rows = [
             'external_refs' => collect($this->refs($db, $subject, $locals, $externals)),
             'webhook_receipts' => $db->table('afina_webhook_receipts')->where(fn (Builder $q) => $this->orLike($q, 'body', $needles)
-                ->orWhereIn('dedup_key', $identifiers))->get(),
+                ->orWhereIn('dedup_key', $externalIds))->get(),
             'deliveries' => $eventIds === [] ? collect() : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)->get(),
             'facts' => $db->table('afina_facts')->where(fn (Builder $q) => $this->orLike($q, 'context', $needles)
-                ->orWhereIn('receipt_id', $identifiers)->orWhereIn('evidence_ref', $identifiers)->orWhereIn('canonical_event_id', $eventIds))->get(),
+                ->orWhereIn('receipt_id', $externalIds)->orWhereIn('evidence_ref', $externalIds)->orWhereIn('canonical_event_id', $eventIds))->get(),
             'events' => $events,
             'source_state' => $db->table('afina_source_state')->where(fn (Builder $q) => $this->orLike($q, 'last_snapshot', $needles)
                 ->orWhere(fn (Builder $q) => $this->orLocal($q, $locals)))->get(),
@@ -208,7 +212,7 @@ final class SubjectData
      * when known, the shop; an external id equal to an order id is not that order), or naming it as the recipient.
      *
      * @param list<array{0: string, 1: string, 2: string}> $locals
-     * @param list<string> $needles
+     * @param array{plain: list<string>, keyed: list<string>} $needles
      */
     private function documents(DbConnection $db, array $locals, array $needles): \Illuminate\Support\Collection
     {
@@ -354,30 +358,27 @@ final class SubjectData
      *
      * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<array{0: ?string, 1: string}> $externals
-     * @return list<string>
+     * @return array{plain: list<string>, keyed: list<string>} keyed ones are compact `"key":"value"` pairs, matched ignoring whitespace
      */
     private function needles(array $locals, array $externals): array
     {
-        $needles = [];
+        $needles = ['plain' => [], 'keyed' => []];
 
         foreach ($externals as [, $id]) {
             if (mb_strlen($id) >= self::NEEDLE_MIN || str_contains($id, '@')) {
-                $needles[] = Jcs::encode($id);
-                $needles[] = json_encode($id, JSON_THROW_ON_ERROR);
+                $needles['plain'][] = Jcs::encode($id);
+                $needles['plain'][] = json_encode($id, JSON_THROW_ON_ERROR);
             }
         }
 
         foreach ($locals as [$type, $id]) {
             foreach ([$type . '_id', ...(self::ID_KEYS[$type] ?? [])] as $key) {
-                // `: ` as a MySQL JSON column returns it.
-                foreach ([':', ': '] as $colon) {
-                    $needles[] = Jcs::encode($key) . $colon . Jcs::encode($id);
-                    $needles[] = json_encode($key, JSON_THROW_ON_ERROR) . $colon . json_encode($id, JSON_THROW_ON_ERROR);
-                }
+                $needles['keyed'][] = Jcs::encode($key) . ':' . Jcs::encode($id);
+                $needles['keyed'][] = json_encode($key, JSON_THROW_ON_ERROR) . ':' . json_encode($id, JSON_THROW_ON_ERROR);
             }
         }
 
-        return array_values(array_unique($needles));
+        return array_map(static fn (array $n) => array_values(array_unique($n)), $needles);
     }
 
     /**
@@ -394,16 +395,28 @@ final class SubjectData
         return $q;
     }
 
-    /** @param list<string> $needles */
+    /** @param array{plain: list<string>, keyed: list<string>} $needles */
     private function orLike(Builder $q, string $column, array $needles): Builder
     {
         // Without a needle the group must still hold a condition, or an otherwise empty one matches every row.
-        if ($needles === []) {
+        if ($needles['plain'] === [] && $needles['keyed'] === []) {
             $q->orWhereRaw('1 = 0');
         }
 
-        foreach ($needles as $needle) {
-            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
+        $escape = static fn (string $needle) => '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%';
+
+        foreach ($needles['plain'] as $needle) {
+            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", [$escape($needle)]);
+        }
+
+        // JSON allows whitespace around the colon; dropping it from the column covers any layout.
+        $bare = $q->getGrammar()->wrap($column);
+        foreach ([' ', "\n", "\r", "\t"] as $space) {
+            $bare = 'REPLACE(' . $bare . ", '" . $space . "', '')";
+        }
+
+        foreach ($needles['keyed'] as $needle) {
+            $q->orWhereRaw($bare . " LIKE ? ESCAPE '!'", [$escape($needle)]);
         }
 
         return $q;

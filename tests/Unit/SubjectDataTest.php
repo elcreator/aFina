@@ -335,3 +335,34 @@ it('finds the orders of an Evolution user in source state and journal as the ord
     expect(array_column($rows['source_state'], 'local_id'))->toBe(['77'])
         ->and(array_column($rows['source_journal'], 'aggregate_key'))->toBe(['order:77']);
 });
+
+it('finds a local id behind any valid JSON whitespace around the key and value', function () {
+    $now = Carbon::now();
+    foreach (['w1' => "{\"customer_id\" : \"42\"}", 'w2' => "{\"customer_id\":\n  \"42\"}", 'w3' => "{\"customer_id\"\t:\"420\"}"] as $id => $body) {
+        DB::table('afina_webhook_receipts')->insert(['id' => $id, 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_' . $id, 'body_hash' => 'sha256:aa',
+            'stored_body_hash' => null, 'body_size' => 40, 'body' => $body, 'state' => 'processed', 'received_at' => $now]);
+    }
+
+    $ids = array_column($this->data->find($this->jana)['rows']['webhook_receipts'], 'id');
+
+    expect($ids)->toContain('w1', 'w2')->and($ids)->not->toContain('w3');
+});
+
+it('does not match an untyped external id to the source entity id of any entity type', function () {
+    $rows = $this->data->find(new SubjectSelector([], ['42']))['rows'];
+
+    expect($rows['events'])->toBe([]);
+});
+
+it('does not match a bare local id to receipt dedup keys or fact references', function () {
+    $now = Carbon::now();
+    DB::table('afina_webhook_receipts')->insert(['id' => 'd42', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => '42', 'body_hash' => 'sha256:aa',
+        'stored_body_hash' => null, 'body_size' => 2, 'body' => '{}', 'state' => 'processed', 'received_at' => $now]);
+    DB::table('afina_facts')->insert(['fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e11', 'kind' => 'PaymentCaptured', 'producer' => 'stripe', 'provider' => 'stripe',
+        'receipt_id' => '42', 'evidence_ref' => '42', 'money' => '{"amount_minor":100,"currency":"EUR"}', 'occurred_at' => $now, 'state' => 'verified', 'context' => '{}']);
+
+    $rows = $this->data->find($this->jana)['rows'];
+
+    expect(array_column($rows['webhook_receipts'], 'id'))->not->toContain('d42')
+        ->and(array_column($rows['facts'], 'receipt_id'))->not->toContain('42');
+});
