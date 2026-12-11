@@ -118,14 +118,11 @@ final class OrderMapper
         );
     }
 
-    /**
-     * @param array<string, mixed> $row
-     * @param string|null $environment keep this environment instead of the one the row derives (an order already stored under it)
-     */
-    public function snapshot(array $row, int $revision = 0, ?string $environment = null): OrderSnapshot
+    /** @param array<string, mixed> $row */
+    public function snapshot(array $row, int $revision = 0): OrderSnapshot
     {
         $currency = strtoupper((string) ($row['currency'] ?? ''));
-        $environment ??= self::environmentOf($row);
+        $environment = self::environmentOf($row);
         $user = self::json($row['user_info'] ?? null);
         $userId = (int) ($row['user_id'] ?? 0);
         $email = strtolower(trim((string) ($user['email'] ?? '')));
@@ -480,8 +477,8 @@ final class OrderMapper
     {
         $context = $meta['integration'] ?? null;
 
-        // As sCommerce CheckoutContext: no context is live; a stored context is live only when it says "live".
-        return !is_array($context) || ($context['environment'] ?? null) === 'live' ? 'live' : 'test';
+        // sCommerce: no context means live; any stored value other than "live" is test.
+        return is_array($context) && ($context['environment'] ?? 'live') !== 'live' ? 'test' : 'live';
     }
 
     private static function time(mixed $value): string

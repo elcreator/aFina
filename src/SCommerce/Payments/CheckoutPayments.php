@@ -399,7 +399,10 @@ final class CheckoutPayments
         $meta = OrderMapper::json($order->getAttributes()['meta'] ?? null);
         $context = is_array($meta['integration'] ?? null) ? $meta['integration'] : null;
 
-        return [OrderMapper::environmentOf($order->getAttributes()), (int) ($context['actorId'] ?? 0)];
+        // As sCommerce: no context is live; any stored value other than "live" is test.
+        $environment = $context === null || ($context['environment'] ?? null) === 'live' ? 'live' : 'test';
+
+        return [$environment, (int) ($context['actorId'] ?? 0)];
     }
 
     /** The order uuid when it has one: opaque, no personal data. */
