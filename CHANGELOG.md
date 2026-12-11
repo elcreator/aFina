@@ -7,7 +7,6 @@
   `afina:scommerce:backfill --retry-failed`, the `retry_failed` argument of `afina.scommerce.backfill` and a button on
   the sCommerce tab send only those orders again, behind the same gate and confirmation as a start.
 - Removed: the unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` refusal of the checkout payments.
-
 - Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
   error class in the run state (`last_error`).
 
