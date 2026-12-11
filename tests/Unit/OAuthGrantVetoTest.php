@@ -85,7 +85,8 @@ it('lets the source refuse a reconnect grant before it is stored, keeping the ol
         ->and(afinaOAuthStored($connection)[OAuthCredentials::ACCESS_TOKEN])->toBe($first)
         ->and(json_decode(afinaOAuthStored($connection)[OAuthCredentials::CLAIMS], true))->toBe(['org_id' => 'org-1'])
         ->and(afinaOAuthRepo()->get($connection->id())->status())->toBe('active')
-        ->and(DB::table(OAuthStates::TABLE)->whereNull('used_at')->count())->toBe(0)
+        ->and(DB::table(OAuthStates::TABLE)->whereNull('consumed_at')->count())->toBe(0)
+        ->and(DB::table(OAuthStates::TABLE)->whereNotNull('consumed_at')->count())->toBe(2)
         ->and(OAuthConnect::OUTCOMES)->toContain(OAuthConnect::GRANT_REFUSED);
 });
 
@@ -101,7 +102,8 @@ it('judges the grant against the connection as it is when the grant is stored, n
     expect($refused->outcome)->toBe(OAuthConnect::GRANT_REFUSED)
         ->and(AfinaVetoSource::$asked)->toBe([['org_id' => 'org-1']])
         ->and(afinaOAuthStored($connection))->not->toHaveKey(OAuthCredentials::ACCESS_TOKEN)
-        ->and(DB::table(OAuthStates::TABLE)->whereNull('used_at')->count())->toBe(0);
+        ->and(DB::table(OAuthStates::TABLE)->whereNull('consumed_at')->count())->toBe(0)
+        ->and(DB::table(OAuthStates::TABLE)->whereNotNull('consumed_at')->count())->toBe(1);
 });
 
 it('never asks a plain OAuth source about a grant', function () {
