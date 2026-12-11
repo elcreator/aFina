@@ -49,8 +49,9 @@ final class FencedJobRuntime implements JobRuntime
             ->where('status', JobStatus::RUNNING);
 
         // MySQL counts changed rows, not matched ones: a renewal within the same second changes nothing yet still holds.
+        // The confirmation is a locking (current) read: a plain one sees the transaction snapshot, which may predate a takeover.
         return $held()->update(['lease_until' => $now->copy()->addSeconds($this->leaseSeconds), 'updated_at' => $now]) === 1
-            || $held()->exists();
+            || $held()->lockForUpdate()->first(['id']) !== null;
     }
 
     public function progress(string $message, ?int $percent = null): bool

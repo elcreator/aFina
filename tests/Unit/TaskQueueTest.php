@@ -240,6 +240,31 @@ it('keeps a lease whose heartbeat repeats within the same second', function () {
         ->and($runtime->progress('half', 50))->toBeTrue();
 });
 
+it('reports a lease lost to a takeover committed after the worker transaction took its snapshot', function () {
+    $file = tempnam(sys_get_temp_dir(), 'afina-jobs');
+    $this->app = afinaBoot($file);
+    $id = (new DatabaseTaskQueue($this->registry))->enqueue(afinaJob());
+    $stale = ($this->worker)()->claimNext();
+    $runtime = new Elcreator\aFina\Jobs\FencedJobRuntime($stale, 60);
+
+    try {
+        DB::beginTransaction();
+        // The first read fixes the REPEATABLE READ snapshot while the old lease is still current.
+        $before = afinaJobRow($id)->lease_token;
+        afinaAdvance(61);
+        $current = (new JobWorker($this->registry, new Heartbeat('peer'), 60, connection: 'peer'))->claimNext();
+
+        expect($before)->toBe($stale->token)
+            ->and($current)->not->toBeNull()
+            ->and($runtime->heartbeat())->toBeFalse();
+    } finally {
+        DB::rollBack();
+        DB::disconnect('peer');
+        DB::disconnect();
+        @unlink($file);
+    }
+})->skip((afinaServerConnection()['driver'] ?? null) !== 'mysql', 'needs the MySQL REPEATABLE READ snapshot');
+
 it('rejects completion, heartbeat and progress through a lease that was taken over', function () {
     $id = $this->queue->enqueue(afinaJob());
     $stale = ($this->worker)()->claimNext();
