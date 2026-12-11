@@ -611,11 +611,11 @@ it('keeps a late capture open for review, by whether a newer attempt replaced th
     expect($second)->not->toBe($first)
         ->and($reviews->openCount())->toBe(2)
         ->and($reviews->openCount(Carbon::parse('2026-12-06 10:30:00')))->toBe(1)
-        ->and(array_column($items, 'id'))->toBe([$failed, $first])
+        ->and(array_column($items, 'id'))->toBe([afinaLateReview($failed), afinaLateReview($first)])
         ->and(array_column($items, 'code'))->toBe([LateCaptures::AFTER_FAILURE, LateCaptures::AFTER_REPLACE])
         ->and($items[1])->toMatchArray(['subject' => 'order:902', 'title' => 'Money arrived for a replaced payment attempt: 40.00 EUR'])
         ->and($items[1]['details'])->toMatchArray(['failure_outcome' => 'expired', 'captured_minor' => '4000', 'order' => 'scommerce order 902'])
-        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, ['code' => LateCaptures::AFTER_REPLACE])), 'id'))->toBe([$first])
+        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, ['code' => LateCaptures::AFTER_REPLACE])), 'id'))->toBe([afinaLateReview($first)])
         ->and($reviews->open(1, ['code' => 'other']))->toBe([])
         ->and($reviews->open(2))->toBe([])
         // The second attempt was never failed: its capture is no review.
@@ -628,14 +628,14 @@ it('resolves and dismisses a late capture once, with the actor and reason, and o
     afinaPolledLateCapture($payment, 1500, 'a');
 
     Carbon::setTestNow('2026-12-06 10:10:00');
-    $reviews->resolve($payment, '42', 'Refunded the second payment at the provider.');
+    $reviews->resolve(afinaLateReview($payment), '42', 'Refunded the second payment at the provider.');
     $row = afinaFinancePayment($payment);
 
     expect($reviews->openCount())->toBe(0)
         ->and($row->late_capture_review)->toBe('resolved')
         ->and($row->late_capture_reviewed_by)->toBe('42')
         ->and($row->late_capture_review_reason)->toBe('Refunded the second payment at the provider.')
-        ->and(fn () => $reviews->dismiss($payment, '42', 'again'))->toThrow(ReviewException::class)
+        ->and(fn () => $reviews->dismiss(afinaLateReview($payment), '42', 'again'))->toThrow(ReviewException::class)
         ->and(fn () => $reviews->resolve('no-such-payment', '42', 'x'))->toThrow(ReviewException::class);
 
     Carbon::setTestNow('2026-12-06 10:20:00');
@@ -644,9 +644,34 @@ it('resolves and dismisses a late capture once, with the actor and reason, and o
     expect($reviews->openCount())->toBe(1)->and(afinaFinancePayment($payment)->captured_minor)->toBe(3000);
 
     Carbon::setTestNow('2026-12-06 10:30:00');
-    $reviews->dismiss($payment, '7', 'The customer paid the rest on purpose.');
+    $reviews->dismiss(afinaLateReview($payment), '7', 'The customer paid the rest on purpose.');
 
     expect($reviews->openCount())->toBe(0)->and(afinaFinancePayment($payment)->late_capture_review)->toBe('dismissed');
+});
+
+/** The late capture review id as listed: the payment uuid and the captured amount the operator saw. */
+function afinaLateReview(string $payment): string
+{
+    return $payment . LateCaptures::SEEN . afinaFinancePayment($payment)->captured_minor;
+}
+
+it('rejects a late capture decision made before a later capture, so it closes no newer capture', function () {
+    $reviews = new LateCaptures();
+    $payment = afinaPolledPay();
+    afinaPolledLateCapture($payment, 1500, 'a');
+    // The operator loads the review, then another partial capture arrives before they decide.
+    $seen = $reviews->open(1)[0]->id;
+    afinaPolledLateCapture($payment, 1500, 'b');
+
+    expect($seen)->toBe($payment . '@1500')
+        ->and(fn () => $reviews->resolve($seen, '42', 'Refunded the second payment.'))->toThrow(ReviewException::class)
+        ->and(fn () => $reviews->dismiss($payment, '42', 'no amount seen'))->toThrow(ReviewException::class)
+        ->and($reviews->openCount())->toBe(1)
+        ->and(afinaFinancePayment($payment)->late_capture_review)->toBeNull();
+
+    $reviews->resolve($reviews->open(1)[0]->id, '42', 'Refunded both captures.');
+
+    expect($reviews->openCount())->toBe(0);
 });
 
 it('opens a reviewed late capture again on a later capture in the same second', function () {
@@ -654,12 +679,12 @@ it('opens a reviewed late capture again on a later capture in the same second', 
     $payment = afinaPolledPay();
     Carbon::setTestNow('2026-12-06 10:10:00.100');
     afinaPolledLateCapture($payment, 1500, 'a');
-    $reviews->resolve($payment, '42', 'Refunded the second payment at the provider.');
+    $reviews->resolve(afinaLateReview($payment), '42', 'Refunded the second payment at the provider.');
     Carbon::setTestNow('2026-12-06 10:10:00.900');
     afinaPolledLateCapture($payment, 1500, 'b');
 
     expect($reviews->openCount())->toBe(1)
-        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, [])), 'id'))->toBe([$payment]);
+        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, [])), 'id'))->toBe([afinaLateReview($payment)]);
 });
 
 it('shows lookups of pending payments and late captures with their review in afina.payments', function () {
@@ -680,7 +705,7 @@ it('shows lookups of pending payments and late captures with their review in afi
         ->and($list[$late]['poll'])->toBeNull()
         ->and($list[$late]['late_capture'])->toMatchArray(['at' => '2026-12-06T10:00:00.000Z', 'failure_outcome' => 'canceled', 'replaced' => false, 'open' => true, 'review' => null]);
 
-    (new LateCaptures())->dismiss($late, '42', 'Paid on purpose.');
+    (new LateCaptures())->dismiss(afinaLateReview($late), '42', 'Paid on purpose.');
 
     expect($byId($operations->payments([]))[$late]['late_capture'])->toMatchArray(['open' => false])
         ->and($byId($operations->payments([]))[$late]['late_capture']['review'])->toMatchArray(['decision' => 'dismissed', 'by' => '42', 'reason' => 'Paid on purpose.']);
@@ -729,7 +754,7 @@ it('opens a reviewed late capture again on a later capture of a payment failed b
         new ProviderFact(FactKind::CAPTURE, 'capture-' . $part . ':' . $remote, $remote, $payment, new Money(1500, 'EUR'), '2026-12-06T10:02:00.000Z'), 'finance-receipt:' . $part));
 
     $capture('a');
-    $reviews->resolve($payment, '42', 'Refunded the second payment at the provider.');
+    $reviews->resolve(afinaLateReview($payment), '42', 'Refunded the second payment at the provider.');
     Carbon::setTestNow('2026-12-06 10:20:00');
     $capture('b');
 

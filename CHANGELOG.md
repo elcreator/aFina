@@ -13,7 +13,8 @@
   stamps `afina_payments.late_captured_at` and stays on the Reviews tab (`captured_after_replace` or
   `captured_after_failure`) until an operator resolves or dismisses it with a reason (columns
   `late_capture_reviewed_at`, `late_capture_reviewed_by`, `late_capture_review`, `late_capture_review_reason`; a later
-  capture opens it again; earlier late captures are backfilled). `afina.payments` and the Payments tab show the
+  capture opens it again and refuses a decision on the review id `<uuid>@<captured_minor>` listed before it; earlier
+  late captures are backfilled). `afina.payments` and the Payments tab show the
   `late_capture` mark and, for pending and partially captured payments, the status lookups (`poll`).
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or

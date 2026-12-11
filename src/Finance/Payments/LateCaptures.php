@@ -20,6 +20,8 @@ final class LateCaptures implements ReviewSource
     public const KEY = 'late_capture';
     public const AFTER_REPLACE = 'captured_after_replace';
     public const AFTER_FAILURE = 'captured_after_failure';
+    /** Separates the payment uuid from the captured amount in a review id: `<uuid>@<captured_minor>`. */
+    public const SEEN = '@';
 
     public function __construct(private ?Translator $translator = null)
     {
@@ -106,16 +108,18 @@ final class LateCaptures implements ReviewSource
     private function close(string $how, string $id, string $actor, string $reason): void
     {
         $now = Carbon::now();
+        // The id carries the captured amount the operator saw: a decision made before a later capture closes nothing.
+        [$uuid, $seen] = str_contains($id, self::SEEN) ? explode(self::SEEN, $id, 2) : [$id, ''];
         // One conditional update: of two operators closing it at once, only one wins.
-        $closed = $this->query()->where('uuid', $id)->update([
+        $closed = ctype_digit($seen) ? $this->query()->where('uuid', $uuid)->where('captured_minor', (int) $seen)->update([
             'late_capture_reviewed_at' => $now,
             'late_capture_reviewed_by' => mb_substr($actor, 0, 191),
             'late_capture_review' => $how,
             'late_capture_review_reason' => mb_substr($reason, 0, 2000),
-        ]);
+        ]) : 0;
 
         if ($closed !== 1) {
-            throw new ReviewException('Late capture review ' . mb_substr($id, 0, 64) . ' is unknown or not open.');
+            throw new ReviewException('Late capture review ' . mb_substr($id, 0, 64) . ' is unknown, not open or changed by a later capture.');
         }
     }
 
@@ -132,7 +136,7 @@ final class LateCaptures implements ReviewSource
         $money = number_format((int) $p->captured_minor / (10 ** $exponent), $exponent, '.', '') . ' ' . $p->currency;
 
         return new ReviewItem(
-            (string) $p->uuid,
+            $p->uuid . self::SEEN . (int) $p->captured_minor,
             $replaced ? self::AFTER_REPLACE : self::AFTER_FAILURE,
             $p->order_local_id === '' ? 'payment:' . $p->uuid : 'order:' . $p->order_local_id,
             Carbon::parse((string) $p->late_captured_at),
