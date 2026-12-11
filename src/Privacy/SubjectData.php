@@ -407,6 +407,10 @@ final class SubjectData
 
         $candidates = $db->table($table)->select([$key, ...$columns])->where(function (Builder $q) use ($columns, $locals) {
             foreach ($columns as $column) {
+                // Foreign JSON may spell a key or id with \u escapes that no needle matches; only JCS columns never do.
+                if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
+                    $this->orContains($q, $column, ['\\u']);
+                }
                 foreach ($locals as [$type, $id]) {
                     $q->orWhere(fn (Builder $q) => $q
                         ->where(fn (Builder $q) => $this->orContains($q, $column, [Jcs::encode($id), json_encode($id, JSON_THROW_ON_ERROR)]))
