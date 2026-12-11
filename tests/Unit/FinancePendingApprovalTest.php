@@ -99,10 +99,10 @@ function afinaLookupConnection(string $provider): Connection
 }
 
 /** A pending payment of 60.00 EUR; returns its uuid. A repeated order retries the same checkout intent. */
-function afinaLookupPay(string $provider = AfinaLookupApprovalProvider::ID, string $order = '950'): string
+function afinaLookupPay(string $provider = AfinaLookupApprovalProvider::ID, string $order = '950', string $owner = 'afina'): string
 {
     $connection = afinaLookupConnection($provider);
-    $context = new ExecutionContext('test', $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION);
+    $context = new ExecutionContext('test', $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION, collectionOwner: $owner);
 
     return Container::getInstance()->make(PaymentInitiator::class)->initiate(new PaymentInitiation(
         $context, new Money(6000, 'EUR'), 'scommerce', 'order', $order, 'checkout:' . $order, 'final', 'paypal'))->paymentId;
@@ -203,6 +203,47 @@ it('leaves a queued capture and its backoff as they are when every lookup repeat
 
     expect((string) afinaFinancePayment($uuid)->poll_next_at)->toStartWith('2026-12-06 10:14:00')
         ->and(AfinaLookupProvider::$asked)->toBe(3);
+});
+
+it('records the approval stage of a payment the return route queued and leaves its queue entry as it is', function () {
+    $uuid = afinaLookupPay();
+    AfinaLookupProvider::$captureAnswers = [ApprovalCaptureResult::notApproved()];
+
+    expect($this->app->make(ApprovalCaptures::class)->captureReturned(afinaLookupConnection(AfinaLookupApprovalProvider::ID),
+        (string) afinaFinancePayment($uuid)->remote_payment_id))->toBe(ApprovalCaptures::NOT_APPROVED);
+
+    $waiting = afinaFinancePayment($uuid);
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::APPROVED)];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($waiting->pending_stage)->toBe(PaymentStatus::AWAITING_CUSTOMER)
+        ->and(afinaLookupPoll())->toBe(1);
+
+    $after = afinaFinancePayment($uuid);
+
+    expect($after->pending_stage)->toBe(PaymentStatus::PROCESSING)
+        ->and([$after->capture_due_at, (int) $after->capture_not_approved, (int) $after->capture_approvals])
+        ->toBe([$waiting->capture_due_at, (int) $waiting->capture_not_approved, (int) $waiting->capture_approvals]);
+
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect(afinaLookupPoll())->toBe(0)
+        ->and((int) afinaFinancePayment($uuid)->poll_attempts)->toBe(1);
+});
+
+it('queues no capture from a lookup for a payment aFina does not collect', function () {
+    $uuid = afinaLookupPay(owner: 'scommerce');
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::APPROVED)];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect(afinaLookupPoll())->toBe(1)
+        ->and(afinaFinancePayment($uuid)->pending_stage)->toBe(PaymentStatus::PROCESSING)
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->toBeNull();
+
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect(afinaLookupPoll())->toBe(0)
+        ->and((int) afinaFinancePayment($uuid)->poll_attempts)->toBe(1);
 });
 
 it('still gives up a capture the provider never takes when the lookup keeps reporting the approval, and queues it again on the next lookup', function () {

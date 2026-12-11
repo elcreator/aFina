@@ -642,6 +642,17 @@ it('queues an approval from a verified notification and stops for a provider wit
         ->and([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->capture_error])->toBe([PaymentStatus::PENDING, 'capture_unsupported']);
 });
 
+it('counts a notification delivered again as the same approval', function () {
+    $uuid = afinaFinancePay();
+    $body = afinaFinanceBody('evt_approved_1', 'payment.approved', $uuid);
+    afinaFinanceDeliver($body);
+    afinaAdvance(30);
+    afinaFinanceDeliver($body);
+
+    expect((int) afinaFinancePayment($uuid)->capture_approvals)->toBe(1)
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->toBe('2026-12-06 10:00:00');
+});
+
 it('runs owed captures from afina:finance:recover', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);
