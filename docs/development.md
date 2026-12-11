@@ -28,6 +28,10 @@ baseline.
 EVO_CORE_PATH=/path/to/evolution/core php8.3 /path/to/phpstan.phar analyse --memory-limit=2G
 ```
 
+A borrowed core does not carry `elcreator/hybridauth`. The bootstrap finds it the same way the test suite does
+(`tests/Support/hybridauth.php`): `HYBRIDAUTH_PATH_TEST` pointing at a checkout of the fork, this package's own
+`vendor/`, or the `vendor/` of a sibling package that installs it; without one of them the analysis stops at bootstrap.
+
 Where Composer is run on this package, `composer phpstan` does the same. The MySQL/MariaDB test lane is the server
 database switch of the suite itself, not a separate setup.
 
