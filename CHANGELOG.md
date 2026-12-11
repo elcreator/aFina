@@ -6,8 +6,8 @@
   (`AFINA_ERASURE_PEPPER`, else `core/custom/afina-erasure.pepper`), so an erased email or id cannot be confirmed by
   guessing. A migration creates the pepper file when none is configured and converts existing marks in place (new
   column `afina_erasure_marks.keyed`); it fails, leaving them unchanged, when old marks exist and no pepper is
-  available. The pepper must be backed up with the database and never rotated; without it, erasing and checking
-  marks fail closed. `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
+  available. The pepper must be backed up with the database and never rotated; without it, erasing fails closed and
+  so does checking marks, except that checks answer "not erased" while `afina_erasure_marks` is empty. `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
   optional `ErasurePepper`. See docs/privacy.md.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config

@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Identifiers of erased subjects, kept as keyed hashes (HMAC under the erasure pepper of the sha256 digest) so an
  * import or replay cannot bring them back and a guessed identifier cannot be confirmed without the pepper. Without
- * a pepper both reading and writing marks fail closed.
+ * a pepper writing marks fails closed, and so does reading them unless no mark exists at all.
  */
 final class Erasures
 {
@@ -44,6 +44,10 @@ final class Erasures
 
     public function isErased(string $identifier): bool
     {
+        if (!$this->canMatch()) {
+            return false;
+        }
+
         return self::exists(array_values(array_unique([$this->hash($identifier), $this->hash(self::normalize($identifier))])));
     }
 
@@ -56,6 +60,10 @@ final class Erasures
      */
     public function namesErased(array $strings, string $connectionId): bool
     {
+        if (!$this->canMatch()) {
+            return false;
+        }
+
         $hashes = [];
 
         foreach (array_unique($strings) as $string) {
@@ -105,6 +113,29 @@ final class Erasures
     private static function isEmail(string $value): bool
     {
         return preg_match('/^[^@\s]+@[^@\s]+\.[^@\s]+$/u', $value) === 1;
+    }
+
+    /**
+     * Resolves the pepper. Without a usable one, false while no mark exists (nobody was erased, so nothing can match);
+     * otherwise it fails closed. Not memoized, so a mark written later in the process is never hidden.
+     */
+    private function canMatch(): bool
+    {
+        if ($this->pepper !== null) {
+            return true;
+        }
+
+        try {
+            $this->pepper = ErasurePepper::fromEnvironment();
+        } catch (ErasurePepperException $e) {
+            if (!DB::table('afina_erasure_marks')->exists()) {
+                return false;
+            }
+
+            throw $e;
+        }
+
+        return true;
     }
 
     /** @param list<string> $hashes */

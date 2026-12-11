@@ -64,8 +64,10 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
 - **Never rotated.** Every mark depends on it; a different pepper silently stops matching the existing marks.
 - **Back it up with the database.** Keep the file out of version control and web-readable backups, but restore it
   whenever the database is restored.
-- **If it is missing**, erasing a subject and every check against the marks (binding an external reference,
-  intake of webhooks with personal identifiers) fail instead of treating the subject as not erased. **If it is lost
+- **If it is missing**, erasing a subject fails, and so does every check against the marks (binding an external
+  reference, intake of webhooks with personal identifiers) instead of treating the subject as not erased. The one
+  exception is a site where `afina_erasure_marks` holds no rows at all: nobody was erased, so the checks answer "not
+  erased" and bindings and webhooks keep working; as soon as any mark exists they fail closed again. **If it is lost
   or replaced**, existing marks no longer match: restore the original pepper. Without it, erased subjects can no
   longer be recognised and their data could come back through a re-import, so the erasures would have to be repeated
   for the subjects you can still identify.

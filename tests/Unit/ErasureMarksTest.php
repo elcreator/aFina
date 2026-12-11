@@ -5,6 +5,9 @@ use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\Erasures;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Support\Facades\DB;
 
@@ -60,7 +63,29 @@ it('refuses to read marks without a pepper instead of answering not erased', fun
     afinaQa14WithoutPepper();
 
     expect(fn () => (new Erasures())->isErased('jana@example.com'))->toThrow(ErasurePepperException::class)
-        ->and(fn () => (new Erasures())->namesErased(['jana@example.com'], 'c1'))->toThrow(ErasurePepperException::class);
+        ->and(fn () => (new Erasures())->namesErased(['jana@example.com'], 'c1'))->toThrow(ErasurePepperException::class)
+        ->and(fn () => (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_PETR')))
+        ->toThrow(ErasurePepperException::class);
+});
+
+it('answers not erased without a pepper while no subject was ever erased', function () {
+    afinaQa14WithoutPepper();
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_PETR'));
+
+    expect((new Erasures())->isErased('jana@example.com'))->toBeFalse()
+        ->and((new Erasures())->namesErased(['jana@example.com'], 'c1'))->toBeFalse()
+        ->and((new ExternalReferenceRepository())->find(new ReferenceQuery('stripe', 'customer', 'customer', '42'))?->externalId)->toBe('cus_PETR');
+});
+
+it('fails closed without a pepper once a mark is written later in the same process', function () {
+    $erasures = new Erasures();
+    afinaQa14WithoutPepper();
+    expect($erasures->isErased('jana@example.com'))->toBeFalse();
+
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => str_repeat('a', 64), 'erasure_id' => 'e1', 'keyed' => true, 'created_at' => now()]);
+
+    expect(fn () => $erasures->isErased('jana@example.com'))->toThrow(ErasurePepperException::class)
+        ->and(fn () => $erasures->remember('e2', ['jana@example.com']))->toThrow(ErasurePepperException::class);
 });
 
 it('reads the pepper from the environment first and provisions a file only when none is set', function () {
