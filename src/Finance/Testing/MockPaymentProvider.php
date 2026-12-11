@@ -119,6 +119,9 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     /** @var (\Closure(RefundRequest, RefundResult): void)|null */
     public ?\Closure $beforeRefundAnswer = null;
 
+    /** @var (\Closure(PaymentRequest): void)|null runs while create() is in flight, before it answers */
+    public ?\Closure $beforeCreateAnswer = null;
+
     /** @var list<PaymentFee> fees the simulated provider reports with a confirmed refund */
     public array $refundFees = [];
 
@@ -186,6 +189,10 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         $lost = $this->nextOutcome === OutcomeStatus::UNKNOWN;
         $opened = new PaymentResult($lost ? OutcomeStatus::PENDING : $this->nextOutcome, $remote, null, null, ['simulated' => true]);
         $this->remote[$request->idempotencyKey] = $opened->toArray();
+
+        if ($this->beforeCreateAnswer !== null) {
+            ($this->beforeCreateAnswer)($request);
+        }
 
         return $lost ? new PaymentResult(OutcomeStatus::UNKNOWN) : $opened;
     }
