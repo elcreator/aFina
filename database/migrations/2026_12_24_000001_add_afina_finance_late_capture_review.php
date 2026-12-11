@@ -28,7 +28,8 @@ return new class extends Migration {
         });
 
         DB::table('afina_payments')->where('captured_minor', '>', 0)
-            ->where(static fn ($q) => $q->whereNotNull('failure_outcome')->orWhereNotNull('failure_fact_id'))
+            // failure_code alone: a create rejection stored before failure_outcome existed.
+            ->where(static fn ($q) => $q->whereNotNull('failure_outcome')->orWhereNotNull('failure_fact_id')->orWhereNotNull('failure_code'))
             ->update(['late_captured_at' => DB::raw('updated_at')]);
     }
 

@@ -697,6 +697,9 @@ it('backfills late captures stored before the review columns', function () {
     $payment = afinaPolledPay('901');
     $plain = afinaPolledPay('902');
     afinaPolledLateCapture($payment);
+    // A create rejection stored before failure_outcome existed, captured afterwards.
+    $legacy = afinaPolledPay('903');
+    DB::table('afina_payments')->where('uuid', $legacy)->update(['status' => 'partially_captured', 'captured_minor' => 1000, 'failure_code' => 'declined']);
     $row = afinaFinancePayment($plain);
     DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
         new ProviderFact(FactKind::CAPTURE, 'capture:' . $row->remote_payment_id, $row->remote_payment_id, $plain, new Money(4000, 'EUR'), '2026-12-06T10:02:00.000Z'), 'finance-receipt:p'));
@@ -712,7 +715,8 @@ it('backfills late captures stored before the review columns', function () {
     $migration->up();
 
     expect(afinaFinancePayment($payment)->late_captured_at)->not->toBeNull()
+        ->and(afinaFinancePayment($legacy)->late_captured_at)->not->toBeNull()
         ->and(afinaFinancePayment($plain)->late_captured_at)->toBeNull()
-        ->and((new LateCaptures())->openCount())->toBe(1);
+        ->and((new LateCaptures())->openCount())->toBe(2);
 });
 
