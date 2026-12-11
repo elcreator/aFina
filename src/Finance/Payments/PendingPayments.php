@@ -115,7 +115,17 @@ final class PendingPayments
     private function ask(object $row): bool
     {
         try {
-            $changed = $this->lookup($row);
+            $provider = $this->providers->provider((string) $row->provider);
+        } catch (\Throwable) {
+            $provider = null;
+        }
+
+        if (!$provider instanceof ReportsPaymentStatus) {
+            return false; // nothing to ask, so no lookup is scheduled either
+        }
+
+        try {
+            $changed = $this->lookup($row, $provider);
         } catch (\Throwable) {
             $changed = false; // asked again after the pause
         }
@@ -125,12 +135,11 @@ final class PendingPayments
         return $changed;
     }
 
-    private function lookup(object $row): bool
+    private function lookup(object $row, ReportsPaymentStatus $provider): bool
     {
         $connection = $this->connection($row);
-        $provider = $connection === null ? null : $this->providers->provider($connection->provider());
 
-        if (!$provider instanceof ReportsPaymentStatus) {
+        if ($connection === null) {
             return false;
         }
 

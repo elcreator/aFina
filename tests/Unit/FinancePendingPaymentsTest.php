@@ -365,3 +365,25 @@ it('looks pending payments up from afina:finance:recover', function () {
         ->and(afinaFinancePayment($payment)->status)->toBe('failed')
         ->and(trim($output->fetch()))->toBe('[afina:finance:recover] resolved 0. Pending payments changed: 1.');
 });
+
+it('skips a fact the journal cannot apply safely and asks again after the pause', function () {
+    $payment = afinaPolledPay();
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:x',
+        (string) $r->payment->remotePaymentId, null, new Money(4000, 'USD'), '2026-12-06T10:00:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->poll())->toBe(0)
+        ->and(afinaFinancePayment($payment)->status)->toBe('pending')
+        ->and(DB::table('afina_transactions')->count())->toBe(0)
+        ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(1);
+});
+
+it('schedules no lookup for a provider that cannot report a status', function () {
+    $payment = afinaFinancePay();
+    Carbon::setTestNow('2026-12-06 10:30:00');
+
+    expect(afinaFinancePay())->toBe($payment)
+        ->and($this->app->make(PendingPayments::class)->refresh($payment))->toBeFalse()
+        ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(0)
+        ->and(afinaFinancePayment($payment)->poll_next_at)->toBeNull();
+});
