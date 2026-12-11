@@ -49,6 +49,12 @@ function afinaBoot(?string $file = null): Container
     $container->instance('db.schema', $capsule->schema());
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
+    // A real sCommerce on the autoload path would switch the bridge on in a bare container (no events bus, no engine).
+    // Tests of the bridge itself build their own container.
+    if (afinaRealSCommerce()) {
+        $container['config']->set('cms.settings.aFina.scommerce.enabled', false);
+    }
+
     AfinaTestCore::$config = [];
     AfinaTestCore::$loginUserId = 0;
     AfinaTestCore::$permissions = [];
@@ -63,6 +69,12 @@ function afinaBoot(?string $file = null): Container
     }
 
     return $container;
+}
+
+/** True when the core under test ships the real sCommerce (PHP 8.4 run), not the stubs of tests/Support. */
+function afinaRealSCommerce(): bool
+{
+    return PHP_VERSION_ID >= 80400 && class_exists('Seiger\\sCommerce\\Models\\sOrder');
 }
 
 /** Moves the test clock forward. */

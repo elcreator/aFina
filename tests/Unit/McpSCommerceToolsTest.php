@@ -1,7 +1,11 @@
 <?php
 
 require_once __DIR__ . '/../Support/FakeModels.php';
-require_once __DIR__ . '/../Support/SCommerceStubs.php';
+// The real sCommerce (autoloaded from the core under test) wins; the stubs only stand in when it is absent.
+// Checked here, not in the stub file: PHP declares its classes before any code in it runs.
+if (!interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface')) {
+    require_once __DIR__ . '/../Support/SCommerceStubs.php';
+}
 require_once __DIR__ . '/../finance.php';
 require_once __DIR__ . '/../mcp.php';
 require_once __DIR__ . '/../manager.php';

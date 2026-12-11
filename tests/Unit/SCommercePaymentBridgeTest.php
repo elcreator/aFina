@@ -1,7 +1,11 @@
 <?php
 
 require_once __DIR__ . '/../Support/FakeModels.php';
-require_once __DIR__ . '/../Support/SCommerceStubs.php';
+// The real sCommerce (autoloaded from the core under test) wins; the stubs only stand in when it is absent.
+// Checked here, not in the stub file: PHP declares its classes before any code in it runs.
+if (!interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface')) {
+    require_once __DIR__ . '/../Support/SCommerceStubs.php';
+}
 require_once __DIR__ . '/../finance.php';
 
 use AfinaTests\Fake\FakeOrder;
@@ -172,6 +176,7 @@ function afinaBridgeTables(): void
         $t->string('provider_ref')->nullable();
         $t->text('metadata')->nullable();
         $t->timestamp('captured_at')->nullable();
+        $t->timestamps(); // as in sCommerce's migration; the real sOrderPayment writes them
         $t->unique(['provider', 'provider_ref']);
     });
     Schema::create('s_payment_methods', function (Blueprint $t) {
@@ -560,7 +565,8 @@ it('records a capture as one captured ledger row and marks the order paid', func
         ->and(DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->value('status'))->toBe('succeeded');
 
     $metadata = json_decode(DB::table('s_order_payments')->where('provider_ref', 'cap_1')->value('metadata'), true);
-    expect(array_keys($metadata))->toBe(['environment', 'afina_payment_id', 'afina_fact_id', 'method_code']);
+    // The real sCommerce adds its own `_ledger` context; the stub does not.
+    expect(array_values(array_diff(array_keys($metadata), ['_ledger'])))->toBe(['environment', 'afina_payment_id', 'afina_fact_id', 'method_code']);
 
     // A replayed notification gives no new fact; a redelivered event no second row.
     afinaFinanceDeliver(afinaFinanceBody('evt_2', 'payment.captured', $paymentId));
@@ -686,7 +692,7 @@ it('loads no bridge class on a site without sCommerce', function () {
 
     expect($code)->toBe(0)
         ->and(implode("\n", $out))->toBe('[]');
-});
+})->skip(fn () => afinaRealSCommerce(), 'needs the sCommerce stubs: the real sCommerce is on the autoload path');
 
 /** Registers the hosted provider with an active live connection and adds its method; returns the method key. */
 function afinaBridgeHosted(string $method = 'card'): string
@@ -931,7 +937,8 @@ it('refunds a card payment from the order screen once and writes one refund row 
         ->and($result->providerRef)->toStartWith('re_mock_')
         ->and($ledger)->toBe([['final', 'captured', '49.90', 'mock-live', 'cap_' . $order->id], ['refund', 'refunded', '49.90', 'mock-live', $result->providerRef]])
         ->and(json_decode(DB::table('s_order_payments')->where('kind', 'refund')->value('metadata'), true))
-        ->toMatchArray(['environment' => 'live', '_ledger' => ['parent_provider_ref' => 'cap_' . $order->id]])
+        ->toMatchArray(['environment' => 'live'])
+        ->and(json_decode(DB::table('s_order_payments')->where('kind', 'refund')->value('metadata'), true)['_ledger']['parent_provider_ref'])->toBe('cap_' . $order->id)
         ->and((int) $order->fresh()->payment_status)->toBe(6)
         ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
 
@@ -1203,7 +1210,7 @@ it('loads the plain method on an sCommerce without delegated payment operations'
 
     expect($code)->toBe(0)
         ->and(json_decode(implode("\n", $out), true))->toBe(['delegated' => false, 'installment' => true, 'refunds' => false, 'name' => true]);
-});
+})->skip(fn () => afinaRealSCommerce(), 'needs the sCommerce stubs: the real sCommerce is on the autoload path');
 
 it('refuses a refund event split over several allocations instead of guessing ledger references', function () {
     $order = afinaBridgeOrder();

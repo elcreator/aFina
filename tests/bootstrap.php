@@ -50,6 +50,11 @@ final class AfinaTestCore
         return \Illuminate\Container\Container::getInstance()->make($abstract, $parameters);
     }
 
+    public function getLocale(): string
+    {
+        return 'en';
+    }
+
     public function getConfig(string $key, $default = null)
     {
         return self::$config[$key] ?? $default;
