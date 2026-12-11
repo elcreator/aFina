@@ -21,7 +21,9 @@ use Illuminate\Support\Str;
  *
  * Locations: external refs, webhook receipts, deliveries, facts, events, source state and
  * journal. The subject is expanded through refs (local id <-> external id) and then matched
- * against whole JSON string values, never substrings.
+ * through typed columns and against whole JSON string values, never substrings. A local id is a
+ * short key any other entity may share, so in JSON it only matches under its typed key
+ * (`"customer_id":"42"`); external ids (emails, provider ids) match as whole values.
  *
  * Erasure keeps afina_events append-only in effect: the row stays, its payload is replaced by
  * a tombstone (only `erase_keep` keys survive, the rest is listed in `redactions`), and the
@@ -39,6 +41,9 @@ use Illuminate\Support\Str;
  */
 final class SubjectData
 {
+    /** Shortest external id matched as a whole JSON value anywhere in stored bytes. */
+    private const NEEDLE_MIN = 6;
+
     public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
@@ -58,7 +63,7 @@ final class SubjectData
     {
         $db = $this->db();
         [$identifiers, $typed, $locals, $externals] = $this->expand($db, $subject);
-        $needles = $this->needles($identifiers);
+        $needles = $this->needles($locals, $externals);
 
         $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
             ->orWhere(function (Builder $q) use ($typed) {
@@ -79,10 +84,15 @@ final class SubjectData
             'events' => $events,
             'source_state' => $db->table('afina_source_state')->where(fn (Builder $q) => $this->orLike($q, 'last_snapshot', $needles)
                 ->orWhere(fn (Builder $q) => $this->orLocal($q, $locals)))->get(),
-            'source_journal' => $db->table('afina_source_journal')->where(function (Builder $q) use ($needles, $eventIds) {
+            'source_journal' => $db->table('afina_source_journal')->where(function (Builder $q) use ($needles, $eventIds, $locals) {
                 $this->orLike($q, 'before', $needles);
                 $this->orLike($q, 'after', $needles);
                 $q->orWhereIn('event_id', $eventIds);
+
+                // Adapters key the journal `<local type>:<local id>`.
+                foreach ($locals as [$type, $id, $source]) {
+                    $q->orWhere(fn (Builder $q) => $q->where('aggregate_key', $type . ':' . $id)->when($source !== '', fn (Builder $q) => $q->where('source', $source)));
+                }
             })->get(),
             'documents' => $this->documents($db, $locals, $needles),
         ];
@@ -336,18 +346,27 @@ final class SubjectData
     }
 
     /**
-     * JSON-encoded string values: a whole value matches, a longer one containing it does not.
+     * JSON-encoded string values: a whole value matches, a longer one containing it does not. External ids
+     * shorter than NEEDLE_MIN match nothing here (a "1" is any quantity); local ids only as `"<type>_id":"<id>"`.
      *
-     * @param list<string> $identifiers
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals
      * @return list<string>
      */
-    private function needles(array $identifiers): array
+    private function needles(array $locals, array $externals): array
     {
         $needles = [];
 
-        foreach ($identifiers as $id) {
-            $needles[] = Jcs::encode($id);
-            $needles[] = json_encode($id, JSON_THROW_ON_ERROR);
+        foreach ($externals as [, $id]) {
+            if (mb_strlen($id) >= self::NEEDLE_MIN || str_contains($id, '@')) {
+                $needles[] = Jcs::encode($id);
+                $needles[] = json_encode($id, JSON_THROW_ON_ERROR);
+            }
+        }
+
+        foreach ($locals as [$type, $id]) {
+            $needles[] = Jcs::encode($type . '_id') . ':' . Jcs::encode($id);
+            $needles[] = json_encode($type . '_id', JSON_THROW_ON_ERROR) . ':' . json_encode($id, JSON_THROW_ON_ERROR);
         }
 
         return array_values(array_unique($needles));
@@ -370,6 +389,11 @@ final class SubjectData
     /** @param list<string> $needles */
     private function orLike(Builder $q, string $column, array $needles): Builder
     {
+        // Without a needle the group must still hold a condition, or an otherwise empty one matches every row.
+        if ($needles === []) {
+            $q->orWhereRaw('1 = 0');
+        }
+
         foreach ($needles as $needle) {
             $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
         }

@@ -266,3 +266,59 @@ it('erases the source state of the subject, not that of another type sharing its
         ->and(DB::table('afina_source_state')->where('local_type', 'customer')->value('last_snapshot'))->toBeNull()
         ->and(DB::table('afina_source_state')->where('local_type', 'order')->value('last_snapshot'))->toBe('{"total":"9.00"}');
 });
+
+function afinaQa02Event(string $type, string $id, array $payload): IntegrationEvent
+{
+    return IntegrationEvent::fromArray(array_replace(afinaK10Customer($id, 'x@example.com', $type, $type)->toArray(),
+        ['event_id' => IntegrationEvent::newId(), 'event_type' => 'Updated', 'payload' => $payload]));
+}
+
+function afinaQa02Journal(string $aggregate, ?string $eventId, string $after): void
+{
+    DB::table('afina_source_journal')->insert(['source' => 'shop', 'environment' => 'live', 'aggregate_key' => $aggregate, 'revision' => 1,
+        'mutation_key' => 'shop:live:' . $aggregate . ':1', 'event_id' => $eventId, 'before' => null, 'after' => $after,
+        'fingerprint' => 'sha256:' . str_repeat('0', 64), 'created_at' => '2026-12-06 10:00:00']);
+}
+
+it('does not take a short id of the subject for any equal string value in the stored bytes', function () {
+    $own = afinaQa02Event('customer', '1', ['status' => 'active', 'note' => 'hello']);
+    $line = afinaQa02Event('product', '9', ['status' => 'active', 'quantity' => '1']);
+    $order = afinaQa02Event('order', '1', ['status' => 'paid']);
+    foreach ([$own, $line, $order] as $event) {
+        $this->publisher->publish($event);
+    }
+
+    $this->data->erase(new SubjectSelector([['type' => 'customer', 'id' => '1']]), 'dpo', 'subject request');
+    $erased = DB::table('afina_events')->whereNotNull('erased_at')->pluck('event_id')->all();
+
+    expect($erased)->toBe([$own->event_id]);
+});
+
+it('keeps the order, its state and its journal when a customer with the same id is erased', function () {
+    $order = afinaQa02Event('order', '42', ['status' => 'paid', 'order_id' => '42', 'amount_minor' => 900, 'currency' => 'EUR']);
+    $this->publisher->publish($order);
+    // An order of the customer names it by a typed key and stays findable.
+    $placed = afinaQa02Event('order', '77', ['status' => 'paid', 'customer_id' => '42']);
+    $this->publisher->publish($placed);
+    afinaQa02State('order', '42', '{"id":"42","total":"9.00"}');
+    afinaQa02Journal('order:42', $order->event_id, '{"id":"42","total":"9.00"}');
+    afinaQa02Journal('customer:42', null, '{"id":"42","name":"Jana"}');
+
+    $found = $this->data->find($this->jana)['rows'];
+    $this->data->erase($this->jana, 'dpo', 'subject request');
+
+    expect(array_column($found['events'], 'source_entity_id'))->toEqualCanonicalizing(['42', '77'])
+        ->and(array_column($found['events'], 'source_entity_type'))->toBe(['customer', 'order'])
+        ->and(DB::table('afina_events')->where('event_id', $order->event_id)->value('erased_at'))->toBeNull()
+        ->and(DB::table('afina_source_state')->where('local_type', 'order')->value('last_snapshot'))->not->toBeNull()
+        ->and(DB::table('afina_source_journal')->where('aggregate_key', 'order:42')->value('after'))->not->toBeNull()
+        ->and(DB::table('afina_source_journal')->where('aggregate_key', 'customer:42')->value('after'))->toBeNull();
+});
+
+it('finds nothing in the stored bytes for a subject named only by a short external id', function () {
+    afinaQa02State('order', '42', '{"total":"9.00"}');
+
+    $counts = $this->data->counts(new SubjectSelector([], ['42']));
+
+    expect($counts['source_state'])->toBe(0)->and($counts['facts'])->toBe(0)->and($counts['webhook_receipts'])->toBe(0);
+});
