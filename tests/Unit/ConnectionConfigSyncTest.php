@@ -160,3 +160,12 @@ it('runs from the command with cms.settings.aFina.connections, printing keys and
         ->and($out)->toContain('created   erp-main')->toContain('disabled  erp-old')
         ->and($this->repo->getByConfigKey('erp-main')->status())->toBe('pending_auth');
 });
+
+it('compares nested settings without regard to object key order but keeps list order', function () {
+    $same = fn ($a, $b) => Elcreator\aFina\Connections\ConfigEquality::same($a, $b);
+
+    expect($same(['a' => ['x' => 1, 'y' => ['p' => 1, 'q' => 2]], 'b' => 2], ['b' => 2, 'a' => ['y' => ['q' => 2, 'p' => 1], 'x' => 1]]))->toBeTrue()
+        ->and($same(['l' => [1, 2]], ['l' => [2, 1]]))->toBeFalse()
+        ->and($same(['a' => 1], ['a' => '1']))->toBeFalse()
+        ->and($same(['a' => []], ['a' => ['k' => 1]]))->toBeFalse();
+});

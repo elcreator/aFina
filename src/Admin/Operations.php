@@ -47,21 +47,27 @@ use Elcreator\aFina\Operations\OperationDescriptor;
 use Elcreator\aFina\Operations\OperationHandlers;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Payments\PaymentCancelException;
+use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Payments\RefundRequestRecord;
+use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\OrderBackfill;
+use Elcreator\aFina\SCommerce\InvalidOrderBackfillFilter;
 use Elcreator\aFina\SCommerce\OrderBackfillException;
 use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -70,7 +76,7 @@ use Elcreator\aFina\Transport\RemoteBackfill;
 use Elcreator\aFina\Transport\RemoteDeliverySubscriber;
 use Elcreator\aFina\Transport\RemoteTransportInterface;
 use Illuminate\Container\Container;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -100,6 +106,12 @@ final class Operations
 
     /** A worker whose last heartbeat is older than this is reported stale. */
     public const WORKER_STALE_SECONDS = 600;
+
+    /** Bytes of one string a review row shows over the admin surfaces; longer ones are cut. */
+    private const REVIEW_LEAF = 20000;
+
+    /** Bytes of argument JSON a money operation may carry: the confirmation shows all of them. */
+    private const MONEY_ARGUMENTS_SHOWN = 1000;
 
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
 
@@ -223,7 +235,7 @@ final class Operations
      * What a source reports is cut and scrubbed (ReviewItem); a failing source is shown as failed.
      *
      * @param array<string, mixed> $a
-     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int, choices: list<array{source: string, label: string}>}
+     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int, choices: list<array{source: string, label: string}>, confirm_all_actions: bool}
      */
     public function reviews(array $a): array
     {
@@ -252,7 +264,7 @@ final class Operations
 
                 if ($only === '' || $only === $key) {
                     $items = array_slice($source->open($page, $code === '' ? [] : ['code' => $code]), 0, ReviewSource::PAGE_SIZE);
-                    $entry['items'] = array_map(static fn ($item) => $item->toArray(), $items);
+                    $entry['items'] = array_map(static fn ($item) => self::reviewRow($source, $item), $items);
                     $entry['has_more'] = count($items) >= ReviewSource::PAGE_SIZE;
                 }
             } catch (\Throwable $e) {
@@ -265,7 +277,43 @@ final class Operations
             }
         }
 
-        return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices];
+        return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices, 'confirm_all_actions' => $this->confirmAllReviewActions()];
+    }
+
+    /** The reviews for an agent, which cannot resolve translation keys: action labels and warnings come as text. */
+    public function reviewsForAgent(array $a): array
+    {
+        $result = $this->reviews($a);
+
+        foreach ($result['sources'] as &$source) {
+            foreach ($source['items'] as &$item) {
+                foreach ($item['actions'] as &$action) {
+                    $action['label'] = $this->translated($action['label'], [], $action['label']);
+                    $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /** `reviews.confirm_all_actions`: the manager confirms every review action, not only the flagged ones. */
+    public function confirmAllReviewActions(): bool
+    {
+        return filter_var($this->app['config']->get('cms.settings.' . aFinaServiceProvider::NAME . '.reviews.confirm_all_actions', true), FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
+    private static function reviewRow(ReviewSource $source, ReviewItem $item): array
+    {
+        $row = $item->toArray();
+
+        if (!$source instanceof ResolvesWithAction) {
+            $row['actions'] = [];
+            $row['closable_by'] = ReviewItem::CLOSABLE_ANY;
+        }
+
+        return $row;
     }
 
     /** A source whose label fails is shown by its key, not as a broken tab. */
@@ -324,8 +372,8 @@ final class Operations
             $query->where('d.status', $status);
         }
 
-        if (($lane = $this->text($a, 'lane', 8)) !== '') {
-            $query->where('d.lane', $lane === DeliveryLane::HISTORY ? DeliveryLane::HISTORY : DeliveryLane::LIVE);
+        if (($lane = $this->lane($a, '')) !== '') {
+            $query->where('d.lane', $lane);
         }
 
         if (($code = $this->text($a, 'code', 64)) !== '') {
@@ -521,6 +569,21 @@ final class Operations
         return ['consumers' => $out, 'truncated' => count($ids) > 200];
     }
 
+    /** The consumer ids `consumers()` lists, without their details. */
+    public function consumerIds(): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $db = $this->db();
+        $ids = array_values(array_unique([
+            ...$this->app->make(SubscriptionRegistry::class)->consumers(),
+            ...array_map('strval', $db->table('afina_consumer_pauses')->pluck('consumer_id')->all()),
+            ...array_map('strval', $db->table('afina_deliveries')->distinct()->pluck('consumer_id')->all()),
+        ]));
+        sort($ids, SORT_STRING);
+
+        return array_slice($ids, 0, 200);
+    }
+
     /** @param array<string, mixed> $a */
     public function mappings(array $a): array
     {
@@ -578,12 +641,14 @@ final class Operations
             'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
             'failure_code', 'failure_fact_id', 'failure_outcome', 'failed_at', 'pending_stage', 'created_at', 'updated_at', 'create_operation_key',
             ...(Schema::hasColumn('afina_payments', 'poll_next_at') ? ['poll_attempts', 'poll_next_at'] : []),
+            ...(Schema::hasColumn('afina_payments', 'cancel_requested_at') ? ['cancel_requested_at', 'cancel_requested_by', 'cancel_reason'] : []),
             ...(Schema::hasColumn('afina_payments', 'late_captured_at')
                 ? ['late_captured_at', 'late_capture_reviewed_at', 'late_capture_reviewed_by', 'late_capture_review', 'late_capture_review_reason'] : []),
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
         $references = $this->orderReferences($rows->all());
+        $cancels = $this->app->bound(PaymentCancellations::class) ? $this->app->make(PaymentCancellations::class) : null;
         // By table name: the kernel reads Finance tables but never imports Finance.
         $refunds = $rows->isEmpty() || !Schema::hasTable('afina_refunds') ? collect() : $this->db()->table('afina_refunds')
             ->whereIn('payment_id', $rows->pluck('id')->all())->orderBy('id')
@@ -617,6 +682,14 @@ final class Operations
                 'poll' => !in_array($p->status, ['pending', 'partially_captured'], true) || !isset($p->poll_attempts) ? null : [
                     'attempts' => (int) $p->poll_attempts,
                     'next_at' => self::time($p->poll_next_at),
+                ],
+                // Whether its provider can cancel it now (pending only); a queued approval capture still refuses then.
+                'can_cancel' => $p->status === 'pending' && $p->remote_payment_id !== null && $cancels?->cancellable((string) $p->provider) === true,
+                // An operator's cancel request: who, when and why (the first request).
+                'cancel' => ($p->cancel_requested_at ?? null) === null ? null : [
+                    'at' => self::time($p->cancel_requested_at),
+                    'by' => (string) $p->cancel_requested_by,
+                    'reason' => SecretMask::redact((string) $p->cancel_reason, 500),
                 ],
                 // Money captured after the payment had failed (review source late_capture): the order may be paid twice.
                 'late_capture' => ($p->late_captured_at ?? null) === null ? null : [
@@ -1167,6 +1240,13 @@ final class Operations
         $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
 
         try {
+            // the source's own record decides, never the form: an actions_only review is refused before the source is called
+            $item = $source instanceof ResolvesWithAction ? $this->openReview($source, $id) : null;
+
+            if ($item?->closableBy === ReviewItem::CLOSABLE_ACTIONS_ONLY) {
+                throw AdminFailure::refused('This review closes only through one of its actions: ' . implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) . '.');
+            }
+
             $status === 'resolved' ? $source->resolve($id, $this->access->actorId(), $reason) : $source->dismiss($id, $this->access->actorId(), $reason);
         } catch (ReviewException $e) {
             throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
@@ -1175,6 +1255,65 @@ final class Operations
         $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => $status, 'actor' => $this->access->actorId()]);
 
         return ['source' => $key, 'id' => $id, 'status' => $status];
+    }
+
+    /**
+     * Closes an open review through one of its actions (Review\ResolvesWithAction), such as "duplicate" or
+     * "both refunds are real". The action must be one the source lists for this review now.
+     *
+     * The manager asks for a reason and, per `reviews.confirm_all_actions`, a confirmation of every action or only of the
+     * ones the source flagged. An agent ($agent) may omit the reason and always passes confirm=true.
+     *
+     * @param array<string, mixed> $a source, id, action, reason, confirm
+     */
+    public function reviewAct(array $a, bool $agent = false): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $key = $this->required($a, 'source', 64);
+        $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['id'];
+        $action = $this->required($a, 'action', ReviewAction::MAX_KEY_BYTES);
+        $reason = $agent ? $this->text($a, 'reason', 500) : $this->reason($a);
+
+        if ($agent) {
+            $this->confirmed($a); // an agent always confirms explicitly
+        }
+
+        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
+
+        if (!$source instanceof ResolvesWithAction) {
+            throw AdminFailure::invalid('action', 'The review source "' . $key . '" has no review actions; resolve or dismiss the review.');
+        }
+
+        try {
+            $item = $this->openReview($source, $id);
+
+            $chosen = $item->action($action);
+
+            if ($chosen === null) {
+                throw AdminFailure::invalid('action', 'Unknown action "' . SecretMask::redact($action, 64) . '" for this review; it offers: '
+                    . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
+            }
+
+            if (!$agent && ($this->confirmAllReviewActions() || $chosen->needsConfirm)) {
+                $this->confirmed($a);
+            }
+
+            $source->resolveWith($id, $action, $this->access->actorId(), $reason);
+        } catch (ReviewException $e) {
+            throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        }
+
+        $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action, 'actor' => $this->access->actorId()]);
+
+        return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action];
+    }
+
+    /** @throws AdminFailure when the source no longer has this review open */
+    private function openReview(ResolvesWithAction $source, string $id): ReviewItem
+    {
+        return $source->find($id) ?? throw AdminFailure::conflict('Review ' . SecretMask::redact($id, 64) . ' is not open.');
     }
 
     /**
@@ -1311,7 +1450,7 @@ final class Operations
 
         $repository = $this->app->make(MappingRepository::class);
         $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
-        $expected = array_key_exists('expected_revision', $a) && $a['expected_revision'] !== null ? (int) $a['expected_revision'] : null;
+        $expected = Input::revision($a, 'expected_revision');
 
         if ($current !== null && !$current->tombstone && $expected === null) {
             throw AdminFailure::conflict("The mapping {$domain}:{$key} exists (revision {$current->revision}); call again with expected_revision to replace it.",
@@ -1334,7 +1473,7 @@ final class Operations
             $saved = $repository->put(new MappingChange($domain, $key, $value, $connection->id(), $connection->environment(), $source,
                 $current === null ? null : ($expected ?? $current->revision), metadata: ['saved_by' => $this->access->actorId(), 'reason' => SecretMask::redact($reason, 200)]));
         } catch (MappingException $e) {
-            throw str_contains($e->getMessage(), 'revision')
+            throw $e->reason === MappingException::REVISION
                 ? AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision])
                 : AdminFailure::refused($e->getMessage());
         } catch (\Throwable $e) {
@@ -1349,12 +1488,14 @@ final class Operations
             throw $e;
         }
 
+        $after = $this->deadOn($connection, $domain, $key);
+
         return [
             'mapping' => ['domain' => $saved->domain, 'key' => $saved->sourceKey, 'source' => $saved->source, 'revision' => $saved->revision]
                 + ($check->normalized ? ['normalized' => true] : []),
             // Connectors requeue their dead deliveries on the saved key themselves (MappingRepository::onSaved).
-            'requeued' => max(0, $before - $this->deadOn($connection, $domain, $key)),
-            'still_dead' => $this->deadOn($connection, $domain, $key),
+            'requeued' => max(0, $before - $after),
+            'still_dead' => $after,
         ];
     }
 
@@ -1435,7 +1576,9 @@ final class Operations
         $source = $this->text($a, 'source', 64);
         $reason = $this->reason($a);
 
-        if (!isset($a['expected_revision']) || !is_numeric($a['expected_revision'])) {
+        $expected = Input::revision($a, 'expected_revision');
+
+        if ($expected === null) {
             throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
         }
 
@@ -1443,21 +1586,21 @@ final class Operations
         $repository = $this->app->make(MappingRepository::class);
 
         try {
-            $deleted = $repository->delete($connection->id(), $connection->environment(), $domain, $key, (int) $a['expected_revision'],
+            $deleted = $repository->delete($connection->id(), $connection->environment(), $domain, $key, $expected,
                 $this->access->actorId(), $reason, $source);
         } catch (MappingException $e) {
             $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             throw match (true) {
-                str_contains($e->getMessage(), 'does not exist') => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
-                str_contains($e->getMessage(), 'revision') => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
+                $e->reason === MappingException::MISSING => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
+                $e->reason === MappingException::REVISION => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
                 default => AdminFailure::refused($e->getMessage()),
             };
         } catch (\Throwable $e) {
             $now = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             // Listeners run after the commit: the mapping may be deleted although one of them failed.
-            if ($now !== null && $now->tombstone && $now->revision === (int) $a['expected_revision'] + 1) {
+            if ($now !== null && $now->tombstone && $now->revision === $expected + 1) {
                 throw new AdminFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
                     . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries.', 500);
             }
@@ -1504,9 +1647,11 @@ final class Operations
         $permission = self::permissionFor($descriptor);
 
         if ($permission === null) {
-            throw AdminFailure::refused(in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)
-                ? 'This operation runs only from the checkout.'
-                : "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.");
+            throw AdminFailure::refused(match (true) {
+                in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true) => 'This operation runs only from the checkout.',
+                $descriptor->operationClass() === OperationClass::FINANCIAL_WRITE => "The money operation {$connector}:{$name} does not declare whether it is a refund or a capture, so an agent cannot start it; its package must declare the kind, or a manager runs it on the site.",
+                default => "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.",
+            });
         }
 
         $this->access->require($permission);
@@ -1514,6 +1659,27 @@ final class Operations
 
         if ($handler === null) {
             throw AdminFailure::refused("The operation {$connector}:{$name} has no runner on this site; it is listed but can only be run by its package.");
+        }
+
+        if ($descriptor->operationClass() === OperationClass::FINANCIAL_WRITE) {
+            // Moving money is destructive for this one call, although the tool also runs normal writes.
+            if ($this->gate instanceof DestructiveCallGate) {
+                $this->gate->checkDestructiveCall();
+            } else {
+                $this->writeGate(true);
+            }
+
+            // The owner must see every argument the handler gets, so arguments that cannot be shown whole are refused.
+            $raw = json_encode($arguments, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+            if ($raw === false || strlen($raw) > self::MONEY_ARGUMENTS_SHOWN) {
+                throw AdminFailure::refused('The arguments of this money operation are too long to show the owner in full (over '
+                    . self::MONEY_ARGUMENTS_SHOWN . ' bytes of JSON), so it cannot be confirmed here; shorten them, or a manager runs it on the site.');
+            }
+
+            // Values are shown verbatim so the owner can check the destination; only secret-named keys are masked.
+            $shown = json_encode(SecretMask::secretKeys($arguments), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            $this->confirmed($a, "This moves money ({$descriptor->money}): {$descriptor->connector}:{$descriptor->operation} in scope {$descriptor->scope} with arguments {$shown}.");
         }
 
         try {
@@ -1527,6 +1693,52 @@ final class Operations
         }
 
         return ['operation' => $descriptor->toArray() + ['connector' => $descriptor->connector], 'result' => SecretMask::tree($result, [], 500)];
+    }
+
+    /**
+     * Cancels a pending payment at its provider (Finance, a provider with CancelsPayment), e.g. for a customer who pays
+     * another way; the next checkout opens a new attempt. Once per payment: calling again replays or looks up the first
+     * outcome. Refused while an approval capture is queued or in flight. Needs afina_manage; audited.
+     *
+     * @param array<string, mixed> $a payment, reason, confirm
+     */
+    public function paymentCancel(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $id = strtolower($this->required($a, 'payment', 36));
+
+        if (preg_match(self::UUID, $id) !== 1) {
+            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payments.');
+        }
+
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        if (!$this->app->bound(PaymentCancellations::class)) {
+            throw AdminFailure::refused('aFina Finance is not installed on this site.');
+        }
+
+        $outcome = 'error';
+
+        try {
+            $outcome = $this->app->make(PaymentCancellations::class)->cancel($id, $this->access->actorId(), $reason);
+        } catch (PaymentCancelException $e) {
+            $outcome = 'refused:' . $e->reason;
+
+            throw $e->reason === PaymentCancelException::NOT_FOUND ? AdminFailure::notFound('No payment ' . $id . '.')
+                : new AdminFailure('refused', $this->translated('aFina::global.payment_cancel_refused_' . $e->reason, [], $e->getMessage()), 409,
+                    ['refusal' => $e->reason]);
+        } finally {
+            $this->logger()->info('aFina payment cancel', [
+                'payment' => $id,
+                'actor_id' => $this->access->actorId(),
+                'reason' => SecretMask::redact($reason, 200),
+                'outcome' => $outcome,
+            ]);
+        }
+
+        return ['payment' => $id, 'outcome' => $outcome];
     }
 
     /**
@@ -1665,10 +1877,8 @@ final class Operations
 
         try {
             $filter = OrderBackfillFilter::fromInput($a);
-        } catch (\InvalidArgumentException $e) {
-            preg_match('/^(from|to|status|id)/', $e->getMessage(), $m);
-
-            throw AdminFailure::invalid(match ($m[1] ?? 'id') { 'id' => 'ids', default => $m[1] }, $e->getMessage());
+        } catch (InvalidOrderBackfillFilter $e) {
+            throw AdminFailure::invalid($e->field, $e->getMessage());
         }
 
         if ($dryRun) {
@@ -1680,6 +1890,41 @@ final class Operations
 
         try {
             return ['backfill' => $backfill->start($filter, $this->access->actorId(), SecretMask::redact($reason, 500))];
+        } catch (OrderBackfillException $e) {
+            throw $e->reason === OrderBackfillException::RUNNING ? AdminFailure::conflict($e->getMessage()) : AdminFailure::refused($e->getMessage(), 422);
+        }
+    }
+
+    /**
+     * Sends again only the orders the last backfill could not send. Same gate as a start: the
+     * consumers get the events, so it needs the destructive gate, a reason and confirm.
+     *
+     * @param array<string, mixed> $a reason, confirm; dry_run only previews the ids
+     */
+    public function scommerceBackfillRetryFailed(array $a): array
+    {
+        $dryRun = $this->flag($a, 'dry_run');
+
+        if (!$dryRun) {
+            $this->writeGate(true);
+        }
+
+        $this->access->require(Permissions::MANAGE);
+        $backfill = $this->backfill();
+
+        if ($dryRun) {
+            try {
+                return ['dry_run' => true, 'retry_failed' => true] + $backfill->previewRetry();
+            } catch (OrderBackfillException $e) {
+                throw AdminFailure::refused($e->getMessage(), 422);
+            }
+        }
+
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        try {
+            return ['backfill' => $backfill->retryFailed($this->access->actorId(), SecretMask::redact($reason, 500))];
         } catch (OrderBackfillException $e) {
             throw $e->reason === OrderBackfillException::RUNNING ? AdminFailure::conflict($e->getMessage()) : AdminFailure::refused($e->getMessage(), 422);
         }
@@ -1705,7 +1950,11 @@ final class Operations
     /** @param array<string, mixed> $a */
     public function subjectFind(array $a): array
     {
-        return $this->subject('afina.subject.find', $a, fn (SubjectSelector $s) => ['locations' => $this->subjects()->counts($s)]);
+        return $this->subject('afina.subject.find', $a, function (SubjectSelector $s) {
+            $found = $this->subjects()->find($s);
+
+            return ['locations' => array_map('count', $found['rows']), 'needs_review' => $found['needs_review']];
+        });
     }
 
     /** @param array<string, mixed> $a */
@@ -1725,6 +1974,133 @@ final class Operations
         }, true);
     }
 
+    /**
+     * One page of the rows to review of one location for the subject (id and reason only).
+     *
+     * Given `erasure` instead of a subject, the rows that erasure left.
+     *
+     * @param array<string, mixed> $a local, external, provider or erasure, location, after, limit, reason
+     */
+    public function subjectReview(array $a): array
+    {
+        return $this->subject('afina.subject.review', $a, function (SubjectSelector|string $s) use ($a) {
+            $location = $this->required($a, 'location', 32);
+            $after = $this->text($a, 'after', 64);
+
+            return ['location' => $location] + $this->subjects()->review($s, $location, $after === '' ? null : $after,
+                $this->int($a, 'limit', SubjectData::REVIEW_LIMIT, 1, SubjectData::REVIEW_PAGE_MAX));
+        }, false, ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : ''], true);
+    }
+
+    /**
+     * The stored content of one row on the subject's review list, so an assistant can decide it. Personal data: same
+     * rule as export (reason required); the audit line names the location and row id, never the content.
+     *
+     * @param array<string, mixed> $a local, external, provider or erasure, location, id, reason
+     */
+    public function subjectReviewRow(array $a): array
+    {
+        $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
+            'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : ''];
+
+        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector|string $s) use ($a) {
+            $row = $this->subjects()->reviewRow($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64));
+
+            if ($row === null) {
+                throw AdminFailure::refused('That row is not on the review list of this subject: only listed rows can be read.', 403);
+            }
+
+            // The version is a hash, not a secret: kept out of the mask, which would hide it.
+            $version = $row['version'];
+            unset($row['version']);
+
+            if (self::cut($row['content'])) {
+                // No version for content the assistant cannot see whole: it cannot approve erasing it.
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => true, 'masked' => self::masked($row['content'])],
+                    'hint' => 'The content is cut here; review and decide this row in the console: afina:subject:review --show.'];
+            }
+
+            if (self::masked($row['content'])) {
+                // Masked values (secret-like keys, opaque tokens) are as unseen as cut ones: no version either.
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'masked' => true],
+                    'hint' => 'Parts of the content are masked here; review and decide this row in the console: afina:subject:review --show.'];
+            }
+
+            return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'masked' => false, 'version' => $version]];
+        }, true, $context, true);
+    }
+
+    /** Whether the review surface cuts a string of the content (SecretMask::tree at REVIEW_LEAF bytes). */
+    private static function cut(array $content): bool
+    {
+        foreach ($content as $value) {
+            if (is_array($value) ? self::cut($value) : (is_string($value) && strlen($value) > self::REVIEW_LEAF)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the review surface masks any part of the content (a non-empty value under a secret-like key, or a
+     * string redact() changes beyond collapsing whitespace). Call after cut(): length cuts are reported there.
+     */
+    private static function masked(array $content): bool
+    {
+        foreach ($content as $key => $value) {
+            if (is_string($key) && SecretMask::isSecretName($key) && $value !== null && $value !== '' && $value !== []) {
+                return true;
+            }
+
+            if (is_array($value) ? self::masked($value)
+                : (is_string($value) && SecretMask::redact($value, self::REVIEW_LEAF) !== trim((string) preg_replace('~\s+~u', ' ', mb_scrub($value, 'UTF-8'))))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Records the decision on one row an erasure left for review. `erase` is destructive: behind the destructive gate
+     * and confirm, as the erasure. `keep` needs its reason too. The audit line names the erasure, row and decision.
+     *
+     * @param array<string, mixed> $a erasure, location, id, decision (erase or keep), version (the row's, as read; erase needs it), reason, confirm
+     */
+    public function subjectReviewDecide(array $a): array
+    {
+        $decision = is_scalar($a['decision'] ?? null) ? (string) $a['decision'] : '';
+        $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
+            'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : '', 'decision' => mb_substr($decision, 0, 8)];
+
+        return $this->subject('afina.subject.review.' . ($decision === 'erase' ? 'erase' : 'keep'), $a, function (SubjectSelector|string $s, string $reason) use ($a, $decision) {
+            if (!is_string($s)) {
+                throw AdminFailure::invalid('erasure', 'Decisions are recorded on the rows an erasure left: pass its erasure id.');
+            }
+
+            $this->writeGate($decision === 'erase');
+            if ($decision === 'erase') {
+                $this->confirmed($a);
+            }
+
+            $version = $decision === 'erase' ? $this->required($a, 'version', 64) : (is_scalar($a['version'] ?? null) ? mb_substr((string) $a['version'], 0, 64) : null);
+            $location = $this->required($a, 'location', 32);
+            $id = $this->required($a, 'id', 64);
+            $read = $decision === 'erase' ? $this->subjects()->reviewRow($s, $location, $id) : null;
+
+            if ($read !== null && self::cut($read['content'])) {
+                throw AdminFailure::refused('This row is too long to be shown here whole: review and decide it in the console (afina:subject:review --show).');
+            }
+
+            if ($read !== null && self::masked($read['content'])) {
+                throw AdminFailure::refused('Parts of this row are masked here: review and decide it in the console (afina:subject:review --show).');
+            }
+
+            return ['decision' => $this->subjects()->decide($s, $location, $id, $decision, $this->access->actorId(), $reason, $version)];
+        }, true, $context, true);
+    }
+
     public static function subjectToolsEnabled(): bool
     {
         $app = Container::getInstance();
@@ -1738,8 +2114,10 @@ final class Operations
      *
      * @param array<string, mixed> $a
      * @param callable(SubjectSelector, string): array<string, mixed> $run
+     * @param array<string, string> $context logged with the outcome, such as the location and row id
+     * @param bool $byErasure an `erasure` id may name the scope instead of a subject; it is passed to $run as a string
      */
-    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false): array
+    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = [], bool $byErasure = false): array
     {
         $outcome = 'refused';
         $hash = null;
@@ -1751,18 +2129,29 @@ final class Operations
             }
 
             $this->access->require(Permissions::MANAGE);
-            $subject = $this->selector($a);
-            $hash = $this->subjectHash($subject);
+            $erasure = $byErasure ? $this->text($a, 'erasure', 36) : '';
+
+            if ($erasure !== '') {
+                $context['erasure'] = $erasure;
+                $subject = $erasure;
+            } else {
+                $subject = $this->selector($a);
+                $hash = $this->subjectHash($subject);
+            }
             $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
 
             $result = $run($subject, $reason);
             $outcome = 'ok';
 
-            return $result + ['subject' => $hash];
+            return $result + ['subject' => $hash] + ($erasure === '' ? [] : ['erasure' => $erasure]);
         } catch (AdminFailure $e) {
             $outcome = $e->error;
 
             throw $e;
+        } catch (ErasurePepperException $e) {
+            $outcome = 'refused';
+
+            throw AdminFailure::refused($e->getMessage());
         } catch (\InvalidArgumentException $e) {
             $outcome = 'invalid';
 
@@ -1774,7 +2163,7 @@ final class Operations
                 'subject' => $hash,
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
                 'outcome' => $outcome,
-            ]);
+            ] + $context);
         }
     }
 
@@ -1845,8 +2234,8 @@ final class Operations
 
     /**
      * The manager permission that lets an agent start an operation of this descriptor, null when
-     * no agent may: irreversible operations, local checkout scopes, and money moves that are
-     * neither a refund nor a capture.
+     * no agent may: irreversible operations, local checkout scopes, and money moves that do not
+     * declare their kind (refund or capture).
      */
     public static function permissionFor(OperationDescriptor $d): ?string
     {
@@ -1856,18 +2245,13 @@ final class Operations
 
         return match ($d->operationClass()) {
             OperationClass::READ, OperationClass::NORMAL_WRITE => Permissions::MANAGE,
-            OperationClass::FINANCIAL_WRITE => match (true) {
-                str_contains($d->scope . ' ' . $d->operation, 'refund') => Permissions::REFUND,
-                str_contains($d->scope . ' ' . $d->operation, 'capture') => Permissions::CAPTURE,
+            OperationClass::FINANCIAL_WRITE => match ($d->money) {
+                'refund' => Permissions::REFUND,
+                'capture' => Permissions::CAPTURE,
                 default => null,
             },
             OperationClass::IRREVERSIBLE => null,
         };
-    }
-
-    public static function errorCode(string $error): ?string
-    {
-        return ErrorCode::of($error);
     }
 
     /** The stored error code of a delivery row; rows from before that column are parsed. */
@@ -1912,7 +2296,7 @@ final class Operations
         try {
             $action($this->app->make(DeliveryOperations::class));
         } catch (DeliveryException $e) {
-            throw str_contains($e->getMessage(), 'does not exist') ? AdminFailure::notFound($e->getMessage()) : AdminFailure::conflict($e->getMessage());
+            throw $e->reason === DeliveryException::MISSING ? AdminFailure::notFound($e->getMessage()) : AdminFailure::conflict($e->getMessage());
         } catch (\InvalidArgumentException $e) {
             throw AdminFailure::invalid('reason', $e->getMessage());
         }
@@ -1930,11 +2314,16 @@ final class Operations
         return $lane === '' ? $default : $lane;
     }
 
-    /** @param array<string, mixed> $a */
-    private function confirmed(array $a): void
+    /**
+     * @param array<string, mixed> $a
+     * @param string $what what will happen, for a refusal that has to name it
+     */
+    private function confirmed(array $a, string $what = ''): void
     {
         if (!$this->flag($a, 'confirm')) {
-            throw AdminFailure::invalid('confirm', 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.');
+            throw AdminFailure::invalid('confirm', $what === ''
+                ? 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.'
+                : $what . ' Tell the owner exactly this and call again with confirm=true only after they agreed.');
         }
     }
 
@@ -2006,7 +2395,7 @@ final class Operations
         $consumers = $this->consumersOf($connection);
 
         return $consumers === [] ? 0 : $this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)
-            ->where('status', DeliveryStatus::DEAD)->where('last_error', 'like', '%[' . $domain . ':' . $key . ']%')->count();
+            ->where('status', DeliveryStatus::DEAD)->whereRaw("last_error like ? escape '!'", ['%[' . preg_replace('/[!%_]/', '!$0', $domain . ':' . $key) . ']%'])->count();
     }
 
     /** @return list<string> */

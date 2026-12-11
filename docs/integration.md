@@ -138,6 +138,11 @@ secret settings, declared operations, environments and the connector class. Only
 trusted; nothing stored in the database names a class to run. The connector class implements `ConnectorInterface`
 (`capabilities()` and a read-only `health()`).
 
+Each declared operation is `name => ['class' => ..., 'scopes' => [...]]`. A `financial_write` operation also states
+the money it moves, `'money' => 'refund'` or `'money' => 'capture'` (an `OperationDescriptor` registered in code takes
+it as the `money` argument); that kind decides whether an agent needs `afina_refund` or `afina_capture`. Without it
+agents cannot start the operation; a kind on any other class, or another value, is an invalid manifest.
+
 ```php
 <?php
 

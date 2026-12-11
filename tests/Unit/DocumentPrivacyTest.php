@@ -149,3 +149,28 @@ it('takes the order source from the external reference that binds the subject', 
     expect(afinaDocQueries()->find($this->id)->restrictedAt)->not->toBeNull()
         ->and(afinaDocQueries()->find($other)->restrictedAt)->toBeNull();
 });
+
+it('erases only the document status rows the review version covered: a status recorded after the check survives', function () {
+    $data = new SubjectData();
+    $erasure = $data->erase(new SubjectSelector([['type' => 'customer', 'id' => 'SK2021234567']]), 'dpo', 'subject request')['erasure_id'];
+    $version = $data->reviewRow($erasure, 'documents', (string) DB::table('afina_documents')->value('id'))['version'];
+    $reviewed = DB::table('afina_document_statuses')->value('id');
+    $late = null;
+    $inserted = false;
+    // Stands in for a concurrent status insert that lands after the version check, before the erase.
+    DB::listen(function ($query) use (&$late, &$inserted, $reviewed) {
+        if (!$inserted && str_contains($query->sql, 'afina_document_statuses') && str_starts_with(strtolower(ltrim($query->sql)), 'select')) {
+            $inserted = true;
+            $row = (array) DB::table('afina_document_statuses')->where('id', $reviewed)->first();
+            unset($row['id']);
+            $late = DB::table('afina_document_statuses')->insertGetId(['reason' => 'Late Reason', 'actor' => 'Late Actor'] + $row);
+        }
+    });
+
+    $data->decide($erasure, 'documents', (string) DB::table('afina_documents')->value('id'), 'erase', 'dpo', 'the subject', $version);
+
+    expect($late)->not->toBeNull()
+        ->and(DB::table('afina_document_statuses')->where('id', $reviewed)->value('actor'))->toBeNull()
+        ->and(DB::table('afina_document_statuses')->where('id', $late)->value('actor'))->toBe('Late Actor')
+        ->and(DB::table('afina_documents')->value('recipient'))->toBeNull();
+});

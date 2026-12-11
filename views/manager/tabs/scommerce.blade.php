@@ -1,7 +1,7 @@
 @php
     $run = $data['backfill'] ?? null;
     $preview = $data['preview'] ?? null;
-    $badge = ['queued' => 'is-warn', 'running' => 'is-warn', 'cancelling' => 'is-warn', 'done' => 'is-ok', 'cancelled' => '', 'failed' => 'is-bad'];
+    $badge = ['queued' => 'is-warn', 'running' => 'is-warn', 'cancelling' => 'is-warn', 'done' => 'is-ok', 'completed_with_errors' => 'is-bad', 'cancelled' => '', 'failed' => 'is-bad'];
 @endphp
 @if(!($data['active'] ?? false))
     <p class="af-muted">{{ $ui->t('ui_backfill_inactive') }}</p>
@@ -28,6 +28,21 @@
             @endif
             @if($run['error'])
                 <p class="af-small af-muted">{{ $run['error'] }}</p>
+            @endif
+            @if($run['failed'] !== [] || $run['failed_overflow'] > 0)
+                <p class="af-small">{{ $ui->t('ui_backfill_failed_orders') }}
+                    @foreach($run['failed'] as $id => $class)<span class="af-badge is-bad" title="{{ $class }}">{{ $id }}</span> @endforeach
+                    @if($run['failed_overflow'] > 0) {{ $ui->t('ui_backfill_failed_more', ['n' => $run['failed_overflow']]) }}@endif
+                </p>
+                @if($canManage && !$run['active'] && $run['failed'] !== [])
+                    <form class="af-form" method="post" action="{{ $ui->action('scommerce/backfill/retry-failed') }}">
+                        @include('aFina::manager.partials.form')
+                        <p class="af-small">{{ $ui->t('ui_backfill_warning') }}</p>
+                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                        <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_confirm_irreversible') }}</label>
+                        <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_backfill_retry_failed', ['n' => count($run['failed'])]) }}</button>
+                    </form>
+                @endif
             @endif
             @if($run['active'])
                 <p class="af-small af-muted">{{ $ui->t('ui_backfill_running_note') }}</p>

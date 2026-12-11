@@ -15,6 +15,7 @@ use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Mcp\AfinaTool;
 use Elcreator\aFina\Mcp\Compat;
+use EvolutionCMS\eMCP\Support\CallPermissions;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
@@ -62,6 +63,7 @@ beforeEach(function () {
     $this->registry = $this->app->make(SubscriptionRegistry::class);
     $this->registry->subscribe('adolibarr.erp', ['OrderCreated', 'PaymentCaptured'], $this->connection->id());
     Compat::$missing = [];
+    CallPermissions::$destructive = false;
 });
 
 afterEach(function () {
@@ -69,6 +71,7 @@ afterEach(function () {
     // Booting registers static Artisan bootstrappers that would keep this container alive.
     Artisan::forgetBootstrappers();
     Compat::$missing = [];
+    CallPermissions::$destructive = false;
 });
 
 const AFINA_MCP_READS = ['health', 'connections', 'deliveries', 'consumers', 'payments', 'operations'];
@@ -191,6 +194,7 @@ it('shows one delivery with its actions and only the observe view of the event',
 });
 
 it('never puts a secret, raw payload, payment context or customer data into any answer', function () {
+    CallPermissions::$destructive = true;
     $event = afinaMcpEvent('813');
     $dead = afinaMcpDelivery($event, 'adolibarr.erp', ['status' => DeliveryStatus::DEAD,
         'last_error' => 'RuntimeException: UNMAPPED_PRODUCT: token=' . AFINA_MCP_MARKER . ' [product_sku:A-1]',
@@ -198,7 +202,7 @@ it('never puts a secret, raw payload, payment context or customer data into any 
     afinaMcpPayment($this->connection, '813');
     $this->app->make(MappingRepository::class)->put(new MappingChange('account', 'sales', ['code' => '701', 'api_token' => AFINA_MCP_MARKER],
         $this->connection->id(), 'live'));
-    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
     $this->app->make(OperationHandlers::class)->register('mock', 'refund', new AfinaMcpRefundHandler());
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
 
@@ -212,7 +216,8 @@ it('never puts a secret, raw payload, payment context or customer data into any 
         afinaMcpCall(Tools\MappingsTool::class, ['connection' => $this->connection->id()]),
         afinaMcpCall(Tools\PaymentsTool::class, ['order' => '813']),
         afinaMcpCall(Tools\OperationsTool::class),
-        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100]]),
+        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100], 'confirm' => true]),
+        afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100, 'api_key' => AFINA_MCP_MARKER]]),
         afinaMcpCall(Tools\MappingsTool::class, ['connection' => 'missing']),
         afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed']),
     ];
@@ -221,7 +226,8 @@ it('never puts a secret, raw payload, payment context or customer data into any 
         ->and($answers[1]['data']['connections'][0])->toMatchArray(['provider' => 'dolibarr', 'has_credentials' => true])
         ->and($answers[7]['data']['payments'][0])->toMatchArray(['status' => 'captured', 'captured_minor' => 4990, 'order' => ['source' => 'scommerce', 'type' => 'order', 'id' => '813']])
         ->and($answers[9]['data']['result']['refund_id'])->toBe('re_1')
-        ->and($answers[10]['data']['error'])->toBe('not_found');
+        ->and($answers[10]['data']['error'])->toBe('invalid')
+        ->and($answers[11]['data']['error'])->toBe('not_found');
 
     foreach ($answers as $i => $answer) {
         // toContain() takes needles only: a message there would be a second needle and hide the failure.
@@ -367,7 +373,7 @@ it('says the mapping was deleted when a delete listener fails after the commit',
 });
 
 it('lets the Administrator role through the view and manage checks like the eMCP gate, but not the money keys', function () {
-    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
     $this->app->make(OperationHandlers::class)->register('mock', 'refund', new AfinaMcpRefundHandler());
     $dead = afinaMcpDelivery(afinaMcpEvent(), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
 
@@ -406,37 +412,143 @@ it('filters deliveries by the stored error code and parses the code of older row
 });
 
 it('runs an operation only within the class the manager may start and with the money key it needs', function () {
+    CallPermissions::$destructive = true;
     $registry = $this->app->make(OperationRegistry::class);
-    $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
+    $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
     $registry->register(new OperationDescriptor('payout', 'FINANCIAL_WRITE', 'payments.payout', 1, 'mock'));
+    $registry->register(new OperationDescriptor('settle', 'FINANCIAL_WRITE', 'payments.settle', 1, 'mock', 'capture'));
+    $registry->register(new OperationDescriptor('refund_by_name', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock'));
     $registry->register(new OperationDescriptor('close_books', 'IRREVERSIBLE', 'ledger.close', 1, 'mock'));
     $registry->register(new OperationDescriptor('sync', 'NORMAL_WRITE', 'customers.sync', 1, 'mock'));
+    $registry->register(new OperationDescriptor('tag', 'NORMAL_WRITE', 'customers.tag', 1, 'mock'));
     $handler = new AfinaMcpRefundHandler();
     $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
     $this->app->make(OperationHandlers::class)->register('mock', 'payout', $handler);
     $this->app->make(OperationHandlers::class)->register('mock', 'close_books', $handler);
-    $run = static fn (string $op) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked'])['data'];
+    $this->app->make(OperationHandlers::class)->register('mock', 'settle', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'tag', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund_by_name', $handler);
+    $run = static fn (string $op, array $more = ['confirm' => true]) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked'] + $more)['data'];
 
     $withoutKey = $run('refund');
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND, Permissions::CAPTURE]);
+    $unconfirmed = $run('refund', ['arguments' => ['amount_minor' => 1250, 'card_token' => 'tok_secret_1'], 'confirm' => false]);
+    $callsBeforeConfirm = count($handler->calls);
     $refund = $run('refund');
+    $tag = $run('tag', []);
     $payout = $run('payout');
+    $settle = $run('settle');
+    $byName = $run('refund_by_name');
     $irreversible = $run('close_books');
     $noRunner = $run('sync');
     $unknown = $run('teleport');
     $listed = collect(afinaMcpOps()->operations([])['operations'])->keyBy('operation');
 
     expect($withoutKey)->toMatchArray(['error' => 'forbidden'])
+        ->and($unconfirmed['error'])->toBe('invalid')
+        ->and($unconfirmed['errors'])->toHaveKey('confirm')
+        ->and($unconfirmed['message'])->toContain('mock:refund')->toContain('payments.refund')->toContain('refund')
+        ->and($unconfirmed['message'])->toContain('"amount_minor":1250')->not->toContain('tok_secret_1')
+        ->and($callsBeforeConfirm)->toBe(0)
+        ->and($tag['result']['refund_id'])->toBe('re_1')
         ->and($refund['result'])->toBe(['refund_id' => 're_1', 'api_key' => '********'])
-        ->and($handler->calls)->toBe([['refund', [], 'mcp:5', 'owner asked']])
+        ->and($handler->calls)->toBe([['refund', [], 'mcp:5', 'owner asked'], ['tag', [], 'mcp:5', 'owner asked'], ['settle', [], 'mcp:5', 'owner asked']])
         ->and($payout['error'])->toBe('refused')
+        ->and($payout['message'])->toContain('does not declare')
+        ->and($settle['result']['refund_id'])->toBe('re_1')
+        ->and($byName['error'])->toBe('refused')
         ->and($irreversible['error'])->toBe('refused')
         ->and($noRunner['error'])->toBe('refused')
         ->and($unknown['error'])->toBe('not_found')
-        ->and(count($unknown['candidates']))->toBe(4)
+        ->and(count($unknown['candidates']))->toBe(7)
         ->and($listed['refund'])->toMatchArray(['permission' => 'afina_refund', 'runnable' => true, 'allowed_for_you' => true])
+        ->and($listed['settle'])->toMatchArray(['permission' => 'afina_capture', 'runnable' => true])
+        ->and($listed['refund_by_name'])->toMatchArray(['permission' => null, 'runnable' => false])
         ->and($listed['close_books'])->toMatchArray(['permission' => null, 'runnable' => false])
         ->and($listed['sync'])->toMatchArray(['permission' => 'afina_manage', 'runnable' => false]);
+});
+
+it('shows every argument of a money operation before confirm and refuses arguments too long to show whole', function () {
+    CallPermissions::$destructive = true;
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+    $run = static fn (array $arguments, bool $confirm) => afinaMcpCall(Tools\OperationRunTool::class,
+        ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'owner asked', 'arguments' => $arguments, 'confirm' => $confirm])['data'];
+    $note = trim(str_repeat('refund to the second account of the customer ', 6)) . ' end';
+    $cyrillic = str_repeat('возврат ', 40) . 'конец';
+
+    $shown = $run(['note' => $note, 'label' => $cyrillic, 'amount_minor' => 1250], false);
+    $tooLong = $run(['note' => str_repeat('pad ', 300), 'amount_minor' => 1250, 'currency' => 'EUR'], true);
+
+    expect(strlen($note))->toBeGreaterThan(100)
+        ->and($shown['errors'])->toHaveKey('confirm')
+        ->and($shown['message'])->toContain($note)->toContain(trim($cyrillic))->toContain('"amount_minor":1250')
+        ->and($tooLong['error'])->toBe('refused')
+        ->and($tooLong['message'])->toContain('too long')
+        ->and($handler->calls)->toBe([]);
+});
+
+it('shows non-secret money operation arguments exactly as the handler receives them', function () {
+    CallPermissions::$destructive = true;
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+    $run = static fn (array $arguments, bool $confirm) => afinaMcpCall(Tools\OperationRunTool::class,
+        ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'owner asked', 'arguments' => $arguments, 'confirm' => $confirm])['data'];
+    $arguments = [
+        'account_ref' => 'AB12CD34EF56GH78IJ90KL12MN34OP56QR78',
+        'note' => "line one\n  indented\tcolumn   end ",
+        'beneficiary' => ['iban_ref' => 'ZZ9988776655443322110099887766554433', 'name' => 'Jana  Novak'],
+        'card_token' => 'tok_secret_1',
+        'amount_minor' => 1250,
+    ];
+    $expected = json_encode(array_replace($arguments, ['card_token' => '********']), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+    $shown = $run($arguments, false);
+    $run($arguments, true);
+    $received = $handler->calls[0][1];
+    unset($received['card_token']);
+    $visible = $arguments;
+    unset($visible['card_token']);
+
+    expect($shown['errors'])->toHaveKey('confirm')
+        ->and($shown['message'])->toContain('with arguments ' . $expected . '.')->not->toContain('tok_secret_1')
+        ->and($received)->toBe($visible)
+        ->and($handler->calls[0][1]['card_token'])->toBe('tok_secret_1');
+});
+
+it('runs a money operation only through the destructive gate and leaves normal writes on the write gate', function () {
+    $registry = $this->app->make(OperationRegistry::class);
+    $registry->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $registry->register(new OperationDescriptor('tag', 'NORMAL_WRITE', 'customers.tag', 1, 'mock'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    $this->app->make(OperationHandlers::class)->register('mock', 'tag', $handler);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+    $run = static fn (string $op) => afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => $op, 'reason' => 'owner asked', 'confirm' => true])['data'];
+
+    $ungated = $run('refund');
+    $tagUngated = $run('tag');
+    Compat::$missing = ['DestructiveSite'];
+    $oldEmcp = $run('refund');
+    $tagOldEmcp = $run('tag');
+    Compat::$missing = [];
+    $callsBefore = count($handler->calls);
+    CallPermissions::$destructive = true;
+    $refund = $run('refund');
+
+    expect($ungated['error'])->toBe('refused')
+        ->and($ungated['message'])->toContain('mcp:destructive')
+        ->and($oldEmcp['error'])->toBe('refused')
+        ->and($oldEmcp['message'])->toContain('too old')
+        ->and($tagUngated['result']['refund_id'])->toBe('re_1')
+        ->and($tagOldEmcp['result']['refund_id'])->toBe('re_1')
+        ->and($callsBefore)->toBe(2)
+        ->and($refund['result']['refund_id'])->toBe('re_1')
+        ->and(array_column($handler->calls, 0))->toBe(['tag', 'tag', 'refund']);
 });
 
 it('refuses writes on an eMCP that cannot gate them', function () {
@@ -541,13 +653,14 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 });
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
-    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
+    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool', 'SubjectReviewKeepTool', 'SubjectReviewEraseTool',
         'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool',
-        'RefundRequestApproveTool', 'RefundRequestRejectTool'];
-    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool'];
+        'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool', 'PaymentCancelTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'SubjectReviewEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool',
+        'PaymentCancelTool'];
     $refund = ['RefundRequestApproveTool', 'RefundRequestRejectTool'];
     $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ConnectionTestTool'];
-    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool'];
+    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool', 'SubjectReviewTool', 'SubjectReviewRowTool'];
     $names = [];
 
     foreach (afinaMcpToolClasses() as $class => $reflection) {
@@ -582,8 +695,15 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(33)
+    expect(count(array_unique($names)))->toBe(39)
         ->and(Operations::revision())->toStartWith('afina-');
+});
+
+it('documents confirm on the operation run tool as an optional flag for money operations', function () {
+    $confirm = (new Tools\OperationRunTool())->schema(new SchemaRecorder())['confirm']->spec;
+
+    expect($confirm)->toMatchArray(['type' => 'boolean', 'required' => false])
+        ->and($confirm['description'])->toContain('money');
 });
 
 it('answers a refusal as a ToolError result an agent can branch on', function () {
