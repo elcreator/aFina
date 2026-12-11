@@ -1769,6 +1769,32 @@ final class Operations
         }, true, $context, true);
     }
 
+    /**
+     * Records the decision on one row an erasure left for review. `erase` is destructive: behind the destructive gate
+     * and confirm, as the erasure. `keep` needs its reason too. The audit line names the erasure, row and decision.
+     *
+     * @param array<string, mixed> $a erasure, location, id, decision (erase or keep), reason, confirm
+     */
+    public function subjectReviewDecide(array $a): array
+    {
+        $decision = is_scalar($a['decision'] ?? null) ? (string) $a['decision'] : '';
+        $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
+            'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : '', 'decision' => mb_substr($decision, 0, 8)];
+
+        return $this->subject('afina.subject.review.' . ($decision === 'erase' ? 'erase' : 'keep'), $a, function (SubjectSelector|string $s, string $reason) use ($a, $decision) {
+            if (!is_string($s)) {
+                throw AdminFailure::invalid('erasure', 'Decisions are recorded on the rows an erasure left: pass its erasure id.');
+            }
+
+            $this->writeGate($decision === 'erase');
+            if ($decision === 'erase') {
+                $this->confirmed($a);
+            }
+
+            return ['decision' => $this->subjects()->decide($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64), $decision, $this->access->actorId(), $reason)];
+        }, true, $context, true);
+    }
+
     public static function subjectToolsEnabled(): bool
     {
         $app = Container::getInstance();

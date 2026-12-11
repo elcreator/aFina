@@ -27,7 +27,8 @@ afterEach(function () {
 });
 
 it('is off by default: not listed, not shown, and a direct call is refused naming the setting', function () {
-    foreach ([Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class, Tools\SubjectReviewRowTool::class] as $class) {
+    foreach ([Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class, Tools\SubjectReviewRowTool::class,
+        Tools\SubjectReviewKeepTool::class, Tools\SubjectReviewEraseTool::class] as $class) {
         $answer = afinaMcpCall($class, $this->subject + ['reason' => 'request', 'confirm' => true]);
 
         expect($answer['data'])->toMatchArray(['error' => 'refused'])
@@ -37,7 +38,7 @@ it('is off by default: not listed, not shown, and a direct call is refused namin
     }
 
     expect(DB::table('afina_events')->where('event_id', $this->event)->value('payload'))->toContain(AFINA_MCP_MARKER)
-        ->and(collect(afinaMcpLog()->records)->pluck('context.outcome')->all())->toBe(['refused', 'refused', 'refused', 'refused', 'refused']);
+        ->and(collect(afinaMcpLog()->records)->pluck('context.outcome')->all())->toBe(array_fill(0, 7, 'refused'));
 });
 
 it('finds and exports for a manager once enabled, and never logs the data', function () {
@@ -187,4 +188,34 @@ it('lists and reads the review rows of an erasure by its id, audited with the er
         ->and($unknown['error'])->toBe('invalid')
         ->and($findByErasure['error'])->toBe('invalid')
         ->and(afinaMcpLog()->records[2]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'subject' => null, 'erasure' => $erasure, 'id' => 'u1', 'outcome' => 'ok']);
+});
+
+it('records review decisions via MCP: keep with a reason, erase only confirmed behind the destructive gate', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23McpReceipt('u2', '{"buyer":"42","name":"Other Person"}');
+    $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
+    $row = fn (string $id) => ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => $id];
+
+    $unconfirmed = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['reason' => 'the buyer is the subject'])['data'];
+    $bySubject = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $this->subject + ['location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'x', 'confirm' => true])['data'];
+    $keepNoReason = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row('u2'))['data'];
+    $kept = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row('u2') + ['reason' => '42 is a quantity'])['data'];
+    $erased = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $left = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts'])['data'];
+
+    expect($unconfirmed['error'])->toBe('invalid')
+        ->and($bySubject['error'])->toBe('invalid')
+        ->and($keepNoReason['error'])->toBe('invalid')
+        ->and($kept['decision'])->toMatchArray(['id' => 'u2', 'decision' => 'keep'])
+        ->and($erased['decision'])->toMatchArray(['id' => 'u1', 'decision' => 'erase'])
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u2')->value('body'))->toContain('Other Person')
+        ->and(DB::table('afina_erasure_review')->where('row_id', 'u1')->value('decided_by'))->toBe('mcp:5')
+        ->and($left['rows'])->toBe([])
+        ->and(collect(afinaMcpLog()->records)->last()['context'])->toMatchArray(['tool' => 'afina.subject.review', 'erasure' => $erasure])
+        ->and(collect(afinaMcpLog()->records)->firstWhere('context.tool', 'afina.subject.review.erase')['context'])->toMatchArray(['decision' => 'erase', 'id' => 'u1'])
+        ->and(Tools\SubjectReviewEraseTool::reversible())->toBeFalse()
+        ->and(new Tools\SubjectReviewEraseTool())->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class)
+        ->and(new Tools\SubjectReviewKeepTool())->not->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class);
 });

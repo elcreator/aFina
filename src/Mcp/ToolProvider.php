@@ -30,7 +30,7 @@ final class ToolProvider implements Contract
     /** Listed while the sCommerce order adapter is active, payment bridge or not. */
     public const SCOMMERCE_ORDERS = [Tools\ScommerceBackfillStatusTool::class, Tools\ScommerceBackfillTool::class];
 
-    public const SUBJECT = [Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class, Tools\SubjectReviewRowTool::class];
+    public const SUBJECT = [Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class, Tools\SubjectReviewRowTool::class, Tools\SubjectReviewKeepTool::class, Tools\SubjectReviewEraseTool::class];
 
     public function server(): string
     {

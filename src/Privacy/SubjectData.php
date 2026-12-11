@@ -170,7 +170,7 @@ final class SubjectData
             throw new \InvalidArgumentException('No erasure has that id.');
         }
 
-        return $db->table('afina_erasure_review')->where('erasure_id', $erasureId)->where('location', $location);
+        return $db->table('afina_erasure_review')->where('erasure_id', $erasureId)->where('location', $location)->whereNull('decision');
     }
 
     /** @return array<string, mixed> */
@@ -294,7 +294,9 @@ final class SubjectData
             return $result;
         }
 
-        $known = array_flip(array_map('strval', array_column($found, $key)));
+        // A row decided erase is done: an event's tombstone may still hold a kept amount equal to the id.
+        $known = array_flip([...array_map('strval', array_column($found, $key)),
+            ...$db->table('afina_erasure_review')->where('location', $location)->where('decision', 'erase')->pluck('row_id')->map('strval')->all()]);
         $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
         $int = in_array($location, self::INT_KEYS, true);
         $more = false;
@@ -436,43 +438,15 @@ final class SubjectData
 
             $erasureId = (string) Str::uuid();
 
-            foreach ($rows['events'] as $event) {
-                if ($event['erased_at'] === null) {
-                    $this->tombstone($db, $event, $now);
-                    $summary['events']++;
+            foreach (array_keys(self::REVIEWED) as $location) {
+                foreach ($rows[$location] as $row) {
+                    $summary[$location] += $this->eraseRow($db, $location, $row, $now, $removed);
                 }
             }
-
-            $eventIds = array_column($rows['events'], 'event_id');
-            $summary['deliveries'] = $eventIds === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)
-                ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'park_reason' => null, 'updated_at' => $now]);
-
-            foreach ($rows['webhook_receipts'] as $r) {
-                $summary['webhook_receipts'] += $db->table('afina_webhook_receipts')->where('id', $r['id'])->update([
-                    'body' => null, 'body_hash' => WebhookReceipts::erasedHash((string) $r['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
-                ]);
-            }
-
-            foreach ($rows['facts'] as $f) {
-                $summary['facts'] += $db->table('afina_facts')->where('fact_id', $f['fact_id'])
-                    ->update(['context' => null, 'conflict' => null, 'evidence_ref' => '', 'updated_at' => $now]);
-            }
-
-            foreach ($rows['source_state'] as $s) {
-                $summary['source_state'] += $db->table('afina_source_state')->where('id', $s['id'])->update(['last_snapshot' => null, 'updated_at' => $now]);
-            }
-
-            foreach ($rows['source_journal'] as $j) {
-                $summary['source_journal'] += $db->table('afina_source_journal')->where('id', $j['id'])->update(['before' => null, 'after' => null]);
-            }
+            $summary['deliveries'] = $this->eraseDeliveries($db, array_column($rows['events'], 'event_id'), $now);
 
             foreach ($rows['external_refs'] as $ref) {
                 $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
-            }
-
-            foreach ($rows['documents'] as $document) {
-                $removed = [...$removed, ...$this->restrict($db, $document, $now)];
-                $summary['documents']++;
             }
 
             $db->table('afina_erasures')->insert([
@@ -493,6 +467,109 @@ final class SubjectData
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
 
+        $this->deleteFiles($removed);
+
+        return $result;
+    }
+
+    /**
+     * Records the decision on one row an erasure left for review: `erase` erases that row as the erasure erased its
+     * typed matches (the erasure already marked the subject's identifiers), `keep` leaves it. Both need an actor and a
+     * reason; a decided row is listed no more and cannot be decided again.
+     *
+     * @return array{erasure_id: string, location: string, id: string, decision: string, decided_at: string}
+     */
+    public function decide(string $erasureId, string $location, string $id, string $decision, string $actorId, string $reason): array
+    {
+        $actorId = trim($actorId);
+        $reason = trim($reason);
+
+        if (!in_array($decision, ['erase', 'keep'], true)) {
+            throw new \InvalidArgumentException('A decision is erase or keep.');
+        }
+
+        if ($actorId === '' || $reason === '') {
+            throw new \InvalidArgumentException('A decision needs an actor and a reason.');
+        }
+
+        self::checkPage($location, $id);
+        $removed = [];
+        $now = Carbon::now();
+
+        $this->db()->transaction(function (DbConnection $db) use ($erasureId, $location, $id, $decision, $actorId, $reason, $now, &$removed) {
+            // The conditional update claims the row, so two decisions cannot both apply.
+            $claimed = $this->left($db, $erasureId, $location)->where('row_id', $id)->update([
+                'decision' => $decision, 'decision_reason' => mb_substr($reason, 0, 255), 'decided_by' => mb_substr($actorId, 0, 64), 'decided_at' => $now,
+            ]);
+
+            if ($claimed !== 1) {
+                throw new \InvalidArgumentException('That row is not an outstanding review row of this erasure.');
+            }
+
+            if ($decision === 'erase') {
+                [$key] = self::REVIEWED[$location];
+                $row = $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id)->first();
+
+                if ($row !== null) {
+                    $this->eraseRow($db, $location, (array) $row, $now, $removed);
+                    $location === 'events' && $this->eraseDeliveries($db, [$id], $now);
+                }
+            }
+        });
+
+        $this->deleteFiles($removed);
+
+        return ['erasure_id' => $erasureId, 'location' => $location, 'id' => $id, 'decision' => $decision, 'decided_at' => $now->toIso8601String()];
+    }
+
+    /**
+     * Erases the personal data of one row of a reviewed location; documents are restricted and their renderings
+     * queued in $removed.
+     *
+     * @param array<string, mixed> $row
+     * @param list<DocumentFile> $removed
+     * @return int rows changed
+     */
+    private function eraseRow(DbConnection $db, string $location, array $row, Carbon $now, array &$removed): int
+    {
+        switch ($location) {
+            case 'events':
+                if ($row['erased_at'] !== null) {
+                    return 0;
+                }
+                $this->tombstone($db, $row, $now);
+
+                return 1;
+            case 'webhook_receipts':
+                return $db->table('afina_webhook_receipts')->where('id', $row['id'])->update([
+                    'body' => null, 'body_hash' => WebhookReceipts::erasedHash((string) $row['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
+                ]);
+            case 'facts':
+                return $db->table('afina_facts')->where('fact_id', $row['fact_id'])
+                    ->update(['context' => null, 'conflict' => null, 'evidence_ref' => '', 'updated_at' => $now]);
+            case 'source_state':
+                return $db->table('afina_source_state')->where('id', $row['id'])->update(['last_snapshot' => null, 'updated_at' => $now]);
+            case 'source_journal':
+                return $db->table('afina_source_journal')->where('id', $row['id'])->update(['before' => null, 'after' => null]);
+            case 'documents':
+                $removed = [...$removed, ...$this->restrict($db, $row, $now)];
+
+                return 1;
+        }
+
+        throw new \LogicException("No erasure for {$location}.");
+    }
+
+    /** @param list<string> $eventIds */
+    private function eraseDeliveries(DbConnection $db, array $eventIds, Carbon $now): int
+    {
+        return $eventIds === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)
+            ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'park_reason' => null, 'updated_at' => $now]);
+    }
+
+    /** @param list<DocumentFile> $removed */
+    private function deleteFiles(array $removed): void
+    {
         // After the outermost commit: a rollback must not leave rows pointing at removed bytes.
         $delete = function () use ($removed): void {
             foreach ($removed as $file) {
@@ -500,8 +577,6 @@ final class SubjectData
             }
         };
         $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($delete) : $delete();
-
-        return $result;
     }
 
     /**

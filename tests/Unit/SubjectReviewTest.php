@@ -165,3 +165,79 @@ it('lists the review rows of an erasure in the console by erasure id', function 
         ->and(preg_split('/\R/', trim($out)))->toBe(['u1 bare_local_id', 'end of list'])
         ->and($bad)->toBe(1);
 });
+
+it('erases one decided review row of an erasure through the erase path and leaves the others', function () {
+    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23Receipt('u2', '{"buyer":"42","name":"Kept Person"}');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    Carbon::setTestNow('2026-12-12 09:00:00');
+
+    $decided = $this->data->decide($id, 'webhook_receipts', 'u1', 'erase', 'dpo', 'the buyer is the subject');
+    $entry = DB::table('afina_erasure_review')->where('erasure_id', $id)->where('row_id', 'u1')->first();
+
+    expect($decided)->toMatchArray(['erasure_id' => $id, 'location' => 'webhook_receipts', 'id' => 'u1', 'decision' => 'erase'])
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body_hash'))->toBe(\Elcreator\aFina\Webhooks\WebhookReceipts::erasedHash('u1'))
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u2')->value('body'))->toContain('Kept Person')
+        ->and([$entry->decision, $entry->decided_by, $entry->decision_reason])->toBe(['erase', 'dpo', 'the buyer is the subject'])
+        ->and(Carbon::parse($entry->decided_at)->toDateTimeString())->toBe('2026-12-12 09:00:00')
+        ->and(array_column($this->data->review($id, 'webhook_receipts')['rows'], 'id'))->toBe(['u2'])
+        ->and($this->data->reviewRow($id, 'webhook_receipts', 'u1'))->toBeNull()
+        ->and(fn () => $this->data->decide($id, 'webhook_receipts', 'u1', 'keep', 'dpo', 'again'))->toThrow(InvalidArgumentException::class);
+});
+
+it('keeps a decided review row only with a reason and lists it no more', function () {
+    afinaQa23Receipt('u1', '{"buyer":"42","name":"Other Person"}');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+
+    expect(fn () => $this->data->decide($id, 'webhook_receipts', 'u1', 'keep', 'dpo', '  '))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => $this->data->decide($id, 'webhook_receipts', 'u1', 'drop', 'dpo', 'why'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => $this->data->decide($id, 'webhook_receipts', 'nope', 'keep', 'dpo', 'why'))->toThrow(InvalidArgumentException::class);
+
+    $this->data->decide($id, 'webhook_receipts', 'u1', 'keep', 'dpo', '42 is a quantity here');
+
+    expect(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toContain('Other Person')
+        ->and($this->data->review($id, 'webhook_receipts')['rows'])->toBe([])
+        ->and(DB::table('afina_erasure_review')->where('row_id', 'u1')->value('decision_reason'))->toBe('42 is a quantity here');
+});
+
+it('tombstones a decided event and no longer lists it for the subject, though the tombstone keeps an amount equal to the id', function () {
+    $registry = new \Elcreator\aFina\Events\SubscriptionRegistry();
+    $registry->subscribe('erp', [\Elcreator\aFina\Events\SubscriptionRegistry::ALL]);
+    $event = \Elcreator\aFina\Events\IntegrationEvent::fromArray([
+        'event_id' => \Elcreator\aFina\Events\IntegrationEvent::newId(), 'event_type' => 'OrderNoted', 'schema_version' => 1, 'source' => 'shop',
+        'source_entity_type' => 'note', 'source_entity_id' => 'n1', 'occurred_at' => '2026-12-06T10:00:00.000Z', 'recorded_at' => '2026-12-06T10:00:00.250Z',
+        'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'payload' => ['amount_minor' => 42, 'buyer' => '42', 'name' => 'Secret Person'],
+    ]);
+    (new \Elcreator\aFina\Outbox\OutboxPublisher($registry, 'eu'))->publish($event);
+    DB::table('afina_deliveries')->where('event_id', $event->event_id)->update(['remedy' => 'Ask Secret Person']);
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+
+    expect(array_column($this->data->review($id, 'events')['rows'], 'id'))->toBe([$event->event_id]);
+
+    $this->data->decide($id, 'events', $event->event_id, 'erase', 'dpo', 'the buyer is the subject');
+
+    expect(DB::table('afina_events')->where('event_id', $event->event_id)->value('payload'))->not->toContain('Secret Person')
+        ->and(DB::table('afina_events')->where('event_id', $event->event_id)->value('erased_at'))->not->toBeNull()
+        ->and(DB::table('afina_deliveries')->where('event_id', $event->event_id)->value('remedy'))->toBeNull()
+        ->and($this->data->review($this->jana, 'events')['rows'])->toBe([]);
+});
+
+it('records decisions from the console: keep with a reason, erase only with --force', function () {
+    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23Receipt('u2', '{"buyer":"42","name":"Other Person"}');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    $args = ['--erasure' => $id, '--location' => 'webhook_receipts', '--actor' => 'dpo'];
+
+    [$noReason] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => 'u2'], [$this->data]);
+    [$kept] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => 'u2', '--reason' => 'a quantity'], [$this->data]);
+    [$dry, $dryOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject'], [$this->data]);
+    $before = DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body');
+    [$erased] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject', '--force' => true], [$this->data]);
+
+    expect([$noReason, $kept, $dry, $erased])->toBe([1, 0, 1, 0])
+        ->and($dryOut)->toContain('--force')
+        ->and($before)->toContain('Secret Person')
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
+        ->and(DB::table('afina_erasure_review')->where('erasure_id', $id)->orderBy('row_id')->pluck('decision')->all())->toBe(['erase', 'keep']);
+});
