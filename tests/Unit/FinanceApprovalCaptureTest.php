@@ -631,7 +631,7 @@ it('sends no capture for a payment a notification captured or failed after it wa
         ->and(afinaFinancePayment($uuid)->capture_due_at)->toBeNull();
 })->with(['capture', 'failure']);
 
-it('holds a capture back while a cancel of the payment is in flight and resumes it once the cancel ends unclear', function () {
+it('holds a capture back while a cancel of the payment is in flight and still once the cancel ends unclear', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);
     $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;
@@ -648,20 +648,23 @@ it('holds a capture back while a cancel of the payment is in flight and resumes 
     afinaApprovalCancelOperation($uuid, 'unknown', null);
     Carbon::setTestNow(Carbon::now()->addMinutes(2));
 
-    expect(afinaApprovalSweep())->toBe(1)
-        ->and(AfinaApprovalProvider::$captures)->toHaveCount(1)
-        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
+    // The cancel may still take effect at the provider (FinanceCancelCaptureTest covers how it is settled).
+    afinaApprovalSweep();
+
+    expect(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING);
 });
 
-it('is not held back by a running cancel whose lease ran out', function () {
+it('is held back by a running cancel whose lease ran out', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);
     $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;
     AfinaApprovalProvider::$answers = [afinaApprovalCaptured($uuid, $remote)];
     afinaApprovalCancelOperation($uuid, 'running', Carbon::now()->subSecond());
+    afinaApprovalSweep();
 
-    expect(afinaApprovalSweep())->toBe(1)
-        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
+    expect(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING);
 });
 
 it('runs a due capture behind queue entries that no longer owe one', function () {

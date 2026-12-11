@@ -7,7 +7,10 @@
   open; `Finance\Payments\PaymentCancels` calls it once per payment through the `OperationRunner` (financial write,
   recovery through `ReportsPaymentStatus`), only on an operator's request (Payments tab or MCP `afina.payment.cancel`,
   `afina_manage`, reason and confirm required, audited; columns `afina_payments.cancel_requested_at`,
-  `cancel_requested_by`, `cancel_reason`). Refused while an approval capture is queued or in flight. Kernel contract
+  `cancel_requested_by`, `cancel_reason`). Refused while an approval capture is queued or in flight; a queued
+  capture in turn waits until a sent cancel is settled (`PaymentCancels::settleSent()`): a status lookup proving the
+  payment open and `APPROVED` 15 minutes after the dispatch ends the cancel as not effective, and a provider without
+  a lookup flags the payment `capture_error = cancel_unresolved` for an operator. Kernel contract
   `Payments\PaymentCancellations`. `MockPaymentProvider` implements it.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config

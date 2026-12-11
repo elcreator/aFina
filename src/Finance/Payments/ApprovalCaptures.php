@@ -66,12 +66,15 @@ final class ApprovalCaptures
     private const MAX_BACKOFF_MINUTES = 60;
     private const CANCEL_IN_FLIGHT = 'cancel_in_flight';
 
+    private PaymentCancels $cancels;
+
     public function __construct(
         private ConnectionRepository $connections,
         private ProviderRegistry $providers,
         private OperationRunner $runner,
         private PaymentJournal $journal,
     ) {
+        $this->cancels = new PaymentCancels($connections, $providers, $runner, $journal);
     }
 
     /**
@@ -126,6 +129,14 @@ final class ApprovalCaptures
             return $this->stop($payment, 'capture_unsupported');
         }
 
+        try {
+            if (!$this->cancels->settleSent($payment)) {
+                return $this->stop($payment, 'cancel_unresolved');
+            }
+        } catch (\Throwable) {
+            // Not settled now: the check before the dispatch holds the capture back and a later try asks again.
+        }
+
         $operation = $this->runner->run(
             $this->operationRequest($payment, $connection),
             function (OperationContext $op) use ($payment, $connection, $provider) {
@@ -134,7 +145,7 @@ final class ApprovalCaptures
                 }
 
                 // Read after this operation went running; PaymentCancels checks the other way round, so one of two racing calls stops.
-                if (self::cancelInFlight($payment)) {
+                if (self::cancelUnsettled($payment)) {
                     throw new OperationNotSentException(self::CANCEL_IN_FLIGHT);
                 }
 
@@ -376,13 +387,14 @@ final class ApprovalCaptures
     }
 
     /**
-     * An operator's cancel of the payment (PaymentCancels) being sent right now: the capture waits for its outcome. A
-     * running cancel whose lease ran out may have been sent or not, like an unknown one; neither blocks the capture.
+     * An operator's cancel of the payment (PaymentCancels) that may still take effect: running (whatever its lease),
+     * unknown, or succeeded on a payment still pending (its answer not applied yet). The capture waits until
+     * PaymentCancels::settleSent() has settled it; called from the effect, where the payment is known to be pending.
      */
-    private static function cancelInFlight(object $payment): bool
+    private static function cancelUnsettled(object $payment): bool
     {
         return DB::table('afina_operations')->where('scope', PaymentCancels::SCOPE)->where('target', 'payment:' . $payment->uuid)
-            ->where('state', OperationState::RUNNING->value)->where('lease_until', '>', Carbon::now())->exists();
+            ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value])->exists();
     }
 
     /** A capture fact whose provider id is recorded on another payment: the journal would read it as a duplicate. */

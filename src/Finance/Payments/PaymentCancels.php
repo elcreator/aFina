@@ -40,11 +40,18 @@ use Illuminate\Support\Facades\DB;
  * Refused while an approval capture (ApprovalCaptures) is queued, may be in flight (its operation running or unknown)
  * or went through without its facts recorded (succeeded on a payment still pending): the money may be taken already. A capture operation merely `pending` was never dispatched (the payer had
  * not approved), so it does not block a cancel. Each side checks the other only once its own operation is running, so
- * of a cancel and a capture dispatched together one stops: a capture meeting a running cancel waits for its outcome.
+ * of a cancel and a capture dispatched together one stops. A queued capture waits while a sent cancel is unsettled
+ * (running, unknown, or succeeded with its answer not applied) and settles it with settleSent(), never sending it.
  */
 final class PaymentCancels implements PaymentCancellations
 {
     public const SCOPE = 'finance.payment.cancel';
+    /**
+     * Minutes after its dispatch (well past the operation lease) when a sent cancel of unclear outcome, whose payment a
+     * status lookup still shows open and approved, counts as not effective and stops holding the approval capture back.
+     */
+    public const NOT_EFFECTIVE_AFTER_MINUTES = 15;
+    public const NOT_EFFECTIVE = 'cancel_not_effective';
 
     private const CAPTURE_CONFLICT = 'capture_fact_conflict';
     private const FINAL_KINDS = [FactKind::CAPTURE, FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED];
@@ -105,10 +112,53 @@ final class PaymentCancels implements PaymentCancellations
 
                 return self::answer($provider->cancelPayment($this->statusRequest($fresh, $connection), $op->idempotencyKey));
             },
-            fn () => $this->recovered($provider, $payment, $connection),
+            fn (OperationContext $op) => $this->recovered($provider, $payment, $connection, $op),
         );
 
         return $this->settle($payment, $connection, $operation);
+    }
+
+    /**
+     * For the approval capture queue, which waits while a sent cancel is unsettled (running, unknown, or succeeded with
+     * the payment still pending): settles it from its stored answer or a status lookup, never sending it. False when
+     * aFina cannot settle it: no status lookup and NOT_EFFECTIVE_AFTER_MINUTES passed since its dispatch.
+     */
+    public function settleSent(object $payment): bool
+    {
+        $op = DB::table('afina_operations')->where('scope', self::SCOPE)->where('target', 'payment:' . $payment->uuid)->orderByDesc('id')->first();
+
+        if ($op === null || !in_array($op->state, [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value], true)) {
+            return true;
+        }
+
+        $provider = $this->cancellable((string) $payment->provider) ? $this->providers->cancelProvider((string) $payment->provider) : null;
+
+        if ($op->state !== OperationState::SUCCEEDED->value && !$provider instanceof ReportsPaymentStatus) {
+            return !self::notEffectiveSince(Carbon::parse($op->last_dispatched_at ?? $op->created_at));
+        }
+
+        $connection = $this->connection($payment);
+
+        if ($connection === null) {
+            return true;
+        }
+
+        try {
+            $this->settle($payment, $connection, $this->runner->run(
+                $this->operationRequest($payment, $connection),
+                static fn () => throw new OperationNotSentException('cancel_settle_only'),
+                fn (OperationContext $c) => $this->recovered($provider, $payment, $connection, $c),
+            ));
+        } catch (PaymentCancelException) {
+            // Only settle()'s not-sent branch throws; a cancel still to be sent is not this method's to settle.
+        }
+
+        return true;
+    }
+
+    private static function notEffectiveSince(\DateTimeInterface $dispatched): bool
+    {
+        return Carbon::instance($dispatched)->addMinutes(self::NOT_EFFECTIVE_AFTER_MINUTES)->lessThanOrEqualTo(Carbon::now());
     }
 
     /** @throws PaymentCancelException when the payment must not be canceled now */
@@ -187,20 +237,29 @@ final class PaymentCancels implements PaymentCancellations
 
     /**
      * A lookup proves the payment final (cancel arrived, or it was captured or failed before), or nothing: a payment
-     * still open does not prove the cancel was never received, so it is never sent again.
+     * still open does not prove the cancel was never received, so it is never sent again. Only one still open and
+     * approved NOT_EFFECTIVE_AFTER_MINUTES after the dispatch ends the cancel as failed (not effective): the payer's
+     * approval is captured then. Should the cancel still land, the provider serialises it with that capture on the one
+     * order, so either the capture is refused (one PaymentFailed) or the cancel is; the money is never taken twice.
      */
-    private function recovered(CancelsPayment $provider, object $payment, Connection $connection): Recovery
+    private function recovered(CancelsPayment $provider, object $payment, Connection $connection, OperationContext $op): Recovery
     {
         if (!$provider instanceof ReportsPaymentStatus) {
             return Recovery::inconclusive('The provider cannot report the payment status.');
         }
 
         $fresh = DB::table('afina_payments')->where('id', $payment->id)->first();
-        $facts = array_values(array_filter($provider->paymentStatus($this->statusRequest($fresh, $connection))->facts,
-            static fn (ProviderFact $f) => in_array($f->kind, self::FINAL_KINDS, true) && self::belongs($f, $fresh)));
+        $reported = array_values(array_filter($provider->paymentStatus($this->statusRequest($fresh, $connection))->facts,
+            static fn (ProviderFact $f) => self::belongs($f, $fresh)));
+        $facts = array_values(array_filter($reported, static fn (ProviderFact $f) => in_array($f->kind, self::FINAL_KINDS, true)));
 
         if ($facts === []) {
-            return Recovery::inconclusive('The payment is still open or its state is unclear.');
+            $approved = array_filter($reported, static fn (ProviderFact $f) => $f->kind === FactKind::APPROVED) !== [];
+            $dispatched = $op->lastDispatchedAt ?? $op->createdAt;
+
+            return $approved && $dispatched !== null && self::notEffectiveSince($dispatched)
+                ? Recovery::failed(self::NOT_EFFECTIVE)
+                : Recovery::inconclusive('The payment is still open or its state is unclear.');
         }
 
         $closed = array_filter($facts, static fn (ProviderFact $f) => in_array($f->kind, [FactKind::CANCELED, FactKind::EXPIRED], true));
