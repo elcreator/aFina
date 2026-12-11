@@ -404,6 +404,26 @@ it('stops for an operator when a lookup reports a capture id journaled for anoth
         ->and(DB::table('afina_transactions')->count())->toBe(1);
 });
 
+it('leaves a payment that changed during the lookup to its new state instead of stopping it for an operator', function () {
+    $other = afinaPolledPay('900');
+    $payment = afinaPolledPay();
+    $otherRemote = (string) afinaFinancePayment($other)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $otherRemote, $other, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    afinaPolled()->answer = static function (PaymentStatusRequest $r) use ($payment) {
+        // A capture worker schedules a capture while the provider is being asked.
+        DB::table('afina_payments')->where('uuid', $payment)->update(['capture_due_at' => '2026-12-06 11:00:00']);
+
+        return new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:shared',
+            (string) $r->payment->remotePaymentId, null, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    };
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->refresh($payment))->toBeFalse()
+        ->and(afinaFinancePayment($payment)->capture_error)->toBeNull()
+        ->and((string) afinaFinancePayment($payment)->capture_due_at)->toBe('2026-12-06 11:00:00');
+});
+
 it('stops for an operator when a lookup reports a journaled capture id in another currency', function () {
     $payment = afinaPolledPay();
     $remote = (string) afinaFinancePayment($payment)->remote_payment_id;
