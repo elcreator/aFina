@@ -78,8 +78,22 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   The remedy of a permanent failure is kept apart in `afina_jobs.remedy` and translated when shown, as for
   deliveries: `JobStatus::$remedy` holds it as stored, `remedyText()` translates it, and `afina:jobs:drain` lists the
   jobs it buried with their remedy.
+- **Deferral.** `JobOutcome::deferred($reason, $seconds)` runs the job again after that wait without spending an
+  attempt, for a handler waiting on a lock held under someone else's lease.
 
 The lease length and batch size are in the `jobs` section of `config/aFina.php`.
+
+### Connector webhook receipts
+
+A connector webhook receipt is claimed (`processing`, with a claim token) before its processor runs, inline or from
+the queued `WebhookJobHandler`; only the claim's owner can settle it. Known limits:
+
+- The claim has no heartbeat. A processor that runs longer than `WebhookReceipts::CLAIM_LEASE_SECONDS` (600) can be
+  taken over by a redelivery or another job run. The first run's outcome write is then refused, but its effects have
+  already happened, so processors must be idempotent.
+- A queued webhook job whose final attempt loses its own job lease is buried `dead` by the worker and leaves the
+  receipt `processing`. Nothing reruns it on its own: a redelivery by the sender after the claim lease reclaims and
+  processes it.
 
 ## Scheduled tasks
 

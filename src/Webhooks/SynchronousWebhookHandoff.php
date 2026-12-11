@@ -7,7 +7,8 @@ use Elcreator\aFina\Connections\Connection;
 /**
  * Default handoff: processes inline, after the receipt is durable. An unprocessable event is
  * quarantined and answered 2xx. A crash leaves the receipt `failed` and is answered 503, as no
- * worker retries it: the sender's redelivery processes it again.
+ * worker retries it: the sender's redelivery processes it again. The receipt is claimed first, so a concurrent
+ * delivery of it is not processed twice: it reports `processing` and is answered 503 to come back later.
  */
 final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
 {
@@ -22,27 +23,12 @@ final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
 
     public function handoffReporting(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
     {
-        $processor = $this->registry->processor($connection->provider());
+        $claim = $this->receipts->claim($receiptId);
 
-        if ($processor === null) {
-            $this->receipts->mark($receiptId, 'quarantined', 'no_processor');
-
-            return 'quarantined';
+        if ($claim === null) {
+            return $this->receipts->state($receiptId) ?? WebhookReceipts::PROCESSING;
         }
 
-        try {
-            $processor->process($connection, $webhook, $rawBody);
-            $this->receipts->mark($receiptId, 'processed');
-
-            return 'processed';
-        } catch (UnprocessableWebhookException $e) {
-            $this->receipts->mark($receiptId, 'quarantined', $e->getMessage());
-
-            return 'quarantined';
-        } catch (\Throwable $e) {
-            $this->receipts->mark($receiptId, 'failed', $e::class);
-
-            return 'failed';
-        }
+        return $this->receipts->processClaimed($receiptId, $claim, $this->registry->processor($connection->provider()), $connection, $webhook, $rawBody)[0];
     }
 }

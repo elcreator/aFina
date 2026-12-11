@@ -48,7 +48,8 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected'];
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
     {
@@ -207,12 +208,28 @@ final class ModuleController
         ]);
     }
 
+    public function reviewAct(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
+            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm'])), 'review_acted',
+        ]);
+    }
+
     public function refundRequestApprove(Request $request): HttpResponse
     {
         return $this->change($request, 'payments', static function (Operations $o, array $in) {
             $result = $o->refundRequestApprove(self::pick($in, ['request', 'amount_minor', 'reason', 'confirm']));
 
             return [$result, 'refund_request_' . $result['refund_request']['status']];
+        });
+    }
+
+    public function paymentCancel(Request $request): HttpResponse
+    {
+        return $this->change($request, 'payments', static function (Operations $o, array $in) {
+            $result = $o->paymentCancel(self::pick($in, ['payment', 'reason', 'confirm']));
+
+            return [$result, 'payment_cancel_' . $result['outcome']];
         });
     }
 
