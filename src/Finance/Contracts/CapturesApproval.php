@@ -18,7 +18,8 @@ interface CapturesApproval
      * idempotency key. Answer:
      * - captured(): the capture went through; give the facts the answer proves (CAPTURE, PENDING or FAILURE of this
      *   payment) with the same providerFactId the provider's later notification of it carries (e.g. the capture id),
-     *   so aFina records the money once. A payment the provider says is captured already is captured() as well;
+     *   so aFina records the money once. A payment the provider says is captured already is captured() as well, with
+     *   the facts of that capture; captured() without facts throws, so answer unknown() while they are not known;
      * - notApproved(): the payer has not approved (yet), nothing happened; aFina tries again later;
      * - rejected(): the provider refused the capture for good (e.g. a declined funding source); the payment fails;
      * - unknown(): the outcome is unclear (a timeout after sending); aFina asks findApprovalCapture() later.

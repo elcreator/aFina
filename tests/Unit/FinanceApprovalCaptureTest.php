@@ -50,7 +50,7 @@ final class AfinaApprovalProvider implements PaymentProviderInterface, CapturesA
     public static array $finds = [];
     /** @var list<ApprovalCaptureResult|\Closure(ApprovalCaptureRequest): ApprovalCaptureResult> */
     public static array $answers = [];
-    /** @var list<ApprovalCaptureResult|null> */
+    /** @var list<ApprovalCaptureResult|\Closure(ApprovalCaptureRequest): ?ApprovalCaptureResult|null> */
     public static array $found = [];
 
     public static function reset(): void
@@ -84,8 +84,9 @@ final class AfinaApprovalProvider implements PaymentProviderInterface, CapturesA
     public function findApprovalCapture(ApprovalCaptureRequest $request): ?ApprovalCaptureResult
     {
         self::$finds[] = $request->toArray();
+        $found = array_shift(self::$found);
 
-        return array_shift(self::$found);
+        return $found instanceof \Closure ? $found($request) : $found;
     }
 }
 
@@ -431,6 +432,30 @@ it('looks an unknown capture up and adopts the capture it finds without sending 
         ->and(AfinaApprovalProvider::$finds)->toHaveCount(1)
         ->and(AfinaApprovalProvider::$finds[0]['operation_created_at'])->toBe('2026-12-06T10:00:00.000Z')
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
+});
+
+it('keeps a captured answer without facts unknown until a lookup gives the capture', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    AfinaApprovalProvider::$answers = [fn () => ApprovalCaptureResult::captured()];
+    AfinaApprovalProvider::$found = [fn () => ApprovalCaptureResult::captured(),
+        fn (ApprovalCaptureRequest $request) => afinaApprovalCaptured($request->paymentId, $request->remotePaymentId)];
+
+    expect(afinaApprovalSweep())->toBe(0)
+        ->and(afinaApprovalOperation($uuid)->state)->toBe('unknown')
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull();
+
+    afinaAdvance(120);
+    expect(afinaApprovalSweep())->toBe(0)
+        ->and(afinaApprovalOperation($uuid)->state)->toBe('unknown')
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING);
+
+    afinaAdvance(240);
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and(AfinaApprovalProvider::$captures)->toHaveCount(1)
+        ->and(AfinaApprovalProvider::$finds)->toHaveCount(2)
+        ->and([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->capture_due_at])->toBe([PaymentStatus::CAPTURED, null])
+        ->and(fn () => ApprovalCaptureResult::fromArray(['status' => ApprovalCaptureResult::CAPTURED, 'facts' => []]))->toThrow(FinanceException::class);
 });
 
 it('keeps an unclear capture unknown with a backoff and captures again only when the provider proves it absent', function () {

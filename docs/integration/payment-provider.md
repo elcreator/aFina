@@ -318,7 +318,8 @@ Such a provider implements `Finance\Contracts\CapturesApproval`. A provider with
     `providerFactId` your later notification uses, such as the capture id. aFina journals them and takes the payment
     off the queue in one transaction under the payment lock, so a later or earlier notification of the same capture
     is a duplicate: one journal row and one `PaymentCaptured`. Answer "already captured" (`ORDER_ALREADY_CAPTURED`)
-    with `captured()` as well.
+    with `captured()` as well, listing the facts of that capture. `captured()` without facts throws: answer
+    `unknown()` while you cannot give them, and aFina looks the capture up later.
   - `notApproved()`: the payer has not approved, and nothing happened. The key stays unused. aFina tries again after
     1, 2, 4… up to 60 minutes and drops the entry after 24 such answers in a row (an unknown outcome or an
     `APPROVED` fact restarts the count); a later `APPROVED` fact queues it again.

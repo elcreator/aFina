@@ -25,6 +25,11 @@ final readonly class ApprovalCaptureResult
             }
         }
 
+        // Without facts there is no money to journal: the payment would stay pending with nothing left to look it up.
+        if ($status === self::CAPTURED && $facts === []) {
+            throw new FinanceException('A captured answer lists the facts it proves; answer unknown() until the capture details are known.');
+        }
+
         if ($errorCode !== null && !preg_match(ProviderFact::REASON, $errorCode)) {
             throw new FinanceException('A capture error is a lowercase code of at most 64 bytes.');
         }
