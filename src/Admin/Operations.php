@@ -1895,6 +1895,41 @@ final class Operations
         }
     }
 
+    /**
+     * Sends again only the orders the last backfill could not send. Same gate as a start: the
+     * consumers get the events, so it needs the destructive gate, a reason and confirm.
+     *
+     * @param array<string, mixed> $a reason, confirm; dry_run only previews the ids
+     */
+    public function scommerceBackfillRetryFailed(array $a): array
+    {
+        $dryRun = $this->flag($a, 'dry_run');
+
+        if (!$dryRun) {
+            $this->writeGate(true);
+        }
+
+        $this->access->require(Permissions::MANAGE);
+        $backfill = $this->backfill();
+
+        if ($dryRun) {
+            try {
+                return ['dry_run' => true, 'retry_failed' => true] + $backfill->previewRetry();
+            } catch (OrderBackfillException $e) {
+                throw AdminFailure::refused($e->getMessage(), 422);
+            }
+        }
+
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        try {
+            return ['backfill' => $backfill->retryFailed($this->access->actorId(), SecretMask::redact($reason, 500))];
+        } catch (OrderBackfillException $e) {
+            throw $e->reason === OrderBackfillException::RUNNING ? AdminFailure::conflict($e->getMessage()) : AdminFailure::refused($e->getMessage(), 422);
+        }
+    }
+
     /** @param array<string, mixed> $a reason */
     public function scommerceBackfillCancel(array $a): array
     {

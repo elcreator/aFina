@@ -149,6 +149,10 @@
   `afina_source_state` rows are matched by local type, id and, when known, source.
 - Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
   local or external id with the subject (erasing customer 42 kept the refs of order 42); refs are matched by type and id.
+- Changed: the order backfill records the orders it could not send (up to 1000 ids with the last error class, plus an
+  overflow count), retries them once at the end of the run and ends as `completed_with_errors` when some still fail.
+  `afina:scommerce:backfill --retry-failed`, the `retry_failed` argument of `afina.scommerce.backfill` and a button on
+  the sCommerce tab send only those orders again, behind the same gate and confirmation as a start.
 - Removed: the unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` refusal of the checkout payments.
 - Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
   error class in the run state (`last_error`).

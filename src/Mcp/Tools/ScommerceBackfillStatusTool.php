@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.scommerce.backfill_status')]
-#[Description('Read-only. The current or last backfill of existing sCommerce orders: status (queued, running, cancelling, done, cancelled, failed), progress (done of total, percent, published, errors), filter, consumers, who started it and why; plus the status codes of the orders a backfill can reach with their counts. backfill is null when none ran.')]
+#[Description('Read-only. The current or last backfill of existing sCommerce orders: status (queued, running, cancelling, done, completed_with_errors, cancelled, failed), progress (done of total, percent, published, errors), the failed order ids with their last error class, filter, consumers, who started it and why; plus the status codes of the orders a backfill can reach with their counts. backfill is null when none ran.')]
 #[IsReadOnly]
 class ScommerceBackfillStatusTool extends AfinaTool
 {
