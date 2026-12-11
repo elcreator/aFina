@@ -2,7 +2,6 @@
 
 require_once __DIR__ . '/../oauth.php';
 
-use Illuminate\Database\Events\TransactionBeginning;
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\ConnectionAdmin;
@@ -18,6 +17,7 @@ use Elcreator\aFina\Mcp\Tools\ConnectionsTool;
 use Elcreator\aFina\Mcp\Tools\ConnectionTestTool;
 use Illuminate\Config\Repository as ConfigRepository;
 use Illuminate\Container\Container;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 
@@ -418,4 +418,8 @@ it('hands out a fresh stored token without opening a transaction or taking the r
 
     expect($openedByToken)->toBe(0)
         ->and($token)->toBe(afinaOAuthStored($this->books)[OAuthCredentials::ACCESS_TOKEN]);
+});
+
+it('keeps no expiry of the token handed out, which nothing read', function () {
+    expect(property_exists(OAuthTokens::class, 'expiresAt'))->toBeFalse();
 });

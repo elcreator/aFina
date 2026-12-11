@@ -43,8 +43,6 @@ final class OAuthTokens
 
     private ?string $token = null;
 
-    private ?int $expiresAt = null;
-
     public function __construct(
         private readonly ConnectionRepository $connections,
         private readonly ConnectionSources $sources,
@@ -87,7 +85,6 @@ final class OAuthTokens
     {
         $held = $this->token;
         $this->token = null;
-        $this->expiresAt = null;
 
         if ($held === null) {
             return;
@@ -112,7 +109,6 @@ final class OAuthTokens
     {
         $held = $token ?? $this->token;
         $this->token = null;
-        $this->expiresAt = null;
 
         $this->connections->withLock($this->connectionId, function (Connection $connection) use ($reason, $held): void {
             $stored = (string) ($this->connections->credentials($connection->id())[OAuthCredentials::ACCESS_TOKEN] ?? '');
@@ -156,7 +152,6 @@ final class OAuthTokens
     public function disconnect(): void
     {
         $this->token = null;
-        $this->expiresAt = null;
 
         $this->connections->withLock($this->connectionId, function (Connection $connection): void {
             $profile = $this->sources->oauthProfile($connection) ?? throw new OAuthException(OAuthException::NOT_OAUTH);
@@ -192,53 +187,52 @@ final class OAuthTokens
         $outer = DB::connection()->transactionLevel();
 
         // Thrown only after the lock is released: an exception inside it would roll back what it wrote.
-        [$token, $expiresAt, $error] = $this->connections->withLock($this->connectionId, function (Connection $connection) use ($force, $outer): array {
+        [$token, $error] = $this->connections->withLock($this->connectionId, function (Connection $connection) use ($force, $outer): array {
             $profile = $this->sources->oauthProfile($connection);
 
             if ($profile === null) {
-                return [null, null, new OAuthException(OAuthException::NOT_OAUTH)];
+                return [null, new OAuthException(OAuthException::NOT_OAUTH)];
             }
 
             if (in_array($connection->status(), self::SILENT, true) || (!$this->forCheck && !in_array($connection->status(), self::USABLE, true))) {
-                return [null, null, new OAuthException(OAuthException::INACTIVE)];
+                return [null, new OAuthException(OAuthException::INACTIVE)];
             }
 
             $credentials = $this->connections->credentials($connection->id());
             [$clientId, $secret] = OAuthCredentials::client($profile, $credentials);
 
             if ($clientId === '' || $secret === '') {
-                return [null, null, new OAuthException(OAuthException::CONFIGURATION)];
+                return [null, new OAuthException(OAuthException::CONFIGURATION)];
             }
 
             if (!OAuthCredentials::connected($profile, $credentials)) {
-                return [null, null, new OAuthException(OAuthException::NOT_CONNECTED)];
+                return [null, new OAuthException(OAuthException::NOT_CONNECTED)];
             }
 
             $stored = (string) ($credentials[OAuthCredentials::ACCESS_TOKEN] ?? '');
-            $expires = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
             $refresh = (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '');
 
             if ($stored !== '' && $this->fresh($credentials, $refresh !== '') && (!$force || $refresh === '')) {
-                return [$stored, $expires, null];
+                return [$stored, null];
             }
 
             if ($refresh === '') {
                 // Expired, and nothing to renew it with: only a new connect helps.
-                return [null, null, $this->refused($connection, 'token_expired')];
+                return [null, $this->refused($connection, 'token_expired')];
             }
 
             if ($outer > 0 && $profile->rotatesRefreshToken) {
-                return [null, null, new OAuthException(OAuthException::IN_TRANSACTION)];
+                return [null, new OAuthException(OAuthException::IN_TRANSACTION)];
             }
 
             try {
                 $grant = $this->client->refresh($profile, $clientId, $secret, $refresh);
             } catch (OAuthException $e) {
-                return [null, null, $e->reason === OAuthException::REFUSED ? $this->refused($connection, $e->oauthError ?? 'invalid_grant', $e) : $e];
+                return [null, $e->reason === OAuthException::REFUSED ? $this->refused($connection, $e->oauthError ?? 'invalid_grant', $e) : $e];
             }
 
             if ($grant->accessToken === '') {
-                return [null, null, new OAuthException(OAuthException::INVALID_RESPONSE)];
+                return [null, new OAuthException(OAuthException::INVALID_RESPONSE)];
             }
 
             $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;
@@ -253,7 +247,7 @@ final class OAuthTokens
 
             $this->connections->replaceOAuthCredentials($connection->id(), $update);
 
-            return [$grant->accessToken, $expiresAt, null];
+            return [$grant->accessToken, null];
         });
 
         if ($error !== null) {
@@ -261,7 +255,6 @@ final class OAuthTokens
         }
 
         $this->token = $token;
-        $this->expiresAt = $expiresAt;
 
         return $token;
     }
@@ -301,14 +294,11 @@ final class OAuthTokens
         }
 
         $stored = (string) ($credentials[OAuthCredentials::ACCESS_TOKEN] ?? '');
-        $expires = ($credentials[OAuthCredentials::EXPIRES_AT] ?? '') === '' ? null : (int) $credentials[OAuthCredentials::EXPIRES_AT];
-
         if ($stored === '' || !$this->fresh($credentials, (string) ($credentials[OAuthCredentials::REFRESH_TOKEN] ?? '') !== '')) {
             return null;
         }
 
         $this->token = $stored;
-        $this->expiresAt = $expires;
 
         return $stored;
     }

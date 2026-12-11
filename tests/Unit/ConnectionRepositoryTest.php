@@ -1,9 +1,9 @@
 <?php
 
-use Elcreator\aFina\Connections\RevisionConflictException;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\RevisionConflictException;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Support\Facades\DB;
 
