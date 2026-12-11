@@ -1674,7 +1674,11 @@ final class Operations
     /** @param array<string, mixed> $a */
     public function subjectFind(array $a): array
     {
-        return $this->subject('afina.subject.find', $a, fn (SubjectSelector $s) => ['locations' => $this->subjects()->counts($s)]);
+        return $this->subject('afina.subject.find', $a, function (SubjectSelector $s) {
+            $found = $this->subjects()->find($s);
+
+            return ['locations' => array_map('count', $found['rows']), 'needs_review' => $found['needs_review']];
+        });
     }
 
     /** @param array<string, mixed> $a */

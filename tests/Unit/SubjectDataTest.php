@@ -542,3 +542,17 @@ it('returns the review list with the export and the erasure and keeps it with th
         ->and($stored)->not->toContain('Secret Person')
         ->and(DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('summary'))->not->toContain('needs_review');
 });
+
+it('prints the rows to review from find, the erase dry run and the erasure, without their content', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    $args = ['--local' => ['customer:42']];
+
+    [, $found] = afinaK10Run(new SubjectFindCommand(), $args, [$this->data]);
+    [, $dry] = afinaK10Run(new SubjectEraseCommand(), $args, [$this->data]);
+    [, $erased] = afinaK10Run(new SubjectEraseCommand(), $args + ['--force' => true, '--actor' => 'dpo', '--reason' => 'request'], [$this->data]);
+
+    foreach ([$found, $dry, $erased] as $out) {
+        expect($out)->toContain('needs_review      1')->toContain('webhook_receipts  u1 bare_local_id')->not->toContain('Secret Person');
+    }
+    expect($erased)->toContain('not erased');
+});
