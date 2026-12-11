@@ -234,8 +234,16 @@ final class SubjectData
                 foreach ($value as $v) {
                     $walk($v);
                 }
-            } elseif ($reason === null && (is_string($value) || is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value && abs($value) < 1e15)) && in_array(is_float($value) ? (string) (int) $value : (string) $value, $ids, true)) {
+            } elseif ($reason === null && (is_string($value) || is_int($value)) && in_array((string) $value, $ids, true)) {
                 $reason = 'bare_local_id';
+            } elseif ($reason === null && is_float($value) && is_finite($value) && floor($value) === $value) {
+                // A whole-number decimal (42.0) names the id; past 2^53 it may also match a neighbouring id, which only adds a row to review.
+                foreach ($ids as $id) {
+                    if (ctype_digit($id) && (float) $id === $value) {
+                        $reason = 'bare_local_id';
+                        break;
+                    }
+                }
             } elseif ($reason === null && is_string($value) && in_array($value, $short, true)) {
                 $reason = 'short_external_id';
             }

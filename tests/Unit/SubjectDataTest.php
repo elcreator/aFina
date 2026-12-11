@@ -522,6 +522,15 @@ it('lists a numeric id decoded as an integral float for review, but not other fl
     expect($review)->toBe([['id' => 'f1', 'reason' => 'bare_local_id']]);
 });
 
+it('lists a long numeric id written as a whole-number decimal for review', function () {
+    afinaQa02Receipt('g1', '{"buyer":1234567890123456.0}');
+    afinaQa02Receipt('g2', '{"buyer":1234567890123457.0}');
+
+    $review = $this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '1234567890123456']]))['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'g1', 'reason' => 'bare_local_id']]);
+});
+
 it('lists foreign JSON that spells a bare local id with unicode escapes for review', function () {
     afinaQa02Receipt('e1', '{"buyer":"\\u0034\\u0032"}');
     afinaQa02Receipt('e2', '{"buyer":"\\u0034\\u0033"}');
