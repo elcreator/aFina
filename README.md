@@ -1,9 +1,11 @@
 # aFina
 
-The finance integration kernel for [Evolution CMS](https://github.com/evolution-cms/evolution) 3.5.9+. It moves a
-shop's money and its records (payments, refunds, invoices and other legal documents, accounting entries) reliably
-between the site and payment, invoicing and accounting services, through durable events, connections and
-recoverable operations. It is not a general-purpose integration bus: everything it carries relates to finances.
+aFina helps Evolution CMS shop owners and package authors move payments, refunds and legal documents reliably between the
+site and payment, invoicing and accounting services by storing every change as a durable event and delivering it through
+retried, idempotent operations.
+
+[Evolution CMS](https://github.com/evolution-cms/evolution) 3.5.9+ is required. aFina is a finance integration kernel, not a
+general-purpose integration bus: everything it carries relates to money and its records.
 
 > **Status: early releases (0.1.x).** APIs can still change between minor versions; pin a version.
 
@@ -84,30 +86,13 @@ php artisan migrate
 
 ## Quick start
 
-1. Add the scheduler cron line below, and give `afina:deliver` its own cron line or a supervisor.
+1. Add the scheduler cron line (see below), and give `afina:deliver` its own cron line or a supervisor.
 2. Open **Modules → aFina** in the manager: the Overview tab shows whether the workers run.
 3. Install a provider or consumer package and create its connection under [Connections](docs/connections.md#creating-connections).
 4. Package authors start with [Integrating a package](docs/integration.md).
 
-### Scheduled tasks
-
-aFina adds these commands to the CMS scheduler, each every minute without overlapping (unless noted):
-
-| Command | Registered | What it does |
-| --- | --- | --- |
-| `afina:jobs:drain` | always | runs queued background jobs (see [Background jobs](docs/operations.md#background-jobs)) |
-| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see [sCommerce adapter](docs/scommerce-adapter.md)) |
-| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see [Finance](docs/finance.md)) |
-| `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
-| `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |
-
-They run only if the server's cron calls the CMS scheduler every minute, for example:
-
-```
-* * * * * cd /path/to/site/core && php artisan schedule:run >> /dev/null 2>&1
-```
-
-`afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](docs/delivery.md)).
+The CMS scheduler must run every minute, and `afina:deliver` needs its own cron line or a supervisor. The commands and cron lines
+are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 
 ## Documentation
 
