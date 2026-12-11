@@ -124,6 +124,65 @@ it('provisions a secret file once without overwriting', function () {
         ->and(Crypt::fromEnvironment($file))->toBeInstanceOf(Crypt::class);
 });
 
+it('opens a new secret file under a 0077 umask and restores the umask', function () {
+    // Records the umask in effect when the file is opened, before any chmod could run.
+    $probe = new class {
+        public static ?int $openUmask = null;
+        public $context;
+
+        public function url_stat(string $path, int $flags)
+        {
+            return false;
+        }
+
+        public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
+        {
+            self::$openUmask = umask();
+
+            return true;
+        }
+
+        public function stream_write(string $data): int
+        {
+            return strlen($data);
+        }
+
+        public function stream_close(): void
+        {
+        }
+
+        public function stream_metadata(string $path, int $option, mixed $value): bool
+        {
+            return true;
+        }
+    };
+    stream_wrapper_register('afinaprobe', $probe::class);
+    $previous = umask(0022);
+
+    try {
+        expect(Crypt::provisionFile('afinaprobe://secret'))->toBeTrue()
+            ->and($probe::$openUmask & 0077)->toBe(0077)
+            ->and(umask())->toBe(0022);
+    } finally {
+        umask($previous);
+        stream_wrapper_unregister('afinaprobe');
+    }
+});
+
+it('creates the secret file with mode 0600 under a permissive umask', function () {
+    $file = AFINA_TEST_ROOT . '/core/custom/umask.secret';
+    @unlink($file);
+    $previous = umask(0022);
+
+    try {
+        expect(Crypt::provisionFile($file))->toBeTrue()
+            ->and(fileperms($file) & 0777)->toBe(0600);
+    } finally {
+        umask($previous);
+        @unlink($file);
+    }
+})->skip(PHP_OS_FAMILY === 'Windows', 'File modes are not supported on Windows.');
+
 it('never puts keys, plaintext or ciphertext in exception messages', function () {
     $key = Crypt::generateKey();
     $crypt = new Crypt($key);

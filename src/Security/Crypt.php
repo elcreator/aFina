@@ -66,7 +66,18 @@ final class Crypt
     /** Creates the secret file with a fresh key if absent; never overwrites. Returns whether it created it. */
     public static function provisionFile(string $path): bool
     {
-        $handle = is_file($path) ? false : @fopen($path, 'x');
+        if (is_file($path)) {
+            return false;
+        }
+
+        // Created already private, so no other local user can read it before the chmod.
+        $umask = umask(0077);
+
+        try {
+            $handle = @fopen($path, 'x');
+        } finally {
+            umask($umask);
+        }
 
         if ($handle === false) {
             return false;
