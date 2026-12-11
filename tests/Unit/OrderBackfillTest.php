@@ -856,6 +856,35 @@ it('sends again only the recorded failed orders, and repeating it sends nothing 
         ->and(collect(afinaK32Events())->where('type', 'OrderCreated')->pluck('id')->sort()->values()->all())->toBe(['1', '2', '3', '4']);
 });
 
+it('keeps the unprocessed failed orders recorded when a retry is cancelled or its job fails mid-way', function () {
+    afinaK32History(4);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null, 3 => null, 4 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    afinaQa18Drain($run);
+    $flaky->fail = [];
+
+    $queued = $run->retryFailed('cli');
+    expect($queued['failed'])->toHaveCount(3);
+
+    // One order handled, two not reached yet.
+    $run->step(1);
+    expect($run->status()['failed'])->toBe([3 => \RuntimeException::class, 4 => \RuntimeException::class]);
+
+    $run->cancel('cli');
+    $run->step(1);
+    expect($run->status())->toMatchArray(['status' => 'cancelled', 'failed' => [3 => \RuntimeException::class, 4 => \RuntimeException::class]]);
+
+    // The retry button still offers them; a job failure mid-way keeps them as well.
+    $run->retryFailed('cli');
+    $run->step(1);
+    $run->finish('failed', 'worker died');
+
+    expect($run->status()['failed'])->toBe([4 => \RuntimeException::class])
+        ->and($run->retryFailed('cli')['failed'])->toBe([4 => \RuntimeException::class]);
+});
+
 it('does not count an order another path published during the automatic retry', function () {
     afinaK32History(2);
     $this->app->make(OrderScanner::class)->scan();
