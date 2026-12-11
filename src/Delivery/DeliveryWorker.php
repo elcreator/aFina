@@ -243,11 +243,9 @@ final class DeliveryWorker
             }
         }
 
-        // Unclaimed yet: a stop leaves them for the next run.
-        if (!$stopped) {
-            foreach ($batches as $ids) {
-                $this->claimBatch($ids, $report, $lane, $claimed);
-            }
+        // Also when stopping: the deliveries a stop interrupts still go in this run.
+        foreach ($batches as $ids) {
+            $this->claimBatch($ids, $report, $lane, $claimed);
         }
 
         return [$stopped, $claimed];
