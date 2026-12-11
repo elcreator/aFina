@@ -1473,9 +1473,11 @@ final class Operations
         $permission = self::permissionFor($descriptor);
 
         if ($permission === null) {
-            throw AdminFailure::refused(in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)
-                ? 'This operation runs only from the checkout.'
-                : "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.");
+            throw AdminFailure::refused(match (true) {
+                in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true) => 'This operation runs only from the checkout.',
+                $descriptor->operationClass() === OperationClass::FINANCIAL_WRITE => "The money operation {$connector}:{$name} does not declare whether it is a refund or a capture, so an agent cannot start it; its package must declare the kind, or a manager runs it on the site.",
+                default => "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.",
+            });
         }
 
         $this->access->require($permission);
@@ -1814,8 +1816,8 @@ final class Operations
 
     /**
      * The manager permission that lets an agent start an operation of this descriptor, null when
-     * no agent may: irreversible operations, local checkout scopes, and money moves that are
-     * neither a refund nor a capture.
+     * no agent may: irreversible operations, local checkout scopes, and money moves that do not
+     * declare their kind (refund or capture).
      */
     public static function permissionFor(OperationDescriptor $d): ?string
     {
@@ -1825,9 +1827,9 @@ final class Operations
 
         return match ($d->operationClass()) {
             OperationClass::READ, OperationClass::NORMAL_WRITE => Permissions::MANAGE,
-            OperationClass::FINANCIAL_WRITE => match (true) {
-                str_contains($d->scope . ' ' . $d->operation, 'refund') => Permissions::REFUND,
-                str_contains($d->scope . ' ' . $d->operation, 'capture') => Permissions::CAPTURE,
+            OperationClass::FINANCIAL_WRITE => match ($d->money) {
+                'refund' => Permissions::REFUND,
+                'capture' => Permissions::CAPTURE,
                 default => null,
             },
             OperationClass::IRREVERSIBLE => null,
