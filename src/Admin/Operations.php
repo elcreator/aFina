@@ -592,7 +592,10 @@ final class Operations
         $rows = $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get([
             'id', 'uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
             'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
-            'failure_code', 'failure_fact_id', 'failed_at', 'pending_stage', 'created_at', 'updated_at',
+            'failure_code', 'failure_fact_id', 'failure_outcome', 'failed_at', 'pending_stage', 'created_at', 'updated_at', 'create_operation_key',
+            ...(Schema::hasColumn('afina_payments', 'poll_next_at') ? ['poll_attempts', 'poll_next_at'] : []),
+            ...(Schema::hasColumn('afina_payments', 'late_captured_at')
+                ? ['late_captured_at', 'late_capture_reviewed_at', 'late_capture_reviewed_by', 'late_capture_review', 'late_capture_review_reason'] : []),
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
@@ -608,7 +611,7 @@ final class Operations
             'page' => $page,
             'limit' => $limit,
             'has_more' => $page * $limit < $total,
-            'payments' => $rows->map(static fn (object $p) => [
+            'payments' => $rows->map(fn (object $p) => [
                 'id' => (string) $p->uuid,
                 'connection_id' => (string) $p->connection_id,
                 'provider' => (string) $p->provider,
@@ -626,6 +629,25 @@ final class Operations
                 'refunded_minor' => (int) $p->refunded_minor,
                 'disputed_minor' => (int) $p->disputed_minor,
                 'remote_payment_id' => $p->remote_payment_id === null ? null : (string) $p->remote_payment_id,
+                // Status lookups of afina:finance:recover (ReportsPaymentStatus): those in a row that changed nothing, and the next one.
+                'poll' => !in_array($p->status, ['pending', 'partially_captured'], true) || !isset($p->poll_attempts) ? null : [
+                    'attempts' => (int) $p->poll_attempts,
+                    'next_at' => self::time($p->poll_next_at),
+                ],
+                // Money captured after the payment had failed (review source late_capture): the order may be paid twice.
+                'late_capture' => ($p->late_captured_at ?? null) === null ? null : [
+                    'at' => self::time($p->late_captured_at),
+                    'failure_outcome' => $p->failure_outcome === null ? null : (string) $p->failure_outcome,
+                    'replaced' => $this->replacedAttempt($p),
+                    // Open until reviewed; a later late capture clears the review stamp. The decision shown stays the last one.
+                    'open' => $p->late_capture_reviewed_at === null,
+                    'review' => $p->late_capture_review === null ? null : [
+                        'decision' => (string) $p->late_capture_review,
+                        'by' => (string) $p->late_capture_reviewed_by,
+                        'reason' => SecretMask::redact((string) $p->late_capture_review_reason, 500),
+                        'at' => self::time($p->late_capture_reviewed_at),
+                    ],
+                ],
                 // Why it failed: a code of the provider; `source` create is a refused create(), fact a failure the provider reported.
                 'failure' => $p->failure_code === null || $p->status !== 'failed' ? null : [
                     'reason' => (string) $p->failure_code,
@@ -659,6 +681,15 @@ final class Operations
                 'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),
             ])->all(),
         ];
+    }
+
+    /** Whether a newer attempt of the payment's intent exists (`<intent>:attempt-N` keys, as Finance's PaymentInitiator). */
+    private function replacedAttempt(object $p): bool
+    {
+        $key = (string) $p->create_operation_key;
+        $intent = str_contains($key, ':attempt-') ? substr($key, 0, (int) strpos($key, ':attempt-')) : $key;
+
+        return $key !== '' && $this->db()->table('afina_payments')->where('id', '>', $p->id)->where('create_operation_key', 'like', $intent . ':attempt-%')->exists();
     }
 
     /**
