@@ -142,6 +142,14 @@ it('refuses to provision a new pepper while keyed marks exist and leaves them as
         ->and(DB::table('afina_erasure_marks')->pluck('identifier_hash')->all())->toBe([$mark]);
 });
 
+it('fails the migration without a usable pepper even when there are no marks', function () {
+    afinaQa14WithoutPepper();
+    putenv(ErasurePepper::ENV . '=short');
+
+    expect(fn () => afinaQa14KeyMarks())->toThrow(ErasurePepperException::class, 'No usable erasure pepper')
+        ->and(is_file(ErasurePepper::defaultFile()))->toBeFalse();
+});
+
 it('keeps email normalization and connection scoping with keyed marks', function () {
     $erasures = new Erasures();
     $erasures->remember('e1', [' Jana@Example.com '], [['c1', 'cus_AbC123']]);
