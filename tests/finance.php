@@ -135,3 +135,11 @@ final class AfinaFinanceLog extends Psr\Log\AbstractLogger
         $this->records[] = [(string) $level, (string) $message, $context];
     }
 }
+
+final class AfinaFinanceThrowingLog extends Psr\Log\AbstractLogger
+{
+    public function log($level, string|\Stringable $message, array $context = []): void
+    {
+        throw new RuntimeException('log destination unavailable');
+    }
+}

@@ -991,3 +991,20 @@ it('logs the exception class of a refund that failed to recover', function () {
         ->and($log->records[0][2]['refund_id'])->toBe($unknown->refundId)
         ->and(is_a($log->records[0][2]['exception'], Throwable::class, true))->toBeTrue();
 });
+
+it('postpones a refund that failed to recover even when the logger throws', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500);
+    DB::table('afina_payments')->where('uuid', $payment)->update(['connection_id' => 'missing']);
+    $refunder = new PaymentRefunder(
+        $this->app->make(ConnectionRepository::class),
+        $this->app->make(ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Operations\OperationRunner::class),
+        $this->app->make(PaymentJournal::class),
+        logger: new AfinaFinanceThrowingLog(),
+    );
+
+    expect($refunder->recover())->toBe(0)
+        ->and((int) DB::table('afina_refunds')->value('recover_attempts'))->toBe(1);
+});

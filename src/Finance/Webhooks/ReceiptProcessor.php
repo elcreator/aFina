@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Webhooks;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\BestEffortLog;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
@@ -123,7 +124,7 @@ final class ReceiptProcessor
         } catch (LeaseLostException) {
             return null;
         } catch (\Throwable $e) {
-            $this->logger->warning('aFina could not process a finance webhook receipt; it is retried.', ['receipt_id' => $id, 'exception' => $e::class]);
+            BestEffortLog::warning($this->logger, 'aFina could not process a finance webhook receipt; it is retried.', ['receipt_id' => $id, 'exception' => $e::class]);
 
             return $this->retry($id, $token, (int) $receipt->attempts, 'processing_failed');
         }
