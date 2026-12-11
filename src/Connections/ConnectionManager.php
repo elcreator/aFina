@@ -113,7 +113,7 @@ final class ConnectionManager
 
         foreach ($kept as $key => $value) {
             // Passed back unchanged (an agent or the console merges the stored settings first) is fine.
-            if (array_key_exists($key, $config) && $config[$key] === $value) {
+            if (array_key_exists($key, $config) && ConfigEquality::same($config[$key], $value)) {
                 unset($config[$key]);
             }
         }
@@ -126,7 +126,7 @@ final class ConnectionManager
             throw $this->conflict($connection);
         }
 
-        $changed = $config !== $connection->config();
+        $changed = !ConfigEquality::same($config, $connection->config());
 
         if ($changed || $credentials !== []) {
             // One transaction: a refused secret save leaves the settings unsaved too.
