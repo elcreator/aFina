@@ -825,7 +825,7 @@ it('still reads an email mark written before emails were normalized', function (
     $intake = ($this->make)(262144, true);
     $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => 'Jana@Example.COM'];
     $intake->handle($this->connection->publicId(), afinaSigned($body));
-    DB::table('afina_erasure_marks')->insert(['identifier_hash' => (new Elcreator\aFina\Privacy\Erasures())->hash('Jana@Example.COM'), 'erasure_id' => (string) Illuminate\Support\Str::uuid()]);
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => (new Elcreator\aFina\Privacy\Erasures())->hash('Jana@Example.COM'), 'keyed' => true, 'erasure_id' => (string) Illuminate\Support\Str::uuid()]);
     $intake->handle($this->connection->publicId(), afinaSigned($body));
 
     expect(DB::table('afina_webhook_receipts')->value('reason'))->toBe('erased')->and($this->processor->results)->toBe([]);

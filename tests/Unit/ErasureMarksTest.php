@@ -83,3 +83,51 @@ it('reads the pepper from the environment first and provisions a file only when 
         ->and(ErasurePepper::fromEnvironment($file)->mark('d'))->toBe(ErasurePepper::fromKey($key)->mark('d'))
         ->and(fn () => ErasurePepper::fromKey('short'))->toThrow(ErasurePepperException::class);
 });
+
+function afinaQa14KeyMarks(): void
+{
+    (require afinaPath('database/migrations/2026_12_24_000001_key_afina_erasure_marks.php'))->up();
+}
+
+it('converts marks written as plain sha256 in place, once', function () {
+    DB::table('afina_erasure_marks')->insert([
+        ['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false],
+        ['identifier_hash' => hash('sha256', "connection\0c1\0cus_AbC123"), 'erasure_id' => 'e-old', 'keyed' => false],
+    ]);
+    (new Erasures())->remember('e-new', ['petr@example.com']);
+    $erasures = new Erasures();
+
+    expect($erasures->isErased('jana@example.com'))->toBeFalse();
+
+    afinaQa14KeyMarks();
+    $after = DB::table('afina_erasure_marks')->orderBy('identifier_hash')->get()->map(fn ($r) => (array) $r)->all();
+
+    expect($erasures->isErased('jana@example.com'))->toBeTrue()
+        ->and($erasures->namesErased(['cus_AbC123'], 'c1'))->toBeTrue()
+        ->and($erasures->isErased('petr@example.com'))->toBeTrue()
+        ->and(DB::table('afina_erasure_marks')->where('keyed', false)->count())->toBe(0);
+
+    afinaQa14KeyMarks();
+
+    expect(DB::table('afina_erasure_marks')->orderBy('identifier_hash')->get()->map(fn ($r) => (array) $r)->all())->toBe($after);
+});
+
+it('drops a plain mark whose keyed twin already exists', function () {
+    (new Erasures())->remember('e-new', ['jana@example.com']);
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false]);
+
+    afinaQa14KeyMarks();
+
+    expect(DB::table('afina_erasure_marks')->count())->toBe(1)
+        ->and(DB::table('afina_erasure_marks')->value('erasure_id'))->toBe('e-new');
+});
+
+it('refuses to convert plain marks without a pepper and leaves them as they are', function () {
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false]);
+    afinaQa14WithoutPepper();
+    // Provisioning is skipped while the environment names a pepper, even an unusable one.
+    putenv(ErasurePepper::ENV . '=short');
+
+    expect(fn () => afinaQa14KeyMarks())->toThrow(ErasurePepperException::class)
+        ->and(DB::table('afina_erasure_marks')->value('identifier_hash'))->toBe(hash('sha256', 'jana@example.com'));
+});

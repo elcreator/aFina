@@ -98,7 +98,7 @@ final class Erasures
         }
 
         DB::table('afina_erasure_marks')->insertOrIgnore(array_map(static fn (string $hash) => [
-            'identifier_hash' => $hash, 'erasure_id' => $erasureId, 'created_at' => $now,
+            'identifier_hash' => $hash, 'erasure_id' => $erasureId, 'keyed' => true, 'created_at' => $now,
         ], array_values(array_unique($hashes))));
     }
 
