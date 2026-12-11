@@ -251,7 +251,8 @@ final class DeliveryOperations
                 ->orderBy('next_at')->orderBy('id')
                 ->limit(self::WAKE_PARKED_BATCH)
                 ->pluck('id')->map(static fn ($id) => (string) $id)->all();
-            $running = $select(DeliveryStatus::RUNNING)->orderBy('id')->limit(self::WAKE_PARKED_BATCH)
+            // Marked ones are left out before the limit, so that a repeat reaches the rest.
+            $running = $select(DeliveryStatus::RUNNING)->whereNull('wake_pending_at')->orderBy('id')->limit(self::WAKE_PARKED_BATCH)
                 ->pluck('id')->map(static fn ($id) => (string) $id)->all();
             // Running ones first, and the parked update takes them too: one that parks in between is then parked.
             $deferred = Parking::markPending($db, $running, $now);

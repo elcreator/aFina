@@ -1418,6 +1418,22 @@ it('wakes a delivery that parks between the wake\'s read of running deliveries a
         ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
 });
 
+it('marks running deliveries past the first batch when wakeParked is called again', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+
+    for ($i = 0; $i <= DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('e-' . $i);
+    }
+
+    DB::table('afina_deliveries')->update(['status' => DeliveryStatus::RUNNING, 'lease_token' => 't', 'lease_until' => Carbon::now()->addMinute()]);
+    $this->ops->wakeParked('erp');
+    $this->ops->wakeParked('erp');
+
+    expect(DB::table('afina_deliveries')->whereNull('wake_pending_at')->count())->toBe(0)
+        ->and(DB::table('afina_delivery_actions')->where('action', 'wake_deferred')->pluck('affected')->map(fn ($n) => (int) $n)->all())
+        ->toBe([DeliveryOperations::WAKE_PARKED_BATCH, 1]);
+});
+
 it('leaves running deliveries unmarked by the outbox, whose events the park catches by the stream position', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
     $eventId = ($this->publish)();
