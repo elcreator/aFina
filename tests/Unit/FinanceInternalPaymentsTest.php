@@ -212,5 +212,7 @@ it('locks the recorded payment of a repeated internal capture', function () {
 
     expect(afinaInternalRecord()->status)->toBe(InternalPayments::DUPLICATE)
         ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_payments') && str_contains($sql, 'for update')))->not->toBe([])
+        // A current read: a duplicate after a lost race must see the winner's journal row, not the older snapshot.
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_transactions') && str_contains($sql, 'for update')))->not->toBe([])
         ->and(afinaInternalCounts())->toMatchArray(['payments' => 1, 'transactions' => 1]);
 });

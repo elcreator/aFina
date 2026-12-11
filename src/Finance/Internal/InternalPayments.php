@@ -174,7 +174,8 @@ final class InternalPayments
             throw new FinanceException("Internal capture {$capture->source}/{$capture->reference} was already recorded with different arguments.");
         }
 
-        $transaction = TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE);
+        // A locking read: after a lost race a plain read of the caller's older snapshot misses the winner's row.
+        $transaction = TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE, true);
 
         return new InternalCaptureResult(self::DUPLICATE, $payment->uuid, $transaction->uuid, $transaction->fact_id, (string) $transaction->event_id);
     }

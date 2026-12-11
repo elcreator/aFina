@@ -13,22 +13,26 @@ final class TransactionJournal
 {
     private const TABLE = 'afina_transactions';
 
-    /** The row journaled under the provider fact id and type in this provider account; null when none. */
-    public static function find(string $provider, string $accountKey, string $environment, string $providerFactId, FactKind $type): ?object
+    /**
+     * The row journaled under the provider fact id and type in this provider account; null when none.
+     * $lock reads the current row, not the transaction's snapshot, which may predate a concurrent writer's commit.
+     */
+    public static function find(string $provider, string $accountKey, string $environment, string $providerFactId, FactKind $type, bool $lock = false): ?object
     {
-        return DB::table(self::TABLE)
+        $query = DB::table(self::TABLE)
             ->where('provider', $provider)
             ->where('account_key', $accountKey)
             ->where('environment', $environment)
             ->where('provider_fact_id', $providerFactId)
-            ->where('type', $type->value)
-            ->first();
+            ->where('type', $type->value);
+
+        return ($lock ? $query->lockForUpdate() : $query)->first();
     }
 
     /** The same, in the provider account of $payment; the row may belong to another payment. */
-    public static function findFor(object $payment, string $providerFactId, FactKind $type): ?object
+    public static function findFor(object $payment, string $providerFactId, FactKind $type, bool $lock = false): ?object
     {
-        return self::find((string) $payment->provider, (string) $payment->account_key, (string) $payment->environment, $providerFactId, $type);
+        return self::find((string) $payment->provider, (string) $payment->account_key, (string) $payment->environment, $providerFactId, $type, $lock);
     }
 
     /**
