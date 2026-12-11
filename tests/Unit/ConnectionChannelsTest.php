@@ -322,7 +322,7 @@ it('checks a connection for an agent with afina_manage only', function () {
     $viewerSave = afinaMcpCall(ConnectionSaveTool::class, ['action' => 'disable', 'connection' => $c->id(), 'reason' => 'x']);
 
     expect($tested['data']['connection']['status'])->toBe('needs_reauth')
-        ->and($tested['data']['check'])->toBe(['status' => 'needs_reauth', 'checked' => true, 'message' => 'Key revoked'])
+        ->and($tested['data']['check'])->toBe(['status' => 'needs_reauth', 'checked' => true, 'message' => 'Key revoked', 'checks' => []])
         ->and($viewer['data']['error'])->toBe('forbidden')
         ->and($viewerSave['data']['error'])->toBe('forbidden')
         ->and($this->repo->get($c->id())->status())->toBe('needs_reauth');

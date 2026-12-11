@@ -255,6 +255,7 @@ final class ConnectionAdmin
                 'status' => (string) ($check['status'] ?? ''),
                 'checked' => (bool) ($check['checked'] ?? true),
                 'message' => SecretMask::redact((string) ($check['message'] ?? ''), 500),
+                'checks' => self::checkDetails($check['checks'] ?? null),
                 'checked_at' => is_string($check['checked_at'] ?? null) ? $check['checked_at'] : null,
             ],
         ];
@@ -329,6 +330,30 @@ final class ConnectionAdmin
         }
     }
 
+    /**
+     * The connector's check details (such as the webhook URL to enter at the service), redacted and bounded.
+     *
+     * @return array<string, scalar|null>
+     */
+    private static function checkDetails(mixed $checks): array
+    {
+        $out = [];
+
+        foreach (is_array($checks) ? $checks : [] as $key => $value) {
+            if (count($out) >= 20) {
+                break;
+            }
+
+            if (!is_string($key) || !(is_scalar($value) || $value === null)) {
+                continue;
+            }
+
+            $out[SecretMask::redact($key, 100)] = is_string($value) ? SecretMask::redact($value, 500) : $value;
+        }
+
+        return $out;
+    }
+
     private function answer(ConnectionSaved $saved): array
     {
         return [
@@ -337,6 +362,7 @@ final class ConnectionAdmin
                 'status' => $saved->check->status,
                 'checked' => $saved->check->checked,
                 'message' => $saved->check->message,
+                'checks' => self::checkDetails($saved->check->checks),
             ],
             'missing' => $saved->missing,
         ];

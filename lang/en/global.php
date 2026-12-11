@@ -170,6 +170,7 @@ return [
     'ui_connection_confirm_delete' => 'Delete this connection and its secrets for good',
     'ui_connection_close' => 'Close',
     'ui_connection_last_check' => 'Last check',
+    'ui_connection_check_details' => 'Check details',
     'ui_connection_not_checked' => 'This provider offers no check; the required settings and secrets are present.',
     'ui_connection_managed_config' => 'Managed in config (:key): change it in cms.settings.aFina.connections and run afina:connections:sync. Read only here.',
     'ui_connection_secrets_note' => 'A stored secret is never shown. Typing a value replaces it; an empty field keeps it.',

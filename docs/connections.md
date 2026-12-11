@@ -18,7 +18,9 @@ so the rules are the same everywhere:
   `active`, `degraded`, `needs_reauth` or `error` with the reason. While a required setting or secret is not stored
   and the check fails, it is `pending_auth` with what is missing (the check still runs: a package may take a secret
   from elsewhere, such as an environment variable it names in its own settings). A check never changes a disabled
-  or paused connection.
+  or paused connection. A connector's `checks` (for example the webhook URL to enter at the service) are kept with
+  the check and shown as *Check details* on the connection's Edit panel and in `check.checks` / `last_check.checks`
+  of the MCP answers (at most 20 scalar values, secret-like text masked).
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
   package later, so it is never required up front; config sync never overwrites a stored value of it.
