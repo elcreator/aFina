@@ -8,7 +8,7 @@
 define('AFINA_STUBS_WITHOUT_DELEGATED_OPERATIONS', true);
 
 require dirname(__DIR__) . '/autoload.php';
-if (!interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface')) {
+if (!(PHP_VERSION_ID >= 80400 && interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface'))) {
     require __DIR__ . '/SCommerceStubs.php';
 }
 
