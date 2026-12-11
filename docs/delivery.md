@@ -139,9 +139,15 @@ return DeliveryOutcome::park(
   `innodb_lock_wait_timeout` for that step only, and a park whose wait gives up is made due at once. So while a shop
   transaction that has published runs long, parks on any subject run again every few seconds, and a batch of parks
   waits up to 3 seconds for each. A package whose condition is not an event, such as an
-  invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`. Such a call misses a delivery
-  that is being handled at that moment, and the recheck then picks it up. An empty `$wakeOn` relies on the recheck
-  alone.
+  invoice it created itself, calls `Delivery\Parking::wake($subject, $consumerId)`.
+- **A wake is not lost while the delivery runs.** A wake that finds a matching delivery being handled does not
+  interrupt it: it sets `wake_pending_at`, and a park returned under that lease is due at once instead of at its
+  recheck. Each claim clears the mark, so a wake before the claim (which the run sees anyway) or under an older
+  lease that ran out does not carry over, and any outcome clears it. `Parking::wake()` matches the deliveries in the
+  wake index, so it covers a delivery that runs again after a park on the subject; a subject the running delivery is
+  not parked on yet, such as one it creates during this run, still relies on the recheck or a `$wakeAt`.
+  `DeliveryOperations::wake()` also matches running deliveries of the subject's own events, and `wakeParked()` the
+  consumer's running deliveries. An empty `$wakeOn` relies on the recheck alone.
 - **Safety recheck.** A parked delivery is also tried again after 1 minute, then 2, 4 and so on, up to
   `delivery.park.recheck_max_minutes` (360). A wake does not reset that interval.
 - **Wake time.** A future `$wakeAt` replaces the safety recheck: the delivery runs again at that time, such as after
@@ -178,7 +184,9 @@ return DeliveryOutcome::park(
     delivery whose `error_code` or `park_code` is `$code`. Dead ones are queued again with a fresh budget, waiting
     ones become due now, and ignored ones are left alone.
   - `wake(Subject $subject, $actorId, $reason, ?string $consumerId = null): int` makes due the deliveries parked on
-    the subject and the waiting deliveries of its own events.
+    the subject and the waiting deliveries of its own events. Matching running deliveries are marked instead (see
+    above), not counted, and recorded as a separate `wake_deferred` action with their number in `affected`;
+    `wakeParked()` does the same.
   - `wakeParked(string $consumerId, ?string $connectionId = null, ?string $reason = null, ?string $actorId = null): int`
     makes due the consumer's parked deliveries, for a change that is not an event, such as a routing mapping. With
     `$connectionId`, only those of events of that connection or of none (the shop's). Parked ones only, at most 500

@@ -15,8 +15,10 @@ use Illuminate\Support\Facades\DB;
  * OutboxPublisher wakes parked ones (`next_at = now`) in the transaction that stores a new event of
  * the subject, so no worker polls for it. A delivery still running when such an event commits is
  * caught when it parks again: an event of a wake subject after the stream position read at its claim
- * makes it due at once (DeliveryWorker::syncWakes()). The recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition
- * that changes without an event, or a wake() call while the delivery was running.
+ * makes it due at once (DeliveryWorker::syncWakes()). A wake() or DeliveryOperations wake that finds a matching
+ * delivery running marks it (`wake_pending_at`, cleared at each claim), and a park under that lease is due at once.
+ * The recheck (1 minute, doubling up to `recheck_max_minutes`) covers anything else, such as a condition that changes
+ * without an event, or a wake() for a subject a running delivery is not yet indexed on (its first park on it).
  */
 final class Parking
 {
@@ -118,8 +120,14 @@ final class Parking
         return self::wakeKey($this->db(), $subject->key(), Carbon::now(), $consumerId);
     }
 
-    /** Wakes the parked deliveries waiting on a subject key (an event aggregate key) that are not due yet. */
-    public static function wakeKey(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null): int
+    /**
+     * Wakes the parked deliveries waiting on a subject key (an event aggregate key) that are not due yet.
+     * A delivery in the index that is running again gets `wake_pending_at`: a park under that lease is due at once.
+     *
+     * @param bool $pending whether to mark running ones; the outbox does not, as syncWakes() catches its events
+     * @return int parked deliveries woken
+     */
+    public static function wakeKey(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null, bool $pending = true): int
     {
         // A locking read sees wake rows committed after an older snapshot of the caller's transaction; the
         // update then locks only those deliveries, by primary key, not every parked row.
@@ -127,6 +135,11 @@ final class Parking
         $woken = 0;
 
         foreach (array_chunk($ids, 500) as $chunk) {
+            // Running ones first: one that parks between the two statements is then parked for the second.
+            if ($pending) {
+                self::markPending($db, $chunk, $now, $consumerId);
+            }
+
             $woken += $db->table('afina_deliveries')
                 ->whereIn('id', $chunk)
                 ->where('status', DeliveryStatus::PARKED)
@@ -136,6 +149,27 @@ final class Parking
         }
 
         return $woken;
+    }
+
+    /**
+     * Marks the running deliveries among the ids as woken during their run (DeliveryWorker::settle()).
+     *
+     * @param list<string> $ids
+     * @return int deliveries marked
+     */
+    public static function markPending(DbConnection $db, array $ids, Carbon $now, ?string $consumerId = null): int
+    {
+        $marked = 0;
+
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $marked += $db->table('afina_deliveries')
+                ->whereIn('id', $chunk)
+                ->where('status', DeliveryStatus::RUNNING)
+                ->when($consumerId !== null, static fn (Builder $q) => $q->where('consumer_id', $consumerId))
+                ->update(['wake_pending_at' => $now]);
+        }
+
+        return $marked;
     }
 
     /**
