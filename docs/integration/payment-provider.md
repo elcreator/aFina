@@ -319,7 +319,10 @@ from verified provider facts, never from the answer to `create()` alone.
   implement `Connections\HasPublicId`; the kernel's `Connection` does) or the site URL is not an absolute http(s) URL.
   On null, refuse the create (for example REJECTED `invalid_notification_url`) or create without a URL; never send a
   relative one. The site URL is `aFina.scommerce.site_url` when set, else the CMS `site_url`, read on each call: the
-  same origin as the return URLs. A connector (not a payment provider) uses `Webhooks\WebhookUrls::connector()`
+  same origin as the return URLs. Set `aFina.scommerce.site_url` when payments are also created from cron or CLI,
+  where the CMS may not know the public origin. `WebhookUrls` is bound by the kernel service provider; a provider
+  test suite that registers only `FinanceServiceProvider` binds `new WebhookUrls(fn () => 'https://shop.example')`
+  itself. A connector (not a payment provider) uses `Webhooks\WebhookUrls::connector()`
   for `afina/webhooks/{publicId}`.
 - **Client IP.** `WebhookRequest::$clientIp` is `request()->ip()` of the notification, so the site's trusted proxy
   setup decides it; forwarded headers from an untrusted peer are ignored. It is null when unknown (a direct
