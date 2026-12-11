@@ -37,8 +37,8 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
     }
 
     /**
-     * Rows are looked for with a plain read and locked only once found (or on the retry, $locking): a locking read
-     * of a row not there yet takes an InnoDB gap lock that deadlocks two first inserts of one fact.
+     * Fact rows are looked for with a plain read and locked only once found (or on the retry, $locking): a locking
+     * read of a row not there yet takes an InnoDB gap lock that deadlocks two first inserts of one fact.
      */
     private function attempt(FactCandidate $c, bool $locking): CanonicalFactResult
     {
@@ -55,13 +55,15 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
                 return $this->compare($db, $c, $own, 'receipt', $locking);
             }
 
-            // Aliases are looked up across accounts: a different account for a known alias is a conflict.
+            // Aliases are looked up across accounts: a different account for a known alias is a conflict. Always a
+            // locking read: no unique key spans accounts, so only its gap lock stops two accounts adding one alias.
             $hits = [];
 
             foreach ($this->aliasesOf($c) as $type => $value) {
-                $rows = self::locked($db->table('afina_event_aliases')
+                $rows = $db->table('afina_event_aliases')
                     ->where('provider', $c->provider)->where('environment', $c->environment)
-                    ->where('kind', $c->kind)->where('alias_type', $type)->where('alias_value', $value), $locking)?->get() ?? [];
+                    ->where('kind', $c->kind)->where('alias_type', $type)->where('alias_value', $value)
+                    ->lockForUpdate()->get();
 
                 foreach ($rows as $row) {
                     $hits[$row->fact_id] = $type;

@@ -126,13 +126,13 @@ it('rejects malformed candidates', function () {
         ->toThrow(FactException::class);
 });
 
-it('records a new fact, its aliases and a quarantine without a locking read of rows not there yet', function () {
+it('records a new fact and a quarantine without a locking read of fact rows not there yet', function () {
     $statements = afinaLockedStatements();
     $this->registry->record(afinaCandidate(['aliases' => ['charge' => 'ch_1']]));
     $this->registry->record(afinaCandidate(['amount' => 1001]));
 
     $locked = array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'for update')
-        && (str_contains($sql, 'afina_facts') || str_contains($sql, 'afina_event_aliases')));
+        && str_contains($sql, 'from "afina_facts"'));
 
     expect(array_values($locked))->toHaveCount(1) // the accepted fact the quarantined replay is compared with
         ->and(DB::table('afina_facts')->count())->toBe(2);
