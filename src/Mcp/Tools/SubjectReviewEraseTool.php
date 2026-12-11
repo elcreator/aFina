@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.subject.review.erase')]
-#[Description('DESTRUCTIVE, personal data, opt-in: erase one needs_review row an erasure left (tombstoned as the erasure did, audited). Cannot be undone. Read the row and tell the owner what it holds first; confirm=true only after they agreed to erase exactly this row. Off unless the owner enabled mcp.subject_tools.')]
+#[Description('DESTRUCTIVE, personal data, opt-in: erase one needs_review row an erasure left (tombstoned as the erasure did, audited). Cannot be undone. Read the row (afina.subject.review.row) and tell the owner what it holds first, then pass its version: refused if the row changed since; confirm=true only after they agreed to erase exactly this row. Off unless the owner enabled mcp.subject_tools.')]
 class SubjectReviewEraseTool extends AfinaTool implements DestructiveSite, WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
@@ -42,6 +42,7 @@ class SubjectReviewEraseTool extends AfinaTool implements DestructiveSite, Write
             'erasure' => $schema->string()->description('Erasure id whose review rows are decided')->required(),
             'location' => $schema->string()->description('Location of the row, as listed by afina.subject.review')->required(),
             'id' => $schema->string()->description('Row id, as listed by afina.subject.review')->required(),
+            'version' => $schema->string()->description('The row\'s version from afina.subject.review.row; refused if the row changed since it was read')->required(),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept with the decision')->required(),
             'confirm' => $schema->boolean()->description('Must be true, set only after the owner agreed to erase exactly this row')->required(),
         ];

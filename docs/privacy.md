@@ -30,9 +30,12 @@ Reviewing the rows:
   repeat.
 - After an erasure the subject's refs are gone, so the subject may no longer match the same rows. The erasure
   therefore stores every row it left (not just the first page) in `afina_erasure_review`, and
-  `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows.
+  `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows, and `--show=<id>` prints
+  one listed row's stored content (personal data) with its `version`, a hash of the reviewed columns.
 - Each row of an erasure gets one decision: `--keep=<id> --reason=...` (the reason is mandatory) or
-  `--erase=<id> --reason=... --force`. Erase changes the row the way the erasure changed its typed matches
+  `--erase=<id> --row-version=<version> --reason=... --force`. Erase needs the version of the row as read and is
+  refused ("changed since it was read; read it again") when the row changed since, so only what was reviewed is
+  erased. Erase changes the row the way the erasure changed its typed matches
   (tombstone, cleared body or snapshot, restricted document; an event's deliveries too). The subject's identifiers
   were already marked by the erasure. The decision is stored with actor, time and reason, and a decided row is no
   longer listed. An event decided erase is not listed again for any subject: its tombstone keeps amounts that may equal
@@ -40,8 +43,9 @@ Reviewing the rows:
 - The admin operations `subjectReview`, `subjectReviewRow` and `subjectReviewDecide` do the same.
 
 An assistant can run the review via MCP (opt-in, as below): `afina.subject.review` lists a page,
-`afina.subject.review.row` returns one listed row's stored content (the reviewed columns, an event's payload only),
-`afina.subject.review.keep` records a keep, and `afina.subject.review.erase` erases a row. Erase is destructive: it goes
+`afina.subject.review.row` returns one listed row's stored content (the reviewed columns, an event's payload only)
+and its `version`,
+`afina.subject.review.keep` records a keep, and `afina.subject.review.erase` erases a row given that version. Erase is destructive: it goes
 through the eMCP destructive gate and needs `confirm=true`. Reading a row sends its content, which is personal
 data, to the AI provider. Only rows on the review list can be read, and every call is audited with the actor, a keyed
 hash of the subject or the erasure id, the location and row id, never the content. The operator, or the

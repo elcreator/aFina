@@ -1765,7 +1765,11 @@ final class Operations
                 throw AdminFailure::refused('That row is not on the review list of this subject: only listed rows can be read.', 403);
             }
 
-            return ['row' => SecretMask::tree($row, [], 20000)];
+            // The version is a hash, not a secret: kept out of the mask, which would hide it.
+            $version = $row['version'];
+            unset($row['version']);
+
+            return ['row' => SecretMask::tree($row, [], 20000) + ['version' => $version]];
         }, true, $context, true);
     }
 
@@ -1773,7 +1777,7 @@ final class Operations
      * Records the decision on one row an erasure left for review. `erase` is destructive: behind the destructive gate
      * and confirm, as the erasure. `keep` needs its reason too. The audit line names the erasure, row and decision.
      *
-     * @param array<string, mixed> $a erasure, location, id, decision (erase or keep), reason, confirm
+     * @param array<string, mixed> $a erasure, location, id, decision (erase or keep), version (the row's, as read; erase needs it), reason, confirm
      */
     public function subjectReviewDecide(array $a): array
     {
@@ -1791,7 +1795,9 @@ final class Operations
                 $this->confirmed($a);
             }
 
-            return ['decision' => $this->subjects()->decide($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64), $decision, $this->access->actorId(), $reason)];
+            $version = $decision === 'erase' ? $this->required($a, 'version', 64) : (is_scalar($a['version'] ?? null) ? mb_substr((string) $a['version'], 0, 64) : null);
+
+            return ['decision' => $this->subjects()->decide($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64), $decision, $this->access->actorId(), $reason, $version)];
         }, true, $context, true);
     }
 

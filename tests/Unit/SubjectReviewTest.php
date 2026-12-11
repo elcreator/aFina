@@ -118,7 +118,7 @@ it('reads one row on the review list, the payload of an event, and nothing off t
     afinaQa23Receipt('b1', "buyer \"42\" broken \xff");
     afinaQa23Receipt('t1', '{"customer_id":"42"}');
 
-    expect($this->data->reviewRow($this->jana, 'webhook_receipts', 'u1'))->toBe(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+    expect($this->data->reviewRow($this->jana, 'webhook_receipts', 'u1'))->toMatchArray(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
         ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'b1')['content']['body'])->toBe("buyer \"42\" broken ?")
         ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 't1'))->toBeNull()
         ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'missing'))->toBeNull();
@@ -149,7 +149,7 @@ it('keeps every review row of an erasure, so they can be listed and read later b
         ->and($stored)->toBe($result['needs_review'])
         ->and($seen)->toBe([...array_map(static fn ($i) => sprintf('o%03d', $i), range(0, 202)), 'x1'])
         ->and($this->data->review($id, 'facts', null, 10))->toBe(['rows' => [], 'next' => null])
-        ->and($this->data->reviewRow($id, 'webhook_receipts', 'x1'))->toBe(['id' => 'x1', 'reason' => 'not_json', 'content' => ['body' => 'payer cus_JANA42 broken']])
+        ->and($this->data->reviewRow($id, 'webhook_receipts', 'x1'))->toMatchArray(['id' => 'x1', 'reason' => 'not_json', 'content' => ['body' => 'payer cus_JANA42 broken']])
         ->and($this->data->reviewRow($id, 'webhook_receipts', 'r9'))->toBeNull()
         ->and(fn () => $this->data->review('00000000-0000-0000-0000-000000000000', 'webhook_receipts', null, 10))->toThrow(InvalidArgumentException::class);
 });
@@ -172,7 +172,7 @@ it('erases one decided review row of an erasure through the erase path and leave
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
     Carbon::setTestNow('2026-12-12 09:00:00');
 
-    $decided = $this->data->decide($id, 'webhook_receipts', 'u1', 'erase', 'dpo', 'the buyer is the subject');
+    $decided = $this->data->decide($id, 'webhook_receipts', 'u1', 'erase', 'dpo', 'the buyer is the subject', $this->data->reviewRow($id, 'webhook_receipts', 'u1')['version']);
     $entry = DB::table('afina_erasure_review')->where('erasure_id', $id)->where('row_id', 'u1')->first();
 
     expect($decided)->toMatchArray(['erasure_id' => $id, 'location' => 'webhook_receipts', 'id' => 'u1', 'decision' => 'erase'])
@@ -215,7 +215,7 @@ it('tombstones a decided event and no longer lists it for the subject, though th
 
     expect(array_column($this->data->review($id, 'events')['rows'], 'id'))->toBe([$event->event_id]);
 
-    $this->data->decide($id, 'events', $event->event_id, 'erase', 'dpo', 'the buyer is the subject');
+    $this->data->decide($id, 'events', $event->event_id, 'erase', 'dpo', 'the buyer is the subject', $this->data->reviewRow($id, 'events', $event->event_id)['version']);
 
     expect(DB::table('afina_events')->where('event_id', $event->event_id)->value('payload'))->not->toContain('Secret Person')
         ->and(DB::table('afina_events')->where('event_id', $event->event_id)->value('erased_at'))->not->toBeNull()
@@ -233,9 +233,13 @@ it('records decisions from the console: keep with a reason, erase only with --fo
     [$kept] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => 'u2', '--reason' => 'a quantity'], [$this->data]);
     [$dry, $dryOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject'], [$this->data]);
     $before = DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body');
-    [$erased] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject', '--force' => true], [$this->data]);
+    [$noVersion] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject', '--force' => true], [$this->data]);
+    [$shown, $shownOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--show' => 'u1'], [$this->data]);
+    $version = json_decode($shownOut, true)['version'];
+    [$erased] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--row-version' => $version, '--reason' => 'the subject', '--force' => true], [$this->data]);
 
-    expect([$noReason, $kept, $dry, $erased])->toBe([1, 0, 1, 0])
+    expect([$noReason, $kept, $dry, $noVersion, $shown, $erased])->toBe([1, 0, 1, 1, 0, 0])
+        ->and($shownOut)->toContain('Secret Person')
         ->and($dryOut)->toContain('--force')
         ->and($before)->toContain('Secret Person')
         ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
@@ -270,7 +274,7 @@ it('lists a source copy for review again once it holds the id anew after an eras
         'last_snapshot' => '{"buyer":"42"}', 'last_fingerprint' => 'sha256:' . str_repeat('0', 64), 'updated_at' => Carbon::now()]);
     $stateId = (string) DB::table('afina_source_state')->value('id');
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
-    $this->data->decide($id, 'source_state', $stateId, 'erase', 'dpo', 'the buyer is the subject');
+    $this->data->decide($id, 'source_state', $stateId, 'erase', 'dpo', 'the buyer is the subject', $this->data->reviewRow($id, 'source_state', $stateId)['version']);
     DB::table('afina_source_state')->where('id', $stateId)->update(['last_snapshot' => '{"buyer":"42"}']);
 
     expect(array_column($this->data->review($this->jana, 'source_state')['rows'], 'id'))->toBe([$stateId]);
@@ -285,4 +289,25 @@ it('points the erasure output at the erasure\'s review list for the next page', 
     $id = DB::table('afina_erasures')->value('id');
 
     expect($out)->toContain("next page: afina:subject:review --erasure={$id} --location=webhook_receipts --after=o199");
+});
+
+it('refuses an erase decision without the version or with one of a row that changed since it was read, and erases with the current one', function () {
+    DB::table('afina_source_state')->insert(['source' => 'shop', 'environment' => 'live', 'local_type' => 'cart', 'local_id' => '9', 'revision' => 1,
+        'last_snapshot' => '{"buyer":"42"}', 'last_fingerprint' => 'sha256:' . str_repeat('0', 64), 'updated_at' => Carbon::now()]);
+    $stateId = (string) DB::table('afina_source_state')->value('id');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    $read = $this->data->reviewRow($id, 'source_state', $stateId);
+    DB::table('afina_source_state')->where('id', $stateId)->update(['last_snapshot' => '{"buyer":"42","name":"Another Customer"}']);
+
+    expect(fn () => $this->data->decide($id, 'source_state', $stateId, 'erase', 'dpo', 'the subject'))->toThrow(InvalidArgumentException::class, 'version')
+        ->and(fn () => $this->data->decide($id, 'source_state', $stateId, 'erase', 'dpo', 'the subject', $read['version']))->toThrow(InvalidArgumentException::class, 'changed since it was read')
+        ->and(fn () => $this->data->decide($id, 'source_state', $stateId, 'keep', 'dpo', 'not hers', $read['version']))->toThrow(InvalidArgumentException::class, 'changed since it was read')
+        ->and(DB::table('afina_source_state')->where('id', $stateId)->value('last_snapshot'))->toContain('Another Customer')
+        ->and(DB::table('afina_erasure_review')->where('row_id', $stateId)->value('decision'))->toBeNull()
+        ->and($read['version'])->toMatch('/^[0-9a-f]{64}$/')
+        ->and(json_encode($read['version']))->not->toContain('buyer');
+
+    $this->data->decide($id, 'source_state', $stateId, 'erase', 'dpo', 'the subject', $this->data->reviewRow($id, 'source_state', $stateId)['version']);
+
+    expect(DB::table('afina_source_state')->where('id', $stateId)->value('last_snapshot'))->toBeNull();
 });

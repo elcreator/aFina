@@ -148,9 +148,9 @@ final class SubjectData
     /**
      * The stored content of one row on the subject's review list, for an operator or assistant to decide: the reviewed
      * columns, decoded when they are JSON (an event's payload only), else as text. Null when the row is not listed.
-     * Personal data by design.
+     * Personal data by design. `version` is a hash of the stored reviewed columns: an erase decision must pass it back.
      *
-     * @return ?array{id: string, reason: string, content: array<string, mixed>}
+     * @return ?array{id: string, reason: string, content: array<string, mixed>, version: string}
      */
     public function reviewRow(SubjectSelector|string $subject, string $location, string $id): ?array
     {
@@ -160,13 +160,38 @@ final class SubjectData
         if (is_string($subject)) {
             $reason = $this->left($db, $subject, $location)->where('row_id', $id)->value('reason');
 
-            return $reason === null ? null : ['id' => $id, 'reason' => (string) $reason, 'content' => $this->content($db, $location, $id)];
+            return $reason === null ? null : ['id' => $id, 'reason' => (string) $reason] + $this->read($db, $location, $id);
         }
 
         [, $rows, $locals, $externals] = $this->locate($db, $subject);
         $listed = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), null, 1, false, $id)['rows'][0] ?? null;
 
-        return $listed === null ? null : $listed + ['content' => $this->content($db, $location, $id)];
+        return $listed === null ? null : $listed + $this->read($db, $location, $id);
+    }
+
+    /** @return array{content: array<string, mixed>, version: string} */
+    private function read(DbConnection $db, string $location, string $id): array
+    {
+        $row = $this->stored($db, $location, $id);
+
+        return ['content' => $this->content($location, $row), 'version' => self::version($location, $row)];
+    }
+
+    /** @return array<string, mixed> the stored reviewed columns of one row, empty when it is gone */
+    private function stored(DbConnection $db, string $location, string $id, bool $lock = false): array
+    {
+        [$key, $columns] = self::REVIEWED[$location];
+        $query = $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id);
+
+        return (array) ($lock ? $query->lockForUpdate() : $query)->first($columns);
+    }
+
+    /** Hash of the stored reviewed columns; values as strings, so drivers that return numbers differently agree. */
+    private static function version(string $location, array $row): string
+    {
+        $values = array_map(static fn (string $c) => isset($row[$c]) ? (string) $row[$c] : null, self::REVIEWED[$location][1]);
+
+        return hash('sha256', serialize($values));
     }
 
     /** The outstanding review rows of an erasure in one location. */
@@ -179,14 +204,15 @@ final class SubjectData
         return $db->table('afina_erasure_review')->where('erasure_id', $erasureId)->where('location', $location)->whereNull('decision');
     }
 
-    /** @return array<string, mixed> */
-    private function content(DbConnection $db, string $location, string $id): array
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function content(string $location, array $row): array
     {
-        [$key, $columns] = self::REVIEWED[$location];
-        $row = (array) $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id)->first($columns);
         $content = [];
 
-        foreach ($columns as $column) {
+        foreach (self::REVIEWED[$location][1] as $column) {
             $value = $row[$column] ?? null;
             $decoded = is_string($value) ? self::decode($value) : null;
             $content[$column] = $decoded === null ? (is_string($value) ? mb_scrub($value, 'UTF-8') : $value)
@@ -482,13 +508,15 @@ final class SubjectData
     /**
      * Records the decision on one row an erasure left for review: `erase` erases that row as the erasure erased its
      * typed matches (the erasure already marked the subject's identifiers), `keep` leaves it. Both need an actor and a
-     * reason; a decided row is listed no more and cannot be decided again.
+     * reason; a decided row is listed no more and cannot be decided again. `erase` needs the `version` reviewRow gave
+     * and is refused when the row changed since; `keep` checks a version only when one is given.
      *
      * @return array{erasure_id: string, location: string, id: string, decision: string, decided_at: string}
      */
-    public function decide(string $erasureId, string $location, string $id, string $decision, string $actorId, string $reason): array
+    public function decide(string $erasureId, string $location, string $id, string $decision, string $actorId, string $reason, ?string $version = null): array
     {
         $actorId = trim($actorId);
+        $version = trim((string) $version);
         $reason = trim($reason);
 
         if (!in_array($decision, ['erase', 'keep'], true)) {
@@ -499,11 +527,15 @@ final class SubjectData
             throw new \InvalidArgumentException('A decision needs an actor and a reason.');
         }
 
+        if ($decision === 'erase' && $version === '') {
+            throw new \InvalidArgumentException('An erase decision needs the version of the row as read: read the row first.');
+        }
+
         self::checkPage($location, $id);
         $removed = [];
         $now = Carbon::now();
 
-        $this->db()->transaction(function (DbConnection $db) use ($erasureId, $location, $id, $decision, $actorId, $reason, $now, &$removed) {
+        $this->db()->transaction(function (DbConnection $db) use ($erasureId, $location, $id, $decision, $actorId, $reason, $version, $now, &$removed) {
             // The conditional update claims the row, so two decisions cannot both apply.
             $claimed = $this->left($db, $erasureId, $location)->where('row_id', $id)->update([
                 'decision' => $decision, 'decision_reason' => mb_substr($reason, 0, 255), 'decided_by' => mb_substr($actorId, 0, 64), 'decided_at' => $now,
@@ -511,6 +543,11 @@ final class SubjectData
 
             if ($claimed !== 1) {
                 throw new \InvalidArgumentException('That row is not an outstanding review row of this erasure.');
+            }
+
+            // Checked under the row lock, so what is erased is what the reviewer read.
+            if ($version !== '' && !hash_equals(self::version($location, $this->stored($db, $location, $id, true)), $version)) {
+                throw new \InvalidArgumentException('That row changed since it was read; read it again.');
             }
 
             if ($decision === 'erase') {

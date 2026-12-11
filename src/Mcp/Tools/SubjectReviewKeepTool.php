@@ -36,6 +36,7 @@ class SubjectReviewKeepTool extends AfinaTool implements WritesSite
             'erasure' => $schema->string()->description('Erasure id whose review rows are decided')->required(),
             'location' => $schema->string()->description('Location of the row, as listed by afina.subject.review')->required(),
             'id' => $schema->string()->description('Row id, as listed by afina.subject.review')->required(),
+            'version' => $schema->string()->description('Optional: the row\'s version from afina.subject.review.row; refused if the row changed since'),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept with the decision')->required(),
         ];
     }

@@ -160,7 +160,8 @@ it('reads the stored content of a row on the subject\'s review list for an assis
     $noReason = $read('u1', []);
     $log = afinaMcpLog()->records;
 
-    expect($listed['row'])->toBe(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+    expect($listed['row'])->toMatchArray(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+        ->and($listed['row']['version'])->toMatch('/^[0-9a-f]{64}$/')
         ->and($typed['error'])->toBe('refused')
         ->and($other['error'])->toBe('refused')
         ->and(json_encode([$typed, $other]))->not->toContain('Person')
@@ -201,12 +202,17 @@ it('records review decisions via MCP: keep with a reason, erase only confirmed b
     $bySubject = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $this->subject + ['location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'x', 'confirm' => true])['data'];
     $keepNoReason = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row('u2'))['data'];
     $kept = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row('u2') + ['reason' => '42 is a quantity'])['data'];
-    $erased = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $noVersion = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $version = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u1') + ['reason' => 'request'])['data']['row']['version'];
+    $stale = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['version' => str_repeat('0', 64), 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $erased = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['version' => $version, 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
     $left = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts'])['data'];
 
     expect($unconfirmed['error'])->toBe('invalid')
         ->and($bySubject['error'])->toBe('invalid')
         ->and($keepNoReason['error'])->toBe('invalid')
+        ->and($noVersion['error'])->toBe('invalid')
+        ->and($stale['error'])->toBe('invalid')
         ->and($kept['decision'])->toMatchArray(['id' => 'u2', 'decision' => 'keep'])
         ->and($erased['decision'])->toMatchArray(['id' => 'u1', 'decision' => 'erase'])
         ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
