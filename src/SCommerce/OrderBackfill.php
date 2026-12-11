@@ -282,9 +282,11 @@ final class OrderBackfill
 
         if ($over && $recorded !== [] && ($now['status'] ?? null) !== self::CANCELLING && in_array($now['status'] ?? null, self::ACTIVE, true) && (string) ($now['job_id'] ?? '') === $job) {
             // One automatic retry at the end of the run; what still fails stays recorded.
+            $before = count($recorded);
             [$recorded, $recovered, $lastError] = $this->retryRecorded($recorded, (int) $state['upper_id'], $lastError);
             $published += $recovered;
-            $errors -= $recovered;
+            // Every failure that left the list (sent, sent elsewhere, deleted) is no longer an error.
+            $errors -= $before - count($recorded);
         }
 
         if (count($recorded) > self::MAX_FAILED) {

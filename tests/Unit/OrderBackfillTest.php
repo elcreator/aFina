@@ -957,6 +957,23 @@ it('does not start the automatic retry when the run was cancelled during its las
         ->and($run->status()['status'])->toBeIn(['cancelling', 'cancelled']);
 });
 
+it('no longer counts as errors a failed order that was deleted before the automatic retry', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $flaky->hook = static function (int $id) {
+        if ($id === 3) {
+            \AfinaTests\Fake\FakeOrder::query()->whereKey(2)->forceDelete();
+        }
+    };
+
+    $run->step(10);
+
+    expect($run->status())->toMatchArray(['status' => 'done', 'published' => 2, 'errors' => 0, 'failed' => []]);
+});
+
 it('has English strings for the completed-with-errors status and the retry button', function () {
     $lang = require afinaPath('lang/en/global.php');
 
