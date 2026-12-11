@@ -147,7 +147,7 @@ it('converts marks written as plain sha256 in place, once', function () {
         ['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false],
         ['identifier_hash' => hash('sha256', "connection\0c1\0cus_AbC123"), 'erasure_id' => 'e-old', 'keyed' => false],
     ]);
-    (new Erasures())->remember('e-new', ['petr@example.com']);
+    (new Erasures())->remember(afinaRowId('e-new'), ['petr@example.com']);
     $erasures = new Erasures();
 
     expect($erasures->isErased('jana@example.com'))->toBeTrue();
@@ -199,13 +199,13 @@ it('never matches a plain digest against a keyed mark or a keyed hash against a 
 });
 
 it('drops a plain mark whose keyed twin already exists', function () {
-    (new Erasures())->remember('e-new', ['jana@example.com']);
+    (new Erasures())->remember(afinaRowId('e-new'), ['jana@example.com']);
     DB::table('afina_erasure_marks')->insert(['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false]);
 
     afinaQa14KeyMarks();
 
     expect(DB::table('afina_erasure_marks')->count())->toBe(1)
-        ->and(DB::table('afina_erasure_marks')->value('erasure_id'))->toBe('e-new');
+        ->and(DB::table('afina_erasure_marks')->value('erasure_id'))->toBe(afinaRowId('e-new'));
 });
 
 it('refuses to convert plain marks without a pepper and leaves them as they are', function () {

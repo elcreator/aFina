@@ -41,9 +41,9 @@ afterEach(function () {
 
 it('pages through the review rows of a location in key order with no gap or repeat', function () {
     for ($i = 0; $i < 203; $i++) {
-        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42"}');
+        afinaQa23Receipt(afinaRowId(sprintf('o%03d', $i)), '{"buyer":"42"}');
     }
-    afinaQa23Receipt('t1', '{"customer_id":"42"}');
+    afinaQa23Receipt(afinaRowId('t1'), '{"customer_id":"42"}');
 
     $seen = [];
     $pages = 0;
@@ -56,36 +56,36 @@ it('pages through the review rows of a location in key order with no gap or repe
     } while ($after !== null && $pages < 10);
 
     expect($pages)->toBe(3)
-        ->and($seen)->toBe(array_map(static fn ($i) => sprintf('o%03d', $i), range(0, 202)))
-        ->and($page['rows'][0])->toBe(['id' => 'o200', 'reason' => 'bare_local_id']);
+        ->and($seen)->toBe(array_map(static fn ($i) => afinaRowId(sprintf('o%03d', $i)), range(0, 202)))
+        ->and($page['rows'][0])->toBe(['id' => afinaRowId('o200'), 'reason' => 'bare_local_id']);
 });
 
 it('keeps the cursor stable when rows are erased between pages', function () {
     for ($i = 0; $i < 9; $i++) {
-        afinaQa23Receipt('o' . $i, '{"buyer":"42"}');
+        afinaQa23Receipt(afinaRowId('o' . $i), '{"buyer":"42"}');
     }
 
     $first = $this->data->review($this->jana, 'webhook_receipts', null, 3);
-    DB::table('afina_webhook_receipts')->whereIn('id', ['o1', 'o4'])->update(['body' => null]);
+    DB::table('afina_webhook_receipts')->whereIn('id', [afinaRowId('o1'), afinaRowId('o4')])->update(['body' => null]);
     $second = $this->data->review($this->jana, 'webhook_receipts', $first['next'], 3);
 
-    expect(array_column($first['rows'], 'id'))->toBe(['o0', 'o1', 'o2'])
-        ->and($first['next'])->toBe('o2')
-        ->and(array_column($second['rows'], 'id'))->toBe(['o3', 'o5', 'o6'])
-        ->and($second['next'])->toBe('o6');
+    expect(array_column($first['rows'], 'id'))->toBe([afinaRowId('o0'), afinaRowId('o1'), afinaRowId('o2')])
+        ->and($first['next'])->toBe(afinaRowId('o2'))
+        ->and(array_column($second['rows'], 'id'))->toBe([afinaRowId('o3'), afinaRowId('o5'), afinaRowId('o6')])
+        ->and($second['next'])->toBe(afinaRowId('o6'));
 });
 
 it('gives the find result a next cursor per location after its first page', function () {
     for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 2; $i++) {
-        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42"}');
+        afinaQa23Receipt(afinaRowId(sprintf('o%03d', $i)), '{"buyer":"42"}');
     }
 
     $review = $this->data->find($this->jana)['needs_review'];
     $rest = $this->data->review($this->jana, 'webhook_receipts', $review['webhook_receipts']['next'], 50);
 
-    expect($review['webhook_receipts']['next'])->toBe(sprintf('o%03d', SubjectData::REVIEW_LIMIT - 1))
+    expect($review['webhook_receipts']['next'])->toBe(afinaRowId(sprintf('o%03d', SubjectData::REVIEW_LIMIT - 1)))
         ->and($review['facts']['next'])->toBeNull()
-        ->and(array_column($rest['rows'], 'id'))->toBe(['o200', 'o201'])
+        ->and(array_column($rest['rows'], 'id'))->toBe([afinaRowId('o200'), afinaRowId('o201')])
         ->and($rest['next'])->toBeNull();
 });
 
@@ -96,31 +96,33 @@ it('refuses an unknown location and a cursor that is not a key of the location',
 
 it('pages through the rows to review in the console and points find at the next page', function () {
     for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 1; $i++) {
-        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42","name":"Secret Person"}');
+        afinaQa23Receipt(afinaRowId(sprintf('o%03d', $i)), '{"buyer":"42","name":"Secret Person"}');
     }
     $args = ['--local' => ['customer:42']];
 
-    [$code, $page] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'webhook_receipts', '--after' => 'o197', '--limit' => '2'], [$this->data]);
-    [, $last] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'webhook_receipts', '--after' => 'o199'], [$this->data]);
+    [$code, $page] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'webhook_receipts', '--after' => afinaRowId('o197'), '--limit' => '2'], [$this->data]);
+    [, $last] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'webhook_receipts', '--after' => afinaRowId('o199')], [$this->data]);
     [$bad] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--location' => 'nowhere'], [$this->data]);
     [, $found] = afinaQa23Run(new SubjectFindCommand(), $args, [$this->data]);
 
     expect($code)->toBe(0)
-        ->and(preg_split('/\R/', trim($page)))->toBe(['o198 bare_local_id', 'o199 bare_local_id', 'next: --after=o199'])
-        ->and(preg_split('/\R/', trim($last)))->toBe(['o200 bare_local_id', 'end of list'])
+        ->and(preg_split('/\R/', trim($page)))->toBe([afinaRowId('o198') . ' bare_local_id', afinaRowId('o199') . ' bare_local_id', 'next: --after=' . afinaRowId('o199')])
+        ->and(preg_split('/\R/', trim($last)))->toBe([afinaRowId('o200') . ' bare_local_id', 'end of list'])
         ->and($page . $last)->not->toContain('Secret Person')
         ->and($bad)->toBe(1)
-        ->and($found)->toContain('+1 more, next page: afina:subject:review --location=webhook_receipts --after=o199');
+        ->and($found)->toContain('+1 more, next page: afina:subject:review --location=webhook_receipts --after=' . afinaRowId('o199'));
 });
 
 it('reads one row on the review list, the payload of an event, and nothing off the list', function () {
-    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
-    afinaQa23Receipt('b1', "buyer \"42\" broken \xff");
-    afinaQa23Receipt('t1', '{"customer_id":"42"}');
+    afinaQa23Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
+    // A server text column refuses text that is not valid UTF-8: only SQLite can hold it.
+    $server = afinaOnServer();
+    $server || afinaQa23Receipt(afinaRowId('b1'), "buyer \"42\" broken \xff");
+    afinaQa23Receipt(afinaRowId('t1'), '{"customer_id":"42"}');
 
-    expect($this->data->reviewRow($this->jana, 'webhook_receipts', 'u1'))->toMatchArray(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
-        ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'b1')['content']['body'])->toBe("buyer \"42\" broken ?")
-        ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 't1'))->toBeNull()
+    expect($this->data->reviewRow($this->jana, 'webhook_receipts', afinaRowId('u1')))->toMatchArray(['id' => afinaRowId('u1'), 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+        ->and($server || $this->data->reviewRow($this->jana, 'webhook_receipts', afinaRowId('b1'))['content']['body'] === "buyer \"42\" broken ?")->toBeTrue()
+        ->and($this->data->reviewRow($this->jana, 'webhook_receipts', afinaRowId('t1')))->toBeNull()
         ->and($this->data->reviewRow($this->jana, 'webhook_receipts', 'missing'))->toBeNull();
 });
 
@@ -128,9 +130,9 @@ it('keeps every review row of an erasure, so they can be listed and read later b
     (new \Elcreator\aFina\References\ExternalReferenceRepository())->attach(new \Elcreator\aFina\References\ReferenceBinding(
         new \Elcreator\aFina\References\ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_JANA42'));
     for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 3; $i++) {
-        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42"}');
+        afinaQa23Receipt(afinaRowId(sprintf('o%03d', $i)), '{"buyer":"42"}');
     }
-    afinaQa23Receipt('x1', 'payer cus_JANA42 broken');
+    afinaQa23Receipt(afinaRowId('x1'), 'payer cus_JANA42 broken');
 
     $result = $this->data->erase($this->jana, 'dpo', 'subject request');
     $id = $result['erasure_id'];
@@ -145,60 +147,60 @@ it('keeps every review row of an erasure, so they can be listed and read later b
 
     expect($result['needs_review']['webhook_receipts']['rows'])->toHaveCount(SubjectData::REVIEW_LIMIT)
         ->and($result['needs_review']['webhook_receipts']['overflow'])->toBe(4)
-        ->and($result['needs_review']['webhook_receipts']['next'])->toBe('o199')
-        ->and($stored)->toBe($result['needs_review'])
-        ->and($seen)->toBe([...array_map(static fn ($i) => sprintf('o%03d', $i), range(0, 202)), 'x1'])
+        ->and($result['needs_review']['webhook_receipts']['next'])->toBe(afinaRowId('o199'))
+        ->and(afinaCanon($stored))->toBe(afinaCanon($result['needs_review']))
+        ->and($seen)->toBe([...array_map(static fn ($i) => afinaRowId(sprintf('o%03d', $i)), range(0, 202)), afinaRowId('x1')])
         ->and($this->data->review($id, 'facts', null, 10))->toBe(['rows' => [], 'next' => null])
-        ->and($this->data->reviewRow($id, 'webhook_receipts', 'x1'))->toMatchArray(['id' => 'x1', 'reason' => 'not_json', 'content' => ['body' => 'payer cus_JANA42 broken']])
+        ->and($this->data->reviewRow($id, 'webhook_receipts', afinaRowId('x1')))->toMatchArray(['id' => afinaRowId('x1'), 'reason' => 'not_json', 'content' => ['body' => 'payer cus_JANA42 broken']])
         ->and($this->data->reviewRow($id, 'webhook_receipts', 'r9'))->toBeNull()
         ->and(fn () => $this->data->review('00000000-0000-0000-0000-000000000000', 'webhook_receipts', null, 10))->toThrow(InvalidArgumentException::class);
 });
 
 it('lists the review rows of an erasure in the console by erasure id', function () {
-    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
 
     [$code, $out] = afinaQa23Run(new SubjectReviewCommand(), ['--erasure' => $id, '--location' => 'webhook_receipts'], [$this->data]);
     [$bad] = afinaQa23Run(new SubjectReviewCommand(), ['--erasure' => 'nope', '--location' => 'webhook_receipts'], [$this->data]);
 
     expect($code)->toBe(0)
-        ->and(preg_split('/\R/', trim($out)))->toBe(['u1 bare_local_id', 'end of list'])
+        ->and(preg_split('/\R/', trim($out)))->toBe([afinaRowId('u1') . ' bare_local_id', 'end of list'])
         ->and($bad)->toBe(1);
 });
 
 it('erases one decided review row of an erasure through the erase path and leaves the others', function () {
-    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
-    afinaQa23Receipt('u2', '{"buyer":"42","name":"Kept Person"}');
+    afinaQa23Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23Receipt(afinaRowId('u2'), '{"buyer":"42","name":"Kept Person"}');
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
     Carbon::setTestNow('2026-12-12 09:00:00');
 
-    $decided = $this->data->decide($id, 'webhook_receipts', 'u1', 'erase', 'dpo', 'the buyer is the subject', $this->data->reviewRow($id, 'webhook_receipts', 'u1')['version']);
-    $entry = DB::table('afina_erasure_review')->where('erasure_id', $id)->where('row_id', 'u1')->first();
+    $decided = $this->data->decide($id, 'webhook_receipts', afinaRowId('u1'), 'erase', 'dpo', 'the buyer is the subject', $this->data->reviewRow($id, 'webhook_receipts', afinaRowId('u1'))['version']);
+    $entry = DB::table('afina_erasure_review')->where('erasure_id', $id)->where('row_id', afinaRowId('u1'))->first();
 
-    expect($decided)->toMatchArray(['erasure_id' => $id, 'location' => 'webhook_receipts', 'id' => 'u1', 'decision' => 'erase'])
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body_hash'))->toBe(\Elcreator\aFina\Webhooks\WebhookReceipts::erasedHash('u1'))
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u2')->value('body'))->toContain('Kept Person')
+    expect($decided)->toMatchArray(['erasure_id' => $id, 'location' => 'webhook_receipts', 'id' => afinaRowId('u1'), 'decision' => 'erase'])
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body_hash'))->toBe(\Elcreator\aFina\Webhooks\WebhookReceipts::erasedHash(afinaRowId('u1')))
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u2'))->value('body'))->toContain('Kept Person')
         ->and([$entry->decision, $entry->decided_by, $entry->decision_reason])->toBe(['erase', 'dpo', 'the buyer is the subject'])
         ->and(Carbon::parse($entry->decided_at)->toDateTimeString())->toBe('2026-12-12 09:00:00')
-        ->and(array_column($this->data->review($id, 'webhook_receipts')['rows'], 'id'))->toBe(['u2'])
-        ->and($this->data->reviewRow($id, 'webhook_receipts', 'u1'))->toBeNull()
-        ->and(fn () => $this->data->decide($id, 'webhook_receipts', 'u1', 'keep', 'dpo', 'again'))->toThrow(InvalidArgumentException::class);
+        ->and(array_column($this->data->review($id, 'webhook_receipts')['rows'], 'id'))->toBe([afinaRowId('u2')])
+        ->and($this->data->reviewRow($id, 'webhook_receipts', afinaRowId('u1')))->toBeNull()
+        ->and(fn () => $this->data->decide($id, 'webhook_receipts', afinaRowId('u1'), 'keep', 'dpo', 'again'))->toThrow(InvalidArgumentException::class);
 });
 
 it('keeps a decided review row only with a reason and lists it no more', function () {
-    afinaQa23Receipt('u1', '{"buyer":"42","name":"Other Person"}');
+    afinaQa23Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Other Person"}');
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
 
-    expect(fn () => $this->data->decide($id, 'webhook_receipts', 'u1', 'keep', 'dpo', '  '))->toThrow(InvalidArgumentException::class)
-        ->and(fn () => $this->data->decide($id, 'webhook_receipts', 'u1', 'drop', 'dpo', 'why'))->toThrow(InvalidArgumentException::class)
+    expect(fn () => $this->data->decide($id, 'webhook_receipts', afinaRowId('u1'), 'keep', 'dpo', '  '))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => $this->data->decide($id, 'webhook_receipts', afinaRowId('u1'), 'drop', 'dpo', 'why'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => $this->data->decide($id, 'webhook_receipts', 'nope', 'keep', 'dpo', 'why'))->toThrow(InvalidArgumentException::class);
 
-    $this->data->decide($id, 'webhook_receipts', 'u1', 'keep', 'dpo', '42 is a quantity here');
+    $this->data->decide($id, 'webhook_receipts', afinaRowId('u1'), 'keep', 'dpo', '42 is a quantity here');
 
-    expect(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toContain('Other Person')
+    expect(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toContain('Other Person')
         ->and($this->data->review($id, 'webhook_receipts')['rows'])->toBe([])
-        ->and(DB::table('afina_erasure_review')->where('row_id', 'u1')->value('decision_reason'))->toBe('42 is a quantity here');
+        ->and(DB::table('afina_erasure_review')->where('row_id', afinaRowId('u1'))->value('decision_reason'))->toBe('42 is a quantity here');
 });
 
 it('tombstones a decided event and no longer lists it for the subject, though the tombstone keeps an amount equal to the id', function () {
@@ -224,25 +226,25 @@ it('tombstones a decided event and no longer lists it for the subject, though th
 });
 
 it('records decisions from the console: keep with a reason, erase only with --force', function () {
-    afinaQa23Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
-    afinaQa23Receipt('u2', '{"buyer":"42","name":"Other Person"}');
+    afinaQa23Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23Receipt(afinaRowId('u2'), '{"buyer":"42","name":"Other Person"}');
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
     $args = ['--erasure' => $id, '--location' => 'webhook_receipts', '--actor' => 'dpo'];
 
-    [$noReason] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => 'u2'], [$this->data]);
-    [$kept] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => 'u2', '--reason' => 'a quantity'], [$this->data]);
-    [$dry, $dryOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject'], [$this->data]);
-    $before = DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body');
-    [$noVersion] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--reason' => 'the subject', '--force' => true], [$this->data]);
-    [$shown, $shownOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--show' => 'u1'], [$this->data]);
+    [$noReason] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => afinaRowId('u2')], [$this->data]);
+    [$kept] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--keep' => afinaRowId('u2'), '--reason' => 'a quantity'], [$this->data]);
+    [$dry, $dryOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => afinaRowId('u1'), '--reason' => 'the subject'], [$this->data]);
+    $before = DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body');
+    [$noVersion] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => afinaRowId('u1'), '--reason' => 'the subject', '--force' => true], [$this->data]);
+    [$shown, $shownOut] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--show' => afinaRowId('u1')], [$this->data]);
     $version = json_decode($shownOut, true)['version'];
-    [$erased] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => 'u1', '--row-version' => $version, '--reason' => 'the subject', '--force' => true], [$this->data]);
+    [$erased] = afinaQa23Run(new SubjectReviewCommand(), $args + ['--erase' => afinaRowId('u1'), '--row-version' => $version, '--reason' => 'the subject', '--force' => true], [$this->data]);
 
     expect([$noReason, $kept, $dry, $noVersion, $shown, $erased])->toBe([1, 0, 1, 1, 0, 0])
         ->and($shownOut)->toContain('Secret Person')
         ->and($dryOut)->toContain('--force')
         ->and($before)->toContain('Secret Person')
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toBeNull()
         ->and(DB::table('afina_erasure_review')->where('erasure_id', $id)->orderBy('row_id')->pluck('decision')->all())->toBe(['erase', 'keep']);
 });
 
@@ -282,13 +284,13 @@ it('lists a source copy for review again once it holds the id anew after an eras
 
 it('points the erasure output at the erasure\'s review list for the next page', function () {
     for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 1; $i++) {
-        afinaQa23Receipt(sprintf('o%03d', $i), '{"buyer":"42"}');
+        afinaQa23Receipt(afinaRowId(sprintf('o%03d', $i)), '{"buyer":"42"}');
     }
 
     [, $out] = afinaQa23Run(new \Elcreator\aFina\Console\SubjectEraseCommand(), ['--local' => ['customer:42'], '--force' => true, '--actor' => 'dpo', '--reason' => 'request'], [$this->data]);
     $id = DB::table('afina_erasures')->value('id');
 
-    expect($out)->toContain("next page: afina:subject:review --erasure={$id} --location=webhook_receipts --after=o199");
+    expect($out)->toContain("next page: afina:subject:review --erasure={$id} --location=webhook_receipts --after=" . afinaRowId('o199'));
 });
 
 it('refuses an erase decision without the version or with one of a row that changed since it was read, and erases with the current one', function () {
@@ -313,8 +315,8 @@ it('refuses an erase decision without the version or with one of a row that chan
 });
 
 it('copies the stored review rows of an erasure made before the review table into it once', function () {
-    afinaQa23Receipt('u1', '{"buyer":"42"}');
-    afinaQa23Receipt('u2', '{"buyer":"42"}');
+    afinaQa23Receipt(afinaRowId('u1'), '{"buyer":"42"}');
+    afinaQa23Receipt(afinaRowId('u2'), '{"buyer":"42"}');
     $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
     $decided = $this->data->erase(new SubjectSelector([['type' => 'customer', 'id' => '7']]), 'dpo', 'another request')['erasure_id'];
     DB::table('afina_erasure_review')->where('erasure_id', $id)->delete();
@@ -325,7 +327,7 @@ it('copies the stored review rows of an erasure made before the review table int
     $once = DB::table('afina_erasure_review')->count();
     $migration->up();
 
-    expect(array_column($this->data->review($id, 'webhook_receipts')['rows'], 'id'))->toBe(['u1', 'u2'])
+    expect(array_column($this->data->review($id, 'webhook_receipts')['rows'], 'id'))->toBe([afinaRowId('u1'), afinaRowId('u2')])
         ->and(DB::table('afina_erasure_review')->count())->toBe($once)
         ->and(DB::table('afina_erasure_review')->where('erasure_id', $decided)->count())->toBe(1);
 });

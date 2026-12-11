@@ -422,3 +422,12 @@ function afinaRefuseInserts(string $table, string $column, string $value): Closu
         $on = false;
     };
 }
+
+/**
+ * A readable 36-character row id for a fixture label: a shorter value in a char(36) id column comes back padded
+ * with spaces on PostgreSQL, and real ids are uuids. Labels keep their order; `-` pads, so `u1` stays before `u10`.
+ */
+function afinaRowId(string $label): string
+{
+    return str_pad($label, 36, '-');
+}

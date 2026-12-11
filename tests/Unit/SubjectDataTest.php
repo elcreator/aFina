@@ -69,9 +69,9 @@ beforeEach(function () {
 
     $now = Carbon::now();
     DB::table('afina_webhook_receipts')->insert([
-        ['id' => 'r1', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_1', 'body_hash' => 'sha256:aa', 'stored_body_hash' => 'sha256:cc', 'body_size' => 40,
+        ['id' => afinaRowId('r1'), 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_1', 'body_hash' => 'sha256:aa', 'stored_body_hash' => 'sha256:cc', 'body_size' => 40,
             'body' => '{"customer":"cus_JANA","email":"jana@example.com"}', 'state' => 'processed', 'received_at' => $now],
-        ['id' => 'r2', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_2', 'body_hash' => 'sha256:bb', 'stored_body_hash' => null, 'body_size' => 40,
+        ['id' => afinaRowId('r2'), 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_2', 'body_hash' => 'sha256:bb', 'stored_body_hash' => null, 'body_size' => 40,
             'body' => '{"customer":"cus_PETR"}', 'state' => 'processed', 'received_at' => $now],
     ]);
     DB::table('afina_facts')->insert([
@@ -97,7 +97,7 @@ it('exports every location that holds the subject and nothing of others', functi
     expect($export['identifiers'])->toContain('42', 'cus_JANA')->not->toContain('420')
         ->and(array_keys($export['locations']))->toBe(SubjectData::LOCATIONS)
         ->and(array_column($export['locations']['external_refs'], 'external_id'))->toBe(['cus_JANA'])
-        ->and(array_map('rtrim', array_column($export['locations']['webhook_receipts'], 'id')))->toBe(['r1'])
+        ->and(array_map('rtrim', array_column($export['locations']['webhook_receipts'], 'id')))->toBe([afinaRowId('r1')])
         ->and(array_column($export['locations']['facts'], 'receipt_id'))->toBe(['ch_1'])
         ->and(array_column($export['locations']['events'], 'event_id'))->toBe([$this->jana_event ?? $export['locations']['events'][0]['event_id']])
         ->and($export['locations']['events'])->toHaveCount(1)
@@ -118,13 +118,13 @@ it('finds a subject whose value is stored in another case', function () {
 });
 
 it('matches non-email identifiers exactly on PostgreSQL in find and erase', function () {
-    DB::table('afina_webhook_receipts')->insert(['id' => 'r9', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_9', 'body_hash' => 'sha256:dd',
+    DB::table('afina_webhook_receipts')->insert(['id' => afinaRowId('r9'), 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_9', 'body_hash' => 'sha256:dd',
         'stored_body_hash' => null, 'body_size' => 30, 'body' => '{"customer":"customera"}', 'state' => 'processed', 'received_at' => Carbon::now()]);
     $subject = new SubjectSelector([], ['CustomerA']);
 
     expect($this->data->counts($subject)['webhook_receipts'])->toBe(0);
     $this->data->erase($subject, 'dpo', 'request');
-    expect(DB::table('afina_webhook_receipts')->where('id', 'r9')->value('body'))->toBe('{"customer":"customera"}');
+    expect(DB::table('afina_webhook_receipts')->where('id', afinaRowId('r9'))->value('body'))->toBe('{"customer":"customera"}');
 })->skip(getenv('AFINA_TEST_DB') !== 'pgsql', 'PostgreSQL only: SQLite and MySQL LIKE is case-insensitive');
 
 it('replaces personal data with a tombstone and audits the erasure', function () {
@@ -137,8 +137,8 @@ it('replaces personal data with a tombstone and audits the erasure', function ()
         ->and(array_column($stored->redactions, 'path'))->toContain('/email', '/customer_id')
         ->and($row->erased_at)->not->toBeNull()
         ->and($row->canonical_bytes)->not->toContain('jana@example.com')->and($row->payload)->not->toContain('jana@example.com')
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'r1')->value('body'))->toBeNull()
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'r1')->value('stored_body_hash'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('r1'))->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('r1'))->value('stored_body_hash'))->toBeNull()
         ->and(DB::table('afina_facts')->value('context'))->toBeNull()
         ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remote_receipt'))->toBeNull()
         ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remedy'))->toBeNull()
@@ -280,7 +280,7 @@ it('erases the source state of the subject, not that of another type sharing its
 
     expect($result['summary']['source_state'])->toBe(1)
         ->and(DB::table('afina_source_state')->where('local_type', 'customer')->value('last_snapshot'))->toBeNull()
-        ->and(DB::table('afina_source_state')->where('local_type', 'order')->value('last_snapshot'))->toBe('{"total":"9.00"}');
+        ->and(DB::table('afina_source_state')->where('local_type', 'order')->value('last_snapshot'))->json()->toBe(['total' => '9.00']);
 });
 
 function afinaQa02Event(string $type, string $id, array $payload): IntegrationEvent
@@ -355,13 +355,13 @@ it('finds the orders of an Evolution user in source state and journal as the ord
 it('finds a local id behind any valid JSON whitespace around the key and value', function () {
     $now = Carbon::now();
     foreach (['w1' => "{\"customer_id\" : \"42\"}", 'w2' => "{\"customer_id\":\n  \"42\"}", 'w3' => "{\"customer_id\"\t:\"420\"}"] as $id => $body) {
-        DB::table('afina_webhook_receipts')->insert(['id' => $id, 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_' . $id, 'body_hash' => 'sha256:aa',
+        DB::table('afina_webhook_receipts')->insert(['id' => afinaRowId($id), 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_' . $id, 'body_hash' => 'sha256:aa',
             'stored_body_hash' => null, 'body_size' => 40, 'body' => $body, 'state' => 'processed', 'received_at' => $now]);
     }
 
     $ids = array_column($this->data->find($this->jana)['rows']['webhook_receipts'], 'id');
 
-    expect($ids)->toContain('w1', 'w2')->and($ids)->not->toContain('w3');
+    expect($ids)->toContain(afinaRowId('w1'), afinaRowId('w2'))->and($ids)->not->toContain(afinaRowId('w3'));
 });
 
 it('does not match an untyped external id to the source entity id of any entity type', function () {
@@ -372,14 +372,14 @@ it('does not match an untyped external id to the source entity id of any entity 
 
 it('does not match a bare local id to receipt dedup keys or fact references', function () {
     $now = Carbon::now();
-    DB::table('afina_webhook_receipts')->insert(['id' => 'd42', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => '42', 'body_hash' => 'sha256:aa',
+    DB::table('afina_webhook_receipts')->insert(['id' => afinaRowId('d42'), 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => '42', 'body_hash' => 'sha256:aa',
         'stored_body_hash' => null, 'body_size' => 2, 'body' => '{}', 'state' => 'processed', 'received_at' => $now]);
     DB::table('afina_facts')->insert(['fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e11', 'kind' => 'PaymentCaptured', 'producer' => 'stripe', 'provider' => 'stripe',
         'receipt_id' => '42', 'evidence_ref' => '42', 'money' => '{"amount_minor":100,"currency":"EUR"}', 'occurred_at' => $now, 'state' => 'verified', 'context' => '{}']);
 
     $rows = $this->data->find($this->jana)['rows'];
 
-    expect(array_column($rows['webhook_receipts'], 'id'))->not->toContain('d42')
+    expect(array_column($rows['webhook_receipts'], 'id'))->not->toContain(afinaRowId('d42'))
         ->and(array_column($rows['facts'], 'receipt_id'))->not->toContain('42');
 });
 
@@ -390,33 +390,33 @@ function afinaQa02Receipt(string $id, string $body): void
 }
 
 it('keeps whitespace inside a JSON string value when matching a typed local id', function () {
-    afinaQa02Receipt('s1', '{"customer_id":"4 2"}');
-    afinaQa02Receipt('s2', '{"order": {"customer_id" : "4 2"}}');
+    afinaQa02Receipt(afinaRowId('s1'), '{"customer_id":"4 2"}');
+    afinaQa02Receipt(afinaRowId('s2'), '{"order": {"customer_id" : "4 2"}}');
 
     $jana = array_column($this->data->find($this->jana)['rows']['webhook_receipts'], 'id');
     $spaced = array_column($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '4 2']]))['rows']['webhook_receipts'], 'id');
 
-    expect($jana)->not->toContain('s1')->and($jana)->not->toContain('s2')
-        ->and($spaced)->toEqualCanonicalizing(['s1', 's2']);
+    expect($jana)->not->toContain(afinaRowId('s1'))->and($jana)->not->toContain(afinaRowId('s2'))
+        ->and($spaced)->toEqualCanonicalizing([afinaRowId('s1'), afinaRowId('s2')]);
 });
 
 it('finds a typed local id spelled with JSON unicode escapes in a foreign body', function () {
-    afinaQa02Receipt('u1', '{"customer_id":"\u0034\u0032"}');
-    afinaQa02Receipt('u2', '{"\u0063ustomer_id":"42"}');
-    afinaQa02Receipt('u3', '{"customer_id":"\u0034\u0033"}');
+    afinaQa02Receipt(afinaRowId('u1'), '{"customer_id":"\u0034\u0032"}');
+    afinaQa02Receipt(afinaRowId('u2'), '{"\u0063ustomer_id":"42"}');
+    afinaQa02Receipt(afinaRowId('u3'), '{"customer_id":"\u0034\u0033"}');
 
     $ids = array_column($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '42']]))['rows']['webhook_receipts'], 'id');
 
-    expect($ids)->toContain('u1')->and($ids)->toContain('u2')->and($ids)->not->toContain('u3');
+    expect($ids)->toContain(afinaRowId('u1'))->and($ids)->toContain(afinaRowId('u2'))->and($ids)->not->toContain(afinaRowId('u3'));
 });
 
 it('skips text that is not valid JSON for typed local ids but still matches whole external values in it', function () {
-    afinaQa02Receipt('b1', '"customer_id":"42" broken');
-    afinaQa02Receipt('b2', 'to="jana@example.com" "customer_id":"42"');
+    afinaQa02Receipt(afinaRowId('b1'), '"customer_id":"42" broken');
+    afinaQa02Receipt(afinaRowId('b2'), 'to="jana@example.com" "customer_id":"42"');
 
     $ids = array_column($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '42']], ['jana@example.com']))['rows']['webhook_receipts'], 'id');
 
-    expect($ids)->not->toContain('b1')->and($ids)->toContain('b2');
+    expect($ids)->not->toContain(afinaRowId('b1'))->and($ids)->toContain(afinaRowId('b2'));
 });
 
 it('finds the payment and document events that name an order of the subject by order_local_id', function () {
@@ -489,80 +489,80 @@ it('does not take an order of another shop with the same local id', function () 
 });
 
 it('lists a row naming the bare local id under an unknown key for review and does not erase it', function () {
-    afinaQa02Receipt('u1', '{"buyer":"42","note":"Jana Novakova"}');
-    afinaQa02Receipt('u2', '{"ref":{"who":42}}');
-    afinaQa02Receipt('u3', '{"buyer":"420","qty":4200}');
-    afinaQa02Receipt('t1', '{"customer_id":"42"}');
+    afinaQa02Receipt(afinaRowId('u1'), '{"buyer":"42","note":"Jana Novakova"}');
+    afinaQa02Receipt(afinaRowId('u2'), '{"ref":{"who":42}}');
+    afinaQa02Receipt(afinaRowId('u3'), '{"buyer":"420","qty":4200}');
+    afinaQa02Receipt(afinaRowId('t1'), '{"customer_id":"42"}');
 
     $found = $this->data->find($this->jana);
     $review = $found['needs_review'];
 
-    expect(array_column($found['rows']['webhook_receipts'], 'id'))->toContain('t1')->not->toContain('u1')
-        ->and($review['webhook_receipts']['rows'])->toEqualCanonicalizing([['id' => 'u1', 'reason' => 'bare_local_id'], ['id' => 'u2', 'reason' => 'bare_local_id']])
+    expect(array_column($found['rows']['webhook_receipts'], 'id'))->toContain(afinaRowId('t1'))->not->toContain(afinaRowId('u1'))
+        ->and($review['webhook_receipts']['rows'])->toEqualCanonicalizing([['id' => afinaRowId('u1'), 'reason' => 'bare_local_id'], ['id' => afinaRowId('u2'), 'reason' => 'bare_local_id']])
         ->and($review['webhook_receipts']['overflow'])->toBe(0);
 
     $this->data->erase($this->jana, 'dpo', 'subject request');
 
-    expect(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBe('{"buyer":"42","note":"Jana Novakova"}')
-        ->and(DB::table('afina_webhook_receipts')->where('id', 't1')->value('body'))->toBeNull();
+    expect(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toBe('{"buyer":"42","note":"Jana Novakova"}')
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('t1'))->value('body'))->toBeNull();
 });
 
 it('lists text that is not valid JSON and holds the quoted local id for review', function () {
-    afinaQa02Receipt('b1', '"customer_id":"42" broken');
-    afinaQa02Receipt('b3', 'order 420 broken');
+    afinaQa02Receipt(afinaRowId('b1'), '"customer_id":"42" broken');
+    afinaQa02Receipt(afinaRowId('b3'), 'order 420 broken');
 
     $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
 
-    expect($review)->toContain(['id' => 'b1', 'reason' => 'not_json'])
-        ->and(array_column($review, 'id'))->not->toContain('b3');
+    expect($review)->toContain(['id' => afinaRowId('b1'), 'reason' => 'not_json'])
+        ->and(array_column($review, 'id'))->not->toContain(afinaRowId('b3'));
 });
 
 it('scans invalid JSON for long external ids and emails of the subject', function () {
-    afinaQa02Receipt('l1', 'customer cus_123456 broken');
-    afinaQa02Receipt('l2', 'customer cus_1234567 broken');
-    afinaQa02Receipt('l3', 'mail jana@example.test broken');
+    afinaQa02Receipt(afinaRowId('l1'), 'customer cus_123456 broken');
+    afinaQa02Receipt(afinaRowId('l2'), 'customer cus_1234567 broken');
+    afinaQa02Receipt(afinaRowId('l3'), 'mail jana@example.test broken');
 
     $ids = fn (array $e) => array_column($this->data->find(new SubjectSelector([], $e))['needs_review']['webhook_receipts']['rows'], 'id');
 
-    expect($ids(['cus_123456']))->toBe(['l1'])
-        ->and($ids(['jana@example.test']))->toBe(['l3']);
+    expect($ids(['cus_123456']))->toBe([afinaRowId('l1')])
+        ->and($ids(['jana@example.test']))->toBe([afinaRowId('l3')]);
 });
 
 it('lists a numeric id decoded as an integral float for review, but not other floats', function () {
-    afinaQa02Receipt('f1', '{"buyer":42.0}');
-    afinaQa02Receipt('f2', '{"buyer":42.5}');
-    afinaQa02Receipt('f3', '{"buyer":420.0}');
+    afinaQa02Receipt(afinaRowId('f1'), '{"buyer":42.0}');
+    afinaQa02Receipt(afinaRowId('f2'), '{"buyer":42.5}');
+    afinaQa02Receipt(afinaRowId('f3'), '{"buyer":420.0}');
 
     $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
 
-    expect($review)->toBe([['id' => 'f1', 'reason' => 'bare_local_id']]);
+    expect($review)->toBe([['id' => afinaRowId('f1'), 'reason' => 'bare_local_id']]);
 });
 
 it('lists a long numeric id written as a whole-number decimal for review', function () {
-    afinaQa02Receipt('g1', '{"buyer":1234567890123456.0}');
-    afinaQa02Receipt('g2', '{"buyer":1234567890123457.0}');
+    afinaQa02Receipt(afinaRowId('g1'), '{"buyer":1234567890123456.0}');
+    afinaQa02Receipt(afinaRowId('g2'), '{"buyer":1234567890123457.0}');
 
     $review = $this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '1234567890123456']]))['needs_review']['webhook_receipts']['rows'];
 
-    expect($review)->toBe([['id' => 'g1', 'reason' => 'bare_local_id']]);
+    expect($review)->toBe([['id' => afinaRowId('g1'), 'reason' => 'bare_local_id']]);
 });
 
 it('lists foreign JSON that spells a bare local id with unicode escapes for review', function () {
-    afinaQa02Receipt('e1', '{"buyer":"\\u0034\\u0032"}');
-    afinaQa02Receipt('e2', '{"buyer":"\\u0034\\u0033"}');
+    afinaQa02Receipt(afinaRowId('e1'), '{"buyer":"\\u0034\\u0032"}');
+    afinaQa02Receipt(afinaRowId('e2'), '{"buyer":"\\u0034\\u0033"}');
 
     $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
 
-    expect($review)->toBe([['id' => 'e1', 'reason' => 'bare_local_id']]);
+    expect($review)->toBe([['id' => afinaRowId('e1'), 'reason' => 'bare_local_id']]);
 });
 
 it('lists a whole JSON value equal to a short external id of the subject for review', function () {
-    afinaQa02Receipt('x1', '{"payer":"cus_J"}');
-    afinaQa02Receipt('x2', '{"payer":"cus_JX"}');
+    afinaQa02Receipt(afinaRowId('x1'), '{"payer":"cus_J"}');
+    afinaQa02Receipt(afinaRowId('x2'), '{"payer":"cus_JX"}');
 
     $review = $this->data->find(new SubjectSelector([], ['cus_J']))['needs_review']['webhook_receipts']['rows'];
 
-    expect($review)->toBe([['id' => 'x1', 'reason' => 'short_external_id']]);
+    expect($review)->toBe([['id' => afinaRowId('x1'), 'reason' => 'short_external_id']]);
 });
 
 it('reads only the payload of an event for review, not its envelope', function () {
@@ -576,7 +576,7 @@ it('reads only the payload of an event for review, not its envelope', function (
 
 it('bounds the review list per location and counts the rest', function () {
     for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 3; $i++) {
-        afinaQa02Receipt('o' . $i, '{"buyer":"42"}');
+        afinaQa02Receipt(afinaRowId('o' . $i), '{"buyer":"42"}');
     }
 
     $review = $this->data->find($this->jana)['needs_review']['webhook_receipts'];
@@ -585,7 +585,7 @@ it('bounds the review list per location and counts the rest', function () {
 });
 
 it('never puts row content into the review list', function () {
-    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa02Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
 
     $review = $this->data->find($this->jana)['needs_review'];
 
@@ -595,21 +595,21 @@ it('never puts row content into the review list', function () {
 });
 
 it('returns the review list with the export and the erasure and keeps it with the erasure record', function () {
-    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa02Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
 
     $export = $this->data->export($this->jana);
     $result = $this->data->erase($this->jana, 'dpo', 'subject request');
     $stored = DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('needs_review');
 
-    expect($export['needs_review']['webhook_receipts']['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
-        ->and($result['needs_review']['webhook_receipts']['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
-        ->and(json_decode($stored, true))->toBe($result['needs_review'])
+    expect($export['needs_review']['webhook_receipts']['rows'])->toBe([['id' => afinaRowId('u1'), 'reason' => 'bare_local_id']])
+        ->and($result['needs_review']['webhook_receipts']['rows'])->toBe([['id' => afinaRowId('u1'), 'reason' => 'bare_local_id']])
+        ->and(afinaCanon(json_decode($stored, true)))->toBe(afinaCanon($result['needs_review']))
         ->and($stored)->not->toContain('Secret Person')
         ->and(DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('summary'))->not->toContain('needs_review');
 });
 
 it('prints the rows to review from find, the erase dry run and the erasure, without their content', function () {
-    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa02Receipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
     $args = ['--local' => ['customer:42']];
 
     [, $found] = afinaK10Run(new SubjectFindCommand(), $args, [$this->data]);
@@ -617,23 +617,23 @@ it('prints the rows to review from find, the erase dry run and the erasure, with
     [, $erased] = afinaK10Run(new SubjectEraseCommand(), $args + ['--force' => true, '--actor' => 'dpo', '--reason' => 'request'], [$this->data]);
 
     foreach ([$found, $dry, $erased] as $out) {
-        expect($out)->toContain('needs_review      1')->toContain('webhook_receipts  u1 bare_local_id')->not->toContain('Secret Person');
+        expect($out)->toContain('needs_review      1')->toContain('webhook_receipts  ' . afinaRowId('u1') . ' bare_local_id')->not->toContain('Secret Person');
     }
     expect($erased)->toContain('not erased');
 });
 
 it('lists text that is not valid UTF-8 and holds the quoted local id for review', function () {
-    afinaQa02Receipt('b4', "\"customer_id\":\"42\" \xff");
+    afinaQa02Receipt(afinaRowId('b4'), "\"customer_id\":\"42\" \xff");
 
-    expect($this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'])->toContain(['id' => 'b4', 'reason' => 'not_json']);
-});
+    expect($this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'])->toContain(['id' => afinaRowId('b4'), 'reason' => 'not_json']);
+})->skip(afinaOnServer(), 'a server text column refuses text that is not valid UTF-8');
 
 it('does not take an order of another shop named under a plain order_id key', function () {
-    afinaQa02Receipt('o1', '{"commerce_source":"shop_a","order_id":"77"}');
-    afinaQa02Receipt('o2', '{"commerce_source":"shop_b","order_id":"77"}');
+    afinaQa02Receipt(afinaRowId('o1'), '{"commerce_source":"shop_a","order_id":"77"}');
+    afinaQa02Receipt(afinaRowId('o2'), '{"commerce_source":"shop_b","order_id":"77"}');
 
     $ids = array_column($this->data->find(new SubjectSelector([['type' => 'order', 'id' => '77', 'source' => 'shop_a']]))['rows']['webhook_receipts'], 'id');
 
-    expect($ids)->toContain('o1')->and($ids)->not->toContain('o2')
+    expect($ids)->toContain(afinaRowId('o1'))->and($ids)->not->toContain(afinaRowId('o2'))
         ->and(SubjectData::namesLocal(['commerce_source' => 'shop_b', 'order_id' => '77'], [['order', '77', 'shop_a']]))->toBeFalse();
 });
