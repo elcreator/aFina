@@ -5,14 +5,24 @@ namespace Elcreator\aFina\Privacy;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
-/** Identifiers of erased subjects, kept as hashes so an import or replay cannot bring them back. */
+/**
+ * Identifiers of erased subjects, kept as keyed hashes (HMAC under the erasure pepper of the sha256 digest) so an
+ * import or replay cannot bring them back and a guessed identifier cannot be confirmed without the pepper. Without
+ * a pepper writing marks fails closed, and so does reading them unless no mark exists at all.
+ */
 final class Erasures
 {
     private const MIN_LENGTH = 6;
 
-    public static function hash(string $identifier): string
+    public function __construct(private ?ErasurePepper $pepper = null)
     {
-        return hash('sha256', $identifier);
+    }
+
+    public function hash(string $identifier): string
+    {
+        $this->pepper ??= ErasurePepper::fromEnvironment();
+
+        return $this->pepper->mark(hash('sha256', $identifier));
     }
 
     /**
@@ -27,14 +37,18 @@ final class Erasures
     }
 
     /** The mark of an external id or dedup key known within one connection. */
-    public static function scopedHash(string $connectionId, string $identifier): string
+    public function scopedHash(string $connectionId, string $identifier): string
     {
-        return self::hash("connection\0{$connectionId}\0{$identifier}");
+        return $this->hash("connection\0{$connectionId}\0{$identifier}");
     }
 
     public function isErased(string $identifier): bool
     {
-        return self::exists(array_unique([self::hash($identifier), self::hash(self::normalize($identifier))]));
+        if (!$this->canMatch()) {
+            return false;
+        }
+
+        return $this->exists([$identifier, self::normalize($identifier)]);
     }
 
     /**
@@ -46,7 +60,11 @@ final class Erasures
      */
     public function namesErased(array $strings, string $connectionId): bool
     {
-        $hashes = [];
+        if (!$this->canMatch()) {
+            return false;
+        }
+
+        $identifiers = [];
 
         foreach (array_unique($strings) as $string) {
             $trimmed = trim($string);
@@ -56,14 +74,14 @@ final class Erasures
             }
 
             if (self::isEmail($trimmed)) {
-                $hashes[] = self::hash($string);
-                $hashes[] = self::hash(self::normalize($string));
+                $identifiers[] = $string;
+                $identifiers[] = self::normalize($string);
             } else {
-                $hashes[] = self::scopedHash($connectionId, $string);
+                $identifiers[] = "connection\0{$connectionId}\0{$string}";
             }
         }
 
-        return self::exists(array_values(array_unique($hashes)));
+        return $this->exists($identifiers);
     }
 
     /**
@@ -72,22 +90,23 @@ final class Erasures
      */
     public function remember(string $erasureId, array $identifiers, array $scoped = []): void
     {
+        $this->pepper ??= ErasurePepper::fromEnvironment();
         $now = Carbon::now();
         $hashes = [];
 
         foreach ($identifiers as $id) {
-            $hashes[] = self::hash($id);
-            $hashes[] = self::hash(self::normalize($id));
+            $hashes[] = $this->hash($id);
+            $hashes[] = $this->hash(self::normalize($id));
         }
 
         foreach ($scoped as [$connectionId, $id]) {
             if ($connectionId !== '' && $id !== '') {
-                $hashes[] = self::scopedHash($connectionId, $id);
+                $hashes[] = $this->scopedHash($connectionId, $id);
             }
         }
 
         DB::table('afina_erasure_marks')->insertOrIgnore(array_map(static fn (string $hash) => [
-            'identifier_hash' => $hash, 'erasure_id' => $erasureId, 'created_at' => $now,
+            'identifier_hash' => $hash, 'erasure_id' => $erasureId, 'keyed' => true, 'created_at' => $now,
         ], array_values(array_unique($hashes))));
     }
 
@@ -96,11 +115,47 @@ final class Erasures
         return preg_match('/^[^@\s]+@[^@\s]+\.[^@\s]+$/u', $value) === 1;
     }
 
-    /** @param list<string> $hashes */
-    private static function exists(array $hashes): bool
+    /**
+     * Resolves the pepper. With none configured at all, false while no mark exists (nobody was erased, so nothing can
+     * match); a configured but unusable pepper, or any mark, fails closed. Not memoized, so a mark written later in the process is never hidden.
+     */
+    private function canMatch(): bool
     {
-        foreach (array_chunk($hashes, 500) as $chunk) {
-            if (DB::table('afina_erasure_marks')->whereIn('identifier_hash', $chunk)->exists()) {
+        if ($this->pepper !== null) {
+            return true;
+        }
+
+        try {
+            $this->pepper = ErasurePepper::fromEnvironment();
+        } catch (ErasurePepperException $e) {
+            if (!ErasurePepper::isConfigured() && !DB::table('afina_erasure_marks')->exists()) {
+                return false;
+            }
+
+            throw $e;
+        }
+
+        return true;
+    }
+
+    /**
+     * Matches keyed rows by their keyed hash and rows not yet converted by the keys migration (keyed = false) by
+     * their plain sha256 digest, so a subject stays erased while that migration is interrupted or running.
+     *
+     * @param list<string> $identifiers
+     */
+    private function exists(array $identifiers): bool
+    {
+        foreach (array_chunk(array_values(array_unique($identifiers)), 250) as $chunk) {
+            $digests = array_map(static fn (string $id) => hash('sha256', $id), $chunk);
+            $keyed = array_map(fn (string $digest) => $this->pepper->mark($digest), $digests);
+
+            $found = DB::table('afina_erasure_marks')
+                ->where(fn ($q) => $q->where('keyed', true)->whereIn('identifier_hash', $keyed))
+                ->orWhere(fn ($q) => $q->where('keyed', false)->whereIn('identifier_hash', $digests))
+                ->exists();
+
+            if ($found) {
                 return true;
             }
         }

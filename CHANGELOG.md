@@ -88,6 +88,16 @@
   journal write is) instead of failing the refund call with a raw database error.
 - Fixed: a refund replayed with its idempotency key returns the same refund after the payment gained another capture,
   instead of being refused with `capture_required`; a capture named on the replay must still be the refund's own.
+- Changed: erasure marks are keyed: HMAC-SHA256 of the identifier's SHA-256 digest under a new erasure pepper
+  (`AFINA_ERASURE_PEPPER`, else `core/custom/afina-erasure.pepper`), so an erased email or id cannot be confirmed by
+  guessing. A migration creates the pepper file when none is configured and converts existing marks in place (new
+  column `afina_erasure_marks.keyed`); it fails, leaving them unchanged, when old marks exist and no pepper is
+  available, or when a configured pepper is malformed; on a fresh install where no pepper can be created it only logs a
+  warning, and erasing is refused until one is set. The pepper must be backed up with the database and never rotated; without it, erasing fails closed and
+  so does checking marks, except that checks answer "not erased" while no pepper is configured at all and `afina_erasure_marks` is empty
+  (a configured but unusable pepper always fails closed). `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
+  optional `ErasurePepper`. Run the migration with web processes and workers on the new code, or in maintenance
+  mode, not during a rolling deploy where old processes keep serving. See docs/privacy.md.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
