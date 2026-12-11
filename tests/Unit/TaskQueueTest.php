@@ -20,6 +20,7 @@ use Elcreator\aFina\Jobs\MergesPendingPayload;
 use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Illuminate\Console\OutputStyle;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
@@ -570,3 +571,11 @@ it('loses an enqueue race inside a caller transaction without aborting that tran
         ->and($count)->toBe(1)
         ->and(afinaJobRow($first)->status)->toBe(JobStatus::QUEUED);
 });
+
+it('raises on an out-of-range value instead of reporting the insert as done', function () {
+    $request = new JobRequest('test.sync', 5_000_000_000, ['v' => 1], new ExecutionContext('shop', '', 'live'), 'sync', '', new RetryPolicy(3, 10, 100));
+
+    expect(fn () => (fn () => $this->insert(DB::connection(), $request, JobTable::activeKey($request)))->call($this->queue))
+        ->toThrow(QueryException::class)
+        ->and(DB::table('afina_jobs')->count())->toBe(0);
+})->skip(fn () => !afinaOnServer(), 'SQLite integers have no column range');

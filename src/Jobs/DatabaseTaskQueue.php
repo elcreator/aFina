@@ -7,6 +7,7 @@ use Elcreator\aFina\Delivery\Remedy;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -123,8 +124,7 @@ final class DatabaseTaskQueue implements TaskQueue
         $id = (string) Str::uuid();
         $now = Carbon::now();
 
-        // insertOrIgnore: a lost race must not abort the caller's transaction on PostgreSQL.
-        $inserted = $db->table(JobTable::TABLE)->insertOrIgnore([
+        $row = [
             'id' => $id,
             'job_type' => $request->type,
             'schema_version' => $request->schemaVersion,
@@ -143,9 +143,17 @@ final class DatabaseTaskQueue implements TaskQueue
             'available_at' => $request->availableAt(),
             'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ];
 
-        return $inserted === 1 ? $id : null;
+        // A savepoint keeps a lost race from aborting the caller's transaction on PostgreSQL;
+        // not insertOrIgnore, which on MySQL also hides data errors such as out-of-range values.
+        try {
+            $db->transaction(static fn () => $db->table(JobTable::TABLE)->insert($row));
+        } catch (UniqueConstraintViolationException) {
+            return null;
+        }
+
+        return $id;
     }
 
     /**
