@@ -940,6 +940,24 @@ it('previews a retry of the failed orders on a dry run and queues nothing', func
         ->and($flaky->seen)->toBe([]);
 });
 
+it('previews the failed-order retry on a CLI dry run and queues nothing, even with --force', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    $flaky->fail = [];
+    $flaky->seen = [];
+
+    $cli = afinaRunCommand(new BackfillCommand(), ['--retry-failed' => true, '--dry-run' => true, '--force' => true], $run);
+
+    expect($cli[0])->toBe(0)
+        ->and($cli[1])->toContain('1 failed orders would be sent again')->toContain('nothing queued')
+        ->and($run->status()['status'])->toBe('completed_with_errors')
+        ->and($flaky->seen)->toBe([]);
+});
+
 it('does not start the automatic retry when the run was cancelled during its last batch', function () {
     afinaK32History(3);
     $this->app->make(OrderScanner::class)->scan();

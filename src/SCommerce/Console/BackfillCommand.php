@@ -39,6 +39,13 @@ class BackfillCommand extends Command
             }
 
             if ($this->option('retry-failed')) {
+                if ($this->option('dry-run')) {
+                    $preview = $backfill->previewRetry();
+                    $this->info(sprintf('[afina:scommerce:backfill] %d failed orders would be sent again (ids: %s); nothing queued.', $preview['orders'], implode(', ', $preview['ids'])));
+
+                    return self::SUCCESS;
+                }
+
                 $failed = $backfill->status()['failed'] ?? [];
 
                 if ($failed !== [] && !$this->option('force') && !$this->confirm(sprintf('Send OrderCreated (backfill: true) again for the %d failed orders?', count($failed)))) {
