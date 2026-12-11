@@ -69,9 +69,9 @@ beforeEach(function () {
 
     $now = Carbon::now();
     DB::table('afina_webhook_receipts')->insert([
-        ['id' => 'r1', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_1', 'body_hash' => 'sha256:aa', 'body_size' => 40,
+        ['id' => 'r1', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_1', 'body_hash' => 'sha256:aa', 'stored_body_hash' => 'sha256:cc', 'body_size' => 40,
             'body' => '{"customer":"cus_JANA","email":"jana@example.com"}', 'state' => 'processed', 'received_at' => $now],
-        ['id' => 'r2', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_2', 'body_hash' => 'sha256:bb', 'body_size' => 40,
+        ['id' => 'r2', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_2', 'body_hash' => 'sha256:bb', 'stored_body_hash' => null, 'body_size' => 40,
             'body' => '{"customer":"cus_PETR"}', 'state' => 'processed', 'received_at' => $now],
     ]);
     DB::table('afina_facts')->insert([
@@ -122,6 +122,7 @@ it('replaces personal data with a tombstone and audits the erasure', function ()
         ->and($row->erased_at)->not->toBeNull()
         ->and($row->canonical_bytes)->not->toContain('jana@example.com')->and($row->payload)->not->toContain('jana@example.com')
         ->and(DB::table('afina_webhook_receipts')->where('id', 'r1')->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'r1')->value('stored_body_hash'))->toBeNull()
         ->and(DB::table('afina_facts')->value('context'))->toBeNull()
         ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remote_receipt'))->toBeNull()
         ->and(DB::table('afina_deliveries')->where('event_id', $row->event_id)->value('remedy'))->toBeNull()
@@ -206,4 +207,14 @@ it('runs find, export and erase from the console', function () {
 
     [$code] = afinaK10Run(new SubjectFindCommand(), [], [$this->data]);
     expect($code)->toBe(1);
+});
+
+it('treats an erased email as erased in any case and spacing, other identifiers exactly', function () {
+    (new SubjectData())->erase(new SubjectSelector([], [' Jana@Example.com ', 'Cus_AbC123']), 'dpo', 'request');
+    $erasures = new Elcreator\aFina\Privacy\Erasures();
+
+    expect($erasures->isErased('jana@example.com'))->toBeTrue()
+        ->and($erasures->isErased('JANA@EXAMPLE.COM'))->toBeTrue()
+        ->and($erasures->isErased('Cus_AbC123'))->toBeTrue()
+        ->and($erasures->isErased('cus_abc123'))->toBeFalse();
 });

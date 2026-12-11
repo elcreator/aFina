@@ -295,7 +295,9 @@ $this->whenResolved(WebhookRegistry::class, fn (WebhookRegistry $registry) => $r
 - `ConnectorWebhookVerifierInterface::verify(WebhookRequest $request, Connection $connection)` checks the signature
   over the exact raw body with the connection's own secret and returns a `VerifiedWebhook` with the environment the
   event belongs to, its type and its id. It throws `WebhookRejectedException` without saying anything about the
-  secret. aFina then refuses an event for another environment than the connection's.
+  secret. aFina then refuses an event for another environment than the connection's. If the body carries a secret
+  (a verification token, say), also pass `storedBody`: a copy without it, which aFina stores (with
+  `webhooks.store_body`) and hands to the processor instead of the raw body.
 - `ConnectorWebhookProcessorInterface::process(Connection $connection, VerifiedWebhook $webhook, string $rawBody)`
   turns the event into facts, usually as shown above. It must be idempotent. An authentic event it cannot use throws
   `UnprocessableWebhookException` and is quarantined, not retried.

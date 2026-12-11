@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
+  quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled
+  command `afina:webhooks:purge-bodies` drop the bodies of receipts still `received` or `failed` after it. A redelivery
+  of such a receipt stores its body again, so a stalled queued job can still run: a queued job that finds no body
+  leaves the receipt `failed` (`body_unavailable`) for that redelivery instead of quarantining it.
+- Added: `VerifiedWebhook::$storedBody`, an optional sanitised body (e.g. without a verification token) that the
+  kernel stores and hands to the processor instead of the raw one. Dedup and the conflict check stay on the raw bytes;
+  new column `afina_webhook_receipts.stored_body_hash` lets the queued job check the stored copy.
+  New column `afina_webhook_receipts.body_stored_at` starts a body's retention, also when a redelivery restores it.
+
 - Added: connection helpers for providers. `Finance\Webhooks\PaymentWebhookUrls::for($connection)` and
   `Webhooks\WebhookUrls::connector($connection)` give a connection's absolute webhook URL (null without a public id
   or an absolute site URL); the optional `Connections\HasPublicId` exposes `publicId()` (`Connection` implements it,
