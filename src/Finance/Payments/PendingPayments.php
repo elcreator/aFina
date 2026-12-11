@@ -196,18 +196,10 @@ final class PendingPayments
                 // names other money is kept for an operator, as ApprovalCaptures does, unless the payment moved on since
                 // it was read: a webhook or capture worker may have settled it or scheduled a capture meanwhile.
                 if (in_array($e->reason, PaymentJournal::CAPTURE_CONFLICTS, true)) {
-                    DB::transaction(static function () use ($row, $e): void {
-                        $unchanged = DB::table('afina_payments')->where('id', $row->id)
-                            ->where('status', $row->status)
-                            ->where('captured_minor', $row->captured_minor)
-                            ->where('capture_due_at', $row->capture_due_at)
-                            ->lockForUpdate()->exists();
-
-                        if ($unchanged) {
-                            CaptureErrors::opened($row->id, $e->reason);
-                            DB::table('afina_payments')->where('id', $row->id)->update(['capture_due_at' => null, 'capture_error' => $e->reason, 'updated_at' => Carbon::now()]);
-                        }
-                    }, 3);
+                    CaptureErrors::store(DB::table('afina_payments')->where('id', $row->id)
+                        ->where('status', $row->status)
+                        ->where('captured_minor', $row->captured_minor)
+                        ->where('capture_due_at', $row->capture_due_at), $e->reason);
                 }
 
                 continue;

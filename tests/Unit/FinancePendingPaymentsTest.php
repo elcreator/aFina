@@ -875,3 +875,32 @@ it('keeps a dismissed capture error closed while lookups repeat its code, reopen
         ->and(afinaFinancePayment($payment)->capture_error)->toBeNull()
         ->and($reviews->openCount())->toBe(0);
 });
+
+it('never leaves a stopped payment with a closed review when an operator decides while a lookup stores a new code', function () {
+    $reviews = new CaptureErrors();
+    $other = afinaPolledPay('900');
+    $payment = afinaPolledPay();
+    $otherRemote = (string) afinaFinancePayment($other)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $otherRemote, $other, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:shared',
+        (string) $r->payment->remotePaymentId, null, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    DB::table('afina_payments')->where('uuid', $payment)->update(['capture_error' => 'capture_mismatch', 'capture_error_seq' => 1]);
+    // The operator decides right after the lookup's first write that bumps the error counter.
+    $seen = null;
+    DB::listen(static function ($query) use ($reviews, $payment, &$seen): void {
+        if ($seen === null && str_contains($query->sql, 'capture_error_seq + 1')) {
+            $row = afinaFinancePayment($payment);
+            $seen = (string) $row->capture_error;
+            $reviews->dismiss($payment . '@' . $row->capture_error_seq, '7', 'Decided on what the tab showed.');
+        }
+    });
+
+    $this->app->make(PendingPayments::class)->refresh($payment);
+    $row = afinaFinancePayment($payment);
+
+    expect($seen)->not->toBeNull()
+        ->and($row->capture_error)->toBe('capture_fact_conflict')
+        ->and($row->capture_error_reviewed_at === null || $seen === $row->capture_error)->toBeTrue();
+});

@@ -342,11 +342,13 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
   Both decisions need a reason and keep it on the payment with the actor and time (`capture_error_review` `retried`
   or `dismissed`, `capture_error_reviewed_by`, `capture_error_review_reason`, `capture_error_reviewed_at`).
   **Resolve** retries: it clears `capture_error`, makes the status lookup due at once (`poll_next_at`) and, when an
-  approval was recorded or a capture was started, the capture too (`capture_due_at`). A capture answer the provider already gave is stored by
+  approval was recorded, a capture was started or the code is `capture_unsupported`, the capture too
+  (`capture_due_at`), unless a newer error stopped the payment meanwhile. A capture answer the provider already gave is stored by
   the operation and journaled again, so fix its cause first (such as the journal of the other payment); otherwise
   the payment stops anew and the review opens again. **Dismiss** leaves the payment stopped as it is, for money
   settled by hand at the provider. A new error (from none, or another code) stamps `capture_error_at`, counts
-  `capture_error_seq` and opens the review again; the same code written again by a later lookup does not. The review
+  `capture_error_seq` and opens the review again, in the same statement that stores the code; the same code written
+  again by a later lookup does not. The review
   id is `<payment uuid>@<capture_error_seq>`, so a decision on an id listed before a newer error is refused.
 - **Reversals.** A `FactKind::CAPTURE_REVERSED` fact (the provider took back captured money, such as a chargeback)
   is recorded like a refund made in the provider's dashboard:

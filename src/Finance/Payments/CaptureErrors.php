@@ -8,6 +8,7 @@ use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Illuminate\Contracts\Translation\Translator;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -26,13 +27,27 @@ final class CaptureErrors implements ReviewSource
     {
     }
 
-    /** Called right before a writer stores $code as the payment's capture_error. */
-    public static function opened(int|string $paymentId, string $code): void
+    /**
+     * Stops the payment(s) $payment selects with $code, as one statement so a review decision cannot fall between the
+     * review stamps and the code. Returns the rows changed.
+     */
+    public static function store(Builder $payment, string $code): int
     {
         $code = substr($code, 0, 64);
-        DB::table('afina_payments')->where('id', $paymentId)
-            ->where(static fn ($q) => $q->whereNull('capture_error')->orWhere('capture_error', '<>', $code))
-            ->update(['capture_error_at' => Carbon::now(), 'capture_error_seq' => DB::raw('capture_error_seq + 1'), 'capture_error_reviewed_at' => null]);
+        $pdo = $payment->getConnection()->getPdo();
+        $now = Carbon::now();
+        $new = '(capture_error IS NULL OR capture_error <> ' . $pdo->quote($code) . ')';
+        $case = static fn (string $then, string $column) => DB::raw("CASE WHEN $new THEN $then ELSE $column END");
+
+        // capture_error comes last: MySQL evaluates SET left to right, so the CASEs must still see the old code.
+        return $payment->update([
+            'capture_error_at' => $case($pdo->quote($now->format($payment->getGrammar()->getDateFormat())), 'capture_error_at'),
+            'capture_error_seq' => $case('capture_error_seq + 1', 'capture_error_seq'),
+            'capture_error_reviewed_at' => $case('NULL', 'capture_error_reviewed_at'),
+            'capture_due_at' => null,
+            'updated_at' => $now,
+            'capture_error' => $code,
+        ]);
     }
 
     public function key(): string
@@ -59,24 +74,28 @@ final class CaptureErrors implements ReviewSource
 
     /**
      * Retries: clears capture_error and makes the status lookup due at once, and the capture sweep too when an
-     * approval was recorded or a capture was started. A capture answer the operation stored is journaled again, so
-     * this helps once the cause (such as another payment's journal) is fixed; otherwise the payment stops anew and
-     * the review opens again.
+     * approval was recorded, a capture was started or the provider could not capture at all. A capture answer the
+     * operation stored is journaled again, so this helps once the cause (such as another payment's journal) is fixed;
+     * otherwise the payment stops anew and the review opens again.
      */
     public function resolve(string $id, string $actor, string $reason): void
     {
         DB::transaction(function () use ($id, $actor, $reason) {
-            $payment = $this->close('retried', $id, $actor, $reason, ['capture_error' => null, 'capture_error_at' => null]);
+            $code = DB::table('afina_payments')->where('uuid', explode(self::SEEN, $id, 2)[0])->value('capture_error');
+            $payment = $this->close('retried', $id, $actor, $reason, ['capture_error' => null, 'capture_error_at' => null], $code);
 
             if (!in_array($payment->status, [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED], true)) {
                 return;
             }
 
             $now = Carbon::now();
-            // A capture is owed once approved or once one was started (the return route starts one without an approval fact).
-            $owed = (int) $payment->capture_approvals > 0 || DB::table('afina_operations')
+            // A capture is owed once approved or once one was started (the return route starts one without an approval
+            // fact); capture_unsupported is only written by a capture try, which may have stopped before any operation.
+            $owed = (int) $payment->capture_approvals > 0 || $code === 'capture_unsupported' || DB::table('afina_operations')
                 ->where('scope', ApprovalCaptures::SCOPE)->where('target', 'payment:' . $payment->uuid)->exists();
-            DB::table('afina_payments')->where('id', $payment->id)->update(['poll_next_at' => $now]
+            // Only while no newer error stopped the payment again since the decision.
+            DB::table('afina_payments')->where('id', $payment->id)->whereNull('capture_error')
+                ->where('capture_error_seq', $payment->capture_error_seq)->update(['poll_next_at' => $now]
                 + ($owed ? ['capture_due_at' => $now, 'capture_attempts' => 0, 'capture_not_approved' => 0] : []));
         }, 3);
     }
@@ -87,7 +106,7 @@ final class CaptureErrors implements ReviewSource
         $this->close('dismissed', $id, $actor, $reason);
     }
 
-    private function close(string $how, string $id, string $actor, string $reason, array $extra = []): object
+    private function close(string $how, string $id, string $actor, string $reason, array $extra = [], ?string $code = null): object
     {
         if (trim($reason) === '') {
             throw new ReviewException('A capture error decision needs a reason.');
@@ -97,7 +116,8 @@ final class CaptureErrors implements ReviewSource
         [$uuid, $seen] = str_contains($id, self::SEEN) ? explode(self::SEEN, $id, 2) : [$id, ''];
         $now = Carbon::now();
         // One conditional update: of two operators closing it at once, only one wins.
-        $closed = ctype_digit($seen) ? $this->query()->where('uuid', $uuid)->where('capture_error_seq', (int) $seen)->update($extra + [
+        $closed = ctype_digit($seen) ? $this->query()->where('uuid', $uuid)->where('capture_error_seq', (int) $seen)
+            ->when($code !== null, static fn ($q) => $q->where('capture_error', $code))->update($extra + [
             'capture_error_reviewed_at' => $now,
             'capture_error_reviewed_by' => mb_substr($actor, 0, 191),
             'capture_error_review' => $how,

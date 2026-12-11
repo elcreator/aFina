@@ -829,3 +829,36 @@ it('retries a capture the return route started without an approval fact', functi
         ->and(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull()
         ->and(afinaApprovalSweep())->toBe(1);
 });
+
+it('requeues the capture on resolve when the return route met a provider that cannot capture', function () {
+    $reviews = new CaptureErrors();
+    $uuid = afinaFinancePay();
+    Container::getInstance()->make(ApprovalCaptures::class)
+        ->captureReturned(afinaFinanceConnectionFor('test'), (string) afinaFinancePayment($uuid)->remote_payment_id);
+
+    expect(afinaFinancePayment($uuid)->capture_error)->toBe('capture_unsupported')
+        ->and(DB::table('afina_operations')->where('scope', ApprovalCaptures::SCOPE)->exists())->toBeFalse();
+
+    $reviews->resolve($uuid . '@1', '42', 'The provider now supports captures.');
+
+    expect(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull();
+});
+
+it('does not requeue a resolved capture that a newer error stopped again during the decision', function () {
+    $reviews = new CaptureErrors();
+    $uuid = afinaApprovalStopped();
+    $stopped = false;
+    DB::listen(static function ($query) use ($uuid, &$stopped): void {
+        if (!$stopped && str_contains($query->sql, 'capture_error_review"')) {
+            $stopped = true;
+            CaptureErrors::store(DB::table('afina_payments')->where('uuid', $uuid), 'capture_mismatch');
+        }
+    });
+
+    $reviews->resolve($uuid . '@1', '42', 'The provider fixed the capture.');
+    $row = afinaFinancePayment($uuid);
+
+    expect($stopped)->toBeTrue()
+        ->and([$row->capture_error, $row->capture_due_at, $row->capture_error_reviewed_at])->toBe(['capture_mismatch', null, null])
+        ->and(array_map(static fn ($i) => $i->id, $reviews->open(1)))->toBe([$uuid . '@2']);
+});
