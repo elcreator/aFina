@@ -529,3 +529,17 @@ it('does not load the adapter or touch boot without sCommerce', function () {
         ->and(afinaScheduled($app, 'afina:scommerce:scan'))->toBe([])
         ->and(afinaScheduled($app, 'afina:jobs:drain'))->toHaveCount(1);
 })->skip(fn () => afinaRealSCommerce(), 'needs the sCommerce stubs: the real sCommerce is on the autoload path');
+
+it('keeps an order stored under live in live when its context without an environment now reads as test', function () {
+    $ingest = $this->app->make(OrderIngest::class);
+    $ingest->ingest(afinaOrderRow());
+    // As an earlier version stored it: live, though the context names no environment.
+    $damaged = ['meta' => json_encode(['integration' => ['actorId' => 4]])];
+
+    $result = $ingest->ingest(afinaOrderRow($damaged + ['status' => 5]));
+
+    expect($result?->record->event->event_type)->toBe('OrderUpdated')
+        ->and(DB::table('afina_source_journal')->pluck('environment')->all())->toBe(['live', 'live'])
+        ->and(DB::table('afina_source_state')->pluck('environment')->all())->toBe(['live'])
+        ->and(afinaEventTypes())->toBe(['OrderCreated', 'OrderUpdated']);
+});

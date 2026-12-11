@@ -45,6 +45,19 @@ final class OrderIngest
             $draft = $this->mapper->snapshot($row);
             $scope = ['source' => OrderMapper::SOURCE, 'environment' => $draft->environment, 'local_type' => self::TYPE, 'local_id' => $draft->localId];
             $state = $db->table('afina_source_state')->where($scope)->lockForUpdate()->first();
+
+            // An order stored under the other environment (the rule changed for a context without one) stays there: no second OrderCreated.
+            if ($state === null) {
+                $other = $db->table('afina_source_state')->where(['source' => OrderMapper::SOURCE, 'local_type' => self::TYPE, 'local_id' => $draft->localId])
+                    ->where('environment', '!=', $draft->environment)->lockForUpdate()->first();
+
+                if ($other !== null) {
+                    $draft = $this->mapper->snapshot($row, 0, $other->environment);
+                    $scope['environment'] = $other->environment;
+                    $state = $other;
+                }
+            }
+
             $fingerprint = $draft->fingerprint();
 
             if ($backfill && $state !== null) {
