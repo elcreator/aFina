@@ -279,9 +279,21 @@ payment of such a provider would wait for ever, and the order could not be paid 
   payment `EXPIRED`, `CANCELED` or failed, the payment fails and the retry opens the next attempt. A payment the
   customer finished (`processing`) is never asked about or replaced there. Expired and canceled attempts do not count
   towards `finance.max_failed_attempts`. aFina never decides alone that a checkout is abandoned.
-- **Late success.** Money for a replaced attempt that arrives after all is recorded like any capture, with its
-  `PaymentCaptured`, and fires `afina.PaymentCapturedAfterFailure` with `replaced: true`, so the order can be checked
-  and the second payment refunded.
+- **Late success.** Money for a failed or replaced attempt that arrives after all is recorded like any capture, with
+  its `PaymentCaptured`, and fires `afina.PaymentCapturedAfterFailure` (`replaced: true` when a newer attempt of the
+  intent exists). The order may now be paid twice, so the capture also stamps `afina_payments.late_captured_at` and
+  opens a review of the source `late_capture` (Reviews tab, `afina.reviews`, the daily digest and health): code
+  `captured_after_replace` when a newer attempt exists, else `captured_after_failure`, with the payment, order,
+  provider, remote id, failure outcome and the captured and refunded amounts. Check the order at the provider, refund
+  one payment if it is paid twice, then resolve the review with what you did, or dismiss it when the second payment
+  is wanted. The decision, actor and reason stay on the payment (`late_capture_review`, `late_capture_reviewed_by`,
+  `late_capture_review_reason`, `late_capture_reviewed_at`). A later capture of the same payment (another partial
+  capture) clears `late_capture_reviewed_at` and so opens the review again; the last decision stays shown. The review
+  id is `<payment uuid>@<captured_minor>`, so a decision on an id listed before a later capture is refused as a
+  conflict and the operator reloads the review. Late captures stored before this column are backfilled from the payment's last
+  change. `afina.payments` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
+  and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
+  changed nothing and `next_at`).
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
   package that sweeps its own; it never reads `afina_payments` itself.
