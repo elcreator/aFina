@@ -111,6 +111,12 @@ it('finds a subject by external id alone', function () {
     expect($counts['external_refs'])->toBe(1)->and($counts['events'])->toBe(1)->and($counts['webhook_receipts'])->toBe(1);
 });
 
+it('finds a subject whose value is stored in another case', function () {
+    $counts = $this->data->counts(new SubjectSelector([], ['JANA@Example.COM']));
+
+    expect($counts['webhook_receipts'])->toBe(1);
+});
+
 it('replaces personal data with a tombstone and audits the erasure', function () {
     $result = $this->data->erase($this->jana, 'dpo', 'subject request');
     $row = DB::table('afina_events')->where('source_entity_id', '42')->first();

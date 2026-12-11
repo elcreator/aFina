@@ -352,10 +352,13 @@ final class SubjectData
     {
         $wrapped = $q->getGrammar()->wrap($column);
         // PostgreSQL has no LIKE for json columns; their text keeps the stored bytes.
-        $text = $q->getConnection()->getDriverName() === 'pgsql' ? "cast({$wrapped} as text)" : $wrapped;
+        $pg = $q->getConnection()->getDriverName() === 'pgsql';
+        $text = $pg ? "cast({$wrapped} as text)" : $wrapped;
+        // MySQL collations and SQLite match case-insensitively; PostgreSQL needs ILIKE for the same candidates.
+        $like = $pg ? 'ILIKE' : 'LIKE';
 
         foreach ($needles as $needle) {
-            $q->orWhereRaw($text . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
+            $q->orWhereRaw($text . " {$like} ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
         }
 
         return $q;

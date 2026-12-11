@@ -7,6 +7,8 @@
   counted as a lost lease (the update changed no row), so a long job such as the order backfill gave up and retried.
 - Fixed: subject export, erasure and the subject lookups failed on PostgreSQL (no LIKE on json columns); they search
   the columns' text there.
+- Fixed: on PostgreSQL the subject lookups and the delivery list's error filter match case-insensitively (ILIKE), as
+  they do on MySQL, MariaDB and SQLite.
 - Fixed: on PostgreSQL, columns that may hold an empty connection id, hash or refund id are varchar, so an empty
   value no longer reads back as spaces (internal gift card payments were not recognised as such, events carried a
   blank connection). New migrations; MySQL, MariaDB and SQLite are unchanged.
