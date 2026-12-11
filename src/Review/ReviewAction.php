@@ -36,11 +36,13 @@ final readonly class ReviewAction
         return preg_match('/^[A-Za-z0-9_.\-]{1,' . self::MAX_KEY_BYTES . '}$/D', $key) === 1;
     }
 
-    /** @param self|array{key: string, label: string, confirm?: string} $action */
+    /** @param self|array{key: string, label: string, confirm?: string|bool} $action a bool confirm means no warning text: a confirmation is always asked */
     public static function from(self|array $action): self
     {
+        $confirm = $action instanceof self ? '' : ($action['confirm'] ?? '');
+
         return $action instanceof self ? $action
-            : new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), (string) ($action['confirm'] ?? ''));
+            : new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), is_string($confirm) ? $confirm : '');
     }
 
     /** @return array{key: string, label: string, confirm: string} */

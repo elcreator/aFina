@@ -158,10 +158,11 @@ it('validates review actions and closableBy and keeps the old constructor workin
     expect($plain->actions)->toBe([])->and($plain->closableBy)->toBe('any')
         ->and($plain->toArray())->toMatchArray(['actions' => [], 'closable_by' => 'any'])
         ->and($item->toArray()['actions'])->toBe([['key' => 'dup.1', 'label' => 'pkg::global.dup', 'confirm' => 'Sure?']])
+        ->and(ReviewAction::from(['key' => 'a', 'label' => 'A', 'confirm' => true])->confirm)->toBe('')
         ->and($item->action('dup.1')?->label)->toBe('pkg::global.dup')->and($item->action('nope'))->toBeNull()
         ->and(fn () => new ReviewAction('bad key', 'L'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => new ReviewAction(str_repeat('a', 65), 'L'))->toThrow(InvalidArgumentException::class)
-        ->and(fn () => new ReviewAction('ключ', 'L'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => new ReviewAction("k\u{00e9}y", 'L'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => new ReviewAction('a', ' '))->toThrow(InvalidArgumentException::class)
         ->and(fn () => new ReviewItem('1', 'X', 's', $at, 'T', '', [], [['key' => 'a', 'label' => 'A'], ['key' => 'a', 'label' => 'B']]))->toThrow(InvalidArgumentException::class)
         ->and(fn () => new ReviewItem('1', 'X', 's', $at, 'T', '', [], [], ReviewItem::CLOSABLE_ACTIONS_ONLY))->toThrow(InvalidArgumentException::class)
@@ -253,4 +254,24 @@ it('tells in the digest how many reviews wait for a decision', function () {
     expect($result['counts']['acting']['open'])->toBe(2)
         ->and($mailer->sent[0])->toContain('Acting invoices: 2 of them wait for a decision in the Reviews tab')
         ->and($mailer->sent[0])->not->toContain('Legacy: 1 of them');
+});
+
+it('keeps the counts line of a source whose list fails while counting decisions', function () {
+    $source = new class () implements ResolvesWithAction {
+        public function key(): string { return 'flaky'; }
+        public function label(): string { return 'Flaky'; }
+        public function openCount(?DateTimeInterface $since = null): int { return 1; }
+        public function open(int $page, array $filters = []): array { throw new RuntimeException('bad item'); }
+        public function find(string $id): ?ReviewItem { return null; }
+        public function resolve(string $id, string $actor, string $reason): void {}
+        public function dismiss(string $id, string $actor, string $reason): void {}
+        public function resolveWith(string $id, string $action, string $actor, string $reason): void {}
+    };
+    $sources = new ReviewSources();
+    $sources->add($source);
+    $mailer = new ActionDigestMailer();
+    $result = (new ReviewDigest($sources, $mailer, $this->app->make('translator'), 'ops@example.test', 3))->run(Carbon::parse('2026-12-06 08:00:00'));
+
+    expect($result['counts']['flaky']['open'])->toBe(1)
+        ->and($mailer->sent[0])->toContain('Flaky: 1 open')->not->toContain('wait for a decision');
 });

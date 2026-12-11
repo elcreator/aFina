@@ -64,7 +64,6 @@ final class ReviewDigest
                 $open = $source->openCount(null);
                 $fresh = $open <= 0 || $since === null ? $open : $source->openCount($since);
                 $late = $open <= 0 ? 0 : max(0, $open - $source->openCount($cutoff));
-                $waiting = $open > 0 && $source instanceof ResolvesWithAction ? $this->awaitingAction($source) : 0;
             } catch (\Throwable) {
                 $failed[] = $key; // a broken source never stops the others' digest
 
@@ -72,6 +71,12 @@ final class ReviewDigest
             }
 
             $seen[] = $key; // only when every count succeeded
+
+            try {
+                $waiting = $open > 0 && $source instanceof ResolvesWithAction ? $this->awaitingAction($source) : 0;
+            } catch (\Throwable) {
+                $waiting = 0; // the hint is extra: a failing list never drops the source's counts
+            }
 
             if ($open <= 0) {
                 continue;

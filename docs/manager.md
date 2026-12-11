@@ -43,7 +43,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   its hash).
 - **Reviews**: the open cases packages hand over through `Review\ReviewSource` (a possible duplicate refund, say),
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
-  need `afina_manage`, a reason and a confirmation. A daily digest (`afina:reviews:digest`, to `operator_email`)
+  need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked
+  `actions_only` closes only through one of them ([Review actions](integration/operator.md#review-actions)). A daily digest (`afina:reviews:digest`, to `operator_email`)
   counts them; see [Operator reviews](integration/operator.md#operator-reviews).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
