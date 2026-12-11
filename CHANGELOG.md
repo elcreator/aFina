@@ -14,6 +14,7 @@
   the MCP tools `afina.subject.review.keep` and `afina.subject.review.erase` (destructive gate and `confirm`).
   An erase needs the row's `version` (a hash of the reviewed columns, from reading the row: `--show=`, the admin
   operation `subjectReviewRow` or `afina.subject.review.row`) and is refused when the row changed since it was read.
+- Added: the migration copies the stored first-page review rows of erasures made before `afina_erasure_review` into it.
 - Added: the opt-in MCP tool `afina.subject.review.row` returns one listed row's stored content so an assistant can
   decide it. It is personal data sent to the AI provider, follows the export rule (reason required) and is audited
   with location and row id.

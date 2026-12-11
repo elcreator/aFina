@@ -32,6 +32,8 @@ Reviewing the rows:
   therefore stores every row it left (not just the first page) in `afina_erasure_review`, and
   `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows, and `--show=<id>` prints
   one listed row's stored content (personal data) with its `version`, a hash of the reviewed columns.
+  An erasure made before `afina_erasure_review` existed stored only the first page per location; the migration copies
+  those entries in, but rows past that first page are not known: run a new subject find for them.
 - Each row of an erasure gets one decision: `--keep=<id> --reason=...` (the reason is mandatory) or
   `--erase=<id> --row-version=<version> --reason=... --force`. Erase needs the version of the row as read and is
   refused ("changed since it was read; read it again") when the row changed since, so only what was reviewed is

@@ -311,3 +311,21 @@ it('refuses an erase decision without the version or with one of a row that chan
 
     expect(DB::table('afina_source_state')->where('id', $stateId)->value('last_snapshot'))->toBeNull();
 });
+
+it('copies the stored review rows of an erasure made before the review table into it once', function () {
+    afinaQa23Receipt('u1', '{"buyer":"42"}');
+    afinaQa23Receipt('u2', '{"buyer":"42"}');
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    $decided = $this->data->erase(new SubjectSelector([['type' => 'customer', 'id' => '7']]), 'dpo', 'another request')['erasure_id'];
+    DB::table('afina_erasure_review')->where('erasure_id', $id)->delete();
+    DB::table('afina_erasure_review')->insert(['erasure_id' => $decided, 'location' => 'facts', 'row_id' => '1', 'reason' => 'bare_local_id', 'decision' => 'keep']);
+    $migration = require dirname(__DIR__, 2) . '/database/migrations/2026_12_25_000001_create_afina_erasure_review.php';
+
+    $migration->up();
+    $once = DB::table('afina_erasure_review')->count();
+    $migration->up();
+
+    expect(array_column($this->data->review($id, 'webhook_receipts')['rows'], 'id'))->toBe(['u1', 'u2'])
+        ->and(DB::table('afina_erasure_review')->count())->toBe($once)
+        ->and(DB::table('afina_erasure_review')->where('erasure_id', $decided)->count())->toBe(1);
+});
