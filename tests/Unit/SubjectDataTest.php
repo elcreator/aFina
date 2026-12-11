@@ -471,3 +471,13 @@ it('does not take an order of another shop with the same local id', function () 
     expect(array_column($scoped, 'event_id'))->toBe([$own->event_id])
         ->and(array_column($any, 'event_id'))->toEqualCanonicalizing([$own->event_id, $other->event_id]);
 });
+
+it('does not take an order of another shop named under a plain order_id key', function () {
+    afinaQa02Receipt('o1', '{"commerce_source":"shop_a","order_id":"77"}');
+    afinaQa02Receipt('o2', '{"commerce_source":"shop_b","order_id":"77"}');
+
+    $ids = array_column($this->data->find(new SubjectSelector([['type' => 'order', 'id' => '77', 'source' => 'shop_a']]))['rows']['webhook_receipts'], 'id');
+
+    expect($ids)->toContain('o1')->and($ids)->not->toContain('o2')
+        ->and(SubjectData::namesLocal(['commerce_source' => 'shop_b', 'order_id' => '77'], [['order', '77', 'shop_a']]))->toBeFalse();
+});

@@ -441,18 +441,18 @@ final class SubjectData
     /** @param array<array-key, mixed> $object the JSON object holding the key */
     private static function isIdKey(string $key, string $type, string $source, array $object): bool
     {
+        // Order 77 of another shop is another order.
+        $shop = $object['commerce_source'] ?? '';
+        if ($source !== '' && is_string($shop) && $shop !== '' && $shop !== $source) {
+            return false;
+        }
+
         if ($key === $type . '_id' || in_array($key, self::ID_KEYS[$type] ?? [], true)) {
             return true;
         }
 
         $prefix = str_ends_with($key, '_local_id') ? substr($key, 0, -strlen('_local_id')) : '';
         if (!in_array($prefix, self::localPrefixes(), true)) {
-            return false;
-        }
-
-        // Order 77 of another shop is another order.
-        $shop = $object['commerce_source'] ?? '';
-        if ($source !== '' && is_string($shop) && $shop !== '' && $shop !== $source) {
             return false;
         }
 

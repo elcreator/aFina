@@ -6,8 +6,8 @@
   (erasing customer 1 tombstoned other events holding "1"). Local ids now match in JSON only under their typed key
   (`"customer_id":"42"` at any depth and in any JSON layout, compared on the decoded value; an `evo_user` also as the
   `customer_id` of an order snapshot; an order also as the `order_local_id` of a payment allocation or document, as
-  every `<x>_local_id` member of the event and document contracts, within the sibling `commerce_source` when the
-  subject names its source) and through typed columns (event entity, source
+  every `<x>_local_id` member of the event and document contracts; each key within the sibling `commerce_source` when
+  the subject names its source) and through typed columns (event entity, source
   state, journal `aggregate_key` `type:id`); external ids match as whole JSON values from 6 characters (emails always).
   A payload that names the subject only by a bare local id under another key, as a JSON number, or in text that is not
   valid JSON, or by an external id shorter than that, is not found. The opaque subscription `local_ref` has no type and
