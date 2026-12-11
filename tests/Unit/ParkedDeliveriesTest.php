@@ -1264,3 +1264,249 @@ it('releases parked deliveries of a batch subscriber at the claim without callin
 
     expect(afinaParkRow('erp-batch-release', $eventId)->status)->toBe(DeliveryStatus::SUCCEEDED)->and($sub->batches)->toBe(1);
 });
+
+// ---------------------------------------------------------------- a wake while running (K63)
+
+it('makes a park due at once when the package wakes its subject while the delivery runs again, and clears the mark', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $worker->run();
+    afinaAdvance(60);
+    $lease = $worker->claimNext();
+
+    expect($this->parking->wake(afinaParkSubject('p-1')))->toBe(0)
+        ->and(afinaParkRow('erp', $eventId)->wake_pending_at)->not->toBeNull()
+        ->and($worker->complete($lease, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED);
+    $row = afinaParkRow('erp', $eventId);
+
+    expect(Carbon::parse($row->next_at)->equalTo(Carbon::now()))->toBeTrue()
+        ->and($row->wake_pending_at)->toBeNull()
+        ->and($row->park_code)->toBe('AWAITING_PAYMENT_RECORD');
+
+    // Without a wake the same park waits for its recheck.
+    $lease = $worker->claimNext();
+    $worker->complete($lease, afinaParkOutcome('p-1'));
+
+    expect(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->greaterThan(Carbon::now()))->toBeTrue();
+});
+
+it('makes a first park due at once after wakeParked found the delivery running, recorded as a deferred wake', function () {
+    $ops = $this->ops;
+    ($this->subscribe)('erp', function () use ($ops) {
+        // A repeat during the same run marks nothing more and records nothing.
+        expect($ops->wakeParked('erp'))->toBe(0)
+            ->and($ops->wakeParked('erp'))->toBe(0);
+
+        return afinaParkOutcome('p-1');
+    });
+    $eventId = ($this->publish)();
+
+    ($this->worker)()->run();
+    $row = afinaParkRow('erp', $eventId);
+
+    expect($row->status)->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse($row->next_at)->equalTo(Carbon::now()))->toBeTrue()
+        ->and($row->wake_pending_at)->toBeNull()
+        ->and(DB::table('afina_delivery_actions')->get(['action', 'from_status', 'actor_id', 'affected', 'scope'])->map(fn ($r) => (array) $r)->all())->toBe([
+            ['action' => 'wake_deferred', 'from_status' => 'running', 'actor_id' => 'afina', 'affected' => 1, 'scope' => 'consumers=erp'],
+        ]);
+});
+
+it('marks a running delivery of the subject\'s own event on an operator wake, counted apart from the deliveries made due', function () {
+    $ops = $this->ops;
+    ($this->subscribe)('erp', function (IntegrationEvent $e) use ($ops) {
+        expect($ops->wake(Subject::of(afinaParkSubject('1001', 'order')), 'manager:5', 'order fixed', 'erp'))->toBe(0);
+
+        return afinaParkOutcome('p-1');
+    });
+    $eventId = ($this->publish)();
+
+    ($this->worker)()->run();
+
+    expect(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue()
+        ->and(DB::table('afina_delivery_actions')->orderBy('action')->pluck('affected', 'action')->all())->toBe(['wake' => 0, 'wake_deferred' => 1]);
+});
+
+it('ends the mark with any other outcome: a retry, a parked_expired death and a release', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $mark = fn () => Parking::markPending(DB::connection(), [afinaParkRow('erp', $eventId)->id], Carbon::now());
+
+    $lease = $worker->claimNext();
+    expect($mark())->toBe(1)
+        ->and($mark())->toBe(0)
+        ->and($worker->complete($lease, DeliveryOutcome::retry('ERP busy')))->toBe(DeliveryStatus::RETRY)
+        ->and(afinaParkRow('erp', $eventId)->wake_pending_at)->toBeNull();
+
+    $other = ($this->publish)('2002');
+    afinaAdvance(3600);
+    DB::table('afina_deliveries')->where('event_id', $eventId)->update(['next_at' => Carbon::now()->addDay()]);
+    $lease = $worker->claimNext();
+    Parking::markPending(DB::connection(), [$lease->deliveryId], Carbon::now());
+    expect($lease->eventId)->toBe($other)
+        ->and($worker->complete($lease, DeliveryOutcome::succeeded()))->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaParkRow('erp', $other)->wake_pending_at)->toBeNull();
+    DB::table('afina_deliveries')->where('event_id', $eventId)->update(['next_at' => Carbon::now()]);
+
+    afinaAdvance(3600);
+    $worker->run();
+    afinaAdvance(91 * 86400);
+    $lease = $worker->claimNext();
+    $mark();
+    expect($worker->complete($lease, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::DEAD)
+        ->and(afinaParkRow('erp', $eventId))->toMatchObject(['error_code' => 'PARKED_EXPIRED', 'wake_pending_at' => null]);
+
+    $refund = $this->publisher->publish(afinaParkEvent('r-1', 'refund', 'RefundCreated'))->record->event->event_id;
+    $this->publisher->publish(afinaOrderStatusEvent('o-1', 6));
+    DB::table('afina_deliveries')->where('event_id', '!=', $refund)->where('status', '!=', DeliveryStatus::DEAD)->update(['status' => DeliveryStatus::SUCCEEDED]);
+    $lease = $worker->claimNext();
+    Parking::markPending(DB::connection(), [$lease->deliveryId], Carbon::now());
+
+    expect($worker->complete($lease, DeliveryOutcome::park('AWAITING_INVOICE', 'x', [], release: afinaOrderRelease())))->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaParkRow('erp', $refund)->wake_pending_at)->toBeNull();
+});
+
+it('does not carry a mark over to the next lease when the marked lease ran out', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $first = $worker->claimNext();
+    Parking::markPending(DB::connection(), [$first->deliveryId], Carbon::now());
+    afinaAdvance(61);
+
+    $second = $worker->claimNext();
+
+    expect($second->token)->not->toBe($first->token)
+        ->and(afinaParkRow('erp', $eventId)->wake_pending_at)->toBeNull()
+        ->and($worker->complete($first, afinaParkOutcome('p-1')))->toBe(DeliveryWorker::FENCED)
+        ->and($worker->complete($second, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->greaterThan(Carbon::now()))->toBeTrue();
+});
+
+it('keeps a mark set under the current lease when an older lease completes late, and honours it at its park', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $first = $worker->claimNext();
+    afinaAdvance(61);
+    $second = $worker->claimNext();
+    Parking::markPending(DB::connection(), [$second->deliveryId], Carbon::now());
+
+    expect($worker->complete($first, DeliveryOutcome::succeeded()))->toBe(DeliveryWorker::FENCED)
+        ->and(afinaParkRow('erp', $eventId)->wake_pending_at)->not->toBeNull()
+        ->and($worker->complete($second, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+});
+
+it('wakes a delivery that parks between the wake\'s read of running deliveries and its mark', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $lease = $worker->claimNext();
+    $parked = false;
+    DB::listen(function ($query) use (&$parked, $worker, $lease) {
+        if (!$parked && str_starts_with(strtolower($query->sql), 'select') && in_array(DeliveryStatus::RUNNING, $query->bindings, true)) {
+            $parked = true;
+            $worker->complete($lease, afinaParkOutcome('p-1'));
+        }
+    });
+
+    expect($this->ops->wakeParked('erp'))->toBe(1)
+        ->and($parked)->toBeTrue()
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+});
+
+it('wakes a delivery that parks between a read of parked and of running candidates', function (string $how) {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $lease = $worker->claimNext();
+    $parked = false;
+    // Parks right after the first candidate read that looks for parked deliveries, as another worker could.
+    DB::listen(function ($query) use (&$parked, $worker, $lease) {
+        if (!$parked && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'afina_deliveries')
+            && in_array(DeliveryStatus::PARKED, $query->bindings, true)) {
+            $parked = true;
+            $worker->complete($lease, afinaParkOutcome('p-1'));
+        }
+    });
+
+    $woken = $how === 'wakeParked'
+        ? $this->ops->wakeParked('erp')
+        : $this->ops->wake(Subject::of(afinaParkSubject('1001', 'order')), 'manager:5', 'order fixed', 'erp');
+
+    expect($woken)->toBe(1)
+        ->and($parked)->toBeTrue()
+        ->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+})->with(['wakeParked', 'wake']);
+
+it('marks running deliveries past the first batch when wakeParked is called again', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+
+    for ($i = 0; $i <= DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('e-' . $i);
+    }
+
+    DB::table('afina_deliveries')->update(['status' => DeliveryStatus::RUNNING, 'lease_token' => 't', 'lease_until' => Carbon::now()->addMinute()]);
+    $this->ops->wakeParked('erp');
+    $this->ops->wakeParked('erp');
+
+    expect(DB::table('afina_deliveries')->whereNull('wake_pending_at')->count())->toBe(0)
+        ->and(DB::table('afina_delivery_actions')->where('action', 'wake_deferred')->pluck('affected')->map(fn ($n) => (int) $n)->all())
+        ->toBe([DeliveryOperations::WAKE_PARKED_BATCH, 1]);
+});
+
+it('drains every running and parked batch of a consumer in one automatic wake', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+
+    for ($i = 0; $i <= DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('r-' . $i);
+    }
+
+    DB::table('afina_deliveries')->update(['status' => DeliveryStatus::RUNNING, 'lease_token' => 't', 'lease_until' => Carbon::now()->addMinute()]);
+
+    for ($i = 0; $i <= DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('p-' . $i);
+    }
+
+    DB::table('afina_deliveries')->where('status', '!=', DeliveryStatus::RUNNING)
+        ->update(['status' => DeliveryStatus::PARKED, 'next_at' => Carbon::now()->addDay()]);
+
+    expect($this->ops->wakeParkedFor($this->subscriptions, '', 'live', 'mapping_saved'))->toBe(DeliveryOperations::WAKE_PARKED_BATCH + 1)
+        ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::RUNNING)->whereNull('wake_pending_at')->count())->toBe(0)
+        ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::PARKED)->where('next_at', '>', Carbon::now())->count())->toBe(0);
+});
+
+it('wakes parked deliveries in the same call when a full batch of running ones is marked', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $parked = ($this->publish)('parked');
+    ($this->worker)()->run();
+
+    for ($i = 0; $i < DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('e-' . $i);
+    }
+
+    DB::table('afina_deliveries')->where('event_id', '!=', $parked)
+        ->update(['status' => DeliveryStatus::RUNNING, 'lease_token' => 't', 'lease_until' => Carbon::now()->addMinute()]);
+
+    expect($this->ops->wakeParked('erp'))->toBe(1)
+        ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::RUNNING)->whereNull('wake_pending_at')->count())->toBe(0);
+});
+
+it('leaves running deliveries unmarked by the outbox, whose events the park catches by the stream position', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $worker->run();
+    afinaAdvance(60);
+    $lease = $worker->claimNext();
+
+    ($this->publish)('p-1', 'payment');
+
+    expect(afinaParkRow('erp', $eventId)->wake_pending_at)->toBeNull()
+        ->and($worker->complete($lease, afinaParkOutcome('p-1')))->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+});

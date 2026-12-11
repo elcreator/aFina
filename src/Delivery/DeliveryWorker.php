@@ -661,7 +661,8 @@ final class DeliveryWorker
 
         $free ??= $this->freeWait($lease, $outcome, $now);
         // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
-        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
+        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome),
+            'wake_pending_at' => null];
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
 
@@ -717,11 +718,16 @@ final class DeliveryWorker
         // Leaving a park: its columns go, except on a dead parked_expired, which shows what it waited for.
         $values += $lease->parkedAt !== null && $outcome->kind !== DeliveryOutcome::PARKED ? Parking::RESET : [];
         $db = $this->db();
-        $update = static fn () => $db->table('afina_deliveries')
+        $held = static fn () => $db->table('afina_deliveries')
             ->where('id', $lease->deliveryId)
             ->where('lease_token', $lease->token)
-            ->where('status', DeliveryStatus::RUNNING)
-            ->update(['status' => $status] + $values);
+            ->where('status', DeliveryStatus::RUNNING);
+        // A wake that found this lease running (wake_pending_at, cleared at each claim) makes its park due now. Two
+        // statements, not one CASE: MySQL evaluates SET left to right with values already assigned.
+        $update = $status === DeliveryStatus::PARKED
+            ? static fn () => $held()->whereNull('wake_pending_at')->update(['status' => $status] + $values)
+                ?: $held()->update(['status' => $status, 'next_at' => $now] + $values)
+            : static fn () => $held()->update(['status' => $status] + $values);
         $logs = [];
         $probe = $lease->deliveryId === $this->probing;
         // The service answered the probe with something other than a free wait, such as an error of this one event: it is back.
@@ -936,6 +942,7 @@ final class DeliveryWorker
             'remote_receipt' => json_encode(['released' => ['code' => $release->code, 'event_id' => (string) $event->event_id,
                 'event_type' => (string) $event->event_type]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'park_release' => json_encode($release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'wake_pending_at' => null,
         ] + $park;
     }
 
@@ -1131,6 +1138,7 @@ final class DeliveryWorker
                 'last_error' => "The lease expired during attempt {$attempts} of {$this->backoff->maxAttempts}; the subscriber may have stopped the worker.",
                 'remedy' => null,
                 'error_code' => null,
+                'wake_pending_at' => null,
                 'updated_at' => $now,
             ]);
 
@@ -1164,6 +1172,8 @@ final class DeliveryWorker
             'attempts' => $attempts + 1,
             'sends' => $db->raw('sends + 1'),
             'answer' => DeliveryAnswer::UNKNOWN,
+            // A wake before this claim is seen by this run already.
+            'wake_pending_at' => null,
             'updated_at' => $now,
         ]);
 

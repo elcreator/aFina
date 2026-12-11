@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: a wake that finds a matching delivery running is no longer lost. `Parking::wake()`, `DeliveryOperations::wake()`
+  and `wakeParked()` mark it (column `afina_deliveries.wake_pending_at`, cleared at each claim and by any outcome), and a
+  park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
+  the marked deliveries as a `wake_deferred` action. A first park on a subject the running delivery is not yet
+  indexed on still relies on the recheck or `$wakeAt`.
 - Added: review actions. Optional `Review\ResolvesWithAction` (`find`, `resolveWith`) and optional `ReviewItem`
   arguments `actions` (`Review\ReviewAction`: key, label, confirm warning) and `closableBy` (`any` or
   `actions_only`). The Reviews tab shows each action as a button (route `reviews/act`), MCP gets the destructive
