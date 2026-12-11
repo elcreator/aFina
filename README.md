@@ -66,7 +66,7 @@ Optional, never required:
 
 - `ext-sodium`: signing for the optional [hosted transport](docs/transport.md). Without it, that capability stays disabled and local
   direct mode keeps working.
-- sCommerce (needs PHP 8.4): an optional read adapter loads only when the sCommerce order model exists; see
+- sCommerce ^1.4.2 (needs PHP 8.4; older versions are not supported): an optional adapter loads only when the sCommerce order model exists; see
   [sCommerce adapter](docs/scommerce-adapter.md). The kernel does not require sCommerce.
 - Finance providers: the kernel installs and runs without any of them.
 

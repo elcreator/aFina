@@ -338,7 +338,12 @@ class aFinaServiceProvider extends ServiceProvider
             && $this->app['config']->get('cms.settings.' . self::NAME . '.scommerce.enabled', true)
             && class_exists('Seiger\sCommerce\Models\sOrder')
         ) {
-            SCommerceBootstrap::register($this->app);
+            // sCommerce ^1.4.2 carries the delegated payment operations; an older one gets no bridge, not a fatal.
+            if (SCommerceBootstrap::supported()) {
+                SCommerceBootstrap::register($this->app);
+            } else {
+                self::logger($this->app)->warning('aFina: the sCommerce bridge is off, sCommerce ^1.4.2 is required.');
+            }
         }
 
         // After the sCommerce guard: the provider lists the sCommerce tools only while the bridge is bound.

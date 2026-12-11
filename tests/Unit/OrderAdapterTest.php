@@ -167,7 +167,7 @@ it('maps an order row to a snapshot with line identity and minor-unit money', fu
         ->and($c->requiresShipping)->toBeTrue();
 });
 
-/** A sCommerce 1.5 row whose tax listener stored line tax data, totals and a business number. */
+/** A sCommerce 1.4.2 row whose tax listener stored line tax data, totals and a business number. */
 function afinaTaxedOrderRow(): array
 {
     $products = json_decode(afinaOrderRow()['products'], true);

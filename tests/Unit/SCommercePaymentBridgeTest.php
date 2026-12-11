@@ -1204,13 +1204,10 @@ it('lists the refunds of a payment for the manager module and the MCP tool', fun
         ->and(array_column($listed['payments'][0]['facts'], 'type'))->toBe(['capture', 'refund']);
 });
 
-it('loads the plain method on an sCommerce without delegated payment operations', function () {
-    $out = [];
-    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(afinaPath('tests/Support/old-scommerce.php')) . ' 2>&1', $out, $code);
-
-    expect($code)->toBe(0)
-        ->and(json_decode(implode("\n", $out), true))->toBe(['delegated' => false, 'installment' => true, 'refunds' => false, 'name' => true]);
-})->skip(fn () => afinaRealSCommerce(), 'needs the sCommerce stubs: the real sCommerce is on the autoload path');
+it('treats the sCommerce bridge as supported when the delegated payment operations exist', function () {
+    expect(SCommerceBootstrap::supported())->toBeTrue()
+        ->and((new ReflectionClass(AFinaPaymentMethod::class))->implementsInterface(DelegatedPaymentOperationsInterface::class))->toBeTrue();
+})->skip(fn () => !interface_exists(DelegatedPaymentOperationsInterface::class), 'no delegated payment operations');
 
 it('refuses a refund event split over several allocations instead of guessing ledger references', function () {
     $order = afinaBridgeOrder();

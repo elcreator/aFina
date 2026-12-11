@@ -37,6 +37,12 @@ final class SCommerceBootstrap
         'sCommerce.OrderCancelled', 'sCommerce.OrderDeleted', 'sCommerce.PaymentRecorded', 'sCommerce.PaymentStatusChanged',
     ];
 
+    /** sCommerce ^1.4.2 declares the delegated payment operations the payment method implements. */
+    public static function supported(): bool
+    {
+        return interface_exists('Seiger\\sCommerce\\Interfaces\\DelegatedPaymentOperationsInterface');
+    }
+
     /**
      * Idempotent per container: listeners, observers, the legacy hook, the adapter binding, the scan command
      * (`afina:scommerce:scan`, every minute in the CMS scheduler) and the backfill (`afina:scommerce:backfill`
@@ -70,7 +76,7 @@ final class SCommerceBootstrap
             $facade = self::FACADE;
 
             return new SCommerceAdapter($orderModel, $app->make(OrderMapper::class), $app->make(OrderIngest::class),
-                static fn (string $key): bool => class_exists($facade) && method_exists($facade, 'supportsIntegration') && $facade::supportsIntegration($key));
+                static fn (string $key): bool => class_exists($facade) && $facade::supportsIntegration($key));
         });
         $app->bindIf(OrderProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));
         $app->bindIf(OrderQueryProviderInterface::class, static fn ($app) => $app->make(SCommerceAdapter::class));

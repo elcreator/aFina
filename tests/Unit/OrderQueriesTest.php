@@ -83,7 +83,7 @@ const AFINA_PRE_K40_TAXED_FINGERPRINT = 'sha256:a1cb2352bcfe598361e029e1b5fe0532
 const AFINA_PRE_K40_PERSON_FINGERPRINT = 'sha256:71666867138d408fb4a69c520e66de31e6d8636b908b89328a49f208f6051aa4';
 const AFINA_PRE_K40_COMPANY_FINGERPRINT = 'sha256:95c5df7850248a349d4d8199e0b64c38840b6b089812d136e8e60bb92f75ae8c';
 
-/** A sCommerce 1.5 checkout as `saveOrder()` stores it: registered person, Slovak storefront. */
+/** A sCommerce 1.4.2 checkout as `saveOrder()` stores it: registered person, Slovak storefront. */
 function afinaK40PersonRow(array $override = []): array
 {
     return afinaK40BaseRow(array_replace([
