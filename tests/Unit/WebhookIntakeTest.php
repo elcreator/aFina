@@ -740,3 +740,63 @@ it('counts a body stored before body_stored_at existed from received_at', functi
     expect($this->receipts->purgeBodies(Carbon\Carbon::parse('2026-12-06 10:00:01')))->toBe(1)
         ->and(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
 });
+
+/** Delivers $body once, purges its unsettled body, erases $subject and redelivers the same bytes. */
+function afinaRedeliverAfterErasure(object $t, array $body, Elcreator\aFina\Privacy\SubjectSelector $subject): object
+{
+    afinaFlakyProcessor($t, 1);
+    $intake = ($t->make)(262144, true);
+    $intake->handle($t->connection->publicId(), afinaSigned($body));
+    $t->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    (new Elcreator\aFina\Privacy\SubjectData())->erase($subject, 'dpo', 'request');
+    $intake->handle($t->connection->publicId(), afinaSigned($body));
+
+    return DB::table('afina_webhook_receipts')->first();
+}
+
+function afinaExternalRef(string $connectionId, string $externalId): void
+{
+    DB::table('afina_external_refs')->insert([
+        'id' => (string) Illuminate\Support\Str::uuid(), 'provider' => 'dolibarr', 'connection_id' => $connectionId, 'entity_type' => 'customer',
+        'local_type' => 'evo_user', 'local_id' => '7', 'external_id' => $externalId, 'created_at' => Carbon\Carbon::now(), 'updated_at' => Carbon\Carbon::now(),
+    ]);
+}
+
+it('processes a redelivery whose short string equals an erased local id', function () {
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'order' => '42'],
+        new Elcreator\aFina\Privacy\SubjectSelector([['type' => 'evo_user', 'id' => '42']]));
+
+    expect($receipt->state)->toBe('processed')->and($this->processor->results)->toHaveCount(1);
+});
+
+it('refuses a redelivery naming an erased email in another case', function (string $inBody, string $erased) {
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => $inBody],
+        new Elcreator\aFina\Privacy\SubjectSelector([], [$erased]));
+
+    expect($receipt)->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])->and($this->processor->results)->toBe([]);
+})->with([
+    'body in mixed case' => ['Jana@Example.COM', 'jana@example.com'],
+    'erased in mixed case' => ['jana@example.com', ' Jana@Example.com '],
+]);
+
+it('still reads an email mark written before emails were normalized', function () {
+    afinaFlakyProcessor($this, 1);
+    $intake = ($this->make)(262144, true);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => 'Jana@Example.COM'];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => Elcreator\aFina\Privacy\Erasures::hash('Jana@Example.COM'), 'erasure_id' => (string) Illuminate\Support\Str::uuid()]);
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect(DB::table('afina_webhook_receipts')->value('reason'))->toBe('erased')->and($this->processor->results)->toBe([]);
+});
+
+it('matches an erased external id only within its own connection', function (bool $sameConnection, string $state) {
+    afinaExternalRef($sameConnection ? $this->connection->id() : (string) Illuminate\Support\Str::uuid(), 'cus_ABC123');
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'customer' => 'cus_ABC123'],
+        new Elcreator\aFina\Privacy\SubjectSelector([], ['cus_ABC123']));
+
+    expect($receipt->state)->toBe($state);
+})->with([
+    'same connection' => [true, 'quarantined'],
+    'other connection' => [false, 'processed'],
+]);

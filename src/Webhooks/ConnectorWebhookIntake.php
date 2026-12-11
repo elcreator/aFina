@@ -88,7 +88,7 @@ final class ConnectorWebhookIntake
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
             if (in_array($receipt['state'], ['received', 'failed'], true)
-                && !$this->receipts->settleIfErased($receipt['id'], $receipt['body_hash'], $request->rawBody)) {
+                && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody)) {
                 if ($this->storeBody) {
                     $this->receipts->restoreBody($receipt['id'], $verified, $request->rawBody);
                 }

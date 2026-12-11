@@ -74,13 +74,13 @@ final class WebhookReceipts
 
     /**
      * Settles an unsettled receipt as `quarantined` (`erased`) and returns true when its redelivery must not be
-     * processed: the receipt was erased for a data subject, or the redelivered body names an erased identifier. The
-     * latter covers a body purged before the erasure, which SubjectData could then not match. Identifiers are matched
-     * as SubjectData matches them in a body: as JSON strings.
+     * processed: the receipt was erased for a data subject, or the redelivered body names an erased subject in a JSON
+     * string, by email or by an external id or dedup key of the same connection (Erasures::namesErased). The latter
+     * covers a body purged before the erasure, which SubjectData could then not match.
      */
-    public function settleIfErased(string $id, string $bodyHash, string $rawBody): bool
+    public function settleIfErased(string $id, string $connectionId, string $bodyHash, string $rawBody): bool
     {
-        if ($bodyHash !== self::erasedHash($id) && !$this->erasures->anyErased(self::quotedStrings($rawBody))) {
+        if ($bodyHash !== self::erasedHash($id) && !$this->erasures->namesErased(self::quotedStrings($rawBody), $connectionId)) {
             return false;
         }
 

@@ -208,3 +208,13 @@ it('runs find, export and erase from the console', function () {
     [$code] = afinaK10Run(new SubjectFindCommand(), [], [$this->data]);
     expect($code)->toBe(1);
 });
+
+it('treats an erased email as erased in any case and spacing, other identifiers exactly', function () {
+    (new SubjectData())->erase(new SubjectSelector([], [' Jana@Example.com ', 'Cus_AbC123']), 'dpo', 'request');
+    $erasures = new Elcreator\aFina\Privacy\Erasures();
+
+    expect($erasures->isErased('jana@example.com'))->toBeTrue()
+        ->and($erasures->isErased('JANA@EXAMPLE.COM'))->toBeTrue()
+        ->and($erasures->isErased('Cus_AbC123'))->toBeTrue()
+        ->and($erasures->isErased('cus_abc123'))->toBeFalse();
+});

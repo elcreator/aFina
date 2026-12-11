@@ -174,7 +174,11 @@ final class SubjectData
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
                 'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'created_at' => $now,
             ]);
-            $this->erasures->remember($erasureId, $found['identifiers']);
+            $this->erasures->remember($erasureId, $found['identifiers'], [
+                ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $rows['external_refs']),
+                ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
+                    array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $found['identifiers'], true))),
+            ]);
 
             return ['erasure_id' => $erasureId, 'summary' => $summary];
         });
