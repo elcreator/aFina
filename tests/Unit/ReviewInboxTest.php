@@ -361,3 +361,12 @@ it('does not advance the watermark of a source whose later count failed', functi
     expect($first['counts'])->not->toHaveKey('other')
         ->and($second['counts']['other'])->toBe(['open' => 1, 'new' => 1, 'overdue' => 0]);
 });
+
+it('passes a review id with surrounding spaces to the source as listed', function () {
+    $id = ' 5 ';
+    $this->source->rows[$id] = ['code' => 'X', 'at' => '2026-12-05 07:00:00', 'open' => true];
+    $args = ['source' => 'fake', 'id' => $id, 'reason' => 'done', 'confirm' => '1'];
+
+    expect(afinaMcpOps()->reviewResolve($args)['id'])->toBe($id)
+        ->and($this->source->closed[0][1])->toBe($id);
+});

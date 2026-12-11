@@ -1129,7 +1129,8 @@ final class Operations
         $this->writeGate(true);
         $this->access->require(Permissions::MANAGE);
         $key = $this->required($a, 'source', 64);
-        $id = $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['id']; // as listed: a source id is never trimmed
         $reason = $this->reason($a);
         $this->confirmed($a);
         $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
