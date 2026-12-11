@@ -44,6 +44,9 @@ final class SubjectData
     /** Shortest external id matched as a whole JSON value anywhere in stored bytes. */
     private const NEEDLE_MIN = 6;
 
+    /** JSON keys naming a local identity besides `<type>_id`: an order snapshot names the Evolution user `customer_id`. */
+    private const ID_KEYS = ['evo_user' => ['customer_id']];
+
     public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
@@ -365,8 +368,13 @@ final class SubjectData
         }
 
         foreach ($locals as [$type, $id]) {
-            $needles[] = Jcs::encode($type . '_id') . ':' . Jcs::encode($id);
-            $needles[] = json_encode($type . '_id', JSON_THROW_ON_ERROR) . ':' . json_encode($id, JSON_THROW_ON_ERROR);
+            foreach ([$type . '_id', ...(self::ID_KEYS[$type] ?? [])] as $key) {
+                // `: ` as a MySQL JSON column returns it.
+                foreach ([':', ': '] as $colon) {
+                    $needles[] = Jcs::encode($key) . $colon . Jcs::encode($id);
+                    $needles[] = json_encode($key, JSON_THROW_ON_ERROR) . $colon . json_encode($id, JSON_THROW_ON_ERROR);
+                }
+            }
         }
 
         return array_values(array_unique($needles));

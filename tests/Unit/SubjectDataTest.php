@@ -308,7 +308,7 @@ it('keeps the order, its state and its journal when a customer with the same id 
     $this->data->erase($this->jana, 'dpo', 'subject request');
 
     expect(array_column($found['events'], 'source_entity_id'))->toEqualCanonicalizing(['42', '77'])
-        ->and(array_column($found['events'], 'source_entity_type'))->toBe(['customer', 'order'])
+        ->and(array_column($found['events'], 'source_entity_type'))->toEqualCanonicalizing(['customer', 'order'])
         ->and(DB::table('afina_events')->where('event_id', $order->event_id)->value('erased_at'))->toBeNull()
         ->and(DB::table('afina_source_state')->where('local_type', 'order')->value('last_snapshot'))->not->toBeNull()
         ->and(DB::table('afina_source_journal')->where('aggregate_key', 'order:42')->value('after'))->not->toBeNull()
@@ -321,4 +321,17 @@ it('finds nothing in the stored bytes for a subject named only by a short extern
     $counts = $this->data->counts(new SubjectSelector([], ['42']));
 
     expect($counts['source_state'])->toBe(0)->and($counts['facts'])->toBe(0)->and($counts['webhook_receipts'])->toBe(0);
+});
+
+it('finds the orders of an Evolution user in source state and journal as the order snapshot names it', function () {
+    $snapshot = json_encode(['source' => 'scommerce', 'local_id' => '77', 'customer_id' => '42', 'guest_identity' => null], JSON_THROW_ON_ERROR);
+    afinaQa02State('order', '77', $snapshot);
+    // A MySQL JSON column returns its text with a space after each colon.
+    afinaQa02Journal('order:77', null, '{"local_id": "77", "customer_id": "42"}');
+    afinaQa02State('order', '78', json_encode(['local_id' => '78', 'customer_id' => '420'], JSON_THROW_ON_ERROR));
+
+    $rows = $this->data->find(new SubjectSelector([['type' => 'evo_user', 'id' => '42']]))['rows'];
+
+    expect(array_column($rows['source_state'], 'local_id'))->toBe(['77'])
+        ->and(array_column($rows['source_journal'], 'aggregate_key'))->toBe(['order:77']);
 });
