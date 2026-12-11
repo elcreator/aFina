@@ -326,3 +326,19 @@ it('links a later stranded approval past older approvals that never reserved a r
         ->and(afinaRequests()->find($later->id))->toMatchObject(['status' => 'refunded', 'refundId' => DB::table('afina_refunds')->value('uuid')])
         ->and(DB::table('afina_refund_requests')->where('status', 'approved')->whereNull('refund_uuid')->count())->toBe(2);
 });
+
+it('never sends a reserved, unlinked refund again when the approval is repeated while the provider answer is pending', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    $this->mock->nextRefund = OutcomeStatus::PENDING;
+    // The approving call stored its decision, sent the refund (pending at the provider) and died before linking it.
+    DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['status' => 'approved', 'approved_minor' => 4000, 'decided_by' => 'manager:7',
+        'decided_at' => Carbon::now()]);
+    $this->app->make(PaymentRefunder::class)->refund(new \Elcreator\aFina\Finance\Refunds\RefundInstruction($payment,
+        new \Elcreator\aFina\Events\Money(4000, 'EUR'), 'afina.refund_request:' . $request->id, 'manager:7', 'refund request withdrawal'));
+
+    expect(afinaRequests()->approve($request->id, 'manager:8'))->toMatchObject(['status' => 'approved', 'refundId' => DB::table('afina_refunds')->value('uuid')])
+        ->and(afinaRequests()->approve($request->id, 'manager:8')->status)->toBe('approved')
+        ->and(DB::table('afina_refunds')->count())->toBe(1)
+        ->and($this->mock->refunds)->toHaveCount(1);
+});

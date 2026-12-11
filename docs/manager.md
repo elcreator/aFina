@@ -34,7 +34,7 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   ones first, by status and paged: amount, reason, requester, note and evidence, their age, and those waiting longer than
   `finance.refund_request_old_days` (7) marked, since a customer kept waiting may open a chargeback. With
   `afina_refund`, "Approve and refund" (the amount may be lowered; confirmed) and "Reject" (with a reason). An
-  approval whose refund was never reserved (the approving call died) offers "Send the approved refund": it repeats the
+  approval with no linked refund (the approving call died) offers "Send the approved refund": it repeats the
   stored decision under the same refund key, so the money goes back at most once.
 - **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
   dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
