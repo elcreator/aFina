@@ -30,7 +30,12 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
 - **Payments**: by order and status, with amounts, the pending stage, provider facts, refunds with their status
   (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
   customer data. Above them, payment notifications in quarantine by their metadata, with how to replay or dismiss
-  them from the console; the tab shows how many wait.
+  them from the console; the tab shows how many wait. Then refund requests (see Finance, "Refund requests"), waiting
+  ones first, by status and paged: amount, reason, requester, note and evidence, their age, and those waiting longer than
+  `finance.refund_request_old_days` (7) marked, since a customer kept waiting may open a chargeback. With
+  `afina_refund`, "Approve and refund" (the amount may be lowered; confirmed) and "Reject" (with a reason). An
+  approval with no linked refund (the approving call died) offers "Send the approved refund": it repeats the
+  stored decision under the same refund key, so the money goes back at most once.
 - **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
   dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
   tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
@@ -46,7 +51,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   progress and cancel (see "Existing orders").
 
 `afina_view` shows the pages; actions need `afina_manage` and are not shown without it. Refunds are shown, not
-started: they start from the sCommerce order screen. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
+started: they start from the sCommerce order screen. The one money action here is the decision on a refund request,
+which needs `afina_refund`. The pages and the MCP tools below are thin layers over the same `Admin\Operations`: the same permission
 checks, field allowlist, reasons and audit trail, recorded as `manager:<user id>` (pages) or `mcp:<user id>` (tools).
 
 ## Package tabs

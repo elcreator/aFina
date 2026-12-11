@@ -542,10 +542,12 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
-        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool'];
-    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool'];
+        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool',
+        'RefundRequestApproveTool', 'RefundRequestRejectTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool'];
+    $refund = ['RefundRequestApproveTool', 'RefundRequestRejectTool'];
     $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ConnectionTestTool'];
-    $manage = [...$writes, 'SubjectFindTool', 'SubjectExportTool'];
+    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool'];
     $names = [];
 
     foreach (afinaMcpToolClasses() as $class => $reflection) {
@@ -557,7 +559,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
 
         expect($name)->toMatch('/^afina\.[a-z_]+(\.[a-z_]+)*$/')
             ->and($tool)->toBeInstanceOf(AfinaTool::class)
-            ->and($class::permission())->toBe(in_array($short, $manage, true) ? Permissions::MANAGE : Permissions::VIEW, $short)
+            ->and($class::permission())->toBe(in_array($short, $refund, true) ? Permissions::REFUND : (in_array($short, $manage, true) ? Permissions::MANAGE : Permissions::VIEW), $short)
             ->and($tool instanceof WritesSite)->toBe(in_array($short, $writes, true), $short)
             ->and($tool instanceof DestructiveSite)->toBe(in_array($short, $destructive, true), $short)
             ->and($tool->definitionRevision())->toBe(Operations::revision());
@@ -580,7 +582,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(30)
+    expect(count(array_unique($names)))->toBe(33)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

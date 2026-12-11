@@ -46,7 +46,8 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
   `afina.mapping.delete`, `afina.scommerce.backfill` and `afina.subject.erase` also destructive tools and
   `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
   secrets.
-- Refunds and captures need the separate `afina_refund` / `afina_capture` keys.
+- Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do
+  `afina.refund_request.approve` and `afina.refund_request.reject` (destructive, `mcp:destructive`).
 - A delivery worker runs (`php artisan afina:deliver` from cron or a supervisor);
   `afina.health` shows its last heartbeat.
 - The CMS cron runs `php artisan schedule:run` every minute: background jobs, the
@@ -73,6 +74,8 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    wants the key unmapped, with `expected_revision` from `afina.mappings`.
 6. **Money only on request.** `afina.operation.run` for a refund or capture only
    when the owner asked for exactly that amount and order; say what will happen first.
+   The same for a refund request: list waiting ones with `afina.refund_requests` (oldest first,
+   `old` ones risk a chargeback), then approve or reject only on the owner's decision.
 7. **Do not ask for secrets.** Never ask the owner for API keys, webhook secrets or
    passwords, and never put them into a mapping or reason. Credentials are entered
    on the site's connection page.
@@ -185,6 +188,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.mappings` | read | `connection`* |
 | `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
 | `afina.reviews` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; closing them is manager-only) |
+| `afina.refund_requests` | read | `status`, `payment`, `page`, `limit` |
 | `afina.documents` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operations` | read | none |
 | `afina.scommerce.payment_methods` | read | none (sCommerce only) |
@@ -202,6 +206,8 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.connection.save` | write (delete, secrets: destructive) | `action`* (create, update, credentials, disable, enable, delete), `connection`, `provider`, `environment`, `account`, `config`, `expected_revision`, `reason`*, `confirm` |
 | `afina.connection.test` | write (status) | `connection`* |
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
+| `afina.refund_request.approve` | destructive, money | `request`*, `amount_minor`, `reason`, `confirm`* (`afina_refund`) |
+| `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |

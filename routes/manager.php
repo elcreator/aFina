@@ -27,6 +27,8 @@ Route::post('/scommerce/backfill', [ModuleController::class, 'backfillStart'])->
 Route::post('/scommerce/backfill/cancel', [ModuleController::class, 'backfillCancel'])->name('afina.manager.backfill_cancel');
 Route::post('/connections/save', [ModuleController::class, 'connectionSave'])->name('afina.manager.connection_save');
 Route::post('/connections/test', [ModuleController::class, 'connectionTest'])->name('afina.manager.connection_test');
+Route::post('/payments/refund-requests/approve', [ModuleController::class, 'refundRequestApprove'])->name('afina.manager.refund_request_approve');
+Route::post('/payments/refund-requests/reject', [ModuleController::class, 'refundRequestReject'])->name('afina.manager.refund_request_reject');
 Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');

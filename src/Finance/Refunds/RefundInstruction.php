@@ -19,6 +19,8 @@ final readonly class RefundInstruction
      * @param string|null $environment the environment the caller's stored context expects; null: not checked
      * @param list<PaymentLine> $lines the order lines this refund returns money for, each line key once, together at most
      *        the amount; PaymentRefunded carries them. Empty: the refund names no lines.
+     * @param (\Closure(): void)|null $guard runs under the payment lock just before a new refund is reserved (never for an
+     *        existing one of this key); throws to reserve nothing, e.g. when the caller's own decision changed meanwhile
      */
     public function __construct(
         public string $paymentId,
@@ -29,6 +31,7 @@ final readonly class RefundInstruction
         public ?string $captureRef = null,
         public ?string $environment = null,
         public array $lines = [],
+        public ?\Closure $guard = null,
     ) {
         if ($idempotencyKey === '' || $idempotencyKey !== trim($idempotencyKey) || strlen($idempotencyKey) > 191) {
             throw new \InvalidArgumentException('A refund idempotency key is 1 to 191 bytes without surrounding whitespace.');

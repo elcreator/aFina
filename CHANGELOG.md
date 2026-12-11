@@ -7,6 +7,12 @@
   reason and confirmation under `afina_manage`), `reviews_open` in `afina.health`, the read-only MCP tool
   `afina.reviews`, and the daily command `afina:reviews:digest` mailing counts to the new `operator_email` (new
   table `afina_review_digests`; config `reviews.overdue_days`, `reviews.digest_at`).
+- Finance refund requests: `RefundRequests::create()` records a customer's, the system's or a package's request
+  (withdrawal, trial, goodwill, other) once per requester key; a manager with `afina_refund` approves (refunds through
+  `PaymentRefunder`, never twice) or rejects it in the Payments tab or over MCP (`afina.refund_requests`,
+  `afina.refund_request.approve`, `afina.refund_request.reject`). Events `RefundRequested` and `RefundRequestDecided`;
+  new table `afina_refund_requests`; config `finance.refund_request_old_days` and `finance.refund_bank_days`. Direct
+  and dashboard refunds work as before.
 - Finance refunds: `RefundInstruction::$lines` (optional order lines) reach the provider (`RefundRequest::$lines`) and
   `PaymentRefunded.lines`; `PaymentRefunded.invoice_ref` names the subscription invoice of the refunded payment.
   `RefundRecord::$idempotencyKey` (the caller's key) and `$invoiceRef`; `RefundQueries::forInvoice()`.

@@ -21,7 +21,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * the AI agent tools make. A page decides nothing itself: permissions, argument checks, the
  * allowlist of shown fields and the audit trail (`manager:<id>`) are those of Operations. The
  * identity is the manager session only; CSRF is checked by the `mgr` middleware of the module
- * routes. Money actions (refund, capture) are not offered.
+ * routes. The only money action is the decision on a refund request (afina_refund); direct refunds and captures are
+ * not offered.
  *
  * A change answers with a redirect to the tab it came from and a notice code, or renders that tab
  * again with the refusal.
@@ -36,7 +37,7 @@ final class ModuleController
         'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
-        'payments' => ['order', 'status', 'page'],
+        'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'page'],
         'reviews' => ['source', 'code', 'page'],
         'consumers' => [],
@@ -47,7 +48,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed'];
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected'];
 
     public function index(Request $request): HttpResponse
     {
@@ -206,6 +207,22 @@ final class ModuleController
         ]);
     }
 
+    public function refundRequestApprove(Request $request): HttpResponse
+    {
+        return $this->change($request, 'payments', static function (Operations $o, array $in) {
+            $result = $o->refundRequestApprove(self::pick($in, ['request', 'amount_minor', 'reason', 'confirm']));
+
+            return [$result, 'refund_request_' . $result['refund_request']['status']];
+        });
+    }
+
+    public function refundRequestReject(Request $request): HttpResponse
+    {
+        return $this->change($request, 'payments', static fn (Operations $o, array $in) => [
+            $o->refundRequestReject(self::pick($in, ['request', 'reason', 'confirm'])), 'refund_request_rejected',
+        ]);
+    }
+
     /** POST: off to the provider's authorize page, or back to the connection with the reason. */
     public function oauthConnect(Request $request): HttpResponse
     {
@@ -349,6 +366,7 @@ final class ModuleController
             'data' => $data,
             'badges' => array_filter($badges),
             'canManage' => $access->can(Permissions::MANAGE),
+            'canRefund' => $access->can(Permissions::REFUND),
             'notice' => $notice,
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,

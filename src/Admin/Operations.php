@@ -47,6 +47,9 @@ use Elcreator\aFina\Operations\OperationDescriptor;
 use Elcreator\aFina\Operations\OperationHandlers;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Payments\RefundRequestDecisions;
+use Elcreator\aFina\Payments\RefundRequestException;
+use Elcreator\aFina\Payments\RefundRequestRecord;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
@@ -90,6 +93,9 @@ final class Operations
     public const PAGE_LIMIT = 50;
 
     public const SUBJECT_SETTING = 'cms.settings.aFina.mcp.subject_tools';
+
+    /** A refund request waiting longer than this many days is shown as old: the customer may turn to a chargeback. */
+    public const REFUND_REQUEST_OLD_DAYS = 'cms.settings.aFina.finance.refund_request_old_days';
 
     /** A worker whose last heartbeat is older than this is reported stale. */
     public const WORKER_STALE_SECONDS = 600;
@@ -635,6 +641,86 @@ final class Operations
                 ])->values()->all(),
                 'references' => $p->order_local_id === '' ? [] : ($references[$p->order_local_type . ':' . $p->order_local_id] ?? []),
             ])->all(),
+        ];
+    }
+
+    /**
+     * Refund requests of customers, the system or packages (Finance), waiting ones oldest first, others newest first:
+     * the payment and its order, amount, reason code, requester, the requester's note and evidence, the decision and
+     * the refund it became. A waiting request older than `finance.refund_request_old_days` (7) is `old`. Empty
+     * without Finance.
+     *
+     * @param array<string, mixed> $a status, payment, page, limit
+     */
+    public function refundRequests(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        if (!Schema::hasTable('afina_refund_requests')) {
+            throw AdminFailure::refused('aFina Finance has no refund requests on this site.');
+        }
+
+        [$page, $limit] = $this->paging($a);
+        $status = $this->text($a, 'status', 16);
+
+        if ($status !== '' && !in_array($status, RefundRequestRecord::STATUSES, true)) {
+            throw AdminFailure::invalid('status', 'The status is one of ' . implode(', ', RefundRequestRecord::STATUSES) . '.');
+        }
+
+        $now = Carbon::now();
+        $oldDays = max(1, (int) ($this->app->bound('config') ? $this->app['config']->get(self::REFUND_REQUEST_OLD_DAYS, 7) : 7));
+        $query = $this->db()->table('afina_refund_requests as q')->join('afina_payments as p', 'p.id', '=', 'q.payment_id')
+            ->when($status !== '', static fn ($q) => $q->where('q.status', $status))
+            ->when(($payment = $this->text($a, 'payment', 36)) !== '', static fn ($q) => $q->where('p.uuid', $payment));
+        $total = (clone $query)->count();
+        $waiting = $this->db()->table('afina_refund_requests')->where('status', RefundRequestRecord::REQUESTED);
+        $rows = $query->orderByRaw('CASE WHEN q.status = ? THEN 0 ELSE 1 END', [RefundRequestRecord::REQUESTED])
+            ->orderByRaw('CASE WHEN q.status = ? THEN q.id END', [RefundRequestRecord::REQUESTED])->orderByDesc('q.id')
+            ->offset(($page - 1) * $limit)->limit($limit)
+            ->get(['q.*', 'p.uuid as payment_uuid', 'p.provider', 'p.environment', 'p.commerce_source', 'p.order_local_type', 'p.order_local_id']);
+        $refunds = $rows->whereNotNull('refund_uuid')->isEmpty() ? collect() : $this->db()->table('afina_refunds')
+            ->whereIn('uuid', $rows->whereNotNull('refund_uuid')->pluck('refund_uuid')->all())->get(['uuid', 'status', 'error_code'])->keyBy('uuid');
+
+        return [
+            'total' => $total,
+            'page' => $page,
+            'limit' => $limit,
+            'has_more' => $page * $limit < $total,
+            'old_after_days' => $oldDays,
+            'waiting' => ['count' => (clone $waiting)->count(), 'old' => (clone $waiting)->where('created_at', '<', $now->copy()->subDays($oldDays))->count()],
+            'refund_requests' => $rows->map(function (object $r) use ($now, $oldDays, $refunds) {
+                $age = $r->status === RefundRequestRecord::REQUESTED && $r->created_at !== null ? (int) Carbon::parse((string) $r->created_at)->diffInSeconds($now, true) : null;
+                $refund = $r->refund_uuid === null ? null : $refunds->get($r->refund_uuid);
+                $evidence = $r->evidence === null ? [] : json_decode((string) $r->evidence, true);
+
+                return [
+                    'id' => (string) $r->uuid,
+                    'payment_id' => (string) $r->payment_uuid,
+                    'provider' => (string) $r->provider,
+                    'environment' => (string) $r->environment,
+                    'order' => $r->order_local_id === '' ? null : ['source' => (string) $r->commerce_source, 'type' => (string) $r->order_local_type, 'id' => (string) $r->order_local_id],
+                    'status' => (string) $r->status,
+                    'amount_minor' => (int) $r->amount_minor,
+                    'currency' => (string) $r->currency,
+                    'full' => (bool) $r->full,
+                    'reason_code' => (string) $r->reason_code,
+                    'requested_by' => (string) $r->requested_by,
+                    'source' => (string) $r->source,
+                    'note' => SecretMask::redact((string) $r->note, 500),
+                    'evidence' => is_array($evidence) ? SecretMask::tree($evidence, [], 200) : [],
+                    'approved_minor' => $r->approved_minor === null ? null : (int) $r->approved_minor,
+                    'refund' => $r->refund_uuid === null ? null : ['id' => (string) $r->refund_uuid, 'status' => $refund === null ? null : (string) $refund->status,
+                        'error' => $refund?->error_code === null ? null : (string) $refund->error_code],
+                    'decided_by' => $r->decided_by === null ? null : (string) $r->decided_by,
+                    'decided_at' => self::time($r->decided_at),
+                    'decision_reason' => (string) $r->decision_reason,
+                    // A refusal of the refund on the last approval, or why the refund failed.
+                    'error' => $r->error_code === null ? null : (string) $r->error_code,
+                    'created_at' => self::time($r->created_at),
+                    'age_seconds' => $age,
+                    'old' => $age !== null && $age > $oldDays * 86400,
+                ];
+            })->all(),
         ];
     }
 
@@ -1408,6 +1494,103 @@ final class Operations
         }
 
         return ['operation' => $descriptor->toArray() + ['connector' => $descriptor->connector], 'result' => SecretMask::tree($result, [], 500)];
+    }
+
+    /**
+     * Approves a waiting refund request and refunds it (Finance): `amount_minor` may lower the requested amount.
+     * Approving it again repeats the same refund, never a second one. Needs afina_refund; audited.
+     *
+     * @param array<string, mixed> $a request, amount_minor, reason, confirm
+     */
+    public function refundRequestApprove(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::REFUND);
+        $id = $this->requestId($a);
+        $amount = ($a['amount_minor'] ?? null) === null || $a['amount_minor'] === '' ? null : $this->int($a, 'amount_minor', 0, 1, PHP_INT_MAX);
+        $reason = $this->text($a, 'reason', 500);
+        $this->confirmed($a);
+
+        return $this->decide('approve', $id, $amount, $reason, fn (RefundRequestDecisions $d) => $d->approve($id, $this->access->actorId(), $amount, $reason));
+    }
+
+    /**
+     * Rejects a waiting refund request with a reason the requester's package may pass on to the customer; nothing is
+     * refunded. Needs afina_refund; audited.
+     *
+     * @param array<string, mixed> $a request, reason, confirm
+     */
+    public function refundRequestReject(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::REFUND);
+        $id = $this->requestId($a);
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        return $this->decide('reject', $id, null, $reason, fn (RefundRequestDecisions $d) => $d->reject($id, $this->access->actorId(), $reason));
+    }
+
+    /** @param callable(RefundRequestDecisions): RefundRequestRecord $call */
+    private function decide(string $decision, string $id, ?int $amount, string $reason, callable $call): array
+    {
+        if (!$this->app->bound(RefundRequestDecisions::class)) {
+            throw AdminFailure::refused('aFina Finance is not installed on this site.');
+        }
+
+        $outcome = 'refused';
+
+        try {
+            $record = $call($this->app->make(RefundRequestDecisions::class));
+            $outcome = $record->status;
+        } catch (RefundRequestException $e) {
+            $outcome = $e->reason . ($e->refusal === null ? '' : ':' . $e->refusal);
+
+            throw match ($e->reason) {
+                RefundRequestException::NOT_FOUND => AdminFailure::notFound('No refund request ' . $id . '.'),
+                RefundRequestException::PERMISSION_DENIED => AdminFailure::forbidden('The manager lacks the permission ' . Permissions::REFUND . '.'),
+                RefundRequestException::INVALID => AdminFailure::invalid($e->field === 'amount' ? 'amount_minor' : (string) $e->field, $e->getMessage()),
+                RefundRequestException::REFUSED => new AdminFailure('refused', $this->translated('aFina::global.refund_refused_' . $e->refusal, [], $e->getMessage()), 409,
+                    ['refusal' => $e->refusal]),
+                default => AdminFailure::conflict($e->getMessage()),
+            };
+        } finally {
+            // Who, when, what and how much; the request row keeps the same.
+            $this->logger()->info('aFina refund request decision', [
+                'request' => $id,
+                'decision' => $decision,
+                'actor_id' => $this->access->actorId(),
+                'amount_minor' => $amount,
+                'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
+                'outcome' => $outcome,
+            ]);
+        }
+
+        return ['refund_request' => [
+            'id' => $record->id,
+            'payment_id' => $record->paymentId,
+            'status' => $record->status,
+            'amount_minor' => $record->amountMinor,
+            'approved_minor' => $record->approvedMinor,
+            'currency' => $record->currency,
+            'refund_id' => $record->refundId,
+            'decided_by' => $record->decidedBy,
+            'decided_at' => $record->decidedAt,
+            'decision_reason' => $record->decisionReason,
+            'error' => $record->errorCode,
+        ]];
+    }
+
+    /** @param array<string, mixed> $a */
+    private function requestId(array $a): string
+    {
+        $value = strtolower($this->required($a, 'request', 36));
+
+        if (preg_match(self::UUID, $value) !== 1) {
+            throw AdminFailure::invalid('request', 'request is a refund request id (uuid) from afina.refund_requests.');
+        }
+
+        return $value;
     }
 
     /** @param array<string, mixed> $a */
