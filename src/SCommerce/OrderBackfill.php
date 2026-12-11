@@ -277,7 +277,10 @@ final class OrderBackfill
         $recorded = $failed + (array) ($state['failed'] ?? []);
         $overflow = (int) ($state['failed_overflow'] ?? 0);
 
-        if ($over && $recorded !== [] && $state['status'] !== self::CANCELLING) {
+        // Re-read: a cancel that arrived during the batch must stop the automatic retry too.
+        $now = $this->checkpoints->get($this->scope())?->cursor ?? [];
+
+        if ($over && $recorded !== [] && ($now['status'] ?? null) !== self::CANCELLING && in_array($now['status'] ?? null, self::ACTIVE, true) && (string) ($now['job_id'] ?? '') === $job) {
             // One automatic retry at the end of the run; what still fails stays recorded.
             [$recorded, $recovered, $lastError] = $this->retryRecorded($recorded, (int) $state['upper_id'], $lastError);
             $published += $recovered;

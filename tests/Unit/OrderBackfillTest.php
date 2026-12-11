@@ -746,6 +746,10 @@ function afinaQa18Backfill(object $flaky): OrderBackfill
             $id = (int) $event->source_entity_id;
             $this->flaky->seen[] = $id;
 
+            if (isset($this->flaky->hook)) {
+                ($this->flaky->hook)($id);
+            }
+
             if (array_key_exists($id, $this->flaky->fail)) {
                 if ($this->flaky->fail[$id] !== null && --$this->flaky->fail[$id] < 0) {
                     unset($this->flaky->fail[$id]);
@@ -934,6 +938,23 @@ it('previews a retry of the failed orders on a dry run and queues nothing', func
     expect($dry)->toMatchArray(['dry_run' => true, 'retry_failed' => true, 'orders' => 1, 'ids' => [2]])
         ->and($run->status()['status'])->toBe('completed_with_errors')
         ->and($flaky->seen)->toBe([]);
+});
+
+it('does not start the automatic retry when the run was cancelled during its last batch', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $flaky->hook = static function (int $id) use ($run) {
+        if ($id === 3) {
+            $run->cancel('manager:6');
+        }
+    };
+
+    expect($run->step(10))->toBeTrue()
+        ->and($flaky->seen)->toBe([1, 2, 3])
+        ->and($run->status()['status'])->toBeIn(['cancelling', 'cancelled']);
 });
 
 it('has English strings for the completed-with-errors status and the retry button', function () {
