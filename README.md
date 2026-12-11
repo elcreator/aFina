@@ -128,6 +128,7 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 How the kernel is built and how the public aFina packages plug into it. The packages are installed separately; aFina
 runs without any of them.
+Animated walkthroughs of the main flows are in [Videos](docs/videos.md#architecture-walkthroughs).
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
