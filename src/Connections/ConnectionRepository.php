@@ -378,6 +378,14 @@ final class ConnectionRepository
         return $this->readCredentials($id);
     }
 
+    /** Whether the stored credentials are still encrypted under a previous key; read without the lock. */
+    public function credentialsStale(string $id): bool
+    {
+        $stored = $this->db()->table(self::TABLE)->where('id', $id)->value('credentials');
+
+        return $stored !== null && $this->crypt->needsRotation($stored, $this->context($id));
+    }
+
     /**
      * Rewrites every row still encrypted under a previous key. Rows that cannot
      * be read are reported by id and left untouched.

@@ -33,6 +33,9 @@ final class FakeOAuthServer
     /** @var list<array{path: string, body: array<string, mixed>, auth: ?string, headers: array<string, mixed>, status: int}> */
     public array $journal = [];
 
+    /** @var ?callable Called when a revoke request arrives. */
+    public $onRevoke = null;
+
     public bool $requirePkce = false;
 
     public bool $rotate = false;
@@ -258,6 +261,10 @@ final class FakeOAuthServer
     /** @return array{0: int, 1: array<string, mixed>} */
     private function revoke(array $body, ?string $clientId, ?string $secret): array
     {
+        if ($this->onRevoke !== null) {
+            ($this->onRevoke)();
+        }
+
         $client = $this->clients[(string) $clientId] ?? null;
 
         if ($client === null || !hash_equals($client['secret'], (string) $secret)) {

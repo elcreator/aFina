@@ -146,29 +146,26 @@ final class OAuthTokens
     }
 
     /**
-     * Removes the grant: revoked at the provider first where the profile has a revocation endpoint (best effort: a
-     * failure there still removes it here), then cleared, and the connection moved back to pending_auth.
+     * Removes the grant: cleared first and the connection moved back to pending_auth, then revoked at the provider
+     * where the profile has a revocation endpoint (best effort: a failure there still leaves it removed here). The
+     * revocation runs after the lock is released, so a lock-free token read never gets a token that is already
+     * revoked at the provider while the clearing is still uncommitted.
      */
     public function disconnect(): void
     {
         $this->token = null;
 
-        $this->connections->withLock($this->connectionId, function (Connection $connection): void {
+        [$profile, $clientId, $secret, $revocable] = $this->connections->withLock($this->connectionId, function (Connection $connection): array {
             $profile = $this->sources->oauthProfile($connection) ?? throw new OAuthException(OAuthException::NOT_OAUTH);
             $credentials = $this->connections->credentials($connection->id());
             [$clientId, $secret] = OAuthCredentials::client($profile, $credentials);
+            $revocable = [];
 
             foreach ([OAuthCredentials::REFRESH_TOKEN, OAuthCredentials::ACCESS_TOKEN] as $hint) {
                 $token = (string) ($credentials[$hint] ?? '');
 
                 if ($token !== '' && $profile->revokeUrl !== null && $clientId !== '' && $secret !== '') {
-                    try {
-                        $this->client->revoke($profile, $clientId, $secret, $token, $hint);
-
-                        break;
-                    } catch (OAuthException) {
-                        // Best effort: the grant goes here anyway.
-                    }
+                    $revocable[$hint] = $token;
                 }
             }
 
@@ -179,7 +176,19 @@ final class OAuthTokens
             } catch (StatusTransitionException) {
                 // Paused or disabled: that status stands.
             }
+
+            return [$profile, $clientId, $secret, $revocable];
         });
+
+        foreach ($revocable as $hint => $token) {
+            try {
+                $this->client->revoke($profile, $clientId, $secret, $token, $hint);
+
+                break;
+            } catch (OAuthException) {
+                // Best effort: the grant is gone here anyway.
+            }
+        }
     }
 
     private function obtain(bool $force): string
@@ -283,6 +292,11 @@ final class OAuthTokens
 
         if (in_array($connection->status(), self::SILENT, true) || (!$this->forCheck && !in_array($connection->status(), self::USABLE, true))
             || !$connection->hasCredentials()) {
+            return null;
+        }
+
+        // Ciphertext under a previous key goes through the locked read, which rewrites it under the current one.
+        if ($this->connections->credentialsStale($connection->id())) {
             return null;
         }
 
