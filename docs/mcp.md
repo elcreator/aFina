@@ -46,6 +46,7 @@ explicit even for it.
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
 | `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
+| `afina.payment.cancel` | destructive, money | `afina_manage` | pending payment, provider with `CancelsPayment`; `reason`, `confirm=true`; repeats the same cancel |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |

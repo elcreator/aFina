@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: operator cancel of a pending payment. Optional `Finance\Contracts\CancelsPayment` (`cancelPayment()`,
+  answers `PaymentCancelResult::canceled()`, `alreadyFinal()` or `unknown()`) lets a provider close a payment still
+  open; `Finance\Payments\PaymentCancels` calls it once per payment through the `OperationRunner` (financial write,
+  recovery through `ReportsPaymentStatus`), only on an operator's request (Payments tab or MCP `afina.payment.cancel`,
+  `afina_manage`, reason and confirm required, audited; columns `afina_payments.cancel_requested_at`,
+  `cancel_requested_by`, `cancel_reason`). Refused while an approval capture is queued or in flight. Kernel contract
+  `Payments\PaymentCancellations`. `MockPaymentProvider` implements it.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
