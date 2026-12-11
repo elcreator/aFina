@@ -121,11 +121,15 @@ final class WebhookReceiver
 
         $key = [];
         $insert = function (Connection $connection) use ($notification, $plain, &$key): array {
-            // Verified, but not for this binding: kept for inspection, never applied. Nor before the account is bound,
-            // so no payment, transaction or subscription is recorded under a provisional key.
-            $mismatch = $connection->accountKeyProvisional()
-                || $notification->environment !== $connection->environment()
-                || ($notification->accountKey !== '' && $notification->accountKey !== $connection->accountKey());
+            // Verified, but not for this binding: kept for inspection, never applied. Before the account is bound the
+            // receipt waits unprocessed (PrebindReceipts), so nothing is recorded under a provisional key; its account
+            // is checked against the real key when it is processed after the binding.
+            $code = match (true) {
+                $notification->environment !== $connection->environment() => 'binding_mismatch',
+                $connection->accountKeyProvisional() => PrebindReceipts::AWAITING,
+                $notification->accountKey !== '' && $notification->accountKey !== $connection->accountKey() => 'binding_mismatch',
+                default => null,
+            };
             $now = Carbon::now();
             $key = [
                 'provider' => $connection->provider(),
@@ -141,31 +145,36 @@ final class WebhookReceiver
                 'payload' => $this->crypt->encrypt($plain, self::context($connection->id(), $notification->providerEventId)),
                 'received_at' => $now,
                 'verified_at' => $now,
-                'status' => $mismatch ? ReceiptProcessor::QUARANTINED : ReceiptProcessor::RECEIVED,
-                'last_error_code' => $mismatch ? 'binding_mismatch' : null,
+                'status' => $code !== null ? ReceiptProcessor::QUARANTINED : ReceiptProcessor::RECEIVED,
+                'last_error_code' => $code,
                 'attempts' => 0,
                 'next_at' => $now,
-                'quarantined_at' => $mismatch ? $now : null,
+                'quarantined_at' => $code !== null ? $now : null,
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
 
-            return [(int) $id, $mismatch];
+            return [(int) $id, $code];
         };
 
         try {
             // The key may be bound since the connection was loaded: read it again under the lock the binding holds,
             // so the receipt is never left under the provisional key after its rows moved. A bound key never changes.
-            [$id, $mismatch] = $connection->accountKeyProvisional()
+            [$id, $code] = $connection->accountKeyProvisional()
                 ? $this->connections->withLock($connection->id(), $insert)
                 : $insert($connection);
         } catch (UniqueConstraintViolationException) {
             return $this->repeated($key, $notification->bodyHash);
         }
 
-        if ($mismatch) {
+        if ($code === PrebindReceipts::AWAITING) {
+            // A wait, not a problem yet: no alert until it times out.
+            return [$id, ReceiptProcessor::QUARANTINED];
+        }
+
+        if ($code !== null) {
             return [$id, ReceiptProcessor::quarantined((object) (['id' => $id, 'connection_id' => $connection->id(),
-                'event_type' => mb_strcut($notification->eventType, 0, 128, 'UTF-8')] + $key), 'binding_mismatch')];
+                'event_type' => mb_strcut($notification->eventType, 0, 128, 'UTF-8')] + $key), $code)];
         }
 
         return [$id, ReceiptProcessor::RECEIVED];
@@ -193,6 +202,9 @@ final class WebhookReceiver
         // Only a receipt still waiting moves into quarantine, and only that move tells listeners.
         $moved = $table()->where('id', $existing->id)->whereNotIn('status', $settled)
             ->update($flag + ['status' => ReceiptProcessor::QUARANTINED, 'lease_token' => null, 'lease_until' => null, 'quarantined_at' => $now]);
+        // A receipt waiting for the account binding was never announced: this is its move into quarantine.
+        $moved = $moved ?: $table()->where('id', $existing->id)->where('status', ReceiptProcessor::QUARANTINED)
+            ->where('last_error_code', PrebindReceipts::AWAITING)->update($flag + ['quarantined_at' => $now]);
 
         if ($moved === 1) {
             ReceiptProcessor::quarantined($existing, 'body_hash_mismatch');

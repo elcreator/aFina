@@ -101,6 +101,33 @@ aDolibarr's `Mcp\Operations` keeps the logic free of eMCP and Laravel MCP, so pe
 tested in the ordinary suite. See [Manager module](../manager.md#manager-module) and
 [AI agents (MCP)](../mcp.md#ai-agents-mcp).
 
+## Operator reviews
+
+A case that needs a person (a possible duplicate refund, a refund without an invoice) should not sit unseen in your
+own table. Implement `Review\ReviewSource` and register it; aFina then lists the open items in the module's
+**Reviews** tab, mails the operator a daily digest and reports them in `afina.health` (`reviews_open`) and
+`afina.reviews`. The source is optional: a package without one works as before, and aFina never touches your tables.
+
+```php
+$this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->add(new MyReviewSource());
+```
+
+- `key()` is 2 to 32 lower-case letters, digits and underscores; `label()` is a translation key of your package or
+  plain text.
+- `openCount($since)` counts open items, only those created at or after `$since` when given (the digest asks with
+  the last digest time and with "now minus `reviews.overdue_days`").
+- `open($page, ['code' => ...])` returns `ReviewItem`s, oldest first, at most `ReviewSource::PAGE_SIZE`: a stable
+  `code`, a `subject` id such as `order:42`, `createdAt`, a one-line `title`, the finished `remedy` text in the
+  operator's language and a few safe `details`. No customer data and no secrets; aFina cuts and scrubs the text
+  anyway.
+- `resolve($id, $actor, $reason)` and `dismiss(...)` close an item and record the actor (`manager:<id>`) and the
+  reason in your table. Throw `ReviewException` when the item is unknown or closed already.
+
+Reading needs `afina_view`; Resolve and Dismiss need `afina_manage`, a reason and a confirmation (no new
+permission). The digest goes to `operator_email` (empty: none) once a day at `reviews.digest_at`, when something is
+new since the last digest or has been open longer than `reviews.overdue_days`; it has counts per source and a link,
+nothing else. Needs the CMS scheduler (`schedule:run`) like the other aFina commands.
+
 ## Reference
 
 - [Manager module](../manager.md#manager-module)

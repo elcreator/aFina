@@ -102,6 +102,16 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
+        $this->app->singleton(Review\ReviewSources::class);
+        $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
+        $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
+            $app->make(Review\ReviewSources::class),
+            $app->make(Review\DigestMailer::class),
+            $app->bound('translator') ? $app->make('translator') : null,
+            (string) $app['config']->get('cms.settings.' . self::NAME . '.operator_email', ''),
+            (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
+            ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
+        ));
         $this->app->singleton(ConnectionRepository::class);
         // Other packages add their kinds with afterResolving (Finance: payment providers).
         $this->app->singleton(ConnectionSources::class, static function ($app) {
@@ -315,10 +325,12 @@ class aFinaServiceProvider extends ServiceProvider
         $this->ensureTranslationFallback();
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class,
-            DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class]);
+            DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
+            Console\ReviewsDigestCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
+        Schedules::daily($this->app, 'afina:reviews:digest', (string) $this->app['config']->get('cms.settings.' . self::NAME . '.reviews.digest_at', '08:00'));
 
         // Capability guard: sCommerce needs PHP 8.4. Without it no adapter class is loaded.
         if (

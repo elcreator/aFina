@@ -29,7 +29,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'reviews', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
@@ -39,6 +39,7 @@ final class ModuleController
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'page'],
+        'reviews' => ['source', 'code', 'page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
@@ -47,7 +48,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected'];
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected'];
 
     public function index(Request $request): HttpResponse
     {
@@ -189,6 +190,20 @@ final class ModuleController
     {
         return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
             $o->documentDeadlineWaive(self::pick($in, ['document', 'kind', 'reason'])), 'deadline_waived',
+        ]);
+    }
+
+    public function reviewResolve(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
+            $o->reviewResolve(self::pick($in, ['source', 'id', 'reason', 'confirm'])), 'review_resolved',
+        ]);
+    }
+
+    public function reviewDismiss(Request $request): HttpResponse
+    {
+        return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
+            $o->reviewDismiss(self::pick($in, ['source', 'id', 'reason', 'confirm'])), 'review_dismissed',
         ]);
     }
 
@@ -339,7 +354,7 @@ final class ModuleController
         ];
 
         try {
-            $badges = ['documents' => $operations->documentDeadlineCounts()['overdue'], 'payments' => $operations->financeReceiptCount()];
+            $badges = ['documents' => $operations->documentDeadlineCounts()['overdue'], 'payments' => $operations->financeReceiptCount(), 'reviews' => array_sum($operations->reviewCounts())];
         } catch (\Throwable) {
             $badges = []; // a badge never breaks the page
         }
