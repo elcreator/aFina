@@ -167,7 +167,7 @@ it('opens a new secret file under a 0077 umask and restores the umask', function
         umask($previous);
         stream_wrapper_unregister('afinaprobe');
     }
-});
+})->skip(PHP_OS_FAMILY === 'Windows', 'umask() is a no-op on Windows.');
 
 it('creates the secret file with mode 0600 under a permissive umask', function () {
     $file = AFINA_TEST_ROOT . '/core/custom/umask.secret';
