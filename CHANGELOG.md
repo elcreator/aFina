@@ -4,10 +4,12 @@
 
 - Fixed: a subject erasure or export no longer takes any stored JSON string equal to a short id of the subject
   (erasing customer 1 tombstoned other events holding "1"). Local ids now match in JSON only under their typed key
-  (`"customer_id":"42"`, also with a space after the colon; an `evo_user` also as the `customer_id` of an order
-  snapshot) and through typed columns (event entity, source state, journal `aggregate_key` `type:id`);
-  external ids match as whole JSON values from 6 characters (emails always). A payload that names the subject only by
-  a bare local id under another key, or by an external id shorter than that, is no longer found.
+  (`"customer_id":"42"` at any depth and in any JSON layout, compared on the decoded value; an `evo_user` also as the
+  `customer_id` of an order snapshot; an order also as the `order_local_id` of a payment allocation or document, as
+  every `<x>_local_id` member of the event and document contracts) and through typed columns (event entity, source
+  state, journal `aggregate_key` `type:id`); external ids match as whole JSON values from 6 characters (emails always).
+  A payload that names the subject only by a bare local id under another key, as a JSON number, or in text that is not
+  valid JSON, or by an external id shorter than that, is not found.
 - Fixed: a subject erasure or export no longer takes the source state of another entity type with the same local id;
   `afina_source_state` rows are matched by local type, id and, when known, source.
 - Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
