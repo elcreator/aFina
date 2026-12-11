@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Removed: support for sCommerce older than 1.4.2. `AFinaPaymentMethod` is one class with refunds (no plain variant);
+  without the delegated payment operations the sCommerce bridge stays off and a warning is logged ("sCommerce ^1.4.2 is
+  required"). composer `conflict` on `seiger/scommerce <1.4.2`. A site without sCommerce is unchanged.
+
 - Operator review inbox: optional `Review\ReviewSource` (registered in `Review\ReviewSources`) lets a package hand over
   cases a person must look at. A Reviews tab in the module (filter by source and code, Resolve and Dismiss with a
   reason and confirmation under `afina_manage`), `reviews_open` in `afina.health`, the read-only MCP tool

@@ -308,7 +308,7 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   overpayment and a warning with the code `AFINA_SCOMMERCE_OVERPAID` is logged, so a manager can refund it. Another currency than the order's, another environment and a ledger conflict fail permanently;
   an order not found yet is retried. The consumer installs an allowlist minimisation policy unless one is configured
   for its id.
-- **Refunds.** On sCommerce 1.5 and later, the order screen offers *Refund* on a captured aFina row when the
+- **Refunds.** The order screen offers *Refund* on a captured aFina row when the
   provider declares `refund`; capture and cancel are not offered. sCommerce checks `scommerce_payment_refund`,
   aFina checks `afina_refund`. The refund goes through `PaymentRefunder` against that capture. A confirmed refund is
   written to the ledger at once as a `refund` row (provider `<aFina provider>-<environment>`, reference = the
@@ -316,6 +316,6 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   (6). The ledger consumer takes `PaymentRefunded` too, so a refund from a notification or the provider dashboard
   gets the same row, and a row already written is not repeated. An unclear outcome answers *pending* and keeps the
   amount reserved until it is resolved (see **Refunds** under Finance). Rows aFina did not write, such as a gift
-  card, are refused. On an older sCommerce the method loads without refunds. Known limit: sCommerce picks the
+  card, are refused. Known limit: sCommerce picks the
   order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
   button.

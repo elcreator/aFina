@@ -8,9 +8,6 @@
  *
  * Deliberately absent: `Seiger\sCommerce\Models\sOrder` and the `sCommerce` facade, whose
  * presence is the service provider's capability guard. Orders use the injected test model.
- *
- * The delegated payment operations of sCommerce 1.5 (SCommerceDelegatedStubs.php) load too, unless
- * AFINA_STUBS_WITHOUT_DELEGATED_OPERATIONS is defined, as for an older sCommerce.
  */
 
 namespace Seiger\sCommerce\Interfaces {
@@ -479,8 +476,48 @@ namespace Seiger\sCommerce\Payment {
     }
 }
 
-namespace {
-    if (!defined('AFINA_STUBS_WITHOUT_DELEGATED_OPERATIONS')) {
-        require_once __DIR__ . '/SCommerceDelegatedStubs.php';
+namespace Seiger\sCommerce\Interfaces {
+    use Seiger\sCommerce\Payment\PaymentOperationRequest;
+    use Seiger\sCommerce\Payment\PaymentOperationResult;
+
+    interface DelegatedPaymentOperationsInterface extends PaymentMethodInterface
+    {
+        public function supportsPaymentOperation(string $action): bool;
+
+        public function runPaymentOperation(PaymentOperationRequest $request): PaymentOperationResult;
+    }
+}
+
+namespace Seiger\sCommerce\Payment {
+    use Illuminate\Database\Eloquent\Model;
+
+    final readonly class PaymentOperationRequest
+    {
+        public function __construct(
+            public string $action,
+            public Model $order,
+            public Model $payment,
+            public ?float $amount,
+            public string $currency,
+            public string $reason,
+            public string $idempotencyKey,
+            public int $actorId,
+        ) {
+        }
+    }
+
+    final readonly class PaymentOperationResult
+    {
+        public const SUCCEEDED = 'succeeded';
+        public const PENDING = 'pending';
+        public const FAILED = 'failed';
+
+        public function __construct(
+            public string $outcome,
+            public ?string $providerRef = null,
+            public string $message = '',
+            public array $metadata = [],
+        ) {
+        }
     }
 }

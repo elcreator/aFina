@@ -39,8 +39,9 @@ it('requires no commerce engine, payment provider or optional extension', functi
     }
 });
 
-it('suggests the released sCommerce that carries supportsIntegration()', function () {
-    expect(afinaManifest()['suggest'])->toHaveKey('seiger/scommerce')
+it('supports only sCommerce ^1.4.2: suggested, and older releases conflict', function () {
+    expect(afinaManifest()['conflict']['seiger/scommerce'])->toBe('<1.4.2')
+        ->and(afinaManifest()['suggest'])->toHaveKey('seiger/scommerce')
         ->and(afinaManifest()['suggest']['seiger/scommerce'])->toStartWith('^1.4.2');
 });
 

@@ -168,7 +168,7 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
         }
 
         if (!$this->hasMeta()) {
-            // sCommerce before 1.5 has no `meta`: every order is live.
+            // The `meta` migration has not run: every order is live.
             if ($environment === 'test') {
                 $orders->whereRaw('1 = 0');
             }

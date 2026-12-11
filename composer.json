@@ -16,6 +16,9 @@
   "require-dev": {
     "pestphp/pest": "^4.0"
   },
+  "conflict": {
+    "seiger/scommerce": "<1.4.2"
+  },
   "suggest": {
     "seiger/scommerce": "^1.4.2: the optional read adapter for orders, customers and SKUs (needs PHP 8.4)",
     "evolution-cms/emcp": "^0.4: lets AI agents read and operate aFina through MCP tools (needs EVO 3.5.2+)",
