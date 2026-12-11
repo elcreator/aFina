@@ -131,3 +131,15 @@ it('refuses to convert plain marks without a pepper and leaves them as they are'
     expect(fn () => afinaQa14KeyMarks())->toThrow(ErasurePepperException::class)
         ->and(DB::table('afina_erasure_marks')->value('identifier_hash'))->toBe(hash('sha256', 'jana@example.com'));
 });
+
+it('keeps email normalization and connection scoping with keyed marks', function () {
+    $erasures = new Erasures();
+    $erasures->remember('e1', [' Jana@Example.com '], [['c1', 'cus_AbC123']]);
+
+    expect($erasures->isErased('JANA@EXAMPLE.COM'))->toBeTrue()
+        ->and($erasures->namesErased(['jana@example.COM'], 'c2'))->toBeTrue()
+        ->and($erasures->namesErased(['cus_AbC123'], 'c1'))->toBeTrue()
+        ->and($erasures->namesErased(['cus_AbC123'], 'c2'))->toBeFalse()
+        ->and($erasures->hash('jana@example.com'))->not->toBe(hash('sha256', 'jana@example.com'))
+        ->and($erasures->scopedHash('c1', 'cus_AbC123'))->not->toBe(hash('sha256', "connection\0c1\0cus_AbC123"));
+});
