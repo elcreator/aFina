@@ -239,8 +239,10 @@ final class Parking
      */
     private static function withPostgresLockTimeout(\Illuminate\Database\Connection $db, int $seconds, \Closure $sync): mixed
     {
-        // Inside a caller's transaction the setting is local to it: a rollback then restores it.
-        $local = $db->transactionLevel() > 0 ? 'true' : 'false';
+        // Inside a caller's transaction the setting is local to it, and the sync runs in a savepoint, so a wait
+        // that gives up rolls back only the sync instead of aborting the caller's transaction.
+        $nested = $db->transactionLevel() > 0;
+        $local = $nested ? 'true' : 'false';
 
         try {
             $previous = (string) $db->selectOne("select current_setting('lock_timeout') as lock_timeout", [], false)->lock_timeout;
@@ -250,12 +252,12 @@ final class Parking
         }
 
         try {
-            return $sync();
+            return $nested ? $db->transaction($sync) : $sync();
         } finally {
             try {
                 $db->select("select set_config('lock_timeout', ?, {$local})", [$previous], false);
             } catch (\Illuminate\Database\QueryException) {
-                // The caller's transaction was aborted by the wait that gave up; its rollback restores the setting.
+                // The connection's transaction was aborted elsewhere; its rollback restores the setting.
             }
         }
     }

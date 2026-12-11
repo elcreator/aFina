@@ -758,6 +758,52 @@ it('gives up a wake index lock wait on PostgreSQL after its bound, as a wait the
         ->and(microtime(true) - $started)->toBeGreaterThan(0.9);
 })->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');
 
+it('gives up a wake index lock wait inside a caller transaction on PostgreSQL without aborting that transaction', function () {
+    afinaBoot(AFINA_TEST_ROOT . '/parked-peer.sqlite'); // on a server database the path only adds the `peer` session
+    $peer = DB::connection('peer');
+    $peer->beginTransaction();
+    $peer->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->lockForUpdate()->value('value');
+
+    try {
+        $after = DB::transaction(function () {
+            try {
+                Parking::withLockWait(DB::connection(), 1, fn () => DB::table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value'));
+            } catch (Illuminate\Database\QueryException $e) {
+                expect(Parking::lockWaitGaveUp($e))->toBeTrue();
+            }
+
+            return DB::table('afina_deliveries')->count();
+        });
+    } finally {
+        $peer->rollBack();
+        DB::disconnect('peer');
+    }
+
+    expect($after)->toBe(0);
+})->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');
+
+it('completes a park on PostgreSQL whose wait for publishers gives up, and makes it due at once', function () {
+    afinaBoot(AFINA_TEST_ROOT . '/parked-peer.sqlite'); // on a server database the path only adds the `peer` session
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $lease = $worker->claimNext();
+    // An event of the parked subject after the claim: the wait for publishers decides whether the park is due.
+    $peer = DB::connection('peer');
+    $peer->beginTransaction();
+    $peer->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->lockForUpdate()->value('value');
+
+    try {
+        $status = $worker->complete($lease, afinaParkOutcome('p-1'));
+    } finally {
+        $peer->rollBack();
+        DB::disconnect('peer');
+    }
+
+    expect($status)->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+})->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');
+
 it('waits for locks during the wake index sync at most a few seconds on MySQL and MariaDB, and restores the session setting', function () {
     $fake = new class (new PDO('sqlite::memory:')) extends Illuminate\Database\SQLiteConnection {
         /** @var list<string> */
