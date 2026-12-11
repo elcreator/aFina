@@ -29,6 +29,9 @@ test drops all tables of that database and runs the migrations again, so point i
 The second `peer` session some tests open connects to the same database. Tests that only make sense on SQLite are
 skipped with a reason.
 
+The server lanes need the PostgreSQL fixes of the stacked `card/QA16` branch (for example the aggregate sequence lock in
+`OutboxPublisher`) to pass.
+
 ```sh
 docker.exe run -d --name afina-qa-pg -p 127.0.0.1:55432:5432 -e POSTGRES_DB=afina -e POSTGRES_USER=afina -e POSTGRES_PASSWORD=afina postgres:16
 docker.exe run -d --name afina-qa-mysql -p 127.0.0.1:53306:3306 -e MYSQL_DATABASE=afina -e MYSQL_USER=afina -e MYSQL_PASSWORD=afina -e MYSQL_ROOT_PASSWORD=afina mysql:8.4
