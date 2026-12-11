@@ -5,14 +5,24 @@ namespace Elcreator\aFina\Privacy;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
-/** Identifiers of erased subjects, kept as hashes so an import or replay cannot bring them back. */
+/**
+ * Identifiers of erased subjects, kept as keyed hashes (HMAC under the erasure pepper of the sha256 digest) so an
+ * import or replay cannot bring them back and a guessed identifier cannot be confirmed without the pepper. Without
+ * a pepper both reading and writing marks fail closed.
+ */
 final class Erasures
 {
     private const MIN_LENGTH = 6;
 
-    public static function hash(string $identifier): string
+    public function __construct(private ?ErasurePepper $pepper = null)
     {
-        return hash('sha256', $identifier);
+    }
+
+    public function hash(string $identifier): string
+    {
+        $this->pepper ??= ErasurePepper::fromEnvironment();
+
+        return $this->pepper->mark(hash('sha256', $identifier));
     }
 
     /**
@@ -27,14 +37,14 @@ final class Erasures
     }
 
     /** The mark of an external id or dedup key known within one connection. */
-    public static function scopedHash(string $connectionId, string $identifier): string
+    public function scopedHash(string $connectionId, string $identifier): string
     {
-        return self::hash("connection\0{$connectionId}\0{$identifier}");
+        return $this->hash("connection\0{$connectionId}\0{$identifier}");
     }
 
     public function isErased(string $identifier): bool
     {
-        return self::exists(array_unique([self::hash($identifier), self::hash(self::normalize($identifier))]));
+        return self::exists(array_values(array_unique([$this->hash($identifier), $this->hash(self::normalize($identifier))])));
     }
 
     /**
@@ -56,10 +66,10 @@ final class Erasures
             }
 
             if (self::isEmail($trimmed)) {
-                $hashes[] = self::hash($string);
-                $hashes[] = self::hash(self::normalize($string));
+                $hashes[] = $this->hash($string);
+                $hashes[] = $this->hash(self::normalize($string));
             } else {
-                $hashes[] = self::scopedHash($connectionId, $string);
+                $hashes[] = $this->scopedHash($connectionId, $string);
             }
         }
 
@@ -72,17 +82,18 @@ final class Erasures
      */
     public function remember(string $erasureId, array $identifiers, array $scoped = []): void
     {
+        $this->pepper ??= ErasurePepper::fromEnvironment();
         $now = Carbon::now();
         $hashes = [];
 
         foreach ($identifiers as $id) {
-            $hashes[] = self::hash($id);
-            $hashes[] = self::hash(self::normalize($id));
+            $hashes[] = $this->hash($id);
+            $hashes[] = $this->hash(self::normalize($id));
         }
 
         foreach ($scoped as [$connectionId, $id]) {
             if ($connectionId !== '' && $id !== '') {
-                $hashes[] = self::scopedHash($connectionId, $id);
+                $hashes[] = $this->scopedHash($connectionId, $id);
             }
         }
 

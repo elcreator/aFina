@@ -147,7 +147,8 @@ final class Crypt
         throw new CryptException('Ciphertext could not be authenticated.');
     }
 
-    private static function decodeKey(string $encoded): string
+    /** @internal raw 32 bytes of a base64 or hex encoded key */
+    public static function decodeKey(string $encoded): string
     {
         $encoded = trim($encoded);
 
