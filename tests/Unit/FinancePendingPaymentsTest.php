@@ -29,6 +29,7 @@ use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Payments\PendingPayment;
 use Elcreator\aFina\Finance\Payments\PendingPayments;
+use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Hooks\SoftEvents;
@@ -385,6 +386,78 @@ it('skips a fact the journal cannot apply safely and asks again after the pause'
         ->and(afinaFinancePayment($payment)->status)->toBe('pending')
         ->and(DB::table('afina_transactions')->count())->toBe(0)
         ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(1);
+});
+
+it('stops for an operator when a lookup reports a capture id journaled for another payment', function () {
+    $other = afinaPolledPay('900');
+    $payment = afinaPolledPay();
+    $otherRemote = (string) afinaFinancePayment($other)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $otherRemote, $other, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:shared',
+        (string) $r->payment->remotePaymentId, null, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->refresh($payment))->toBeFalse()
+        ->and(afinaFinancePayment($payment)->status)->toBe('pending')
+        ->and(afinaFinancePayment($payment)->capture_error)->toBe('capture_fact_conflict')
+        ->and(DB::table('afina_transactions')->count())->toBe(1);
+});
+
+it('leaves a payment that changed during the lookup to its new state instead of stopping it for an operator', function () {
+    $other = afinaPolledPay('900');
+    $payment = afinaPolledPay();
+    $otherRemote = (string) afinaFinancePayment($other)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $otherRemote, $other, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    afinaPolled()->answer = static function (PaymentStatusRequest $r) use ($payment) {
+        // A capture worker schedules a capture while the provider is being asked.
+        DB::table('afina_payments')->where('uuid', $payment)->update(['capture_due_at' => '2026-12-06 11:00:00']);
+
+        return new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:shared',
+            (string) $r->payment->remotePaymentId, null, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'));
+    };
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->refresh($payment))->toBeFalse()
+        ->and(afinaFinancePayment($payment)->capture_error)->toBeNull()
+        ->and((string) afinaFinancePayment($payment)->capture_due_at)->toBe('2026-12-06 11:00:00');
+});
+
+it('stops for an operator when a lookup reports a journaled capture id in another currency', function () {
+    $payment = afinaPolledPay();
+    $remote = (string) afinaFinancePayment($payment)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:same', $remote, $payment, new Money(1000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    // Kept pending so the lookup still asks; only the replayed capture id matters here.
+    DB::table('afina_payments')->where('uuid', $payment)->update(['status' => 'pending']);
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE, 'capture:same',
+        (string) $r->payment->remotePaymentId, null, new Money(1000, 'USD'), '2026-12-06T10:00:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($this->app->make(PendingPayments::class)->refresh($payment))->toBeFalse()
+        ->and(afinaFinancePayment($payment)->capture_error)->toBe('capture_mismatch')
+        ->and(DB::table('afina_transactions')->count())->toBe(1);
+});
+
+it('keeps a late capture whose id is journaled for another payment out of the journal and the late capture review', function () {
+    $other = afinaPolledPay('900');
+    $payment = afinaPolledPay();
+    $otherRemote = (string) afinaFinancePayment($other)->remote_payment_id;
+    $remote = (string) afinaFinancePayment($payment)->remote_payment_id;
+    $journal = $this->app->make(PaymentJournal::class);
+    DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $otherRemote, $other, new Money(4000, 'EUR'), '2026-12-06T10:00:00.000Z'), 'finance-receipt:1'));
+    DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CANCELED, 'canceled:' . $remote, $remote, $payment, null, '2026-12-06T10:01:00.000Z'), 'finance-receipt:2'));
+
+    expect(fn () => DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture:shared', $remote, $payment, new Money(4000, 'EUR'), '2026-12-06T10:02:00.000Z'), 'finance-receipt:3')))
+        ->toThrow(QuarantineException::class, 'capture_fact_conflict');
+
+    expect(afinaFinancePayment($payment)->status)->toBe('failed')
+        ->and(afinaFinancePayment($payment)->late_captured_at)->toBeNull()
+        ->and(DB::table('afina_transactions')->count())->toBe(1);
 });
 
 it('schedules no lookup for a provider that cannot report a status', function () {

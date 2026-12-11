@@ -157,6 +157,14 @@
 - Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
   error class in the run state (`last_error`).
 
+- Fixed: an internal capture and the canonical fact registry look for their payment or fact row with a plain read and
+  lock it only once found, so two first writes of one capture no longer deadlock on InnoDB gap locks. The registry's
+  alias lookup still takes a locking read, as it guards aliases across accounts. After a lost race both read current
+  rows, so the loser finds the winner's journal row and aliases instead of failing.
+- Fixed: a capture fact whose provider fact id is journaled for another payment of the provider account
+  (`capture_fact_conflict`) or for another amount or currency (`capture_mismatch`) is quarantined instead of read as
+  a duplicate, on every path: notification, status lookup (the payment keeps the code in `capture_error`), capture
+  after approval and late capture.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

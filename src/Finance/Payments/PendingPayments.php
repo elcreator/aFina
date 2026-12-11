@@ -220,7 +220,18 @@ final class PendingPayments
                         // A savepoint: a quarantined fact leaves no partial writes behind.
                         $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid, true));
                     } catch (QuarantineException $e) {
-                        // No receipt to quarantine: the provider still holds the state, asked again later.
+                        // No receipt to quarantine: the provider still holds the state, asked again later. A capture id
+                        // that names other money is kept for an operator, as ApprovalCaptures does, unless the payment
+                        // moved on since it was read: a webhook or capture worker may have settled it or scheduled a
+                        // capture meanwhile.
+                        if (in_array($e->reason, PaymentJournal::CAPTURE_CONFLICTS, true)) {
+                            DB::table('afina_payments')->where('id', $row->id)
+                                ->where('status', $row->status)
+                                ->where('captured_minor', $row->captured_minor)
+                                ->where('capture_due_at', $row->capture_due_at)
+                                ->update(['capture_due_at' => null, 'capture_error' => $e->reason, 'updated_at' => Carbon::now()]);
+                        }
+
                         if ($fact->kind === FactKind::CAPTURE_REVERSED) {
                             $reversalHeld = true;
                             $this->logger?->warning('aFina: a lookup reported a capture reversal that cannot be applied.', [

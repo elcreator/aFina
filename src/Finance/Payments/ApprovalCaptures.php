@@ -323,11 +323,6 @@ final class ApprovalCaptures
                 DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
 
                 foreach ($facts as $fact) {
-                    // The journal reads a known capture id as a duplicate whatever payment holds it.
-                    if ($fact->kind === FactKind::CAPTURE && self::capturedElsewhere($payment, $fact)) {
-                        throw new QuarantineException('capture_fact_conflict');
-                    }
-
                     $this->journal->apply($connection, $fact, 'capture:' . $payment->uuid);
                 }
 
@@ -397,7 +392,7 @@ final class ApprovalCaptures
             ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value])->exists();
     }
 
-    /** A capture fact whose provider id is recorded on another payment: the journal would read it as a duplicate. */
+    /** A capture fact whose provider id is recorded on another payment (the journal quarantines it too, as capture_fact_conflict). */
     public static function capturedElsewhere(object $payment, ProviderFact $fact): bool
     {
         return DB::table('afina_transactions')

@@ -71,7 +71,9 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   confirmed refund answer (`RefundResult::confirmed()` argument `fees`) go into the event's `fees` and the journal
   row's metadata. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
-  event. Payment status never moves back, except that a provider failure fails a `pending` payment.
+  event. A capture id journaled for another payment (`capture_fact_conflict`) or for another amount or currency
+  (`capture_mismatch`) is quarantined, never read as a duplicate; when a status lookup reports it, the payment keeps
+  the code in `afina_payments.capture_error`. Payment status never moves back, except that a provider failure fails a `pending` payment.
   `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.
 - **Pending stage.** A `pending` payment also has `pending_stage` (`afina_payments.pending_stage`, in
   `afina.payments` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
