@@ -219,7 +219,11 @@ final class OrderBackfill
                 // Left without a revision, so the next run picks it up again.
                 $errors++;
                 $lastError = $e::class;
-                ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+                try {
+                    ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+                } catch (\Throwable) {
+                    // The warning is best-effort: a failing logger must not stop the batch before its checkpoint.
+                }
             }
         }
 
