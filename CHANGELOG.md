@@ -7,6 +7,19 @@
   park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
   the marked deliveries as a `wake_deferred` action. A first park on a subject the running delivery is not yet
   indexed on still relies on the recheck or `$wakeAt`.
+- Added: review actions. Optional `Review\ResolvesWithAction` (`find`, `resolveWith`) and optional `ReviewItem`
+  arguments `actions` (`Review\ReviewAction`: key, label, confirm warning) and `closableBy` (`any` or
+  `actions_only`). The Reviews tab shows each action as a button (route `reviews/act`), MCP gets the destructive
+  `afina.review.act` (`afina_manage`), and the digest counts reviews waiting for a decision. aFina refuses an action
+  the review does not offer and Resolve or Dismiss of an `actions_only` review without calling the source. Sources
+  without the interface work as before.
+- Changed: `afina.review.act` takes `reason` as optional, so an agent can skip it when the owner says so instead of
+  inventing text; the source then gets an empty reason. `confirm=true` stays required, and the manager screen still
+  requires a reason.
+- Added: setting `reviews.confirm_all_actions` (default `true`, today's behaviour). Set to `false`, the manager asks
+  for a confirmation only on review actions the source flagged (a `confirm` warning, or `confirm: true`; new
+  `ReviewAction::$needsConfirm`, also in `toArray()` as `needs_confirm`) and the server refuses a flagged action posted
+  without it. The reason, Resolve, Dismiss and `afina.review.act` (explicit `confirm=true`) are unchanged.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
