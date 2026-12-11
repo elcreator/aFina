@@ -31,7 +31,7 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   (an `unknown` one keeps its amount reserved), environment and the ids connected services hold for the order; no
   customer data. Above them, payment notifications in quarantine by their metadata, with how to replay or dismiss
   them from the console; the tab shows how many wait. Then refund requests (see Finance, "Refund requests"), waiting
-  ones first, by status: amount, reason, requester, note and evidence, their age, and those waiting longer than
+  ones first, by status and paged: amount, reason, requester, note and evidence, their age, and those waiting longer than
   `finance.refund_request_old_days` (7) marked, since a customer kept waiting may open a chargeback. With
   `afina_refund`, "Approve and refund" (the amount may be lowered; confirmed) and "Reject" (with a reason). An
   approval whose refund was never reserved (the approving call died) offers "Send the approved refund": it repeats the

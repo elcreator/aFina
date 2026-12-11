@@ -46,7 +46,7 @@
         </section>
     @endif
 
-    @if(($requests = $data['requests'] ?? null) !== null && ($requests['refund_requests'] !== [] || isset($filters['request_status'])))
+    @if(($requests = $data['requests'] ?? null) !== null && ($requests['refund_requests'] !== [] || isset($filters['request_status']) || isset($filters['request_page'])))
         <section class="af-card" style="margin-bottom:.75rem">
             <h3>{{ $ui->t('ui_refund_requests') }}
                 @if($requests['waiting']['count'] > 0)<span class="af-badge is-warn">{{ $requests['waiting']['count'] }}</span>@endif
@@ -120,6 +120,7 @@
                 </tbody>
             </table>
             @if($requests['has_more'])<p class="af-small af-muted">{{ $ui->t('ui_refund_requests_more', ['shown' => count($requests['refund_requests']), 'total' => $requests['total']]) }}</p>@endif
+            @include('aFina::manager.partials.pager', ['page' => $requests['page'], 'more' => $requests['has_more'], 'param' => 'request_page'])
         </section>
     @endif
 

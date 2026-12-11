@@ -37,7 +37,7 @@ final class ModuleController
         'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
-        'payments' => ['order', 'status', 'page', 'request_status'],
+        'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],

@@ -148,3 +148,13 @@ it('lets a manager finish an approval that died before its refund was reserved, 
         ->and(DB::table('afina_refund_requests')->value('decided_by'))->toBe('manager:9')
         ->and(afinaManagerGet(['tab' => 'payments'])->getContent())->not->toContain('Send the approved refund');
 });
+
+it('pages the refund requests of the Payments tab', function () {
+    $ids = array_map(static fn (int $i) => afinaAdminRequest('withdrawal/' . $i, 100), range(1, \Elcreator\aFina\Manager\Tabs::PAGE_SIZE + 1));
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::REFUND]);
+    $first = afinaManagerGet(['tab' => 'payments'])->getContent();
+    $second = afinaManagerGet(['tab' => 'payments', 'request_page' => '2'])->getContent();
+
+    expect($first)->toContain($ids[0])->not->toContain(end($ids))->toContain('request_page=2')
+        ->and($second)->toContain(end($ids))->not->toContain('value="' . $ids[0] . '"');
+});

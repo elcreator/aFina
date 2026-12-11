@@ -81,7 +81,7 @@ final class Tabs
         $receipts = $failure === null ? $this->operations->financeReceipts(['limit' => self::PAGE_SIZE]) : null;
         // Its table came later than the payments table: a site whose migrations have not run shows no requests.
         [$requests, $refused] = $failure === null ? self::attempt(fn () => $this->operations->refundRequests(['limit' => self::PAGE_SIZE]
-            + (isset($filters['request_status']) ? ['status' => $filters['request_status']] : []))) : [null, null];
+            + (isset($filters['request_status']) ? ['status' => $filters['request_status']] : []) + (isset($filters['request_page']) ? ['page' => $filters['request_page']] : []))) : [null, null];
 
         if ($refused !== null && $refused->error !== 'refused') {
             throw $refused;
