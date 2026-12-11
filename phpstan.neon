@@ -1,0 +1,14 @@
+includes:
+    - tests/phpstan/baseline.neon
+
+parameters:
+    level: 5
+    paths:
+        - src
+    bootstrapFiles:
+        - tests/phpstan/bootstrap.php
+    scanFiles:
+        - tests/Support/SCommerceStubs.php
+        - tests/Support/McpStubs.php
+        - tests/phpstan/stubs.php
+    treatPhpDocTypesAsCertain: false

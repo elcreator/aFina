@@ -154,6 +154,21 @@
                         @endif
                     </p>
                 @endif
+                @if($p['cancel'] ?? null)
+                    <p class="af-small">{{ $ui->t('ui_payment_cancel_requested', ['by' => $p['cancel']['by']]) }} · {{ $ui->time($p['cancel']['at']) }}: {{ $p['cancel']['reason'] }}</p>
+                @endif
+                @if($canManage && ($p['can_cancel'] ?? false))
+                    <details class="af-act"><summary>{{ $ui->t('ui_payment_cancel') }}</summary>
+                        <form class="af-form" method="post" action="{{ $ui->action('payments/cancel') }}">
+                            @include('aFina::manager.partials.form')
+                            <input type="hidden" name="payment" value="{{ $p['id'] }}">
+                            <p class="af-small">{{ $ui->t('ui_payment_cancel_hint') }}</p>
+                            <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                            <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_payment_cancel_confirm') }}</label>
+                            <button type="submit" class="af-btn">{{ $ui->t('ui_payment_cancel') }}</button>
+                        </form>
+                    </details>
+                @endif
                 @if($p['poll'] ?? null)
                     <p class="af-small af-muted">{{ $ui->t('ui_poll', ['n' => $p['poll']['attempts']]) }}@if($p['poll']['next_at']) · {{ $ui->t('ui_poll_next') }} {{ $ui->time($p['poll']['next_at']) }}@endif</p>
                 @endif

@@ -55,6 +55,26 @@ final class SecretMask
         return $values;
     }
 
+    /**
+     * Masks only values under secret-like key names, at any depth; every other value stays
+     * exactly as given, for showing a person what will run.
+     *
+     * @param array<array-key, mixed> $values
+     * @return array<array-key, mixed>
+     */
+    public static function secretKeys(array $values): array
+    {
+        foreach ($values as $key => $value) {
+            if (is_string($key) && self::isSecretName($key)) {
+                $values[$key] = ($value === null || $value === '' || $value === []) ? '' : self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = self::secretKeys($value);
+            }
+        }
+
+        return $values;
+    }
+
     /** Whether a field name looks like it holds a credential (password, token, api_key, ...). */
     public static function isSecretName(string $key): bool
     {

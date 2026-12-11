@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Connectors;
 
 use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationDescriptor;
 
 /**
  * Immutable, validated description of a connector. Pure data: building one
@@ -20,7 +21,7 @@ final class ConnectorManifest
      * @param list<string> $domains
      * @param list<array<string, mixed>> $publicSettings
      * @param list<array<string, mixed>> $secretSettings
-     * @param array<string, array{class: string|OperationClass, scopes: list<string>}> $operations class is an OperationClass value or case name
+     * @param array<string, array{class: string|OperationClass, scopes: list<string>, money?: string}> $operations class is an OperationClass value or case name; money (refund or capture) only on a financial_write operation
      * @param list<string> $environments
      * @param class-string<ConnectorInterface> $connectorClass
      */
@@ -94,6 +95,15 @@ final class ConnectorManifest
                 || array_filter($scopes, static fn ($s) => !is_string($s) || trim($s) === '') !== []
             ) {
                 throw new InvalidManifestException("Connector {$this->id}: invalid operation declaration.");
+            }
+
+            $money = $operation['money'] ?? null;
+
+            if ($money !== null && (
+                !in_array($money, OperationDescriptor::MONEY_KINDS, true)
+                || ($class instanceof OperationClass ? $class : OperationClass::parse($class)) !== OperationClass::FINANCIAL_WRITE
+            )) {
+                throw new InvalidManifestException("Connector {$this->id}: operation {$name} declares money as refund or capture, and only on a financial_write operation.");
             }
         }
 

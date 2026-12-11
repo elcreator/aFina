@@ -8,6 +8,7 @@ final readonly class JobOutcome
     public const SUCCEEDED = 'succeeded';
     public const RETRY = 'retry';
     public const PERMANENT = 'permanent';
+    public const DEFERRED = 'deferred';
 
     /** @param array<string, mixed>|null $result */
     private function __construct(
@@ -28,6 +29,15 @@ final readonly class JobOutcome
     public static function retry(string $reason, ?int $retryAfterSeconds = null): self
     {
         return new self(self::RETRY, $reason, $retryAfterSeconds);
+    }
+
+    /**
+     * Runs the job again after $seconds without spending an attempt: for a handler that is waiting on someone else
+     * (e.g. a lock held under its own lease), not for a failure, so its wait must be bounded.
+     */
+    public static function deferred(string $reason, int $seconds): self
+    {
+        return new self(self::DEFERRED, $reason, max(1, $seconds));
     }
 
     public static function permanent(string $reason, string $remedy = ''): self

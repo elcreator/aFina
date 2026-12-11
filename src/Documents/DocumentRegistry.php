@@ -10,7 +10,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -81,7 +81,8 @@ final class DocumentRegistry
                 $changed = true;
             }
 
-            $changed = $this->append($db, $row, $change->links, $change->files, $change->identifiers, $change->deadlines, $change->checks) || $changed;
+            $wakes = [];
+            $changed = $this->append($db, $row, $change->links, $change->files, $change->identifiers, $change->deadlines, $change->checks, $wakes) || $changed;
             $events = [];
             $late = [];
             $reports = [];
@@ -102,6 +103,12 @@ final class DocumentRegistry
                 $events = $event === null ? $events : [...$events, $event];
                 $late = $isLate ? [...$late, $report] : $late;
                 $changed = $changed || $moved;
+            }
+
+            // After the reports: a publish locks the stream counter before the wake signal counter (Parking::wakeKey()).
+            // A published report has woken every linked order already.
+            if ($events === []) {
+                self::wake($db, $wakes);
             }
 
             return new DocumentResult($this->reload($db, $row), $created, $changed, $events, $late);
@@ -152,7 +159,9 @@ final class DocumentRegistry
         return $this->db()->transaction(function (DbConnection $db) use ($documentId, $links, $files, $identifiers, $deadlines, $checks) {
             $this->checkLinks($db, $links);
             $row = $this->lockById($db, $documentId);
-            $this->append($db, $row, $links, $files, $identifiers, $deadlines, $checks);
+            $wakes = [];
+            $this->append($db, $row, $links, $files, $identifiers, $deadlines, $checks, $wakes);
+            self::wake($db, $wakes);
 
             return $this->reload($db, $row);
         });
@@ -355,15 +364,24 @@ final class DocumentRegistry
         return [$eventId, false, true];
     }
 
+    /** @param list<string> $subjectKeys */
+    private static function wake(DbConnection $db, array $subjectKeys): void
+    {
+        foreach (array_unique($subjectKeys) as $key) {
+            Parking::wakeKey($db, $key, Carbon::now());
+        }
+    }
+
     /**
      * @param list<DocumentLink> $links
      * @param list<DocumentFile> $files
      * @param array<string, string> $identifiers
      * @param list<DocumentDeadline> $deadlines
      * @param list<RecipientCheck> $checks
+     * @param list<string> $wakes receives the subject keys of newly linked orders, for the caller to wake (wake())
      * @return bool whether anything was added
      */
-    private function append(DbConnection $db, object $row, array $links, array $files, array $identifiers, array $deadlines, array $checks): bool
+    private function append(DbConnection $db, object $row, array $links, array $files, array $identifiers, array $deadlines, array $checks, array &$wakes): bool
     {
         $document = $this->hydrate($db->table('afina_documents')->where('id', $row->id)->first());
         $restricted = $document->restrictedAt !== null;
@@ -389,7 +407,7 @@ final class DocumentRegistry
 
                 // A delivery parked on the newly linked order may have waited for this document.
                 if ($link->type === DocumentLink::ORDER) {
-                    Parking::wakeKey($db, Subject::of(['source' => $link->source, 'entity_type' => $link->localType, 'entity_id' => $link->id])->key(), $now);
+                    $wakes[] = Subject::of(['source' => $link->source, 'entity_type' => $link->localType, 'entity_id' => $link->id])->key();
                 }
             }
         }

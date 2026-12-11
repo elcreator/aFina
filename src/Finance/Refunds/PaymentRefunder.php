@@ -10,6 +10,7 @@ use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Payments\PaymentLine;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\BestEffortLog;
 use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
@@ -34,6 +35,8 @@ use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Returns captured money through the provider (Finance spec section 8.2).
@@ -88,6 +91,7 @@ final class PaymentRefunder
         private int $staleSeconds = 900,
         private int $recoverMaxMinutes = 360,
         private int $providerPendingMaxDays = 30,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
         $this->recoverMaxMinutes = max(1, $recoverMaxMinutes);
         $this->providerPendingMaxDays = max(1, $providerPendingMaxDays);
@@ -183,7 +187,8 @@ final class PaymentRefunder
         foreach ($rows as $row) {
             try {
                 $moved = $this->recoverRow($row);
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
+                BestEffortLog::warning($this->logger, 'aFina could not recover a refund; it is asked again later.', ['refund_id' => $row->uuid, 'exception' => $e::class]);
                 $moved = false; // stays reserved; asked again after the pause
             }
 
@@ -293,24 +298,24 @@ final class PaymentRefunder
         return DB::transaction(function () use ($paymentId, $in, $key, $partial) {
             $payment = DB::table('afina_payments')->where('id', $paymentId)->lockForUpdate()->first();
             $captures = DB::table('afina_transactions')->where('payment_id', $paymentId)->where('type', FactKind::CAPTURE->value);
-            $capture = $in->captureRef !== null
-                ? (clone $captures)->where('provider_fact_id', $in->captureRef)->first()
-                : ((clone $captures)->count() === 1 ? (clone $captures)->first() : null);
-
-            if ($capture === null) {
-                throw new RefundRefusedException(RefundRefusedException::CAPTURE_REQUIRED);
-            }
-
+            $named = $in->captureRef !== null ? (clone $captures)->where('provider_fact_id', $in->captureRef)->first() : null;
+            // Looked up before the capture is resolved: a later capture must not turn a replay into CAPTURE_REQUIRED.
             $existing = DB::table('afina_refunds')->where('idempotency_key', $key)->first();
 
             if ($existing !== null) {
-                if ((int) $existing->payment_id !== $paymentId || $existing->parent_fact_id !== $capture->fact_id
+                if ((int) $existing->payment_id !== $paymentId || ($in->captureRef !== null && $existing->parent_fact_id !== $named?->fact_id)
                     || (int) $existing->amount_minor !== $in->money->amount_minor || $existing->currency !== $in->money->currency
                     || $existing->reason !== $in->reason || ($existing->lines ?? null) !== self::encodeLines($in->lines)) {
                     throw new RefundRefusedException(RefundRefusedException::CONFLICT);
                 }
 
                 return $existing;
+            }
+
+            $capture = $in->captureRef !== null ? $named : ((clone $captures)->count() === 1 ? (clone $captures)->first() : null);
+
+            if ($capture === null) {
+                throw new RefundRefusedException(RefundRefusedException::CAPTURE_REQUIRED);
             }
 
             if ($in->guard !== null) {
@@ -577,7 +582,7 @@ final class PaymentRefunder
                 'updated_at' => Carbon::now()] + ($row->status === RefundStatus::UNKNOWN ? [] : RefundStatus::RECOVER_RESET));
 
             return $row->status !== RefundStatus::UNKNOWN;
-        });
+        }, 3); // same deadlock retry as mark(): the provider has already answered
     }
 
     /** Moves the row forward only (see RefundStatus::advance), under its lock. */
@@ -597,7 +602,7 @@ final class PaymentRefunder
                 + ($next === $row->status ? [] : RefundStatus::RECOVER_RESET));
 
             return $next !== $row->status;
-        });
+        }, 3); // retried on a deadlock like the journal write: it runs after the provider answered
     }
 
     /** A stored operation time, read in the timezone it was written in (the application's), as the runner reads it. */
