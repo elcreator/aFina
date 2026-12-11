@@ -12,6 +12,8 @@
   owner whose claim was taken over after the lease can no longer overwrite the new owner's outcome.
   A queued job that finds the receipt claimed waits for that claim's lease with the new `Jobs\JobOutcome::deferred()`,
   which spends no attempt, so its last attempt no longer goes `dead` while the claim is still live.
+  Only a settled receipt ends such a job: one found back in `received`/`failed` after a lost claim or a takeover is run
+  again, instead of the job reporting success over an unprocessed event.
 - Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
   and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
   `bad_request`.

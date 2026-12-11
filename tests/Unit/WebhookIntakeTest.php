@@ -1059,3 +1059,44 @@ it('waits out another claim on the last attempt of a queued webhook instead of d
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
         ->and($this->processor->results)->toHaveCount(1);
 });
+
+it('retries a queued webhook whose receipt the holder marks failed right after this run lost the claim', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'updated_at' => Carbon\Carbon::now()->subSeconds(10)]);
+    $flipped = false;
+    // The holder crashes and records `failed` between the refused claim and the state lookup.
+    DB::listen(function ($query) use (&$flipped) {
+        if (!$flipped && str_contains($query->sql, 'update') && str_contains($query->sql, 'claim_token')) {
+            $flipped = true;
+            DB::table('afina_webhook_receipts')->update(['state' => 'failed', 'claim_token' => null]);
+        }
+    });
+
+    $report = $worker->run();
+    $job = DB::table('afina_jobs')->first();
+
+    expect($flipped)->toBeTrue()
+        ->and($report->succeeded)->toBe(0)->and($report->retried)->toBe(1)
+        ->and($job->status)->toBe('retry')
+        ->and((int) $job->attempts)->toBe(0)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed');
+});
+
+it('retries a queued webhook whose claim was taken over and then failed while it ran', function () {
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class () implements ConnectorWebhookProcessorInterface {
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            // Another owner takes the claim over and fails while this run is still going.
+            DB::table('afina_webhook_receipts')->update(['state' => 'failed', 'claim_token' => null]);
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    $report = $worker->run();
+
+    expect($report->succeeded)->toBe(0)->and($report->retried)->toBe(1)
+        ->and(DB::table('afina_jobs')->value('status'))->toBe('retry')
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed');
+});

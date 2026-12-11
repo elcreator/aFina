@@ -18,6 +18,8 @@ use Elcreator\aFina\Jobs\JobRuntime;
 final class WebhookJobHandler implements JobHandlerInterface
 {
     public const TYPE = 'afina.webhook';
+    /** Wait before claiming again a receipt that went back to `received`/`failed` while this run tried to claim it. */
+    public const RECLAIM_SECONDS = 5;
 
     public function __construct(
         private WebhookRegistry $registry,
@@ -42,12 +44,7 @@ final class WebhookJobHandler implements JobHandlerInterface
         $claim = $this->receipts->claim($receiptId);
 
         if ($claim === null) {
-            $held = $this->receipts->find($receiptId);
-
-            // Waiting out another claim spends no attempt, so the last one cannot die before that claim expires.
-            return $held?->state === WebhookReceipts::PROCESSING
-                ? JobOutcome::deferred("Webhook receipt {$receiptId} is being processed by another run.", WebhookReceipts::claimExpiresIn($held))
-                : JobOutcome::succeeded(['receipt' => $held?->state]);
+            return $this->afterLostClaim($receiptId);
         }
 
         if ($receipt->body_hash === WebhookReceipts::erasedHash($receiptId)) {
@@ -95,6 +92,27 @@ final class WebhookJobHandler implements JobHandlerInterface
             return JobOutcome::retry((new \ReflectionClass($error))->getShortName() . ': ' . $error->getMessage());
         }
 
+        if (!in_array($state, [WebhookReceipts::PROCESSED, WebhookReceipts::QUARANTINED], true)) {
+            // The claim was taken over meanwhile and the receipt is not settled.
+            return $this->afterLostClaim($receiptId);
+        }
+
         return JobOutcome::succeeded($processor === null ? ['receipt' => WebhookReceipts::QUARANTINED] : null);
+    }
+
+    /**
+     * Only a settled receipt ends the job: one still `processing` is waited out until its claim expires, and one that
+     * went back to `received`/`failed` meanwhile is run again soon. Neither wait spends an attempt.
+     */
+    private function afterLostClaim(string $receiptId): JobOutcome
+    {
+        $receipt = $this->receipts->find($receiptId);
+
+        return match ($receipt?->state) {
+            null => JobOutcome::permanent("Webhook receipt {$receiptId} is missing."),
+            WebhookReceipts::PROCESSED, WebhookReceipts::QUARANTINED => JobOutcome::succeeded(['receipt' => $receipt->state]),
+            WebhookReceipts::PROCESSING => JobOutcome::deferred("Webhook receipt {$receiptId} is being processed by another run.", WebhookReceipts::claimExpiresIn($receipt)),
+            default => JobOutcome::deferred("Webhook receipt {$receiptId} changed while it was being claimed.", self::RECLAIM_SECONDS),
+        };
     }
 }
