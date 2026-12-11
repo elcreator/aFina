@@ -51,6 +51,93 @@ function afinaServerConnection(): ?array
         : $config + ['charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci'];
 }
 
+/** Settings that make a lock wait fail at once, as busy_timeout 0 does on SQLite. */
+function afinaLockTimeoutSql(string $driver): string
+{
+    return $driver === 'pgsql' ? "set lock_timeout = '500ms'" : 'set session innodb_lock_wait_timeout = 1';
+}
+
+/**
+ * Columns of every table: equal to the freshly migrated schema's means a test left the schema as it was.
+ * With $remember, stores the current one as that baseline; returns whether it matches the baseline.
+ */
+function afinaServerSchemaFingerprint(bool $remember, Capsule $capsule): bool
+{
+    static $baseline = null;
+
+    $connection = $capsule->getConnection();
+    $rows = $connection->getDriverName() === 'pgsql'
+        ? $connection->select("select table_name, column_name, data_type, is_nullable from information_schema.columns where table_schema = current_schema() order by 1, 2")
+        : $connection->select('select table_name, column_name, column_type, is_nullable from information_schema.columns where table_schema = database() order by 1, 2');
+    $current = md5(json_encode($rows));
+
+    if ($remember) {
+        $baseline = $current;
+    }
+
+    return $baseline === $current;
+}
+
+/**
+ * Empties a server database for the next test: when no test changed the migrated schema its tables are only
+ * emptied (fast), otherwise everything is dropped. The migrations run afterwards either way.
+ */
+function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): void
+{
+    static $previous = null;
+    static $migrated = false;
+
+    // Closing the last test's sessions rolls back what it left open and frees the server's connection slots.
+    foreach ($previous === null ? [] : array_keys($previous->getDatabaseManager()->getConnections()) as $name) {
+        $previous->getDatabaseManager()->disconnect($name);
+    }
+
+    $previous = $capsule;
+    $manager = $capsule->getDatabaseManager();
+    $sql = afinaLockTimeoutSql($server['driver']);
+
+    foreach ($peer ? ['default', 'peer'] : ['default'] as $name) {
+        $manager->connection($name)->getPdo()->exec($sql);
+        // A reconnected session gets the short lock wait again.
+        $manager->connection($name)->setReconnector(static function ($connection) use ($manager, $name, $sql): void {
+            $manager->reconnect($name);
+            $manager->connection($name)->getPdo()->exec($sql);
+        });
+    }
+
+    $connection = $capsule->getConnection();
+
+    if (!$migrated || !afinaServerSchemaFingerprint(false, $capsule)) {
+        $capsule->schema()->dropAllTables();
+        $migrated = true;
+
+        return;
+    }
+
+    $pgsql = $server['driver'] === 'pgsql';
+    $grammar = $connection->getQueryGrammar();
+    $tables = array_column($capsule->schema()->getTables(), 'name');
+    $filled = array_values(array_filter($tables, static fn (string $t) => $connection->table($t)->exists()));
+
+    if ($filled === []) {
+        return;
+    }
+
+    if ($pgsql) {
+        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrapTable'], $filled)) . ' restart identity cascade');
+
+        return;
+    }
+
+    $connection->statement('set foreign_key_checks = 0');
+
+    foreach ($filled as $table) {
+        $connection->statement('truncate ' . $grammar->wrapTable($table));
+    }
+
+    $connection->statement('set foreign_key_checks = 1');
+}
+
 /** Whether the suite runs on a server database instead of in-memory SQLite. */
 function afinaOnServer(): bool
 {
@@ -59,7 +146,7 @@ function afinaOnServer(): bool
 
 /**
  * A fresh container with an in-memory SQLite database whose schema is built by
- * the package's real migrations (or a dropped-and-rebuilt server schema), plus an empty config repository.
+ * the package's real migrations , plus an empty config repository.
  *
  * With a file path, a second connection `peer` opens the same file, for tests
  * that need two sessions. Lock waits fail at once instead of blocking.
@@ -91,8 +178,7 @@ function afinaBoot(?string $file = null): Container
     $container->instance('db', $capsule->getDatabaseManager());
     $container->instance('db.schema', $capsule->schema());
 
-    // A server database keeps its tables between tests: start from an empty schema.
-    $server !== null && $capsule->schema()->dropAllTables();
+    $server === null || afinaResetServerSchema($capsule, $server, $file !== null);
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     // A real sCommerce on the autoload path would switch the bridge on in a bare container (no events bus, no engine).
@@ -112,6 +198,10 @@ function afinaBoot(?string $file = null): Container
 
     foreach ($files as $file) {
         ($migrations[$file] ??= require $file)->up();
+    }
+
+    if ($server !== null) {
+        afinaServerSchemaFingerprint(true, $capsule);
     }
 
     return $container;
