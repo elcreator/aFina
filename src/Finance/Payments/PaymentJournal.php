@@ -192,11 +192,13 @@ final class PaymentJournal
             return [];
         }
 
+        $approvals = (int) ($payment->capture_approvals ?? 0) + 1;
+
         if (($payment->capture_due_at ?? null) !== null) {
-            return ['capture_due_at' => Carbon::now(), 'capture_not_approved' => 0];
+            return ['capture_due_at' => Carbon::now(), 'capture_not_approved' => 0, 'capture_approvals' => $approvals];
         }
 
-        return ['capture_due_at' => Carbon::now(), 'capture_attempts' => 0, 'capture_not_approved' => 0];
+        return ['capture_due_at' => Carbon::now(), 'capture_attempts' => 0, 'capture_not_approved' => 0, 'capture_approvals' => $approvals];
     }
 
     /** A reversal is journaled as a refund made outside aFina, under the reversal's own provider id. */

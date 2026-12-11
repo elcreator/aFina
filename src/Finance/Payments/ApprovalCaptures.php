@@ -318,7 +318,8 @@ final class ApprovalCaptures
     /**
      * The next try after a backoff (1 minute, doubling up to an hour). After MAX_NOT_APPROVED not-approved answers in a
      * row the entry is dropped; an unknown outcome restarts that count and is asked again for as long as it stays unknown.
-     * An APPROVED fact that arrives meanwhile restarts it too (PaymentJournal), so an approval is never dropped.
+     * An APPROVED fact that arrives meanwhile restarts it too (PaymentJournal), so an approval is never dropped, and one
+     * recorded while this try was in flight keeps the capture due at once.
      *
      * @return string $outcome
      */
@@ -333,10 +334,12 @@ final class ApprovalCaptures
 
             $attempts = (int) $row->capture_attempts;
             $notApproved = $mayDrop ? (int) $row->capture_not_approved + 1 : 0;
+            // An APPROVED fact recorded since claim() made the capture due at once: this try's backoff must not delay it.
+            $approved = isset($payment->capture_approvals) && (int) $row->capture_approvals !== (int) $payment->capture_approvals;
             $now = Carbon::now();
-            DB::table('afina_payments')->where('id', $payment->id)->update($notApproved >= self::MAX_NOT_APPROVED
+            DB::table('afina_payments')->where('id', $payment->id)->update($notApproved >= self::MAX_NOT_APPROVED && !$approved
                 ? ['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0, 'updated_at' => $now]
-                : ['capture_due_at' => $now->copy()->addMinutes(min(self::MAX_BACKOFF_MINUTES, 2 ** min($attempts, 10))),
+                : ['capture_due_at' => $approved ? $row->capture_due_at : $now->copy()->addMinutes(min(self::MAX_BACKOFF_MINUTES, 2 ** min($attempts, 10))),
                     'capture_attempts' => $attempts + 1, 'capture_not_approved' => $notApproved, 'updated_at' => $now]);
         });
 

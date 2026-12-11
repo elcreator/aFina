@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Added: capture after the payer approved at the provider. A new `FactKind::APPROVED` queues the payment's capture
-  (`afina_payments.capture_due_at`, `capture_attempts`, `capture_not_approved`, `capture_error`). The optional
+  (`afina_payments.capture_due_at`, `capture_attempts`, `capture_not_approved`, `capture_approvals`, `capture_error`). The optional
   `Finance\Contracts\CapturesApproval` is called once per payment through the `OperationRunner`, from the provider's
   return route (`Payments\ApprovalCaptures::captureReturned()`) or `afina:finance:recover`, with query recovery. The
   facts of its answer record the money at once, deduplicated with the later notification. A refused capture fails the
