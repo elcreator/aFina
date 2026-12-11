@@ -392,3 +392,52 @@ it('skips text that is not valid JSON for typed local ids but still matches whol
 
     expect($ids)->not->toContain('b1')->and($ids)->toContain('b2');
 });
+
+it('finds the payment and document events that name an order of the subject by order_local_id', function () {
+    $payment = afinaQa02Event('payment', 'pay_1', ['status' => 'captured',
+        'allocations' => [['allocation_id' => 'a1', 'commerce_source' => 'shop', 'order_local_id' => '77', 'amount_minor' => 900]]]);
+    $document = afinaQa02Event('document', '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e21', ['status' => 'issued',
+        'orders' => [['commerce_source' => 'shop', 'order_local_type' => 'order', 'order_local_id' => '77']]]);
+    $otherType = afinaQa02Event('document', '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e22', ['status' => 'issued',
+        'orders' => [['commerce_source' => 'shop', 'order_local_type' => 'quote', 'order_local_id' => '77']]]);
+    $otherOrder = afinaQa02Event('payment', 'pay_2', ['status' => 'captured',
+        'allocations' => [['allocation_id' => 'a2', 'commerce_source' => 'shop', 'order_local_id' => '78', 'amount_minor' => 100]]]);
+    foreach ([$payment, $document, $otherType, $otherOrder] as $event) {
+        $this->publisher->publish($event);
+    }
+    DB::table('afina_facts')->insert(['fact_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e23', 'kind' => 'PaymentCaptured', 'producer' => 'stripe', 'provider' => 'stripe',
+        'receipt_id' => 'ch_77', 'money' => '{"amount_minor":900,"currency":"EUR"}', 'occurred_at' => Carbon::now(), 'state' => 'verified',
+        'canonical_event_id' => $payment->event_id]);
+
+    $rows = $this->data->find(new SubjectSelector([['type' => 'order', 'id' => '77']]))['rows'];
+
+    expect(array_column($rows['events'], 'event_id'))->toEqualCanonicalizing([$payment->event_id, $document->event_id])
+        ->and(array_column($rows['facts'], 'fact_id'))->toBe(['0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e23'])
+        ->and(array_column($rows['events'], 'event_id'))->not->toContain($otherType->event_id)
+        ->and(SubjectData::namesLocal(['orders' => [['order_local_type' => 'quote', 'order_local_id' => '77']]], [['quote', '77']]))->toBeTrue();
+});
+
+it('covers every local id member of the event and document contracts', function () {
+    $root = dirname(__DIR__, 2) . '/src/';
+    $contracts = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root)) as $file) {
+        if (str_ends_with($file->getFilename(), 'Contract.php')) {
+            $contracts[] = 'Elcreator\\aFina\\' . str_replace(['/', '.php'], ['\\', ''], substr(str_replace('\\', '/', $file->getPathname()), strlen($root)));
+        }
+    }
+    $members = [];
+    foreach ($contracts as $class) {
+        $constants = (new ReflectionClass($class))->getConstants();
+        array_walk_recursive($constants, function ($v) use (&$members) {
+            if (is_string($v) && preg_match('/^([a-z][a-z0-9_]*)_local_id$/D', $v)) {
+                $members[] = $v;
+            }
+        });
+    }
+
+    expect($contracts)->not->toBe([])->and(array_diff($contracts, SubjectData::CONTRACTS))->toBe([])->and($members)->toContain('order_local_id');
+    foreach (array_unique($members) as $member) {
+        $type = substr($member, 0, -strlen('_local_id'));
+        expect(SubjectData::namesLocal([[$member => 'v1']], [[$type, 'v1']]))->toBeTrue($member);
+    }
+});

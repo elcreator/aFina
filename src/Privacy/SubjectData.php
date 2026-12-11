@@ -4,11 +4,14 @@ namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Documents\DeadlineStore;
+use Elcreator\aFina\Documents\DocumentContract;
 use Elcreator\aFina\Documents\DocumentFile;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Events\Payments\PaymentContract;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
 use Illuminate\Database\ConnectionInterface as DbConnection;
@@ -47,6 +50,12 @@ final class SubjectData
 
     /** JSON keys naming a local identity besides `<type>_id`: an order snapshot names the Evolution user `customer_id`. */
     private const ID_KEYS = ['evo_user' => ['customer_id']];
+
+    /**
+     * Event and document contracts: a member `<x>_local_id` names a local identity of type x, or of the type in
+     * a sibling `<x>_local_type` (a payment allocation and a document name their order `order_local_id`).
+     */
+    public const CONTRACTS = [PaymentContract::class, SubscriptionContract::class, DocumentContract::class];
 
     public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
 
@@ -418,10 +427,52 @@ final class SubjectData
         return $keys;
     }
 
-    /** @return list<string> JSON keys that may hold the id of a local identity of the type */
+    /** @return list<string> JSON keys that may hold the id of a local identity of the type, some only with a matching `<x>_local_type` */
     private static function idKeys(string $type): array
     {
-        return array_values(array_unique([$type . '_id', ...(self::ID_KEYS[$type] ?? [])]));
+        return array_values(array_unique([$type . '_id', ...(self::ID_KEYS[$type] ?? []), ...array_map(static fn (string $x) => $x . '_local_id', self::localPrefixes())]));
+    }
+
+    /** @param array<array-key, mixed> $object the JSON object holding the key */
+    private static function isIdKey(string $key, string $type, array $object): bool
+    {
+        if ($key === $type . '_id' || in_array($key, self::ID_KEYS[$type] ?? [], true)) {
+            return true;
+        }
+
+        $prefix = str_ends_with($key, '_local_id') ? substr($key, 0, -strlen('_local_id')) : '';
+        if (!in_array($prefix, self::localPrefixes(), true)) {
+            return false;
+        }
+
+        $named = $object[$prefix . '_local_type'] ?? '';
+
+        return is_string($named) && $named !== '' ? $named === $type : $prefix === $type;
+    }
+
+    /** @return list<string> the x of every `<x>_local_id` member of the CONTRACTS */
+    public static function localPrefixes(): array
+    {
+        static $prefixes = null;
+
+        if ($prefixes === null) {
+            $members = [];
+            foreach (self::CONTRACTS as $class) {
+                $constants = (new \ReflectionClass($class))->getConstants();
+                array_walk_recursive($constants, static function ($v) use (&$members) {
+                    $members[] = $v;
+                });
+            }
+            $prefixes = [];
+            foreach ($members as $member) {
+                if (is_string($member) && preg_match('/^([a-z][a-z0-9_]*)_local_id$/D', $member, $m)) {
+                    $prefixes[] = $m[1];
+                }
+            }
+            $prefixes = array_values(array_unique($prefixes));
+        }
+
+        return $prefixes;
     }
 
     /**
@@ -445,7 +496,7 @@ final class SubjectData
             }
 
             foreach ($locals as $local) {
-                if (is_string($key) && $value === $local[1] && in_array($key, self::idKeys($local[0]), true)) {
+                if (is_string($key) && $value === $local[1] && self::isIdKey($key, $local[0], $node)) {
                     return true;
                 }
             }
