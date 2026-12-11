@@ -228,6 +228,17 @@ it('re-runs a job once after its worker was killed, never alongside a live lease
         ->and($this->queue->status($id)->state)->toBe(JobStatus::SUCCEEDED);
 });
 
+it('keeps a lease whose heartbeat repeats within the same second', function () {
+    $this->queue->enqueue(afinaJob());
+    $lease = ($this->worker)()->claimNext();
+    $runtime = new Elcreator\aFina\Jobs\FencedJobRuntime($lease, 60);
+
+    // The clock stands still, so the second renewal writes the values already stored: MySQL reports 0 changed rows.
+    expect($runtime->heartbeat())->toBeTrue()
+        ->and($runtime->heartbeat())->toBeTrue()
+        ->and($runtime->progress('half', 50))->toBeTrue();
+});
+
 it('rejects completion, heartbeat and progress through a lease that was taken over', function () {
     $id = $this->queue->enqueue(afinaJob());
     $stale = ($this->worker)()->claimNext();

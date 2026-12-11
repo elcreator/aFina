@@ -43,12 +43,14 @@ final class FencedJobRuntime implements JobRuntime
     public function heartbeat(): bool
     {
         $now = Carbon::now();
-
-        return DB::connection($this->connection)->table(JobTable::TABLE)
+        $held = fn () => DB::connection($this->connection)->table(JobTable::TABLE)
             ->where('id', $this->lease->id->value)
             ->where('lease_token', $this->lease->token)
-            ->where('status', JobStatus::RUNNING)
-            ->update(['lease_until' => $now->copy()->addSeconds($this->leaseSeconds), 'updated_at' => $now]) === 1;
+            ->where('status', JobStatus::RUNNING);
+
+        // MySQL counts changed rows, not matched ones: a renewal within the same second changes nothing yet still holds.
+        return $held()->update(['lease_until' => $now->copy()->addSeconds($this->leaseSeconds), 'updated_at' => $now]) === 1
+            || $held()->exists();
     }
 
     public function progress(string $message, ?int $percent = null): bool
