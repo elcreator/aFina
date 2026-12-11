@@ -13,6 +13,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\HistoryLane;
 use Elcreator\aFina\Events\EventRecord;
@@ -296,6 +297,48 @@ it('pushes 250 ready live events as 100, 100 and 50', function () {
 
     expect($this->transport->sizes('live'))->toBe([100, 100, 50])
         ->and($report->succeeded)->toBe(250);
+});
+
+it('claims a batch only when it is sent, so a slow single delivery of another consumer cannot run its lease out', function () {
+    $slow = new class () implements EventSubscriberInterface {
+        /** @var list<int> remote rows running past their lease, seen at the end of each call */
+        public array $expired = [];
+
+        public function id(): string
+        {
+            return 'slow';
+        }
+
+        public function eventTypes(): array
+        {
+            return [SubscriptionRegistry::ALL];
+        }
+
+        public function handle(IntegrationEvent $event): DeliveryOutcome
+        {
+            // Longer than the worker's 60 s lease.
+            afinaAdvance(120);
+            $this->expired[] = DB::table('afina_deliveries')->where('consumer_id', 'remote')->where('status', DeliveryStatus::RUNNING)->where('lease_until', '<', Carbon::now())->count();
+
+            return DeliveryOutcome::succeeded();
+        }
+    };
+    $this->subscriptions->register($slow, '', SubscriptionRegistry::ALL);
+    $ids = [($this->live)(1), ($this->live)(2)];
+    $leases = [];
+    $this->transport->answer = function (EventBatch $batch) use (&$leases) {
+        $leases[] = DB::table('afina_deliveries')->where('consumer_id', 'remote')->where('lease_until', '<', Carbon::now())->count();
+
+        return new TransportAcknowledgement(true, array_map(static fn (string $id) => new EventReceipt($id, EventReceipt::ACCEPTED, '', 1, 'sha256:a'), $batch->eventIds()));
+    };
+
+    $report = ($this->worker)()->run(100);
+
+    expect($this->transport->sizes('live'))->toBe([2])
+        ->and($leases)->toBe([0])
+        ->and($slow->expired)->toBe([0, 0])
+        ->and($report->succeeded)->toBe(4)
+        ->and(afinaLaneRow($ids[1])->status)->toBe(DeliveryStatus::SUCCEEDED);
 });
 
 it('holds a lone live event for linger_seconds in a lingering run, then sends it; a full batch goes at once', function () {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: `afina:deliver` claims a batch consumer's deliveries only when their batch is sent, so a slow single
+  delivery of another consumer in the same round no longer lets a claimed batch run past its lease. A stop leaves a
+  not yet sent batch unclaimed for the next run.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled
