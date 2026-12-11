@@ -44,8 +44,9 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
   yet, and listing or rendering payment methods never fires it.
 - **`afina.PaymentCapturedAfterFailure`**: money was captured for a payment that had failed (`failure_outcome`
   `expired`, `canceled`, `failure` or `rejected`); `replaced` is true when a newer attempt of the same intent exists,
-  so the order may be paid twice. Review it or refund the extra payment. Fired once per such capture, after it is
-  stored; the money is recorded and `PaymentCaptured` published as usual.
+  so the order may be paid twice. Fired once per such capture, after it is stored; the money is recorded and
+  `PaymentCaptured` published as usual. A listener is optional: the capture also opens a durable review of the source
+  `late_capture` (see **Pending payments** in docs/finance.md).
 - **`afina.FinanceReceiptQuarantined`**: a verified payment notification went into quarantine (see **Webhooks** under
   "Finance"), so a mailer or chat package can tell the operator. Fired once when a receipt moves into quarantine, after
   that is stored, from the webhook route or a receipts worker; it carries no IP. `code` is the reason,
