@@ -623,9 +623,8 @@ final class Operations
                     'at' => self::time($p->late_captured_at),
                     'failure_outcome' => $p->failure_outcome === null ? null : (string) $p->failure_outcome,
                     'replaced' => $this->replacedAttempt($p),
-                    // Open until reviewed after its last late capture.
-                    'open' => $p->late_capture_reviewed_at === null
-                        || Carbon::parse((string) $p->late_capture_reviewed_at)->lt(Carbon::parse((string) $p->late_captured_at)),
+                    // Open until reviewed; a later late capture clears the review stamp. The decision shown stays the last one.
+                    'open' => $p->late_capture_reviewed_at === null,
                     'review' => $p->late_capture_review === null ? null : [
                         'decision' => (string) $p->late_capture_review,
                         'by' => (string) $p->late_capture_reviewed_by,

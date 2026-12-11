@@ -291,7 +291,9 @@ final class PaymentJournal
         // The failure stays recorded once a first partial capture moved the status on, so each later capture is reported too.
         if ($payment->status === PaymentStatus::FAILED || ($payment->failure_outcome ?? null) !== null) {
             self::capturedAfterFailure($payment);
-            $extra['late_captured_at'] = $now; // opens (again) its LateCaptures review
+            // Opens (again) its LateCaptures review; clearing the stamp, not comparing times, so a capture in the second of a decision reopens it.
+            $extra['late_captured_at'] = $now;
+            $extra['late_capture_reviewed_at'] = null;
         }
 
         $this->advance(

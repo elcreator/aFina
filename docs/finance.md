@@ -288,7 +288,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
   one payment if it is paid twice, then resolve the review with what you did, or dismiss it when the second payment
   is wanted. The decision, actor and reason stay on the payment (`late_capture_review`, `late_capture_reviewed_by`,
   `late_capture_review_reason`, `late_capture_reviewed_at`). A later capture of the same payment (another partial
-  capture) opens the review again. Late captures stored before this column are backfilled from the payment's last
+  capture) clears `late_capture_reviewed_at` and so opens the review again; the last decision stays shown. Late captures stored before this column are backfilled from the payment's last
   change. `afina.payments` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
   and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
   changed nothing and `next_at`).

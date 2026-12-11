@@ -649,6 +649,19 @@ it('resolves and dismisses a late capture once, with the actor and reason, and o
     expect($reviews->openCount())->toBe(0)->and(afinaFinancePayment($payment)->late_capture_review)->toBe('dismissed');
 });
 
+it('opens a reviewed late capture again on a later capture in the same second', function () {
+    $reviews = new LateCaptures();
+    $payment = afinaPolledPay();
+    Carbon::setTestNow('2026-12-06 10:10:00.100');
+    afinaPolledLateCapture($payment, 1500, 'a');
+    $reviews->resolve($payment, '42', 'Refunded the second payment at the provider.');
+    Carbon::setTestNow('2026-12-06 10:10:00.900');
+    afinaPolledLateCapture($payment, 1500, 'b');
+
+    expect($reviews->openCount())->toBe(1)
+        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, [])), 'id'))->toBe([$payment]);
+});
+
 it('shows lookups of pending payments and late captures with their review in afina.payments', function () {
     $pending = afinaPolledPay('901');
     $late = afinaPolledPay('902');

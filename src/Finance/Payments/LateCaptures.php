@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Review source `late_capture`: money captured for a payment that had failed (expired, canceled, declined or replaced
  * by a newer attempt), so its order may be paid twice. The journal stamps `afina_payments.late_captured_at` on each
- * such capture; a review is open until resolved or dismissed after the last one, so a later capture opens it again.
+ * such capture and clears its review stamp, so a review closed by resolve or dismiss opens again on a later capture.
  */
 final class LateCaptures implements ReviewSource
 {
@@ -121,8 +121,7 @@ final class LateCaptures implements ReviewSource
 
     private function query()
     {
-        return DB::table('afina_payments')->whereNotNull('late_captured_at')
-            ->where(static fn ($q) => $q->whereNull('late_capture_reviewed_at')->orWhereColumn('late_capture_reviewed_at', '<', 'late_captured_at'));
+        return DB::table('afina_payments')->whereNotNull('late_captured_at')->whereNull('late_capture_reviewed_at');
     }
 
     private function item(object $p): ReviewItem
