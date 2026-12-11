@@ -74,3 +74,12 @@ The callback returns the tab's HTML, which the package escapes itself; `$ui->url
 tab. The module has no routes for a package's changes: a package that posts forms registers its own routes and
 can use `$ui->csrf` as their token. A built-in key or one taken already is refused. A tab that
 throws shows as an error inside the module (an `AdminFailure` with its message), never breaking the other tabs.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [Overview](videos.md#overview)
+- [A failed delivery with a remedy](videos.md#a-failed-delivery-with-a-remedy)
+- [A mapping fixes the export](videos.md#a-mapping-fixes-the-export)
+- [Consumers](videos.md#consumers)

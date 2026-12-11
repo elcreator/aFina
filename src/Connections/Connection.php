@@ -6,7 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Events\Timestamp;
 
 /** Read model without credentials: safe to hand to the UI and to logs. */
-final class Connection implements ConnectionInterface
+final class Connection implements ConnectionInterface, HasPublicId
 {
     public const STATUSES = ['pending_auth', 'active', 'degraded', 'needs_reauth', 'paused', 'disabled', 'error'];
     public const MANAGED_BY = ['ui', 'config'];

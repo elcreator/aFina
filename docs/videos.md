@@ -109,3 +109,87 @@ The manager's token lists the tools of the module.
 `afina.payments`: captured payments, no customer data.
 
 [![Payments of an order (MCP)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/29-mcp-payments-by-order.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/29-mcp-payments-by-order.mp4)
+
+## Switch a payment method off
+
+Switched off, the checkout no longer offers it; the method is not deleted.
+
+[![Switch a payment method off](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/13-disable-payment-method.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/13-disable-payment-method.mp4)
+
+## Rename a payment method
+
+Title and brand text change in the shop.
+
+[![Rename a payment method](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/14-rename-payment-method.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/14-rename-payment-method.mp4)
+
+## Site without sCommerce
+
+The module answers with `ORDER_SOURCE_MISSING` and the remedy.
+
+[![Site without sCommerce](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/25-no-scommerce.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/25-no-scommerce.mp4)
+
+## An order in the ERP (MCP)
+
+`adolibarr.order`: an exported order and its ERP document.
+
+[![An order in the ERP (MCP)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/28-mcp-order-in-erp.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/28-mcp-order-in-erp.mp4)
+
+## Payment methods (MCP)
+
+`afina.scommerce.payment_methods`: added methods and their availability.
+
+[![Payment methods (MCP)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/30-mcp-payment-methods.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/30-mcp-payment-methods.mp4)
+
+## A manager token cannot write
+
+A write tool answers HTTP 403 `scope_denied`.
+
+[![A manager token cannot write](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/32-mcp-manager-write-denied.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/32-mcp-manager-write-denied.mp4)
+
+## History pause by an agent
+
+An agent pauses the history lane; resumed after the clip.
+
+[![History pause by an agent](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/33-mcp-history-pause.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/33-mcp-history-pause.mp4)
+
+## No secrets in agent answers
+
+`has_credentials: true`, never a key.
+
+[![No secrets in agent answers](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/35-mcp-no-secrets.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/35-mcp-no-secrets.mp4)
+
+## The destructive gate
+
+Irreversible tools need `mcp:destructive`, `confirm` and `expected_revision`.
+
+[![The destructive gate](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/36-mcp-destructive-gate.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/36-mcp-destructive-gate.mp4)
+
+## An agent finds an unmapped product
+
+`adolibarr.unmapped` lists what blocks the export.
+
+[![An agent finds an unmapped product](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/40-mcp-diagnose-unmapped.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/40-mcp-diagnose-unmapped.mp4)
+
+## An agent saves a mapping
+
+The ref is refused with a suggestion, then the id is saved.
+
+[![An agent saves a mapping](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/41-mcp-agent-saves-mapping.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/41-mcp-agent-saves-mapping.mp4)
+
+## ERP outage: export paused
+
+The export waits while the ERP is stopped; the wait is cut from the clip.
+
+[![ERP outage: export paused](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/42-dolibarr-outage-paused.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/42-dolibarr-outage-paused.mp4)
+
+## ERP outage: the agent's view
+
+`state: paused` for the order during the outage.
+
+[![ERP outage: the agent's view](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/43-mcp-order-paused.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/43-mcp-order-paused.mp4)
+
+## ERP back: exported once
+
+One sales order after the ERP returns.
+
+[![ERP back: exported once](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/44-dolibarr-back-exported-once.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/44-dolibarr-back-exported-once.mp4)

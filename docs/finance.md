@@ -29,6 +29,13 @@ operations come later.
   `TooManyAttemptsException` (`AFINA_TOO_MANY_ATTEMPTS`) before storing anything or calling the provider, so a
   checkout cannot be used to try card after card. Only outcomes `failure` and `rejected` count (kept in
   `afina_payments.failure_outcome`); an expired or canceled checkout never locks an order.
+- **Payer contact.** A provider that implements `Finance\Contracts\NeedsPayerContact` names the contact fields
+  (`email`, `name`, `phone`) a method needs. A caller passes the order's contact as `PaymentInitiation::$payer`
+  (`Finance\Data\PayerContact`); `PaymentInitiator` hands the provider `PaymentRequest::$payer` with only the
+  declared fields (an empty contact when the order has none), and null when the method declares no field or the
+  provider has no such interface. The contact is not part of the operation body, the payment row,
+  `PaymentRequest::toArray()` or any event, so a contact changed between retries keeps the same payment. A missing
+  field is the provider's to refuse; Finance never refuses or fills one in. See [privacy](privacy.md#payer-contact-for-payment-providers).
 ## Webhook receipts
 
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
@@ -38,6 +45,10 @@ operations come later.
   retries. A fact links to its payment by remote payment id, or by its own payment reference when the remote id is
   another object of that payment. The same event id with a different body, a notification for another environment
   or account, and an unknown payment are quarantined, never matched by amount.
+- **Webhook URL and client IP.** `Finance\Webhooks\PaymentWebhookUrls::for($connection)` gives the absolute URL of
+  that route for providers that send it with each payment (null without a public id or an absolute site URL). The
+  route passes `request()->ip()` to `verify()` as `WebhookRequest::$clientIp` (null when unknown) for providers that
+  whitelist source IPs; it is never stored. See [Connection helpers](integration/payment-provider.md#connection-helpers).
 ## Quarantine of unmatched receipts
 
 - **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing
@@ -380,3 +391,11 @@ belong to a subscriptions package.
   for its consumer id to see every member.
 - **Orders of a period.** For the shop ledger and the Refund button, the order carries the invoice currency, the
   connection's environment in `meta.integration` and the connection's aFina payment method.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [The order's payments ledger](videos.md#the-orders-payments-ledger)
+- [Two payments, one order](videos.md#two-payments-one-order)
+- [Payments of an order](videos.md#payments-of-an-order)

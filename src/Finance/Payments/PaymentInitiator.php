@@ -8,10 +8,12 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\Contracts\NeedsPayerContact;
 use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
+use Elcreator\aFina\Finance\Data\PayerContact;
 use Elcreator\aFina\Finance\Data\PaymentResult;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
@@ -140,6 +142,8 @@ final class PaymentInitiator
             recovery: $recovers ? RecoveryStrategy::QUERY : RecoveryStrategy::NONE,
         );
 
+        // Personal data: kept out of the operation body and the payment row, so a changed contact keeps the payment.
+        $payer = self::payer($provider, $payment->method_code, $in->payer);
         $build = fn (OperationContext $op): PaymentRequest => new PaymentRequest(
             $payment->uuid,
             $connection,
@@ -154,6 +158,7 @@ final class PaymentInitiator
             $payment->method_code,
             new ScopedCredentials(fn () => $this->connections->credentials($connection->id())),
             $in->metadata,
+            $payer,
         );
 
         $operation = $this->runner->run(
@@ -171,6 +176,21 @@ final class PaymentInitiator
         };
 
         return new InitiatedPayment($payment->uuid, $this->record($payment->id, $operation->operationId, $status, $result, $operation->error), $operation, $result);
+    }
+
+    /**
+     * Only the contact fields the provider declares for the method, never null once it declares any (an order without
+     * a contact gives an empty one); null for a provider that declares none.
+     */
+    private static function payer(object $provider, string $methodCode, ?PayerContact $payer): ?PayerContact
+    {
+        if (!$provider instanceof NeedsPayerContact) {
+            return null;
+        }
+
+        $fields = array_values(array_intersect(PayerContact::FIELDS, $provider->payerContactFields($methodCode)));
+
+        return $fields === [] ? null : ($payer ?? new PayerContact())->only($fields);
     }
 
     /** What the runner stores for a create() answer: only a usable payment counts as done. */

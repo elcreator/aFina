@@ -124,5 +124,9 @@ Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, 
 - [SEPA Direct Debit](../videos.md#sepa-direct-debit)
 - [The order's payments ledger](../videos.md#the-orders-payments-ledger)
 - [Two payments, one order](../videos.md#two-payments-one-order)
+- [Switch a payment method off](../videos.md#switch-a-payment-method-off)
+- [Rename a payment method](../videos.md#rename-a-payment-method)
+- [Site without sCommerce](../videos.md#site-without-scommerce)
+- [Payment methods (MCP)](../videos.md#payment-methods-mcp)
 
 Coming soon: Refund from the sCommerce order screen; Gateway down hides the method; Partial refund of a two-payment order.
