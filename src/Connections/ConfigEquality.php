@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Connections;
 
 /**
  * Settings equality that ignores key order of objects at any depth (a database may store JSON objects
- * with reordered keys) but keeps the order of lists and compares scalars strictly.
+ * with reordered keys, numeric ones included) but keeps the order of lists and compares scalars strictly.
  */
 final class ConfigEquality
 {
@@ -14,18 +14,10 @@ final class ConfigEquality
             return $a === $b;
         }
 
-        if (count($a) !== count($b) || array_is_list($a) !== array_is_list($b)) {
+        // By key at every level: for a list the keys are its positions, so its order still counts, while an object
+        // with numeric keys matches whichever order the database returns them in.
+        if (count($a) !== count($b)) {
             return false;
-        }
-
-        if (array_is_list($a)) {
-            foreach ($a as $i => $value) {
-                if (!self::same($value, $b[$i])) {
-                    return false;
-                }
-            }
-
-            return true;
         }
 
         foreach ($a as $key => $value) {
