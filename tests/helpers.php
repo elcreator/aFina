@@ -130,17 +130,29 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
     $pgsql = $server['driver'] === 'pgsql';
     $grammar = $connection->getQueryGrammar();
     $tables = array_column($capsule->schema()->getTables(), 'name');
-    $filled = array_values(array_filter($tables, static fn (string $t) => $connection->table($t)->exists()));
 
-    if ($filled === []) {
+    if ($tables === []) {
         return;
     }
 
     if ($pgsql) {
-        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrapTable'], $filled)) . ' restart identity cascade');
+        // Every table: a test may have emptied one whose sequence has moved on.
+        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrapTable'], $tables)) . ' restart identity cascade');
 
         return;
     }
+
+    // Tables with rows, plus emptied ones whose AUTO_INCREMENT has moved on.
+    try {
+        // MySQL 8 caches the counters for a day; MariaDB has no such setting and always reads them fresh.
+        $connection->statement('set session information_schema_stats_expiry = 0');
+    } catch (PDOException|Illuminate\Database\QueryException) {
+    }
+
+    $advanced = array_column($connection->select(
+        'select table_name as name from information_schema.tables where table_schema = database() and auto_increment > 1'
+    ), 'name');
+    $filled = array_values(array_filter($tables, static fn (string $t) => in_array($t, $advanced, true) || $connection->table($t)->exists()));
 
     $connection->statement('set foreign_key_checks = 0');
 
