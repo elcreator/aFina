@@ -3,12 +3,15 @@
 namespace Elcreator\aFina\Finance\Console;
 
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Webhooks\PrebindReceipts;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Illuminate\Console\Command;
+use Illuminate\Container\Container;
 
 /**
- * Settles stored Finance webhook receipts that are due or whose lease ran out (the scheduled run, without options).
+ * Settles stored Finance webhook receipts that are due or whose lease ran out (the scheduled run, without options),
+ * after moving those that waited too long for their account binding to `binding_timeout` (PrebindReceipts).
  * With --list, --replay or --dismiss it acts on quarantined receipts instead (ReceiptQuarantine).
  */
 class ProcessReceiptsCommand extends Command
@@ -80,8 +83,11 @@ class ProcessReceiptsCommand extends Command
             return self::SUCCESS;
         }
 
+        $app = Container::getInstance();
+        $expired = PrebindReceipts::expire((int) ($app->bound('config')
+            ? $app['config']->get('cms.settings.aFina.finance.awaiting_binding_days', PrebindReceipts::DEFAULT_DAYS) : PrebindReceipts::DEFAULT_DAYS));
         $claimed = $processor->processDue($limit ?? 50);
-        $this->info("[afina:finance-receipts] processed {$claimed}.");
+        $this->info("[afina:finance-receipts] processed {$claimed}." . ($expired > 0 ? " {$expired} timed out waiting for the account binding." : ''));
 
         return self::SUCCESS;
     }

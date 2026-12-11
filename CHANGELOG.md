@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Finance webhooks verified before a connection's account key is bound wait as `awaiting_binding` (no alert) instead of
+  `binding_mismatch`; `bindAccountKey()` releases them in its transaction and the receipts run processes each once,
+  checking the reported account against the real key. Config `finance.awaiting_binding_days` (default 7): after it,
+  `afina:finance-receipts` moves them to `binding_timeout` for an operator replay or dismissal.
 - Finance refund requests: `RefundRequests::create()` records a customer's, the system's or a package's request
   (withdrawal, trial, goodwill, other) once per requester key; a manager with `afina_refund` approves (refunds through
   `PaymentRefunder`, never twice) or rejects it in the Payments tab or over MCP (`afina.refund_requests`,

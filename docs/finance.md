@@ -47,7 +47,8 @@ operations come later.
   it prints the cursor of the next page, `--after=<id>`. `--replay=<id>` processes one again at once with fresh attempts, after the cause is fixed: facts
   are deduplicated, so a replay never records money twice, and a receipt that still cannot be applied returns to
   quarantine with its replay counted. A notification for another environment or account (`binding_mismatch`) is never
-  replayed. `--dismiss=<id> --reason="..."` closes one without processing (status `dismissed`) and keeps who
+  replayed, nor one that waits for its connection's account binding (`awaiting_binding`, or any receipt while the
+  key is provisional; see "Account key bound after connect" in connections.md). `--dismiss=<id> --reason="..."` closes one without processing (status `dismissed`) and keeps who
   (`--actor`, default `console`), when and why; no receipt or payload is ever deleted. Both act only on a receipt
   that is quarantined at that moment, so a repeat changes nothing.
 ## Facts and events

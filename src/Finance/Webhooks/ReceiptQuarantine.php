@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance\Webhooks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
 use Illuminate\Support\Facades\DB;
@@ -13,7 +14,7 @@ use Illuminate\Support\Facades\DB;
  * - list them with metadata only: never the notification, the payment or the customer;
  * - replay one: it is processed again at once, as a provider retry would be. Facts are deduplicated by the journal,
  *   so a replay never records money twice; a receipt for another environment or account (`binding_mismatch`) is
- *   never replayed;
+ *   never replayed, nor one that waits for its connection's account to be bound (`awaiting_binding`, PrebindReceipts);
  * - dismiss one: closed without processing, with who, when and why. The receipt and its payload are kept.
  *
  * Both act only on a receipt that is quarantined when the change is written, so a repeated or concurrent call
@@ -92,6 +93,10 @@ final class ReceiptQuarantine
             throw new FinanceException("Receipt {$id} is for another environment or account ({$receipt->last_error_code}): it is never processed, only dismissed.");
         }
 
+        if ($receipt->last_error_code === PrebindReceipts::AWAITING || str_starts_with((string) $receipt->account_key, Connection::PROVISIONAL_ACCOUNT_PREFIX)) {
+            throw new FinanceException("Receipt {$id} waits for its connection's account to be bound; it is processed then, or dismissed.");
+        }
+
         $now = Carbon::now();
         $moved = DB::table(self::TABLE)->where('id', $id)->where('status', ReceiptProcessor::QUARANTINED)
             ->where(static fn ($q) => $receipt->last_error_code === null ? $q->whereNull('last_error_code') : $q->where('last_error_code', $receipt->last_error_code))
@@ -158,7 +163,7 @@ final class ReceiptQuarantine
 
     private function quarantinedReceipt(int $id): object
     {
-        $receipt = DB::table(self::TABLE)->where('id', $id)->first(['id', 'status', 'last_error_code']);
+        $receipt = DB::table(self::TABLE)->where('id', $id)->first(['id', 'status', 'last_error_code', 'account_key']);
 
         if ($receipt === null) {
             throw new FinanceException("No webhook receipt {$id}.");
