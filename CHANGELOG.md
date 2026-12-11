@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a cancelled remote history delivery that a later history decision queues again starts with a fresh wait
+  budget (`waits`, `first_wait_at` and the park columns are reset), like an operator redelivery.
 - Fixed: `afina:deliver` claims a batch consumer's deliveries only when their batch is sent, so a slow single
   delivery of another consumer in the same round no longer lets a claimed batch run past its lease.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.

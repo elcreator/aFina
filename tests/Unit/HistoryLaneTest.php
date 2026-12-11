@@ -637,6 +637,30 @@ it('keeps the late answer and receipt of a history delivery that none cancelled 
         ->and(afinaLaneRow($ids[2])->status)->toBe(DeliveryStatus::QUEUED);
 });
 
+it('gives a history delivery that waited, was cancelled and is queued again a fresh wait budget', function () {
+    $ids = ($this->old)(1, 2, 1);
+    $backfill = ($this->backfill)();
+    $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'));
+    $backfill->catchUp();
+    $this->transport->answer = fn (EventBatch $b) => new TransportAcknowledgement(true, array_map(
+        static fn (string $id) => new EventReceipt($id, EventReceipt::DEFERRED, 'busy', retryAfterSeconds: 60),
+        $b->eventIds(),
+    ));
+    $worker = ($this->worker)($backfill);
+    $worker->run();
+
+    expect(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::RETRY, 'waits' => 1])
+        ->and(afinaLaneRow($ids[0])->first_wait_at)->not->toBeNull();
+
+    $backfill->decideHistory(HistoryDecision::none('operator:7'));
+    $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'));
+
+    expect($backfill->catchUp())->toBe(2)
+        ->and(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'waits' => 0, 'first_wait_at' => null,
+            'park_code' => null, 'parked_at' => null, 'park_checks' => 0])
+        ->and($worker->claimNext()->waits)->toBe(0);
+});
+
 it('counts sends apart from attempts: a wait gives the attempt back, not the send', function () {
     $answers = [EventReceipt::DEFERRED, EventReceipt::DEFERRED, EventReceipt::ACCEPTED];
     $this->transport->answer = function (EventBatch $batch) use (&$answers) {

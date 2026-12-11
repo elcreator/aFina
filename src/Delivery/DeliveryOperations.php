@@ -357,8 +357,11 @@ final class DeliveryOperations
         });
     }
 
-    /** @return array<string, mixed> the columns of a delivery queued again with a fresh budget */
-    private static function requeued(Carbon $now): array
+    /**
+     * @internal also used by RemoteBackfill
+     * @return array<string, mixed> the columns of a delivery queued again with a fresh budget
+     */
+    public static function requeued(Carbon $now): array
     {
         return [
             'status' => DeliveryStatus::QUEUED,
