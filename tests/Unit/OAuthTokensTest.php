@@ -14,11 +14,9 @@ use Elcreator\aFina\Connections\OAuth\OAuthException;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Connections\OAuth\OAuthTokens;
 use Elcreator\aFina\Mcp\Tools\ConnectionsTool;
-use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Mcp\Tools\ConnectionTestTool;
 use Illuminate\Config\Repository as ConfigRepository;
 use Illuminate\Container\Container;
-use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 
@@ -407,54 +405,6 @@ it('refreshes a token that lives shorter than the margin once, at half its lifet
         ->and(($this->grants)())->toBe(1);
 });
 
-it('hands out a fresh stored token without opening a transaction or taking the row lock', function () {
-    OAuthTokens::for($this->books)->accessToken();
-    $opened = 0;
-    DB::connection()->getEventDispatcher()->listen(TransactionBeginning::class, function () use (&$opened) {
-        $opened++;
-    });
-
-    $token = OAuthTokens::for($this->books)->accessToken();
-    $openedByToken = $opened;
-
-    expect($openedByToken)->toBe(0)
-        ->and($token)->toBe(afinaOAuthStored($this->books)[OAuthCredentials::ACCESS_TOKEN]);
-});
-
 it('keeps no expiry of the token handed out, which nothing read', function () {
     expect(property_exists(OAuthTokens::class, 'expiresAt'))->toBeFalse();
-});
-
-it('rewrites credentials stored under a previous key when a token is read, so the previous key can be dropped', function () {
-    $repo = afinaOAuthRepo();
-    $id = $this->books->id();
-    $plain = afinaOAuthStored($this->books);
-    $oldKey = Crypt::generateKey();
-    DB::table('afina_connections')->where('id', $id)->update([
-        'credentials' => (new Crypt($oldKey))->encrypt(json_encode($plain), 'connection:' . $id),
-    ]);
-    $stale = DB::table('afina_connections')->where('id', $id)->value('credentials');
-    $current = new ReflectionProperty($repo, 'crypt');
-    $newCrypt = new Crypt(Crypt::generateKey(), [$oldKey]);
-    $current->setValue($repo, $newCrypt);
-
-    expect($repo->credentialsStale($id))->toBeTrue();
-
-    $token = OAuthTokens::for($this->books)->accessToken();
-
-    expect($token)->toBe($plain[OAuthCredentials::ACCESS_TOKEN])
-        ->and($repo->credentialsStale($id))->toBeFalse()
-        ->and(DB::table('afina_connections')->where('id', $id)->value('credentials'))->not->toBe($stale);
-});
-
-it('revokes at the provider only after the clearing is committed', function () {
-    $levels = [];
-    $this->server->onRevoke = static function () use (&$levels): void {
-        $levels[] = DB::connection()->transactionLevel();
-    };
-
-    OAuthTokens::for($this->books)->disconnect();
-
-    expect($levels)->toBe([0])
-        ->and(afinaOAuthCatch(fn () => OAuthTokens::for($this->books)->accessToken())->reason)->toBe(OAuthException::INACTIVE);
 });

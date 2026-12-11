@@ -368,25 +368,6 @@ final class ConnectionRepository
     }
 
     /**
-     * Decrypted credentials read without the row lock and without rewriting a stale key: for hot paths that must
-     * not queue behind a writer holding the lock (a token refresh). A value may be one a writer replaces meanwhile.
-     *
-     * @return array<string, string>
-     */
-    public function peekCredentials(string $id): array
-    {
-        return $this->readCredentials($id);
-    }
-
-    /** Whether the stored credentials are still encrypted under a previous key; read without the lock. */
-    public function credentialsStale(string $id): bool
-    {
-        $stored = $this->db()->table(self::TABLE)->where('id', $id)->value('credentials');
-
-        return $stored !== null && $this->crypt->needsRotation($stored, $this->context($id));
-    }
-
-    /**
      * Rewrites every row still encrypted under a previous key. Rows that cannot
      * be read are reported by id and left untouched.
      *

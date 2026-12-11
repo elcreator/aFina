@@ -196,18 +196,6 @@ it('accepts the degraded status', function () {
     expect($this->repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'degraded', null, 0))->status())->toBe('degraded');
 });
 
-it('reads credentials without the row lock or a key rewrite when asked to peek', function () {
-    $id = $this->repo->upsert($this->change)->id();
-    $this->repo->replaceCredentials($id, 0, ['api_key' => AFINA_REPO_SECRET]);
-    $opened = 0;
-    DB::connection()->getEventDispatcher()->listen(\Illuminate\Database\Events\TransactionBeginning::class, function () use (&$opened) {
-        $opened++;
-    });
-
-    expect($this->repo->peekCredentials($id))->toBe(['api_key' => AFINA_REPO_SECRET])
-        ->and($opened)->toBe(0);
-});
-
 it('throws a typed revision conflict for stale settings, credentials and deletes', function () {
     $id = $this->repo->upsert($this->change)->id();
     $this->repo->replaceCredentials($id, 0, ['api_key' => AFINA_REPO_SECRET]);
