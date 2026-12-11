@@ -92,7 +92,7 @@ class BackfillCommand extends Command
         if ($state['failed'] !== [] || $state['failed_overflow'] > 0) {
             $this->warn(sprintf('[afina:scommerce:backfill] failed orders: %s%s; --retry-failed sends them again.',
                 implode(', ', array_map(static fn ($id, $class) => "{$id} ({$class})", array_keys($state['failed']), $state['failed'])),
-                $state['failed_overflow'] > 0 ? sprintf(' and %d more not listed', $state['failed_overflow']) : ''));
+                $state['failed_overflow'] > 0 ? sprintf(' and %d more not listed (only a full backfill sends those)', $state['failed_overflow']) : ''));
         }
 
         if ($state['error'] !== null) {

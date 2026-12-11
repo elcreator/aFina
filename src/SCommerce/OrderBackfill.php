@@ -99,13 +99,13 @@ final class OrderBackfill
      * @return array<string, mixed> the state, as status()
      * @throws OrderBackfillException another run is active, or nothing matches
      */
-    public function start(OrderBackfillFilter $filter, string $actor, string $reason = '', bool $retry = false): array
+    public function start(OrderBackfillFilter $filter, string $actor, string $reason = '', bool $retry = false, int $overflow = 0): array
     {
         $upper = $this->upperId();
         [$total, $environments] = $this->count($filter, $upper);
         $consumers = array_column($this->consumers($environments), 'consumer');
 
-        $checkpoint = $this->checkpoints->locked($this->scope(), function (Checkpoint $current) use ($filter, $actor, $reason, $upper, $total, $consumers, $retry) {
+        $checkpoint = $this->checkpoints->locked($this->scope(), function (Checkpoint $current) use ($filter, $actor, $reason, $upper, $total, $consumers, $retry, $overflow) {
             $state = $this->reconcile($current->cursor) ?? $current->cursor;
 
             if (in_array($state['status'] ?? null, self::ACTIVE, true)) {
@@ -125,7 +125,7 @@ final class OrderBackfill
                 'status' => self::QUEUED, 'job_id' => $job->value, 'filter' => $filter->toArray(), 'upper_id' => $upper,
                 'after_id' => 0, 'total' => $total, 'done' => 0, 'published' => 0, 'errors' => 0, 'consumers' => $consumers,
                 'started_at' => self::now(), 'started_by' => $actor, 'reason' => $reason, 'finished_at' => null, 'cancelled_by' => null,
-                'cancel_reason' => '', 'error' => null, 'failed' => [], 'failed_overflow' => 0, 'retry_of_failed' => $retry,
+                'cancel_reason' => '', 'error' => null, 'failed' => [], 'failed_overflow' => $overflow, 'retry_of_failed' => $retry,
             ];
         });
 
@@ -141,13 +141,24 @@ final class OrderBackfill
      */
     public function retryFailed(string $actor, string $reason = ''): array
     {
-        $ids = array_keys((array) ($this->status()['failed'] ?? []));
+        [$filter, $overflow] = $this->retryPlan();
+
+        // The failures that did not fit in the list stay outstanding: only a full backfill reaches them.
+        return $this->start($filter, $actor, $reason, true, $overflow);
+    }
+
+    /** @return array{0: OrderBackfillFilter, 1: int} the filter of the recorded failed orders, the unlisted failures */
+    private function retryPlan(): array
+    {
+        $status = $this->status() ?? [];
+        $ids = array_keys((array) ($status['failed'] ?? []));
 
         if ($ids === []) {
-            throw new OrderBackfillException(OrderBackfillException::NOTHING, 'The last backfill has no failed orders recorded.');
+            throw new OrderBackfillException(OrderBackfillException::NOTHING, 'The last backfill has no failed orders recorded.'
+                . ((int) ($status['failed_overflow'] ?? 0) > 0 ? ' Its other failed orders were not listed; a full backfill sends them.' : ''));
         }
 
-        return $this->start(new OrderBackfillFilter(ids: array_map('intval', $ids)), $actor, $reason, true);
+        return [new OrderBackfillFilter(ids: array_map('intval', $ids)), (int) ($status['failed_overflow'] ?? 0)];
     }
 
     /**

@@ -732,7 +732,7 @@ it('logs the class and order id of an order it could not ingest, keeps the last 
         ->and(afinaK32Backfill()->status())->toMatchArray(['done' => 3, 'published' => 2, 'errors' => 1, 'last_error' => \RuntimeException::class]);
 });
 
-/** A backfill whose publisher throws for the order ids in $flaky->fail (id => attempts left, null for always) and logs what it sends. */
+/** A backfill whose publisher throws for the order ids in $flaky->fail (id => attempts left, null for always), logs what it sends and calls $flaky->hook(id) first, when set. */
 function afinaQa18Backfill(object $flaky): OrderBackfill
 {
     $app = Container::getInstance();
@@ -894,6 +894,29 @@ it('retries through the MCP tool and the CLI when failures remain recorded', fun
     expect($tool['backfill'])->toMatchArray(['status' => 'queued', 'total' => 1, 'retry_of_failed' => true, 'started_by' => 'mcp:' . AFINA_MCP_MANAGER])
         ->and($cli[0])->toBe(1)
         ->and($cli[1])->toContain('no failed orders');
+});
+
+it('keeps the unlisted failures outstanding when the recorded ones are retried', function () {
+    afinaK32History(1003);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => array_fill_keys(range(1, 1003), null), 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+
+    do {
+        $over = $run->step(200);
+    } while (!$over);
+
+    $flaky->fail = [];
+    $queued = $run->retryFailed('cli');
+
+    do {
+        $over = $run->step(200);
+    } while (!$over);
+
+    expect($queued['failed_overflow'])->toBe(3)
+        ->and($run->status())->toMatchArray(['status' => 'completed_with_errors', 'published' => 1000, 'errors' => 0, 'failed' => [], 'failed_overflow' => 3])
+        ->and(fn () => $run->retryFailed('cli'))->toThrow(OrderBackfillException::class, 'full backfill');
 });
 
 it('has English strings for the completed-with-errors status and the retry button', function () {
