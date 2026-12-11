@@ -694,3 +694,83 @@ it('has an English string for every backfill status the page shows', function ()
         expect($lang)->toHaveKey('ui_backfill_status_' . $status);
     }
 });
+
+it('logs the class and order id of an order it could not ingest, keeps the last error class in the run state, and carries on', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:5');
+    $publisher = new class ($this->app->make(EventPublisher::class)) implements EventPublisher {
+        public function __construct(private EventPublisher $inner)
+        {
+        }
+
+        public function publish(\Elcreator\aFina\Events\IntegrationEvent $event): \Elcreator\aFina\Events\PublishResult
+        {
+            if ($event->source_entity_id === '2') {
+                throw new \RuntimeException('secret payload body');
+            }
+
+            return $this->inner->publish($event);
+        }
+    };
+    $logger = new class extends \Psr\Log\AbstractLogger {
+        public array $records = [];
+
+        public function log($level, string|\Stringable $message, array $context = []): void
+        {
+            $this->records[] = $context;
+        }
+    };
+    $run = new OrderBackfill($this->app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), new \Elcreator\aFina\SCommerce\OrderIngest($publisher),
+        $this->app->make(OrderScanner::class), $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class),
+        $this->app->make(TaskQueue::class), $this->app->make(SubscriptionRegistry::class), null, $logger);
+
+    $run->step(10);
+
+    expect($logger->records)->toBe([['order' => '2', 'exception' => \RuntimeException::class]])
+        ->and(afinaK32Backfill()->status())->toMatchArray(['done' => 3, 'published' => 2, 'errors' => 1, 'last_error' => \RuntimeException::class]);
+});
+
+it('builds the backfill even when the site logger binding throws on resolution', function () {
+    $app = afinaBoot();
+    $app->instance('events', new Dispatcher($app));
+    $app->instance(EventPublisher::class, new OutboxPublisher(new SubscriptionRegistry(), 'local'));
+    $app->singleton(JobHandlerRegistry::class);
+    $app->bind(\Psr\Log\LoggerInterface::class, static fn () => throw new \RuntimeException('no logger'));
+    SCommerceBootstrap::register($app, FakeOrder::class, FakeOrderPayment::class);
+
+    expect($app->make(OrderBackfill::class))->toBeInstanceOf(OrderBackfill::class);
+});
+
+it('keeps ingesting and counts the error when the logger throws on the warning', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    afinaK32Backfill()->start(new OrderBackfillFilter(), 'manager:5');
+    $publisher = new class ($this->app->make(EventPublisher::class)) implements EventPublisher {
+        public function __construct(private EventPublisher $inner)
+        {
+        }
+
+        public function publish(\Elcreator\aFina\Events\IntegrationEvent $event): \Elcreator\aFina\Events\PublishResult
+        {
+            if ($event->source_entity_id === '2') {
+                throw new \RuntimeException('boom');
+            }
+
+            return $this->inner->publish($event);
+        }
+    };
+    $logger = new class extends \Psr\Log\AbstractLogger {
+        public function log($level, string|\Stringable $message, array $context = []): void
+        {
+            throw new \RuntimeException('logger down');
+        }
+    };
+    $run = new OrderBackfill($this->app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), new \Elcreator\aFina\SCommerce\OrderIngest($publisher),
+        $this->app->make(OrderScanner::class), $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class),
+        $this->app->make(TaskQueue::class), $this->app->make(SubscriptionRegistry::class), null, $logger);
+
+    $run->step(10);
+
+    expect(afinaK32Backfill()->status())->toMatchArray(['done' => 3, 'published' => 2, 'errors' => 1, 'last_error' => \RuntimeException::class]);
+});

@@ -149,6 +149,10 @@
   `afina_source_state` rows are matched by local type, id and, when known, source.
 - Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
   local or external id with the subject (erasing customer 42 kept the refs of order 42); refs are matched by type and id.
+- Removed: the unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` refusal of the checkout payments.
+- Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last
+  error class in the run state (`last_error`).
+
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

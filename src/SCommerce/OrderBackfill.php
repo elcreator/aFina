@@ -16,6 +16,8 @@ use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Sends orders that existed before aFina, on request only: the scan starts at its baseline and
@@ -53,6 +55,7 @@ final class OrderBackfill
         private TaskQueue $queue,
         private SubscriptionRegistry $subscriptions,
         private ?string $connection = null,
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -201,6 +204,7 @@ final class OrderBackfill
             ->where('id', '>', (int) $state['after_id'])->orderBy('id')->limit(max(1, $limit))->get();
         $known = $this->known($rows->map(static fn ($order) => (int) $order->getKey())->all());
         $done = $published = $errors = 0;
+        $lastError = null;
 
         foreach ($rows as $order) {
             if (isset($known[(string) $order->getKey()])) {
@@ -211,9 +215,15 @@ final class OrderBackfill
 
             try {
                 $published += $this->ingest->ingest($order->getAttributes(), true) === null ? 0 : 1;
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
                 // Left without a revision, so the next run picks it up again.
                 $errors++;
+                $lastError = $e::class;
+                try {
+                    ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+                } catch (\Throwable) {
+                    // The warning is best-effort: a failing logger must not stop the batch before its checkpoint.
+                }
             }
         }
 
@@ -222,7 +232,7 @@ final class OrderBackfill
 
         $superseded = false;
 
-        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $over, $lastId, $job, &$superseded) {
+        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $lastError, $over, $lastId, $job, &$superseded) {
             $state = $current->cursor;
 
             // Closed meanwhile (reconciled after a dead or cancelled job), or replaced by a newer run: never reopen or touch it.
@@ -235,7 +245,8 @@ final class OrderBackfill
             $status = $state['status'] === self::CANCELLING ? self::CANCELLING : ($over ? self::DONE : self::RUNNING);
 
             return ['status' => $status, 'after_id' => $lastId, 'done' => (int) $state['done'] + $done, 'published' => (int) $state['published'] + $published,
-                'errors' => (int) $state['errors'] + $errors, 'finished_at' => $status === self::DONE ? self::now() : null] + $state;
+                'errors' => (int) $state['errors'] + $errors, 'last_error' => $lastError ?? ($state['last_error'] ?? null),
+                'finished_at' => $status === self::DONE ? self::now() : null] + $state;
         });
 
         return $over || $superseded;
@@ -430,6 +441,7 @@ final class OrderBackfill
             'cancelled_by' => $state['cancelled_by'] ?? null,
             'cancel_reason' => (string) ($state['cancel_reason'] ?? ''),
             'error' => $state['error'] ?? null,
+            'last_error' => $state['last_error'] ?? null,
         ];
     }
 
