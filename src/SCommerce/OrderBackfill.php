@@ -147,6 +147,19 @@ final class OrderBackfill
         return $this->start($filter, $actor, $reason, true, $overflow);
     }
 
+    /**
+     * What retryFailed() would send now, without queuing anything.
+     *
+     * @return array{orders: int, upper_id: int, baseline: array{at: string, id: int}|null, consumers: list<array{consumer: string, environment: string}>, ids: list<int>, failed_overflow: int}
+     * @throws OrderBackfillException no failed order is recorded
+     */
+    public function previewRetry(): array
+    {
+        [$filter, $overflow] = $this->retryPlan();
+
+        return $this->preview($filter) + ['ids' => $filter->ids, 'failed_overflow' => $overflow];
+    }
+
     /** @return array{0: OrderBackfillFilter, 1: int} the filter of the recorded failed orders, the unlisted failures */
     private function retryPlan(): array
     {

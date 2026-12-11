@@ -919,6 +919,23 @@ it('keeps the unlisted failures outstanding when the recorded ones are retried',
         ->and(fn () => $run->retryFailed('cli'))->toThrow(OrderBackfillException::class, 'full backfill');
 });
 
+it('previews a retry of the failed orders on a dry run and queues nothing', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    $flaky->fail = [];
+    $flaky->seen = [];
+
+    $dry = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['retry_failed' => true, 'dry_run' => true, 'reason' => 'x', 'confirm' => true])['data'];
+
+    expect($dry)->toMatchArray(['dry_run' => true, 'retry_failed' => true, 'orders' => 1, 'ids' => [2]])
+        ->and($run->status()['status'])->toBe('completed_with_errors')
+        ->and($flaky->seen)->toBe([]);
+});
+
 it('has English strings for the completed-with-errors status and the retry button', function () {
     $lang = require afinaPath('lang/en/global.php');
 
