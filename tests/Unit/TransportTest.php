@@ -208,7 +208,7 @@ it('pushes the minimised record through the worker and keeps the durable receipt
         ->and(array_column($pushed->redactions, 'path'))->toContain('/customer', '/note')
         ->and($pushed->toJson())->not->toContain('jana@example.com')
         ->and($row->status)->toBe(DeliveryStatus::SUCCEEDED)
-        ->and(json_decode($row->remote_receipt, true))->toEqual(['status' => 'accepted', 'ledger_index' => 7, 'entry_hash' => 'sha256:abc']);
+        ->and(afinaCanon(json_decode($row->remote_receipt, true)))->toBe(afinaCanon(['status' => 'accepted', 'ledger_index' => 7, 'entry_hash' => 'sha256:abc']));
 });
 
 it('settles a delivery only on a durable receipt', function (Closure $answer, string $kind, string $error) {
@@ -316,10 +316,10 @@ it('stores the ledger position and hash from the receipt with the ack, and the o
         ->and($row->status)->toBe(DeliveryStatus::SUCCEEDED)
         ->and((int) $row->ledger_index)->toBe(41)
         ->and($row->entry_hash)->toBe($hash)
-        ->and(json_decode($row->remote_receipt, true))->toEqual([
+        ->and(afinaCanon(json_decode($row->remote_receipt, true)))->toBe(afinaCanon([
             'status' => 'accepted', 'ledger_index' => 41, 'entry_hash' => $hash,
             'received_at' => '2026-12-06T10:00:01.000Z', 'remote_identity' => 'rcpt_9', 'protocol_version' => '1.0',
-        ]);
+        ]));
 });
 
 it('acknowledges a receipt whose ledger values the columns cannot hold, keeping them in the receipt only', function (?int $index, ?string $hash) {

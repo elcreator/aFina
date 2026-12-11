@@ -70,7 +70,7 @@ it('creates a connection by the schema, typed, with the secret only in the encry
     expect($c->status())->toBe('active')
         ->and($c->type())->toBe('erp')
         ->and($c->managedBy())->toBe('ui')
-        ->and($c->config())->toEqual(['base_url' => 'https://erp.example.test', 'verify_tls' => false, 'timeout' => 15, 'mode' => 'orders'])
+        ->and(afinaCanon($c->config()))->toBe(afinaCanon(['base_url' => 'https://erp.example.test', 'verify_tls' => false, 'timeout' => 15, 'mode' => 'orders']))
         ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER])
         ->and($saved->check->status)->toBe('active')
         ->and(FakeConnector::$calls)->toBe(1)
@@ -131,8 +131,8 @@ it('keeps settings its package stored outside the schema, and lets the provider 
 
     expect($tested->connection->status())->toBe('active')
         ->and($tested->missing)->toBe([])
-        ->and($replaced->connection->config())->toEqual(['base_url' => 'https://erp2.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
-        ->and($merged->connection->config())->toEqual(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
+        ->and(afinaCanon($replaced->connection->config()))->toBe(afinaCanon(['base_url' => 'https://erp2.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']]))
+        ->and(afinaCanon($merged->connection->config()))->toBe(afinaCanon(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']]))
         ->and($merged->connection->status())->toBe('active')
         ->and($changed->field)->toBe('config.api_key_env');
 });
@@ -291,7 +291,7 @@ it('updates the settings at the revision seen, replaces the whole set and refuse
     $saved = afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test', 'timeout' => 9]);
     $stale = afinaRefusal(fn () => afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp3.example.test']));
 
-    expect($saved->connection->config())->toEqual(['base_url' => 'https://erp2.example.test', 'timeout' => 9])
+    expect(afinaCanon($saved->connection->config()))->toBe(afinaCanon(['base_url' => 'https://erp2.example.test', 'timeout' => 9]))
         ->and($saved->connection->configRevision())->toBe($c->configRevision() + 1)
         ->and($stale->reason)->toBe(ConnectionRefused::CONFLICT)
         ->and($this->repo->get($c->id())->config()['base_url'])->toBe('https://erp2.example.test');

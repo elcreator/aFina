@@ -308,7 +308,7 @@ it('publishes exactly one OrderCreated when the observer and the legacy hook bot
     expect(DB::table('afina_source_journal')->value('event_id'))->toBe($event->event_id)
         ->and($event->source)->toBe('scommerce')
         ->and($event->source_entity_id)->toBe((string) $order->id)
-        ->and(json_decode($event->payload, true)['total'])->toEqual(['amount_minor' => 3000, 'currency' => 'EUR']);
+        ->and(afinaCanon(json_decode($event->payload, true)['total']))->toBe(afinaCanon(['amount_minor' => 3000, 'currency' => 'EUR']));
 });
 
 it('publishes one OrderUpdated per content change, none for a no-op save, and follows payments', function () {

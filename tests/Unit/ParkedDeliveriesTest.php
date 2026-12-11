@@ -207,7 +207,7 @@ it('parks without spending attempts or waits, keeps the delivery alive after 60 
             'park_checks' => 1, 'remedy' => null])
         ->and($row->first_wait_at)->toBeNull()
         ->and($row->last_error)->toBe('AWAITING_PAYMENT_RECORD: The shop has not recorded the payment yet.')
-        ->and(json_decode($row->wake_on, true))->toEqual([afinaParkSubject('p-1')])
+        ->and(afinaCanon(json_decode($row->wake_on, true)))->toBe(afinaCanon([afinaParkSubject('p-1')]))
         ->and(Carbon::parse($row->parked_at)->equalTo(Carbon::now()))->toBeTrue()
         ->and(Carbon::parse($row->parked_until)->equalTo(Carbon::now()->addDays(90)))->toBeTrue()
         ->and(Carbon::parse($row->next_at)->equalTo(Carbon::now()->addMinute()))->toBeTrue()
@@ -653,7 +653,7 @@ it('wakes deliveries by subject: parked on it and waiting ones of its events, fo
         ->and($this->ops->wake($subject, 'manager:5', 'all'))->toBe(1)
         ->and(afinaParkRow('crm', $payment)->status)->toBe(DeliveryStatus::DEAD)
         ->and(DB::table('afina_delivery_actions')->where('action', 'wake')->orderBy('created_at')->pluck('affected')->all())->toEqualCanonicalizing([2, 0, 1])
-        ->and(DB::table('afina_delivery_actions')->where('action', 'wake')->value('scope'))->toBe('subject=shop/payment/p-1 consumers=erp');
+        ->and(DB::table('afina_delivery_actions')->where('action', 'wake')->where('affected', 2)->value('scope'))->toBe('subject=shop/payment/p-1 consumers=erp');
 });
 
 it('wakes parked deliveries from package code without an audit row', function () {

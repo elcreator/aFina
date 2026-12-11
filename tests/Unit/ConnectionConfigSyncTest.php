@@ -37,7 +37,7 @@ it('creates a config-managed connection with its secret from the environment and
         ->and($c->managedBy())->toBe('config')
         ->and($c->type())->toBe('erp')
         ->and($c->status())->toBe('active')
-        ->and($c->config())->toEqual(['base_url' => 'https://erp.example.test', 'timeout' => 10])
+        ->and(afinaCanon($c->config()))->toBe(afinaCanon(['base_url' => 'https://erp.example.test', 'timeout' => 10]))
         ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER])
         ->and(FakeConnector::$calls)->toBe(1)
         ->and(json_encode($report))->not->toContain(AFINA_MCP_MARKER);

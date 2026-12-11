@@ -104,7 +104,7 @@ it('keeps the settings the package stored outside the schema when the entry chan
     $again = ($this->sync)([['config' => ['label' => 'Renamed', 'data_centre' => 'eu']] + $this->entry]);
 
     expect($changed['updated'])->toBe(['crm-main'])
-        ->and($after->config())->toEqual(['label' => 'Renamed', 'data_centre' => 'eu', 'api_domain' => 'https://www.zohoapis.eu', 'org_snapshot' => ['name' => 'Acme', 'currency' => 'EUR']])
+        ->and(afinaCanon($after->config()))->toBe(afinaCanon(['label' => 'Renamed', 'data_centre' => 'eu', 'api_domain' => 'https://www.zohoapis.eu', 'org_snapshot' => ['name' => 'Acme', 'currency' => 'EUR']]))
         ->and($again['unchanged'])->toBe(['crm-main'])
         ->and($this->repo->get($c->id())->configRevision())->toBe($after->configRevision());
 });
@@ -170,8 +170,8 @@ it('takes structured settings typed by the schema, from arrays or JSON, and a se
     $json = afinaConnections()->create('k43crm', '', 'test', 'json', ['data_centre' => 'com', 'services' => '["crm"]', 'overrides' => '{}', 'extra' => '[]'])->connection;
 
     expect($report['created'])->toBe(['crm-main'])
-        ->and($c->config())->toEqual(['label' => 'Main', 'data_centre' => 'eu', 'services' => ['books', 'inventory'],
-            'overrides' => ['tax_code' => 'VAT20', 'rounding' => 2], 'extra' => ['mappings_file' => 'zoho.json', 'flags' => ['a' => true]]])
+        ->and(afinaCanon($c->config()))->toBe(afinaCanon(['label' => 'Main', 'data_centre' => 'eu', 'services' => ['books', 'inventory'],
+            'overrides' => ['tax_code' => 'VAT20', 'rounding' => 2], 'extra' => ['mappings_file' => 'zoho.json', 'flags' => ['a' => true]]]))
         ->and($again['unchanged'])->toBe(['crm-main'])
         // An empty object or list counts as left out.
         ->and($json->config())->toBe(['data_centre' => 'com', 'services' => ['crm']]);
@@ -308,7 +308,7 @@ it('keeps what the package writes between the sync read and its row lock', funct
 
     expect($wrote)->toBeTrue()
         ->and($report['updated'])->toBe(['crm-main'])
-        ->and($this->repo->get($c->id())->config())->toEqual(['label' => 'Renamed', 'data_centre' => 'eu', 'organization_id' => '20000000001', 'api_domain' => 'https://www.zohoapis.eu']);
+        ->and(afinaCanon($this->repo->get($c->id())->config()))->toBe(afinaCanon(['label' => 'Renamed', 'data_centre' => 'eu', 'organization_id' => '20000000001', 'api_domain' => 'https://www.zohoapis.eu']));
 });
 
 it('validates the settings merged again under the row lock, so a package write in between cannot slip past the validator', function () {
@@ -326,7 +326,7 @@ it('validates the settings merged again under the row lock, so a package write i
 
     expect($wrote)->toBeTrue()
         ->and($report['failed']['crm-main'])->toBe('The settings are not valid: data_centre: does not match the API domain')
-        ->and($this->repo->get($c->id())->config())->toEqual(['api_domain' => 'https://www.zohoapis.com', 'label' => 'Main', 'data_centre' => 'eu']);
+        ->and(afinaCanon($this->repo->get($c->id())->config()))->toBe(afinaCanon(['api_domain' => 'https://www.zohoapis.com', 'label' => 'Main', 'data_centre' => 'eu']));
 });
 
 it('shows an object field with numeric keys as a JSON object in the manager form', function () {
@@ -352,10 +352,10 @@ it('renders structured settings as JSON in the manager form, never insists on a 
 
     expect(array_keys($posted))->toBe(['services', 'overrides', 'extra'])
         ->and(json_decode($posted['services'], true))->toBe(['books'])
-        ->and(json_decode($posted['overrides'], true))->toEqual(['tax_code' => 'VAT20', 'rounding' => 2])
+        ->and(afinaCanon(json_decode($posted['overrides'], true)))->toBe(afinaCanon(['tax_code' => 'VAT20', 'rounding' => 2]))
         ->and($add)->toMatch('/name="config\[organization_id\]"(?![^>]*required)[^>]*>/')
         ->and($add)->toMatch('/name="config\[data_centre\]"[^>]*required/')
         ->and($saved->getStatusCode())->toBe(303)
-        ->and($stored->config())->toEqual($c->config())
+        ->and(afinaCanon($stored->config()))->toBe(afinaCanon($c->config()))
         ->and($stored->configRevision())->toBe($c->configRevision());
 })->skip(getenv('AFINA_TEST_DB') === 'mysql', 'MySQL reorders nested JSON keys, which ConnectionConfigSync::same() compares by order');

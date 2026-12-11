@@ -167,10 +167,10 @@ it('publishes nothing on the first scan of a shop with 500 orders and records th
 
     expect($scanner->scan())->toBe(0)
         ->and(afinaK32Events())->toBe([])
-        ->and(afinaK32Cursor())->toEqual([
+        ->and(afinaCanon(afinaK32Cursor()))->toBe(afinaCanon([
             'updated_at' => '2026-12-06 09:58:00', 'id' => 499, 'baseline_at' => AFINA_K32_NOW, 'baseline_id' => 500,
             'baseline_updated_at' => '2026-12-06 09:58:00', 'baseline_cursor_id' => 499,
-        ])
+        ]))
         ->and($scanner->baseline())->toBe(['at' => AFINA_K32_NOW, 'id' => 500]);
 
     // The overlap re-read reaches back five minutes, past the baseline: it must stay at the baseline.
@@ -253,9 +253,9 @@ it('keeps scanning from a cursor saved before K32, without a baseline, as before
 
     expect($scanner->scan(2))->toBe(2)
         ->and($scanner->scan(2))->toBe(1)
-        ->and(afinaK32Cursor())->toEqual(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
+        ->and(afinaCanon(afinaK32Cursor()))->toBe(afinaCanon(['updated_at' => '2026-12-06 09:55:00', 'id' => 0]))
         ->and($scanner->scan(10))->toBe(0)
-        ->and(afinaK32Cursor())->toEqual(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
+        ->and(afinaCanon(afinaK32Cursor()))->toBe(afinaCanon(['updated_at' => '2026-12-06 09:55:00', 'id' => 0]))
         ->and($scanner->baseline())->toBeNull();
 
     // Without a baseline the backfill reaches up to the highest id when it starts.

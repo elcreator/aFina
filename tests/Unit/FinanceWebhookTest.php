@@ -227,8 +227,8 @@ it('fills fees from the provider fact into the PaymentCaptured and the journal m
     ])
         ->and($fact->feesIn('EUR'))->toBe(390)
         ->and($fact->fees[1]->kind)->toBe('platform')
-        ->and(json_decode(DB::table('afina_transactions')->value('metadata'), true)['fees'][0])
-        ->toEqual(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']);
+        ->and(afinaCanon(json_decode(DB::table('afina_transactions')->value('metadata'), true)['fees'][0]))
+        ->toBe(afinaCanon(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']));
 });
 
 it('keeps a test-mode payment away from live consumers', function () {
@@ -566,12 +566,12 @@ it('fails a pending payment once with one minimised PaymentFailed, whatever repe
         ->and($event->correlation_id)->toBe(AFINA_FINANCE_CORRELATION)
         ->and($event->causation_id)->toStartWith('finance-receipt:')
         // Stored canonical (JCS), so the keys come back sorted.
-        ->and($event->payload)->toEqual([
+        ->and(afinaCanon($event->payload))->toBe(afinaCanon([
             'payment_id' => $payment, 'status' => 'failed', 'outcome' => 'failure', 'reason' => 'insufficient_funds', 'provider' => 'mock',
             'provider_ref' => 'failure:' . $row->remote_payment_id, 'amount_minor' => 12500, 'currency' => 'EUR', 'failed_at' => '2026-12-06T09:59:00.000Z',
             'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'test',
             'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']], 'fees' => [],
-        ]);
+        ]));
 });
 
 it('fails with the kind as reason when the provider names none', function (string $type, string $reason) {

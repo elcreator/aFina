@@ -173,6 +173,22 @@ function afinaSyncSequence(string $table, string $column = 'id'): void
     }
 }
 
+/** A value with associative keys sorted recursively (lists keep their order), to compare JSON that a server may reorder strictly by value. */
+function afinaCanon(mixed $value): mixed
+{
+    if (! is_array($value)) {
+        return $value;
+    }
+
+    $value = array_map('afinaCanon', $value);
+
+    if (! array_is_list($value)) {
+        ksort($value);
+    }
+
+    return $value;
+}
+
 /** A SQL text without identifier quotes (double quotes or backticks), to match a query on any driver. */
 function afinaPlainSql(string $sql): string
 {
