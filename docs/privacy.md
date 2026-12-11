@@ -13,6 +13,12 @@ external refs, webhook receipts, deliveries, facts, events and source copies. `e
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 
+Connector webhook receipts keep a body only with `webhooks.store_body`, and only until the receipt is processed or
+quarantined, or at most `webhooks.body_retention_hours` (default 24) for one still waiting or failed
+(`afina:webhooks:purge-bodies`, hourly). A connector's verifier can store a copy without its secrets
+(`VerifiedWebhook::$storedBody`). A body still held is found by the subject commands and cleared by `erase`; its
+hash and size stay.
+
 `--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
 an external id and the user as the local identity `evo_user:42`; `--local=evo_user:42` names the user to them too.
 The event carries one user: while other packages would be asked, two different users in one run are refused before

@@ -37,7 +37,8 @@ so the rules are the same everywhere:
   lease; disable it instead. External references are never removed by a delete, so a connection that has synced
   records cannot be deleted at all: a new connection would not find them and could create the records again. A
   delete removes the connection's checkpoints with it. Its mappings stay (mappings are never deleted, only
-  tombstoned) and so do its webhook receipts (raw evidence under `retention`; a queued one is quarantined as
+  tombstoned) and so do its webhook receipts (hash and size; a stored body goes once settled or after
+  `webhooks.body_retention_hours`; a queued one is quarantined as
   `no_connection`); nothing reaches either through the deleted id.
 - Connections managed in config are read-only in the manager, the console and the agent tools.
 

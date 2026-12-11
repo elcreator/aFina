@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
+  quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled
+  command `afina:webhooks:purge-bodies` drop the bodies of receipts still `received` or `failed` after it. A redelivery
+  of such a receipt stores its body again, so a stalled queued job can still run.
+- Added: `VerifiedWebhook::$storedBody`, an optional sanitised body (e.g. without a verification token) that the
+  kernel stores and hands to the processor instead of the raw one. Dedup and the conflict check stay on the raw bytes;
+  new column `afina_webhook_receipts.stored_body_hash` lets the queued job check the stored copy.
+
 - Added: the connector's check details (`checks`, e.g. the webhook URL to enter at Ko-fi) are shown on the connection's
   Edit panel and returned by `afina.connections`, `afina.connection.save` and `afina.connection.test`.
 - Removed: the probe for the `s_orders.meta` column; the sCommerce 1.4.2 migration `add_meta_to_orders` is required.
