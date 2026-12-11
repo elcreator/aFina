@@ -502,11 +502,9 @@ it('lets only one of the callers that read the same due payment ask the provider
         ->and(afinaPolled()->asked)->toHaveCount(1);
 });
 
-it('backs off on a partially captured payment the provider reports expired, and skips one captured after a failure', function () {
+it('backs off on a partially captured payment the provider reports expired', function () {
     $open = afinaPolledPay('901');
-    $failed = afinaPolledPay('902');
     DB::table('afina_payments')->where('uuid', $open)->update(['status' => 'partially_captured', 'captured_minor' => 1500]);
-    DB::table('afina_payments')->where('uuid', $failed)->update(['status' => 'partially_captured', 'captured_minor' => 1500, 'failure_outcome' => 'canceled']);
     afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::EXPIRED));
     $pending = $this->app->make(PendingPayments::class);
     Carbon::setTestNow('2026-12-06 10:10:00');
@@ -520,4 +518,29 @@ it('backs off on a partially captured payment the provider reports expired, and 
         ->and(afinaFinancePayment($open)->status)->toBe('partially_captured')
         ->and(afinaFinancePayment($open)->poll_attempts)->toEqual(2)
         ->and((string) afinaFinancePayment($open)->poll_next_at)->toStartWith('2026-12-06 10:13:00');
+});
+
+it('keeps asking about a payment partially captured after a failure until the rest is captured', function () {
+    $payment = afinaPolledPay();
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(AfinaPolledPaymentProvider::fact($r, FactKind::FAILURE));
+    $pending = $this->app->make(PendingPayments::class);
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect($pending->poll())->toBe(1)->and(afinaFinancePayment($payment)->status)->toBe('failed');
+
+    $remote = afinaFinancePayment($payment)->remote_payment_id;
+    DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture-a:' . $remote, $remote, null, new Money(1500, 'EUR'), '2026-12-06T10:10:30.000Z'), 'finance-receipt:11'));
+
+    expect(afinaFinancePayment($payment)->status)->toBe('partially_captured')
+        ->and(afinaFinancePayment($payment)->failure_outcome)->not->toBeNull();
+
+    // The rest is reported only by a lookup.
+    afinaPolled()->answer = static fn (PaymentStatusRequest $r) => new ProviderFacts(new ProviderFact(FactKind::CAPTURE,
+        'capture-b:' . $remote, $remote, null, new Money(2500, 'EUR'), '2026-12-06T10:11:00.000Z'));
+    Carbon::setTestNow('2026-12-06 10:20:00');
+
+    expect($pending->poll())->toBe(1)
+        ->and(afinaFinancePayment($payment)->status)->toBe('captured')
+        ->and(DB::table('afina_transactions')->where('payment_id', afinaFinancePayment($payment)->id)->count())->toBe(2);
 });

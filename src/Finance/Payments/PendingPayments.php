@@ -74,9 +74,8 @@ final class PendingPayments
 
         $now = Carbon::now();
         $rows = DB::table('afina_payments')
-            // A partial capture after a proven failure: the provider closed the payment, later money comes by notification.
-            ->where(static fn ($q) => $q->where('status', PaymentStatus::PENDING)
-                ->orWhere(static fn ($q) => $q->where('status', PaymentStatus::PARTIALLY_CAPTURED)->whereNull('failure_outcome')))
+            // Partially captured ones too, even after a failure: the rest may be reported only by a lookup.
+            ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
             ->whereIn('provider', $providers)
             ->where('created_at', '<=', $now->copy()->subMinutes($this->firstAfterMinutes))
             ->where(static fn ($q) => $q->whereNull('poll_next_at')->orWhere('poll_next_at', '<=', $now))
