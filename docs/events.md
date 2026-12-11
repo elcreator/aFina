@@ -37,7 +37,7 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
   unusable connection, or no provider for it), `signature` (401: bad signature or wrong environment) and `replay`
   (connector webhooks whose signed time is outside `webhooks.replay_tolerance_seconds`). Finance providers report a
   stale signature as a failed verification, so those count as `signature`. Requests answered 400 `bad_request`, 409
-  or 503 fire nothing.
+  or 503 fire nothing; a verifier crash other than `MalformedWebhookException` is logged and answered 503.
 - **`afina.PaymentAttemptRefused`**: `too_many_attempts` when `PaymentInitiator` refuses an intent that failed too
   often, whoever called it; from the sCommerce checkout, `method_unavailable` (method switched off or unusable,
   currency not supported, no live connection) and `nothing_due`. `order_local_id` is null when the order was not read

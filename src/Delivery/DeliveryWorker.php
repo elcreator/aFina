@@ -82,6 +82,13 @@ final class DeliveryWorker
     /** A completion the lease token no longer matches. */
     public const FENCED = 'fenced';
 
+    /** Wake signals are kept this long past a lease, and pruned at most this often (pruneSignals()). */
+    private const SIGNAL_RETENTION_SECONDS = 86400;
+    private const SIGNAL_PRUNE_SECONDS = 3600;
+    /** Signals deleted per statement, and most statements per run(); a full last one prunes again at the next run(). */
+    private const SIGNAL_PRUNE_BATCH = 1000;
+    private const SIGNAL_PRUNE_BATCHES = 10;
+
     private ConsumerPauses $pauses;
 
     private HistoryLane $history;
@@ -93,6 +100,9 @@ final class DeliveryWorker
 
     /** The probe delivery being processed, so its success is logged as the probe's. */
     private ?string $probing = null;
+
+    /** When this worker last deleted old wake signals (pruneSignals()). */
+    private ?int $signalsPrunedAt = null;
 
     private string $probeCode = '';
 
@@ -140,6 +150,7 @@ final class DeliveryWorker
         $seen = [];
         $this->runStats = ['waiting' => 0, 'probes' => 0, 'history' => 0];
         $this->beat($report);
+        $this->pruneSignals();
 
         while (count($seen) < $limit) {
             $this->catchUp?->catchUp();
@@ -156,7 +167,8 @@ final class DeliveryWorker
             $capacity = min($this->roundSize($active), $limit - count($seen));
             $live = $capacity > 0 ? $this->candidates($capacity, $seen, $active, DeliveryLane::LIVE) : [];
             $held = $linger ? $this->lingering($live, count($live) >= $capacity, $now) : [];
-            [$stopped, $claimed] = $this->claimAll(array_values(array_diff(array_column($live, 'id'), $held)), DeliveryLane::LIVE, $seen, $report, $shouldStop);
+            $ready = array_values(array_filter($live, static fn (object $row) => !in_array($row->id, $held, true)));
+            [$stopped, $claimed] = $this->claimAll($ready, DeliveryLane::LIVE, $seen, $report, $shouldStop);
             $claimedAny = $claimedAny || $claimed > 0;
 
             // History only with what the round has left: one throttled batch per consumer.
@@ -168,16 +180,16 @@ final class DeliveryWorker
                         break;
                     }
 
-                    $ids = array_column($this->candidates($this->historyBatchSize($consumerId), $seen, [$consumerId], DeliveryLane::HISTORY), 'id');
+                    $rows = $this->candidates($this->historyBatchSize($consumerId), $seen, [$consumerId], DeliveryLane::HISTORY);
 
                     // Full batches only, so a batch that does not fit this run waits for the next one. The slot
                     // is taken only with due deliveries, so an empty pass cannot waste it.
-                    if ($ids === [] || count($ids) > $room || !$this->history->take($consumerId, count($ids), $now)) {
+                    if ($rows === [] || count($rows) > $room || !$this->history->take($consumerId, count($rows), $now)) {
                         continue;
                     }
 
-                    [$stopped, $claimed] = $this->claimAll($ids, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
-                    $this->history->release($consumerId, count($ids), $claimed, $now);
+                    [$stopped, $claimed] = $this->claimAll($rows, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
+                    $this->history->release($consumerId, count($rows), $claimed, $now);
                     $claimedAny = $claimedAny || $claimed > 0;
 
                     if ($stopped) {
@@ -201,56 +213,84 @@ final class DeliveryWorker
 
     /**
      * Claims and runs the given deliveries of one lane, batching per consumer.
+     * A batch consumer's deliveries are claimed only when its batch is sent, so no lease waits behind other work.
      *
-     * @param list<string> $ids
+     * @param list<object{id: string, consumer_id: string}> $rows candidates in claim order
      * @param list<string> $seen
      * @return array{0: bool, 1: int} whether $shouldStop stopped it, and the deliveries claimed
      */
-    private function claimAll(array $ids, string $lane, array &$seen, DeliveryReport $report, ?callable $shouldStop): array
+    private function claimAll(array $rows, string $lane, array &$seen, DeliveryReport $report, ?callable $shouldStop): array
     {
-        /** @var array<string, list<Lease>> $batches */
+        /** @var array<string, list<string>> $batches */
         $batches = [];
         $sizes = [];
         $claimed = 0;
         $stopped = false;
 
-        foreach ($ids as $id) {
+        foreach ($rows as $row) {
             if ($shouldStop !== null && $shouldStop()) {
                 $stopped = true;
                 break;
             }
 
-            $seen[] = $id;
-            $lease = $this->claim($id, $report);
-
-            if ($lease === null) {
-                continue;
-            }
-
-            $claimed++;
-            $report->claimed++;
-            $this->runStats['history'] += $lease->lane === DeliveryLane::HISTORY ? 1 : 0;
-            $size = $sizes[$lease->consumerId] ??= $this->grouping($lease->consumerId, $lane);
+            $seen[] = $row->id;
+            $size = $sizes[$row->consumer_id] ??= $this->grouping($row->consumer_id, $lane);
 
             if ($size === 0) {
-                $report->record($this->process($lease));
+                $lease = $this->claimCounted($row->id, $report, $claimed);
+
+                if ($lease !== null) {
+                    $report->record($this->process($lease));
+                }
+
                 continue;
             }
 
-            $batches[$lease->consumerId][] = $lease;
+            $batches[$row->consumer_id][] = $row->id;
 
-            if (count($batches[$lease->consumerId]) >= $size) {
-                $this->processBatch($batches[$lease->consumerId], $report, $lane);
-                unset($batches[$lease->consumerId]);
+            if (count($batches[$row->consumer_id]) >= $size) {
+                $this->claimBatch($batches[$row->consumer_id], $report, $lane, $claimed);
+                unset($batches[$row->consumer_id]);
             }
         }
 
-        // Also when stopping: a claimed delivery is never left running until its lease runs out.
-        foreach ($batches as $leases) {
-            $this->processBatch($leases, $report, $lane);
+        // Also when stopping: the deliveries a stop interrupts still go in this run.
+        foreach ($batches as $ids) {
+            $this->claimBatch($ids, $report, $lane, $claimed);
         }
 
         return [$stopped, $claimed];
+    }
+
+    /** @param list<string> $ids */
+    private function claimBatch(array $ids, DeliveryReport $report, string $lane, int &$claimed): void
+    {
+        $leases = [];
+
+        foreach ($ids as $id) {
+            $lease = $this->claimCounted($id, $report, $claimed);
+
+            if ($lease !== null) {
+                $leases[] = $lease;
+            }
+        }
+
+        if ($leases !== []) {
+            $this->processBatch($leases, $report, $lane);
+        }
+    }
+
+    private function claimCounted(string $id, DeliveryReport $report, int &$claimed): ?Lease
+    {
+        $lease = $this->claim($id, $report);
+
+        if ($lease !== null) {
+            $claimed++;
+            $report->claimed++;
+            $this->runStats['history'] += $lease->lane === DeliveryLane::HISTORY ? 1 : 0;
+        }
+
+        return $lease;
     }
 
     /** Claims the next due delivery of a consumer that is not paused, without running it; live first. */
@@ -661,7 +701,8 @@ final class DeliveryWorker
 
         $free ??= $this->freeWait($lease, $outcome, $now);
         // Only a dead-on-arrival or parked outcome keeps a remedy; any other outcome replaces the last one.
-        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome)];
+        $values = ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now, 'remedy' => null, 'answer' => DeliveryAnswer::of($outcome),
+            'wake_pending_at' => null];
         $values += self::counted($outcome) ? ['waits' => $lease->waits + 1, 'first_wait_at' => $lease->firstWaitAt ?? $now] : [];
         $code = $outcome->code;
 
@@ -717,11 +758,16 @@ final class DeliveryWorker
         // Leaving a park: its columns go, except on a dead parked_expired, which shows what it waited for.
         $values += $lease->parkedAt !== null && $outcome->kind !== DeliveryOutcome::PARKED ? Parking::RESET : [];
         $db = $this->db();
-        $update = static fn () => $db->table('afina_deliveries')
+        $held = static fn () => $db->table('afina_deliveries')
             ->where('id', $lease->deliveryId)
             ->where('lease_token', $lease->token)
-            ->where('status', DeliveryStatus::RUNNING)
-            ->update(['status' => $status] + $values);
+            ->where('status', DeliveryStatus::RUNNING);
+        // A wake that found this lease running (wake_pending_at, cleared at each claim) makes its park due now. Two
+        // statements, not one CASE: MySQL evaluates SET left to right with values already assigned.
+        $update = $status === DeliveryStatus::PARKED
+            ? static fn () => $held()->whereNull('wake_pending_at')->update(['status' => $status] + $values)
+                ?: $held()->update(['status' => $status, 'next_at' => $now] + $values)
+            : static fn () => $held()->update(['status' => $status] + $values);
         $logs = [];
         $probe = $lease->deliveryId === $this->probing;
         // The service answered the probe with something other than a free wait, such as an error of this one event: it is back.
@@ -771,6 +817,32 @@ final class DeliveryWorker
         $this->pauses->log($logs);
 
         return $status;
+    }
+
+    /**
+     * At most hourly, deletes wake signals older than a lease plus a day: only a park under a lease claimed
+     * before a signal looks for it, and a run that outlasts that falls back to the safety recheck. A backlog
+     * larger than one run's batches is pruned further at the next run().
+     */
+    private function pruneSignals(): void
+    {
+        $now = Carbon::now();
+
+        if ($this->signalsPrunedAt !== null && $now->getTimestamp() - $this->signalsPrunedAt < self::SIGNAL_PRUNE_SECONDS) {
+            return;
+        }
+
+        $before = $now->copy()->subSeconds($this->leaseSeconds + self::SIGNAL_RETENTION_SECONDS);
+
+        for ($batch = 0; $batch < self::SIGNAL_PRUNE_BATCHES; $batch++) {
+            if (Parking::pruneSignals($this->db(), $before, self::SIGNAL_PRUNE_BATCH) < self::SIGNAL_PRUNE_BATCH) {
+                $this->signalsPrunedAt = $now->getTimestamp();
+
+                return;
+            }
+        }
+
+        $this->signalsPrunedAt = null;
     }
 
     /** Whether a wait outcome still costs no attempt: an outage always, a wait of one delivery within its limit. */
@@ -936,6 +1008,7 @@ final class DeliveryWorker
             'remote_receipt' => json_encode(['released' => ['code' => $release->code, 'event_id' => (string) $event->event_id,
                 'event_type' => (string) $event->event_type]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'park_release' => json_encode($release->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'wake_pending_at' => null,
         ] + $park;
     }
 
@@ -971,6 +1044,13 @@ final class DeliveryWorker
      * running, so its wake missed it. The check first waits on the stream counter row, which a publisher
      * holds from its first statement to its commit, so one that read the wake rows before they were written
      * has committed by then and its event is visible.
+     *
+     * A non-event wake (Parking::wakeKey()) is caught the same way by its signal: a waker numbers its signal under
+     * the signal counter row and holds it to its commit, and reads the wake rows only after that. Either its read
+     * comes after the wake rows here were committed, and it wakes this parked delivery itself, or it holds the
+     * counter row when this check waits on it, and its signal is committed and visible once the wait ends. Both
+     * are waits on existing rows, so they hold under READ COMMITTED on PostgreSQL too, where a locking read does
+     * not wait for a row another transaction inserted and has not committed.
      */
     private function syncWakes(DbConnection $db, Lease $lease, string $status, Carbon $now): void
     {
@@ -989,15 +1069,21 @@ final class DeliveryWorker
 
         $subjects = Parking::subjectsOf($row?->wake_on);
 
-        if ($status !== DeliveryStatus::PARKED || $row?->status !== DeliveryStatus::PARKED || $subjects === [] || $lease->streamSeq === null) {
+        if ($status !== DeliveryStatus::PARKED || $row?->status !== DeliveryStatus::PARKED || $subjects === []
+            || ($lease->streamSeq === null && $lease->signalSeq === null)) {
             return;
         }
 
-        // Waits until publishers in flight have committed.
-        $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->sharedLock()->value('value');
+        // Waits until publishers and wakers in flight have committed, in their lock order.
+        foreach ([OutboxPublisher::STREAM => $lease->streamSeq, Parking::SIGNALS => $lease->signalSeq] as $counter => $seq) {
+            if ($seq !== null) {
+                $db->table('afina_sequences')->where('name', $counter)->sharedLock()->value('value');
+            }
+        }
 
-        // An older stream position than a newer claim's only wakes a delivery that need not have been woken.
-        if (Parking::publishedAfter($db, $subjects, $lease->streamSeq)) {
+        // An older position than a newer claim's only wakes a delivery that need not have been woken.
+        if (($lease->streamSeq !== null && Parking::publishedAfter($db, $subjects, $lease->streamSeq))
+            || ($lease->signalSeq !== null && Parking::signalledAfter($db, $subjects, $lease->consumerId, $lease->signalSeq))) {
             $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
                 ->update(['next_at' => $now]);
         }
@@ -1131,6 +1217,7 @@ final class DeliveryWorker
                 'last_error' => "The lease expired during attempt {$attempts} of {$this->backoff->maxAttempts}; the subscriber may have stopped the worker.",
                 'remedy' => null,
                 'error_code' => null,
+                'wake_pending_at' => null,
                 'updated_at' => $now,
             ]);
 
@@ -1157,6 +1244,7 @@ final class DeliveryWorker
         $token = bin2hex(random_bytes(16));
         $until = $now->copy()->addSeconds($this->leaseSeconds);
         $streamSeq = $db->table('afina_sequences')->where('name', OutboxPublisher::STREAM)->value('value');
+        $signalSeq = $db->table('afina_sequences')->where('name', Parking::SIGNALS)->value('value');
         $updated = $guard->update([
             'status' => DeliveryStatus::RUNNING,
             'lease_token' => $token,
@@ -1164,6 +1252,8 @@ final class DeliveryWorker
             'attempts' => $attempts + 1,
             'sends' => $db->raw('sends + 1'),
             'answer' => DeliveryAnswer::UNKNOWN,
+            // A wake before this claim is seen by this run already.
+            'wake_pending_at' => null,
             'updated_at' => $now,
         ]);
 
@@ -1171,7 +1261,8 @@ final class DeliveryWorker
             ? new Lease($id, (string) $row->event_id, (string) $row->consumer_id, $token, $attempts + 1, $until, $lane, (int) $row->waits,
                 $row->first_wait_at === null ? null : Carbon::parse($row->first_wait_at),
                 $row->parked_at === null ? null : Carbon::parse($row->parked_at), $row->parked_until === null ? null : Carbon::parse($row->parked_until),
-                (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq, ParkRelease::fromStored($row->park_release ?? null))
+                (int) $row->park_checks, $streamSeq === null ? null : (int) $streamSeq, ParkRelease::fromStored($row->park_release ?? null),
+                $signalSeq === null ? null : (int) $signalSeq)
             : null;
     }
 

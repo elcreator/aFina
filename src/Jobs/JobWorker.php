@@ -198,6 +198,15 @@ final class JobWorker
             return [JobStatus::CANCELLED, ['last_error' => self::error("Cancelled during attempt {$lease->attempts}. {$error}"), 'remedy' => null]];
         }
 
+        if ($outcome->kind === JobOutcome::DEFERRED) {
+            return [JobStatus::RETRY, [
+                'attempts' => max(0, $lease->attempts - 1),
+                'available_at' => $now->copy()->addSeconds((int) $outcome->retryAfterSeconds),
+                'last_error' => self::error($error),
+                'remedy' => null,
+            ]];
+        }
+
         $backoff = $lease->request->retryPolicy->backoff($this->random);
 
         // Only a permanent failure keeps a remedy, stored apart and translated when shown (Remedy).

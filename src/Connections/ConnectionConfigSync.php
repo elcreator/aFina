@@ -268,7 +268,7 @@ final class ConnectionConfigSync
     }
 
     /**
-     * The same settings, in any order of the top-level keys: a package that wrote its own keys first
+     * The same settings, in any order of the object keys: a package that wrote its own keys first
      * leaves nothing to write.
      *
      * @param array<string, mixed> $a
@@ -276,17 +276,7 @@ final class ConnectionConfigSync
      */
     private static function same(array $a, array $b): bool
     {
-        if (count($a) !== count($b)) {
-            return false;
-        }
-
-        foreach ($a as $key => $value) {
-            if (!array_key_exists($key, $b) || $b[$key] !== $value) {
-                return false;
-            }
-        }
-
-        return true;
+        return ConfigEquality::same($a, $b);
     }
 
     private static function environment(string $name): ?string

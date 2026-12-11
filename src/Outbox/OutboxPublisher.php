@@ -156,7 +156,7 @@ final class OutboxPublisher implements EventPublisher
             ], $consumers));
         }
 
-        Parking::wakeKey($db, $record->aggregate_key, $now);
+        Parking::wakeKey($db, $record->aggregate_key, $now, null, false);
 
         return new PublishResult($record, $consumers, false, $joined);
     }

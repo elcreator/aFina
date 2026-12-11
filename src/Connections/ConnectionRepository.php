@@ -111,7 +111,7 @@ final class ConnectionRepository
             }
 
             if ($change->expectedRevision !== (int) $row->config_revision) {
-                throw new ConnectionException("Connection {$row->id} changed: revision conflict.");
+                throw new RevisionConflictException("Connection {$row->id} changed: revision conflict.");
             }
 
             if ($row->managed_by === 'config' && $change->configKey !== $row->config_key) {
@@ -307,7 +307,7 @@ final class ConnectionRepository
     {
         return $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision, $update) {
             if ($connection->credentialsRevision() !== $expectedRevision) {
-                throw new ConnectionException("Connection {$id} credentials changed: revision conflict.");
+                throw new RevisionConflictException("Connection {$id} credentials changed: revision conflict.");
             }
 
             $values = array_merge($this->readCredentials($id), $update);
@@ -523,7 +523,7 @@ final class ConnectionRepository
     {
         $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision) {
             if ($connection->configRevision() !== $expectedRevision) {
-                throw new ConnectionException("Connection {$id} changed: revision conflict.");
+                throw new RevisionConflictException("Connection {$id} changed: revision conflict.");
             }
 
             // Pollers take their lease on these rows under a row lock: holding them closes the gap
