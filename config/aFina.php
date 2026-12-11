@@ -52,7 +52,8 @@ return [
             'recheck_max_minutes' => 360,
             'max_days_by_consumer' => [],
         ],
-        // Log channel for delivery logs (pauses, probes, dead deliveries); empty uses the site's default logger.
+        // Log channel for delivery logs (pauses, probes, dead deliveries) and Finance failures (receipts, webhook
+        // storage, refund recovery); empty uses the site's default logger.
         'log_channel' => '',
     ],
 

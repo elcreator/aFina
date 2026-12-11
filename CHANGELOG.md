@@ -82,6 +82,12 @@
   `field`; the admin operations classify failures by it, not by message text (messages unchanged). The Deliveries tab
   reads consumer ids with `Operations::consumerIds()` instead of the full per-consumer view. Removed
   `Operations::errorCode()` (unused) and `Manager\Tabs::PAGE_SIZE` (use `Operations::PAGE_LIMIT`).
+- Added: Finance logs a warning with the exception class (never the payload) when a webhook receipt fails to process,
+  a verified webhook cannot be stored (the 503 answer) or a refund recovery attempt fails, on `delivery.log_channel`.
+- Fixed: recording a refund's status after the provider answered is retried on a database deadlock (3 attempts, as the
+  journal write is) instead of failing the refund call with a raw database error.
+- Fixed: a refund replayed with its idempotency key returns the same refund after the payment gained another capture,
+  instead of being refused with `capture_required`; a capture named on the replay must still be the refund's own.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

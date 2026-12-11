@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance;
 
+use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Console\Schedules;
@@ -56,6 +57,8 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->singleton(PaymentJournal::class);
         $this->app->singleton(PaymentQueries::class);
         $this->app->singleton(RefundQueries::class);
+        $this->app->when([ReceiptProcessor::class, WebhookReceiver::class])->needs(LoggerInterface::class)
+            ->give(static fn ($app) => aFinaServiceProvider::logger($app));
         $this->app->singleton(ReceiptProcessor::class);
         $this->app->singleton(ReceiptQuarantine::class);
         $this->app->singleton(WebhookReceiver::class);
@@ -95,6 +98,7 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(PaymentJournal::class),
             recoverMaxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
             providerPendingMaxDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.provider_pending_max_days', 30) : 30),
+            logger: aFinaServiceProvider::logger($app),
         ));
         $this->app->singleton(RefundRequests::class, static fn ($app) => new RefundRequests(
             $app->make(PaymentRefunder::class),

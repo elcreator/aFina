@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Webhooks;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Finance\BestEffortLog;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
@@ -16,6 +17,8 @@ use Elcreator\aFina\Security\Crypt;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Settles stored webhook receipts: lease, normalize, apply facts and mark done
@@ -48,6 +51,7 @@ final class ReceiptProcessor
         private Crypt $crypt,
         private int $leaseSeconds = 120,
         private ?SubscriptionStates $subscriptions = null,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -119,7 +123,9 @@ final class ReceiptProcessor
             return $this->settle($id, $token, self::QUARANTINED, $e->reason) ? self::quarantined($receipt, $e->reason) : null;
         } catch (LeaseLostException) {
             return null;
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            BestEffortLog::warning($this->logger, 'aFina could not process a finance webhook receipt; it is retried.', ['receipt_id' => $id, 'exception' => $e::class]);
+
             return $this->retry($id, $token, (int) $receipt->attempts, 'processing_failed');
         }
     }
