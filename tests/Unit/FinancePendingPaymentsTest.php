@@ -387,3 +387,18 @@ it('schedules no lookup for a provider that cannot report a status', function ()
         ->and(afinaFinancePayment($payment)->poll_attempts)->toEqual(0)
         ->and(afinaFinancePayment($payment)->poll_next_at)->toBeNull();
 });
+
+it('keeps polling healthy providers when another cannot be resolved', function () {
+    // Its class reports another manifest id, so resolving it throws.
+    $this->app->make(ProviderRegistry::class)->registerProvider(
+        new ProviderManifest(id: 'broken', name: 'Broken', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card']),
+        AfinaPolledPaymentProvider::class,
+    );
+    $payment = afinaPolledPay();
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    $this->app->make(PendingPayments::class)->poll();
+
+    expect(afinaPolled()->asked)->toHaveCount(1)
+        ->and(afinaPolled()->asked[0]->payment->id)->toBe($payment);
+});

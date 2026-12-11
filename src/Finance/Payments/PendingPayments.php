@@ -39,6 +39,16 @@ final class PendingPayments
         }
     }
 
+    /** A provider that cannot be resolved (broken package) is skipped, so it never stops the others' lookups. */
+    private function reports(string $id): bool
+    {
+        try {
+            return $this->providers->provider($id) instanceof ReportsPaymentStatus;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public function firstAfterMinutes(): int
     {
         return $this->firstAfterMinutes;
@@ -53,7 +63,7 @@ final class PendingPayments
     {
         $providers = array_values(array_filter(
             array_map(static fn ($manifest) => $manifest->id, $this->providers->all()),
-            fn (string $id) => $this->providers->provider($id) instanceof ReportsPaymentStatus,
+            fn (string $id) => $this->reports($id),
         ));
 
         if ($providers === [] || $limit < 1) {
