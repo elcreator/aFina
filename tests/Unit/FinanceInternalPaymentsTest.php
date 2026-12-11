@@ -194,3 +194,23 @@ it('keeps internal sources apart from payment providers', function () {
 
     expect(fn () => $clash->registerProvider(MockPaymentProvider::manifestDefinition(), MockPaymentProvider::class))->toThrow(ProviderException::class, 'clashes');
 });
+
+it('records a new internal capture without a locking read of the payment it is about to insert', function () {
+    $statements = afinaLockedStatements();
+
+    expect(afinaInternalRecord()->status)->toBe(InternalPayments::APPLIED);
+
+    $payments = array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_payments')));
+
+    expect(array_filter($payments, static fn (string $sql) => str_starts_with($sql, 'insert')))->toHaveCount(1)
+        ->and(array_filter($payments, static fn (string $sql) => str_contains($sql, 'for update')))->toBe([]);
+});
+
+it('locks the recorded payment of a repeated internal capture', function () {
+    afinaInternalRecord();
+    $statements = afinaLockedStatements();
+
+    expect(afinaInternalRecord()->status)->toBe(InternalPayments::DUPLICATE)
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_payments') && str_contains($sql, 'for update')))->not->toBe([])
+        ->and(afinaInternalCounts())->toMatchArray(['payments' => 1, 'transactions' => 1]);
+});

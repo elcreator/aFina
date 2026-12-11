@@ -57,10 +57,10 @@ final class InternalPayments
         }
 
         $key = self::key($capture);
-        $existing = DB::table('afina_payments')->where('create_operation_key', $key)->lockForUpdate()->first();
 
-        if ($existing !== null) {
-            return $this->existing($existing, $capture);
+        // A plain read first: a locking read of a row not there yet takes a gap lock that deadlocks two first inserts on InnoDB.
+        if (DB::table('afina_payments')->where('create_operation_key', $key)->exists()) {
+            return $this->existing(DB::table('afina_payments')->where('create_operation_key', $key)->lockForUpdate()->first(), $capture);
         }
 
         try {
