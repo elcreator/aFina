@@ -61,6 +61,12 @@ final class SubjectData
     /** Rows listed for review per location; the rest is only counted. */
     public const REVIEW_LIMIT = 200;
 
+    /** Largest page of {@see review()}. */
+    public const REVIEW_PAGE_MAX = 500;
+
+    /** Reviewed locations keyed by an integer, so their cursor is a number. */
+    private const INT_KEYS = ['source_state', 'source_journal', 'documents'];
+
     /** Locations scanned for review: primary key and the JSON columns. */
     private const REVIEWED = [
         'events' => ['event_id', ['canonical_bytes']],
@@ -86,12 +92,57 @@ final class SubjectData
     /**
      * `needs_review` lists, per location, rows that hold an id of the subject without a typed match: never erased,
      * only named by primary key and reason (bare_local_id, short_external_id, not_json) for an operator to check.
+     * The first page is listed in key order; `next` pages on through {@see review()}, null when nothing is left.
      *
-     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>}
+     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>}
      */
     public function find(SubjectSelector $subject): array
     {
         $db = $this->db();
+        [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
+        $match = self::probes($locals, $externals);
+        $review = [];
+
+        foreach (array_keys(self::REVIEWED) as $location) {
+            $review[$location] = $this->scan($db, $location, $rows[$location], $match, null, self::REVIEW_LIMIT, true);
+        }
+
+        return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $review];
+    }
+
+    /**
+     * One page of the rows of $location to review for the subject, in primary key order after the cursor $after,
+     * matched as `needs_review` is; `next` is the cursor of the following page, null at the end. Never row content.
+     *
+     * @return array{rows: list<array{id: string, reason: string}>, next: ?string}
+     */
+    public function review(SubjectSelector $subject, string $location, ?string $after = null, int $limit = self::REVIEW_LIMIT): array
+    {
+        self::checkPage($location, $after);
+        $db = $this->db();
+        [, $rows, $locals, $externals] = $this->locate($db, $subject);
+        $page = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), $after, max(1, min($limit, self::REVIEW_PAGE_MAX)));
+
+        return ['rows' => $page['rows'], 'next' => $page['next']];
+    }
+
+    private static function checkPage(string $location, ?string $after): void
+    {
+        if (!isset(self::REVIEWED[$location])) {
+            throw new \InvalidArgumentException('Rows to review are in one of: ' . implode(', ', array_keys(self::REVIEWED)) . '.');
+        }
+
+        if ($after !== null && in_array($location, self::INT_KEYS, true) && preg_match('/^[0-9]{1,19}$/D', $after) !== 1) {
+            throw new \InvalidArgumentException("The cursor of {$location} is a row id (a number).");
+        }
+    }
+
+    /**
+     * @return array{0: list<string>, 1: array<string, list<array<string, mixed>>>, 2: list<array{0: string, 1: string, 2: string}>, 3: list<array{0: ?string, 1: string}>}
+     *         identifiers, the rows found per location, the local identities and the external ids
+     */
+    private function locate(DbConnection $db, SubjectSelector $subject): array
+    {
         [$identifiers, $typed, $locals, $externals] = $this->expand($db, $subject);
         $needles = $this->needles($externals);
         $named = fn (string $table, string $key, string ...$columns) => $this->naming($db, $table, $key, $columns, $locals);
@@ -139,73 +190,93 @@ final class SubjectData
 
         $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
 
-        return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $this->review($db, $rows, $locals, $externals)];
+        return [$identifiers, $rows, $locals, $externals];
     }
 
     /**
-     * Rows not found that still hold a local id of the subject as a JSON value (string or number) under any key,
-     * a short external id as a whole string value, or any id in text that is not valid JSON. An event is read
-     * by its payload only: its envelope holds a schema version and other entities' ids.
-     *
-     * @param array<string, list<array<string, mixed>>> $found
      * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<array{0: ?string, 1: string}> $externals
-     * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>
+     * @return array{0: list<string>, 1: list<string>, 2: list<string>} local ids, short external ids, every probe
      */
-    private function review(DbConnection $db, array $found, array $locals, array $externals): array
+    private static function probes(array $locals, array $externals): array
     {
         $ids = array_values(array_unique(array_filter(array_map(static fn (array $l) => $l[1], $locals), static fn (string $id) => $id !== '')));
         $short = array_values(array_unique(array_filter(array_map(static fn (array $e) => $e[1], $externals),
             static fn (string $id) => $id !== '' && mb_strlen($id) < self::NEEDLE_MIN && !str_contains($id, '@'))));
         // Text that is not valid JSON is matched on every external id, a JSON value only on the short ones.
         $all = array_filter(array_map(static fn (array $e) => $e[1], $externals), static fn (string $id) => $id !== '');
-        $probes = array_values(array_unique([...$ids, ...$all]));
-        $review = [];
 
-        foreach (self::REVIEWED as $location => [$key, $columns]) {
-            $review[$location] = ['rows' => [], 'overflow' => 0];
-            $table = 'afina_' . $location;
+        return [$ids, $short, array_values(array_unique([...$ids, ...$all]))];
+    }
 
-            if ($probes === [] || ($location === 'documents' && !$db->getSchemaBuilder()->hasTable($table))) {
-                continue;
-            }
+    /**
+     * Rows of $location not found that still hold a local id of the subject as a JSON value (string or number) under
+     * any key, a short external id as a whole string value, or any id in text that is not valid JSON. An event is read
+     * by its payload only: its envelope holds a schema version and other entities' ids. Scanned in key order after
+     * $after: $limit rows are listed; with $count the rest is counted, else the scan stops at the first one past them.
+     *
+     * @param list<array<string, mixed>> $found
+     * @param array{0: list<string>, 1: list<string>, 2: list<string>} $match
+     * @return array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}
+     */
+    private function scan(DbConnection $db, string $location, array $found, array $match, ?string $after, int $limit, bool $count = false, ?string $only = null): array
+    {
+        [$key, $columns] = self::REVIEWED[$location];
+        [$ids, $short, $probes] = $match;
+        $result = ['rows' => [], 'overflow' => 0, 'next' => null];
+        $table = 'afina_' . $location;
 
-            $known = array_flip(array_map('strval', array_column($found[$location], $key)));
-            $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
-
-            $db->table($table)->select([$key, ...$columns])
-                ->where(function (Builder $q) use ($table, $columns, $needles) {
-                    foreach ($columns as $column) {
-                        $this->orContains($q, $column, $needles);
-                        // Foreign JSON may spell an id with \u escapes; JCS event bytes never do.
-                        if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
-                            $this->orContains($q, $column, ['\\u']);
-                        }
-                    }
-                })
-                ->chunkById(500, function ($chunk) use (&$review, $location, $key, $columns, $known, $ids, $short, $probes) {
-                    foreach ($chunk as $row) {
-                        $id = (string) $row->{$key};
-                        if (isset($known[$id])) {
-                            continue;
-                        }
-
-                        foreach ($columns as $column) {
-                            $reason = is_string($row->{$column}) ? self::uncertain($row->{$column}, $location === 'events', $ids, $short, $probes) : null;
-                            if ($reason !== null) {
-                                if (count($review[$location]['rows']) < self::REVIEW_LIMIT) {
-                                    $review[$location]['rows'][] = ['id' => $id, 'reason' => $reason];
-                                } else {
-                                    $review[$location]['overflow']++;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }, $key);
+        if ($probes === [] || ($location === 'documents' && !$db->getSchemaBuilder()->hasTable($table))) {
+            return $result;
         }
 
-        return $review;
+        $known = array_flip(array_map('strval', array_column($found, $key)));
+        $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
+        $int = in_array($location, self::INT_KEYS, true);
+        $more = false;
+
+        $db->table($table)->select([$key, ...$columns])
+            ->where(function (Builder $q) use ($table, $columns, $needles) {
+                foreach ($columns as $column) {
+                    $this->orContains($q, $column, $needles);
+                    // Foreign JSON may spell an id with \u escapes; JCS event bytes never do.
+                    if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
+                        $this->orContains($q, $column, ['\\u']);
+                    }
+                }
+            })
+            ->when($after !== null, fn (Builder $q) => $q->where($key, '>', $int ? (int) $after : $after))
+            ->when($only !== null, fn (Builder $q) => $q->where($key, $int ? (int) $only : $only))
+            ->chunkById(500, function ($chunk) use (&$result, &$more, $location, $key, $columns, $known, $ids, $short, $probes, $limit, $count) {
+                foreach ($chunk as $row) {
+                    $id = (string) $row->{$key};
+                    if (isset($known[$id])) {
+                        continue;
+                    }
+
+                    foreach ($columns as $column) {
+                        $reason = is_string($row->{$column}) ? self::uncertain($row->{$column}, $location === 'events', $ids, $short, $probes) : null;
+                        if ($reason !== null) {
+                            if (count($result['rows']) < $limit) {
+                                $result['rows'][] = ['id' => $id, 'reason' => $reason];
+                            } elseif ($count) {
+                                $result['overflow']++;
+                            } else {
+                                $more = true;
+
+                                return false;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }, $key);
+
+        if ($more || $result['overflow'] > 0) {
+            $result['next'] = $result['rows'][count($result['rows']) - 1]['id'];
+        }
+
+        return $result;
     }
 
     /**
@@ -272,7 +343,7 @@ final class SubjectData
         return ['exported_at' => Carbon::now()->toIso8601String(), 'identifiers' => $found['identifiers'], 'locations' => $found['rows'], 'needs_review' => $found['needs_review']];
     }
 
-    /** @return array{erasure_id: string, summary: array<string, int>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>} */
+    /** @return array{erasure_id: string, summary: array<string, int>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>} */
     public function erase(SubjectSelector $subject, string $actorId, string $reason): array
     {
         $actorId = trim($actorId);
