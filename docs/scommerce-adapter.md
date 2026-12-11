@@ -113,7 +113,7 @@ or `"8.5"`.
   An order whose snapshot carries none of line `gtin`, `totals.discount_net` and `shipping_method` takes the new
   fingerprint on its next ingest (`priorFingerprints()`) without an event. An order that carries any of them publishes
   exactly one `OrderUpdated` the next time it is mapped (see **Upgrading** below).
-  `requires_shipping` and `tracks_inventory` are `true` on lines of orders created before sCommerce 1.5.0.
+  `requires_shipping` and `tracks_inventory` are `true` on lines stored without these keys (orders created by an sCommerce older than 1.4.2).
 
 None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
