@@ -191,8 +191,14 @@ final class PendingPayments
 
             try {
                 $result = DB::transaction(fn () => $this->journal->apply($connection, $fact, 'payment-status:' . $row->uuid), 3);
-            } catch (QuarantineException) {
-                continue; // no receipt to quarantine: the provider still holds the state, asked again later
+            } catch (QuarantineException $e) {
+                // No receipt to quarantine: the provider still holds the state, asked again later. A capture id that
+                // names other money is kept for an operator, as ApprovalCaptures does.
+                if (in_array($e->reason, PaymentJournal::CAPTURE_CONFLICTS, true)) {
+                    DB::table('afina_payments')->where('id', $row->id)->update(['capture_due_at' => null, 'capture_error' => $e->reason, 'updated_at' => Carbon::now()]);
+                }
+
+                continue;
             }
 
             $changed = $changed || $result === PaymentJournal::APPLIED;

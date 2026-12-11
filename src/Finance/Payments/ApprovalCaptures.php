@@ -297,11 +297,6 @@ final class ApprovalCaptures
                 DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
 
                 foreach ($facts as $fact) {
-                    // The journal reads a known capture id as a duplicate whatever payment holds it.
-                    if ($fact->kind === FactKind::CAPTURE && self::capturedElsewhere($payment, $fact)) {
-                        throw new QuarantineException('capture_fact_conflict');
-                    }
-
                     $this->journal->apply($connection, $fact, 'capture:' . $payment->uuid);
                 }
 
@@ -361,18 +356,6 @@ final class ApprovalCaptures
     }
 
     /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
-    private static function capturedElsewhere(object $payment, ProviderFact $fact): bool
-    {
-        return DB::table('afina_transactions')
-            ->where('provider', $payment->provider)
-            ->where('account_key', $payment->account_key)
-            ->where('environment', $payment->environment)
-            ->where('provider_fact_id', $fact->providerFactId)
-            ->where('type', FactKind::CAPTURE->value)
-            ->where('payment_id', '!=', $payment->id)
-            ->exists();
-    }
-
     private function stop(object $payment, string $code): string
     {
         DB::table('afina_payments')->where('id', $payment->id)

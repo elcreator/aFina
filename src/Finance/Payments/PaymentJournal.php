@@ -66,6 +66,8 @@ final class PaymentJournal
     public const APPLIED = 'applied';
     public const DUPLICATE = 'duplicate';
     public const UNCHANGED = 'unchanged';
+    /** Quarantine codes of a capture id journaled for another payment or for other money. */
+    public const CAPTURE_CONFLICTS = ['capture_fact_conflict', 'capture_mismatch'];
 
     private SubscriptionInvoices $invoices;
 
@@ -268,9 +270,19 @@ final class PaymentJournal
             ->where('account_key', $payment->account_key)
             ->where('environment', $payment->environment)
             ->where('provider_fact_id', $fact->providerFactId)
-            ->where('type', FactKind::CAPTURE->value);
+            ->where('type', FactKind::CAPTURE->value)
+            ->first(['payment_id', 'amount_minor', 'currency']);
 
-        if ($journal->exists()) {
+        // A known capture id is a replay only of the same money of the same payment.
+        if ($journal !== null) {
+            if ((int) $journal->payment_id !== (int) $payment->id) {
+                throw new QuarantineException('capture_fact_conflict');
+            }
+
+            if ((int) $journal->amount_minor !== $money->amount_minor || $journal->currency !== $money->currency) {
+                throw new QuarantineException('capture_mismatch');
+            }
+
             return self::DUPLICATE;
         }
 

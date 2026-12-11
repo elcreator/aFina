@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: a capture fact whose provider fact id is journaled for another payment of the provider account
+  (`capture_fact_conflict`) or for another amount or currency (`capture_mismatch`) is quarantined instead of read as
+  a duplicate, on every path: notification, status lookup (the payment keeps the code in `capture_error`), capture
+  after approval and late capture.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
