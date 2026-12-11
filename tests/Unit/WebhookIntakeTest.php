@@ -669,3 +669,43 @@ it('quarantines a queued webhook whose stored body no longer matches its hash', 
         ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'body_mismatch'])
         ->and($this->processor->results)->toBe([]);
 });
+
+it('does not process a redelivery naming a subject erased after its unsettled body was purged', function () {
+    afinaFlakyProcessor($this, 1);
+    $intake = ($this->make)(262144, true);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'customer' => ['email' => 'jana@example.com']];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $erased = (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $receipt = DB::table('afina_webhook_receipts')->first();
+
+    expect(json_encode($erased))->toContain('"webhook_receipts":0')
+        ->and($again->status)->toBe(200)->and($again->body)->toBe(['status' => 'duplicate'])
+        ->and($receipt)->toMatchObject(['state' => 'quarantined', 'reason' => 'erased', 'body' => null, 'body_hash' => WebhookReceipts::erasedHash($receipt->id)])
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('settles a queued receipt erased for a data subject without processing it', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => 'jana@example.com']));
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('still processes a redelivery of a purged receipt that names no erased identifier', function () {
+    afinaFlakyProcessor($this, 1);
+    $intake = ($this->make)(262144, true);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'note' => "say \"hi\" \\ bye"];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    expect($intake->handle($this->connection->publicId(), afinaSigned($body))->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});

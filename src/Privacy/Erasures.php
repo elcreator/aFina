@@ -19,6 +19,18 @@ final class Erasures
     }
 
     /** @param list<string> $identifiers */
+    public function anyErased(array $identifiers): bool
+    {
+        foreach (array_chunk(array_values(array_unique($identifiers)), 500) as $chunk) {
+            if (DB::table('afina_erasure_marks')->whereIn('identifier_hash', array_map(self::hash(...), $chunk))->exists()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @param list<string> $identifiers */
     public function remember(string $erasureId, array $identifiers): void
     {
         $now = Carbon::now();

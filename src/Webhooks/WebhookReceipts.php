@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Webhooks;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Privacy\Erasures;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -15,6 +16,11 @@ use Illuminate\Support\Str;
 final class WebhookReceipts
 {
     private const TABLE = 'afina_webhook_receipts';
+
+    public function __construct(private ?Erasures $erasures = null)
+    {
+        $this->erasures ??= new Erasures();
+    }
 
     /** @return array{id: string, state: string, body_hash: string, duplicate: bool} */
     public function record(string $connectionId, string $provider, VerifiedWebhook $webhook, string $rawBody, bool $storeBody): array
@@ -66,6 +72,26 @@ final class WebhookReceipts
             ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'updated_at' => Carbon::now()]);
     }
 
+    /**
+     * Settles an unsettled receipt as `quarantined` (`erased`) and returns true when its redelivery must not be
+     * processed: the receipt was erased for a data subject, or the redelivered body names an erased identifier. The
+     * latter covers a body purged before the erasure, which SubjectData could then not match. Identifiers are matched
+     * as SubjectData matches them in a body: as JSON strings.
+     */
+    public function settleIfErased(string $id, string $bodyHash, string $rawBody): bool
+    {
+        if ($bodyHash !== self::erasedHash($id) && !$this->erasures->anyErased(self::quotedStrings($rawBody))) {
+            return false;
+        }
+
+        DB::table(self::TABLE)->where('id', $id)->update([
+            'body' => null, 'body_hash' => self::erasedHash($id), 'stored_body_hash' => null,
+            'state' => 'quarantined', 'reason' => 'erased', 'processed_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+        ]);
+
+        return true;
+    }
+
     /** Drops the bodies of receipts received before $before, whatever their state; hashes and sizes stay. */
     public function purgeBodies(\DateTimeInterface $before, int $limit = 1000): int
     {
@@ -101,6 +127,14 @@ final class WebhookReceipts
     public static function erasedHash(string $id): string
     {
         return self::hash('erased:' . $id);
+    }
+
+    /** @return list<string> every JSON string literal in $body, decoded */
+    private static function quotedStrings(string $body): array
+    {
+        preg_match_all('/"(?:[^"\\\\]|\\\\.)*"/s', $body, $m);
+
+        return array_values(array_unique(array_filter(array_map(static fn (string $q) => json_decode($q), $m[0]), 'is_string')));
     }
 
     private static function hash(string $body): string
