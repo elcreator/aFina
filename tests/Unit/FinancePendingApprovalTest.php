@@ -511,3 +511,36 @@ it('ignores a capture reversal a lookup cannot tie to a recorded capture', funct
         ->and(DB::table('afina_transactions')->where('type', 'refund')->count())->toBe(0)
         ->and((int) afinaFinancePayment($pending)->refunded_minor)->toBe(0);
 });
+
+it('records a reversal of a capture a notification commits while the lookup waits for the payment lock', function () {
+    $uuid = afinaLookupPay();
+    $armed = $fired = false;
+    AfinaLookupProvider::$answer = [static function (PaymentStatusRequest $r) use (&$armed) {
+        $armed = true;
+
+        return afinaLookupFact(FactKind::CAPTURE_REVERSED, 6000, 'rev-1', 'cap-all')($r);
+    }];
+    // The notification holds the payment lock: the lookup's first read of the payment or its captures returns only
+    // once it has committed the final capture. Fired after that read, as a lock wait ends after the commit.
+    DB::listen(function ($query) use (&$armed, &$fired, $uuid) {
+        if (!$armed || $fired || !preg_match('/from "afina_(payments|transactions)"/', $query->sql)) {
+            return;
+        }
+
+        $fired = true;
+        $payment = afinaFinancePayment($uuid);
+        DB::transaction(fn () => Container::getInstance()->make(PaymentJournal::class)->apply(afinaLookupConnection((string) $payment->provider),
+            new ProviderFact(FactKind::CAPTURE, 'cap-all', (string) $payment->remote_payment_id, $uuid, new Money(6000, 'EUR'), '2026-12-06T10:04:00.000Z'),
+            'finance-receipt:2'));
+    });
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect(afinaLookupPoll())->toBe(1)
+        ->and($fired)->toBeTrue();
+
+    $payment = afinaFinancePayment($uuid);
+
+    expect([$payment->status, (int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([PaymentStatus::CAPTURED, 6000, 6000])
+        ->and(DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', 'refund')->count())->toBe(1)
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1);
+});

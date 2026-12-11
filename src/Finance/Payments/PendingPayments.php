@@ -205,6 +205,11 @@ final class PendingPayments
                 $changed = false;
                 $reversalHeld = false;
 
+                // Before any read, so a capture a notification commits meanwhile is seen before its reversal is skipped.
+                if (in_array(FactKind::CAPTURE_REVERSED, array_map(static fn (ProviderFact $f) => $f->kind, $ordered), true)) {
+                    $this->journal->lock($row);
+                }
+
                 foreach ($ordered as $fact) {
                     if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)
                         || ($fact->kind === FactKind::CAPTURE_REVERSED && !self::captured($row, (string) $fact->captureRef))) {
@@ -273,11 +278,11 @@ final class PendingPayments
         return $row->remote_payment_id !== null && $fact->remotePaymentId === $row->remote_payment_id;
     }
 
-    /** Whether the payment has the capture recorded now, including one journaled earlier in this lookup. */
+    /** Whether the payment has the capture recorded now, including one journaled earlier in this lookup (a locking read: not an older snapshot). */
     private static function captured(object $row, string $captureRef): bool
     {
         return DB::table('afina_transactions')->where('payment_id', $row->id)->where('type', FactKind::CAPTURE->value)
-            ->where('provider_fact_id', $captureRef)->exists();
+            ->where('provider_fact_id', $captureRef)->sharedLock()->value('id') !== null;
     }
 
     /** A change starts the backoff over; a lookup that changed nothing waits longer each time. */

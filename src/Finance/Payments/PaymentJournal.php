@@ -110,6 +110,16 @@ final class PaymentJournal
     }
 
     /**
+     * @internal For PendingPayments: locks a payment as apply() does, in the same order, so what a lookup reads next
+     * includes every fact a concurrent notification committed for it.
+     */
+    public function lock(object $payment): void
+    {
+        $this->invoices->lockFor($payment);
+        DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
+    }
+
+    /**
      * Links by the remote payment id, which must agree with the fact's own payment
      * reference when it has one. When no payment of this connection has that remote
      * id, the reference alone links it, so another remote object of the same payment
