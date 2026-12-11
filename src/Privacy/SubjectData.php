@@ -255,10 +255,10 @@ final class SubjectData
     {
         $found = $this->find($subject);
 
-        return ['exported_at' => Carbon::now()->toIso8601String(), 'identifiers' => $found['identifiers'], 'locations' => $found['rows']];
+        return ['exported_at' => Carbon::now()->toIso8601String(), 'identifiers' => $found['identifiers'], 'locations' => $found['rows'], 'needs_review' => $found['needs_review']];
     }
 
-    /** @return array{erasure_id: string, summary: array<string, int>} */
+    /** @return array{erasure_id: string, summary: array<string, int>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>} */
     public function erase(SubjectSelector $subject, string $actorId, string $reason): array
     {
         $actorId = trim($actorId);
@@ -318,11 +318,11 @@ final class SubjectData
 
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
-                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'created_at' => $now,
+                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($found['needs_review'], JSON_THROW_ON_ERROR), 'created_at' => $now,
             ]);
             $this->erasures->remember($erasureId, $found['identifiers'], $this->scopedExternals($subject, $rows));
 
-            return ['erasure_id' => $erasureId, 'summary' => $summary];
+            return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $found['needs_review']];
         });
 
         // After the outermost commit: a rollback must not leave rows pointing at removed bytes.

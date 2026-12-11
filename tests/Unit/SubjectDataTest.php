@@ -528,3 +528,17 @@ it('never puts row content into the review list', function () {
         ->and(array_keys($review))->toBe(['events', 'webhook_receipts', 'facts', 'source_state', 'source_journal', 'documents'])
         ->and(array_keys($review['webhook_receipts']['rows'][0]))->toBe(['id', 'reason']);
 });
+
+it('returns the review list with the export and the erasure and keeps it with the erasure record', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+
+    $export = $this->data->export($this->jana);
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+    $stored = DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('needs_review');
+
+    expect($export['needs_review']['webhook_receipts']['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
+        ->and($result['needs_review']['webhook_receipts']['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
+        ->and(json_decode($stored, true))->toBe($result['needs_review'])
+        ->and($stored)->not->toContain('Secret Person')
+        ->and(DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('summary'))->not->toContain('needs_review');
+});
