@@ -174,11 +174,7 @@ final class SubjectData
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
                 'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'created_at' => $now,
             ]);
-            $this->erasures->remember($erasureId, $found['identifiers'], [
-                ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $rows['external_refs']),
-                ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
-                    array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $found['identifiers'], true))),
-            ]);
+            $this->erasures->remember($erasureId, $found['identifiers'], $this->scopedExternals($subject, $rows));
 
             return ['erasure_id' => $erasureId, 'summary' => $summary];
         });
@@ -284,6 +280,26 @@ final class SubjectData
         $identifiers = array_values(array_unique(array_map(static fn (array $t) => $t[1], $typed)));
 
         return [$identifiers, $typed, $locals];
+    }
+
+    /**
+     * The external ids, with their connection, that name the subject itself: refs bound to one of its local identities
+     * or external ids (not a ref of another entity type that shares a local id), and receipts keyed by those ids.
+     *
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<array{0: string, 1: string}>
+     */
+    private function scopedExternals(SubjectSelector $subject, array $rows): array
+    {
+        $own = array_values(array_filter($rows['external_refs'], static fn (array $r) => in_array((string) $r['external_id'], $subject->externals, true)
+            || array_filter($subject->locals, static fn (array $l) => $l['type'] === (string) $r['local_type'] && $l['id'] === (string) $r['local_id']) !== []));
+        $externals = [...$subject->externals, ...array_map(static fn (array $r) => (string) $r['external_id'], $own)];
+
+        return [
+            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $own),
+            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
+                array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true))),
+        ];
     }
 
     /**

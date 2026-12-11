@@ -754,11 +754,11 @@ function afinaRedeliverAfterErasure(object $t, array $body, Elcreator\aFina\Priv
     return DB::table('afina_webhook_receipts')->first();
 }
 
-function afinaExternalRef(string $connectionId, string $externalId): void
+function afinaExternalRef(string $connectionId, string $externalId, string $localType = 'evo_user', string $localId = '7'): void
 {
     DB::table('afina_external_refs')->insert([
         'id' => (string) Illuminate\Support\Str::uuid(), 'provider' => 'dolibarr', 'connection_id' => $connectionId, 'entity_type' => 'customer',
-        'local_type' => 'evo_user', 'local_id' => '7', 'external_id' => $externalId, 'created_at' => Carbon\Carbon::now(), 'updated_at' => Carbon\Carbon::now(),
+        'local_type' => $localType, 'local_id' => $localId, 'external_id' => $externalId, 'created_at' => Carbon\Carbon::now(), 'updated_at' => Carbon\Carbon::now(),
     ]);
 }
 
@@ -799,4 +799,15 @@ it('matches an erased external id only within its own connection', function (boo
 })->with([
     'same connection' => [true, 'quarantined'],
     'other connection' => [false, 'processed'],
+]);
+
+it('marks the external ids bound to an erased local identity, not those of another entity with the same id', function (string $type, string $state) {
+    afinaExternalRef($this->connection->id(), 'REF-000042', $type, '42');
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'ref' => 'REF-000042'],
+        new Elcreator\aFina\Privacy\SubjectSelector([['type' => 'evo_user', 'id' => '42']]));
+
+    expect($receipt->state)->toBe($state);
+})->with([
+    'bound to the subject' => ['evo_user', 'quarantined'],
+    'an order with the same id' => ['order', 'processed'],
 ]);
