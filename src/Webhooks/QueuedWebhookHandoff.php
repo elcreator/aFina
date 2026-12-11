@@ -46,6 +46,6 @@ final class QueuedWebhookHandoff implements ReportingWebhookHandoff
         ));
 
         // Queued, whatever the stored state: a `failed` receipt with a retry pending must not answer 503.
-        return 'received';
+        return WebhookReceipts::RECEIVED;
     }
 }

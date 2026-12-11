@@ -23,31 +23,10 @@ final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
 
     public function handoffReporting(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
     {
-        $processor = $this->registry->processor($connection->provider());
-
         if (!$this->receipts->claim($receiptId)) {
             return $this->receipts->state($receiptId) ?? WebhookReceipts::PROCESSING;
         }
 
-        if ($processor === null) {
-            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'no_processor', [WebhookReceipts::PROCESSING]);
-
-            return WebhookReceipts::QUARANTINED;
-        }
-
-        try {
-            $processor->process($connection, $webhook, $rawBody);
-            $this->receipts->mark($receiptId, WebhookReceipts::PROCESSED, null, [WebhookReceipts::PROCESSING]);
-
-            return WebhookReceipts::PROCESSED;
-        } catch (UnprocessableWebhookException $e) {
-            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, $e->getMessage(), [WebhookReceipts::PROCESSING]);
-
-            return WebhookReceipts::QUARANTINED;
-        } catch (\Throwable $e) {
-            $this->receipts->mark($receiptId, WebhookReceipts::FAILED, $e::class, [WebhookReceipts::PROCESSING]);
-
-            return WebhookReceipts::FAILED;
-        }
+        return $this->receipts->processClaimed($receiptId, $this->registry->processor($connection->provider()), $connection, $webhook, $rawBody)[0];
     }
 }

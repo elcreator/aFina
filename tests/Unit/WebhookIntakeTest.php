@@ -960,3 +960,36 @@ it('reclaims a receipt left processing past the claim lease by a redelivery', fu
     'in flight' => [10, 503, 'processing', 0],
     'abandoned' => [3600, 200, 'processed', 1],
 ]);
+
+it('leaves a queued webhook claimed by another worker to it, and reclaims an abandoned claim', function (int $age, int $retried, string $state, int $facts) {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'updated_at' => Carbon\Carbon::now()->subSeconds($age)]);
+
+    $report = $worker->run();
+
+    expect($report->retried)->toBe($retried)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe($state)
+        ->and($this->processor->results)->toHaveCount($facts);
+})->with([
+    'in flight' => [10, 1, 'processing', 0],
+    'abandoned' => [3600, 0, 'processed', 1],
+]);
+
+it('does not let a queued crash overwrite a receipt settled meanwhile', function () {
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class () implements ConnectorWebhookProcessorInterface {
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            // Another party settles the receipt while this run is still going, then this run crashes.
+            DB::table('afina_webhook_receipts')->update(['state' => 'processed']);
+
+            throw new RuntimeException('late crash');
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    $worker->run();
+
+    expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'reason' => null]);
+});
