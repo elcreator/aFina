@@ -375,3 +375,14 @@ it('never reserves a stale approval after the request was approved again by anot
         ->and(DB::table('afina_refunds')->count())->toBe(0)
         ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'decidedBy' => 'manager:8']);
 });
+
+it('refunds a retried approval in the name of the manager who decided it', function () {
+    $payment = afinaRequestsCaptured();
+    $request = afinaRequestCreate($payment, 4000);
+    // The approving call stored its decision and died before reserving the refund; another manager retries.
+    DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['status' => 'approved', 'approved_minor' => 4000, 'decided_by' => 'manager:7',
+        'decided_at' => Carbon::now()]);
+
+    expect(afinaRequests()->approve($request->id, 'manager:8'))->toMatchObject(['status' => 'refunded', 'decidedBy' => 'manager:7'])
+        ->and(DB::table('afina_refunds')->value('actor'))->toBe('manager:7');
+});

@@ -161,7 +161,7 @@ final class RefundRequests implements RefundRequestDecisions
 
         try {
             $outcome = $this->refunder->refund(new RefundInstruction((string) $payment->uuid, new Money((int) $row->approved_minor, (string) $row->currency),
-                self::key($row), $actorId, self::refundReason($row), guard: fn () => $this->stillDecided($row)));
+                self::key($row), (string) $row->decided_by, self::refundReason($row), guard: fn () => $this->stillDecided($row)));
         } catch (RefundRefusedException $e) {
             // Under the payment lock the reservation takes too: a concurrent approval either reserved already (its refund
             // keeps the approval) or will find the reset decision in its guard and reserve nothing.
