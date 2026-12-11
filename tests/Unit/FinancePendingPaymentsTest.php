@@ -422,3 +422,25 @@ it('opens the next attempt when a notification failed the payment while the chec
         ->and($second)->not->toBe($first)
         ->and(afinaFinancePayment($second)->create_operation_key)->toEndWith(':attempt-2');
 });
+
+it('reports each partial capture that arrives after a failure', function () {
+    $seen = new ArrayObject();
+    $this->app->instance('events', new Dispatcher($this->app));
+    $this->app->make('events')->listen(SoftEvents::PAYMENT_CAPTURED_AFTER_FAILURE, static function (array $payload) use ($seen): void {
+        $seen[] = $payload;
+    });
+    $payment = afinaPolledPay();
+    $remote = afinaFinancePayment($payment)->remote_payment_id;
+    $journal = $this->app->make(PaymentJournal::class);
+    DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CANCELED, 'canceled:' . $remote, $remote, $payment, null, '2026-12-06T10:01:00.000Z'), 'finance-receipt:1'));
+
+    foreach (['a', 'b'] as $i => $part) {
+        DB::transaction(fn () => $journal->apply(afinaPolledConnection(),
+            new ProviderFact(FactKind::CAPTURE, 'capture-' . $part . ':' . $remote, $remote, $payment, new Money(1500, 'EUR'), '2026-12-06T10:0' . ($i + 2) . ':00.000Z'), 'finance-receipt:' . ($i + 2)));
+    }
+
+    expect(afinaFinancePayment($payment)->status)->toBe('partially_captured')
+        ->and($seen->getArrayCopy())->toHaveCount(2)
+        ->and(array_column($seen->getArrayCopy(), 'failure_outcome'))->toBe(['canceled', 'canceled']);
+});

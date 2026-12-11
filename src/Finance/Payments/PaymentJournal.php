@@ -286,7 +286,8 @@ final class PaymentJournal
             'event_id' => $eventId,
         ]);
 
-        if ($payment->status === PaymentStatus::FAILED) {
+        // The failure stays recorded once a first partial capture moved the status on, so each later capture is reported too.
+        if ($payment->status === PaymentStatus::FAILED || ($payment->failure_outcome ?? null) !== null) {
             self::capturedAfterFailure($payment);
         }
 
