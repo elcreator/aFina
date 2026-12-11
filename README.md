@@ -210,6 +210,7 @@ flowchart LR
     stripe --> finance
 
     surfaces --> governance
+    connectors --> webhooks --> facts
     intake --> core
     finance --> core
     governance --> core
