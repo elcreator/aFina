@@ -135,10 +135,12 @@ final class DatabaseOperationRunner implements OperationRunner
     /**
      * The same request recorded while its connection still held the provisional account key: binding the real key
      * moves the row (ConnectionRepository::bindAccountKey()) but cannot rehash it, so a retry hashes differently.
+     * Only a retry under the key the row was bound to matches; any other account is a different request.
      */
     private static function recordedBeforeBinding(object $row, OperationRequest $request): bool
     {
         return $request->connectionId !== '' && (string) $row->connection_id === $request->connectionId
+            && (string) $row->account_key === $request->accountKey
             && hash_equals((string) $row->request_hash, $request->hashWith(Connection::provisionalAccountKey($request->connectionId)));
     }
 

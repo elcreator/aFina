@@ -178,6 +178,16 @@ it('matches a retry after the account was bound to the operation recorded under 
         ->and($this->calls)->toBe(1);
 });
 
+it('refuses a retry under another account than the one the provisional operation was bound to', function () {
+    $connectionId = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01';
+    $this->runner->run(afinaOperation(['accountKey' => Connection::provisionalAccountKey($connectionId)]), $this->effect, $this->recover);
+    DB::table('afina_operations')->where('idempotency_key', 'invoice:order-1001')->update(['account_key' => 'acct_real']);
+
+    expect(fn () => $this->runner->run(afinaOperation(['accountKey' => 'acct_other']), $this->effect, $this->recover))
+        ->toThrow(OperationConflictException::class)
+        ->and($this->calls)->toBe(1);
+});
+
 it('still refuses a retry under another account when none was provisional', function () {
     $this->runner->run(afinaOperation(['accountKey' => 'acct_one']), $this->effect, $this->recover);
 
