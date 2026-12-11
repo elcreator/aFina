@@ -362,22 +362,26 @@ function afinaRunCommand(Illuminate\Console\Command $command, array $options, mi
 
 /**
  * Records the statements run from now on, with locking reads marked `/* for update *\/` (SQLite drops the lock
- * clause), so a test can tell a locking read from a plain one.
+ * clause) and identifier quotes dropped, so a test can tell a locking read from a plain one on any driver.
  *
  * @return ArrayObject<int, string>
  */
 function afinaLockedStatements(): ArrayObject
 {
     $db = Illuminate\Support\Facades\DB::connection();
-    $db->setQueryGrammar(new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
-        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
-        {
-            return $value === true ? '/* for update */' : '';
-        }
-    });
+
+    // A server grammar writes `for update` itself; keep its own grammar there.
+    if ($db->getDriverName() === 'sqlite') {
+        $db->setQueryGrammar(new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+            protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+            {
+                return $value === true ? '/* for update */' : '';
+            }
+        });
+    }
     $seen = new ArrayObject();
     $db->listen(static function ($query) use ($seen): void {
-        $seen[] = strtolower($query->sql);
+        $seen[] = afinaPlainSql(strtolower($query->sql));
     });
 
     return $seen;

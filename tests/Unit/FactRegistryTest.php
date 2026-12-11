@@ -132,7 +132,7 @@ it('records a new fact and a quarantine without a locking read of fact rows not 
     $this->registry->record(afinaCandidate(['amount' => 1001]));
 
     $locked = array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'for update')
-        && str_contains($sql, 'from "afina_facts"'));
+        && str_contains($sql, 'from afina_facts'));
 
     expect(array_values($locked))->toHaveCount(1) // the accepted fact the quarantined replay is compared with
         ->and(DB::table('afina_facts')->count())->toBe(2);
