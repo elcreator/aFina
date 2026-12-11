@@ -49,6 +49,12 @@ function afinaBoot(?string $file = null): Container
     $container->instance('db.schema', $capsule->schema());
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
+    // A real sCommerce on the autoload path would switch the bridge on in a bare container (no events bus, no engine).
+    // Tests of the bridge itself build their own container.
+    if (afinaRealSCommerce()) {
+        $container['config']->set('cms.settings.aFina.scommerce.enabled', false);
+    }
+
     AfinaTestCore::$config = [];
     AfinaTestCore::$loginUserId = 0;
     AfinaTestCore::$permissions = [];
@@ -64,6 +70,19 @@ function afinaBoot(?string $file = null): Container
 
     return $container;
 }
+
+/**
+ * One rule for every sCommerce test support file: the real sCommerce on PHP 8.4+ when installed, else stubs and fakes.
+ * Decided once, before any stub can declare the interface (the stubs would otherwise look like the real package).
+ */
+function afinaRealSCommerce(): bool
+{
+    static $real = null;
+
+    return $real ??= PHP_VERSION_ID >= 80400 && interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface');
+}
+
+afinaRealSCommerce();
 
 /** Moves the test clock forward. */
 function afinaAdvance(int $seconds): void

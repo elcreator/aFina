@@ -480,7 +480,7 @@ it('resolves a SKU to a product or a variant and refuses ambiguity', function ()
 it('probes integration features through the engine facade when present', function () {
     expect($this->adapter->supportsIntegration('line-identity'))->toBeFalse()
         ->and($this->adapter->source())->toBe('scommerce');
-});
+})->skip(fn () => afinaRealSCommerce(), 'needs the sCommerce stubs: the real sCommerce is on the autoload path');
 
 it('registers once per container', function () {
     SCommerceBootstrap::register($this->app, FakeOrder::class, FakeOrderPayment::class);
@@ -528,4 +528,4 @@ it('does not load the adapter or touch boot without sCommerce', function () {
         ->and(class_exists(SCommerceBootstrap::ORDER_MODEL, false))->toBeFalse()
         ->and(afinaScheduled($app, 'afina:scommerce:scan'))->toBe([])
         ->and(afinaScheduled($app, 'afina:jobs:drain'))->toHaveCount(1);
-});
+})->skip(fn () => afinaRealSCommerce(), 'needs the sCommerce stubs: the real sCommerce is on the autoload path');
