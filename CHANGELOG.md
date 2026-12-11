@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: recording a refund's status after the provider answered is retried on a database deadlock (3 attempts, as the
+  journal write is) instead of failing the refund call with a raw database error.
 - Fixed: a refund replayed with its idempotency key returns the same refund after the payment gained another capture,
   instead of being refused with `capture_required`; a capture named on the replay must still be the refund's own.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.

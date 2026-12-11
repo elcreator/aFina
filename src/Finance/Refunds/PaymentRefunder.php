@@ -597,7 +597,7 @@ final class PaymentRefunder
                 + ($next === $row->status ? [] : RefundStatus::RECOVER_RESET));
 
             return $next !== $row->status;
-        });
+        }, 3); // retried on a deadlock like the journal write: it runs after the provider answered
     }
 
     /** A stored operation time, read in the timezone it was written in (the application's), as the runner reads it. */

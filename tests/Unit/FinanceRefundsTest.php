@@ -949,3 +949,24 @@ it('returns the refund of a replayed key after the payment gained a second captu
         ->and(afinaRefundRefusal(fn () => afinaRefund($payment, 5000, 'refund/813/1/nonce-b')))->toBe(RefundRefusedException::CAPTURE_REQUIRED)
         ->and($this->mock->refunds)->toHaveCount(1);
 });
+
+it('retries marking a refund unknown after a deadlock instead of surfacing the database error', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $thrown = false;
+    DB::listen(function ($query) use (&$thrown) {
+        if (!$thrown && str_starts_with(strtolower($query->sql), 'update "afina_refunds" set "status"')) {
+            $thrown = true;
+
+            throw new Illuminate\Database\QueryException('sqlite', $query->sql, $query->bindings,
+                new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'));
+        }
+    });
+
+    $outcome = afinaRefund($payment, 12500);
+
+    expect($thrown)->toBeTrue()
+        ->and($outcome->status)->toBe(RefundStatus::UNKNOWN)
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refunds)->toHaveCount(1);
+});
