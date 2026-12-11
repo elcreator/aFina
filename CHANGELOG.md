@@ -9,7 +9,8 @@
   available. The pepper must be backed up with the database and never rotated; without it, erasing fails closed and
   so does checking marks, except that checks answer "not erased" while no pepper is configured at all and `afina_erasure_marks` is empty
   (a configured but unusable pepper always fails closed). `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
-  optional `ErasurePepper`. See docs/privacy.md.
+  optional `ErasurePepper`. Run the migration with web processes and workers on the new code, or in maintenance
+  mode, not during a rolling deploy where old processes keep serving. See docs/privacy.md.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

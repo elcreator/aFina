@@ -56,6 +56,9 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
   overwrites it. Marks written before that migration are converted in place; the `keyed` column records which rows are
   done. If no usable pepper can be read or created, the migration fails and the marks stay unchanged. It never
   creates a replacement while keyed marks exist: restore the original pepper instead.
+- **Not during a rolling deploy.** Code from before this migration looks marks up by their plain digest, so while
+  the migration converts rows an old process no longer finds them. Run the migration with the site's web processes
+  and workers already on the new code, or in maintenance mode, not while old processes keep serving.
 - **Readable by every process.** The file is created with mode 0600 by the OS user that runs the migration, like
   the encryption secret helper. If the web server or the workers run as another user, give that user read access
   (for example change the file's owner or group), or set `AFINA_ERASURE_PEPPER` for all of them instead. When the
