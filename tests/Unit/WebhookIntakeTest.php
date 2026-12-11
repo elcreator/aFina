@@ -629,3 +629,16 @@ it('restores an expired body on a redelivery so the queued job can still run', f
         ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
         ->and($this->processor->results)->toHaveCount(1);
 });
+
+it('does not restore a body erased for a data subject on a natural-key redelivery', function () {
+    $intake = ($this->make)(262144, true, afinaIdleHandoff());
+    $body = ['id' => 'e1', 'type' => 'x', 'natural' => true, 'email' => 'jana@example.com'];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $erased = (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect(json_encode($erased))->toContain('"webhook_receipts":1')
+        ->and($again->status)->toBe(200)->and(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
+});
+

@@ -53,12 +53,16 @@ final class WebhookReceipts
         return $row === null ? null : ['id' => $row->id, 'state' => $row->state, 'body_hash' => $row->body_hash, 'duplicate' => true];
     }
 
-    /** Stores the body again on a redelivery of an unsettled receipt whose body expired, so its queued job can still run. */
+    /**
+     * Stores the body again on a redelivery of an unsettled receipt whose body expired, so its queued job can still
+     * run. A receipt erased for a data subject is left empty.
+     */
     public function restoreBody(string $id, VerifiedWebhook $webhook, string $rawBody): void
     {
         $stored = self::storedBody($webhook, $rawBody);
 
         DB::table(self::TABLE)->where('id', $id)->whereIn('state', ['received', 'failed'])->whereNull('body')
+            ->where('body_hash', '!=', self::erasedHash($id))
             ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'updated_at' => Carbon::now()]);
     }
 
@@ -91,6 +95,12 @@ final class WebhookReceipts
     public static function storedBody(VerifiedWebhook $webhook, string $rawBody): string
     {
         return $webhook->storedBody ?? $rawBody;
+    }
+
+    /** The `body_hash` a subject erasure leaves on a receipt. */
+    public static function erasedHash(string $id): string
+    {
+        return self::hash('erased:' . $id);
     }
 
     private static function hash(string $body): string

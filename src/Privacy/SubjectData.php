@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
+use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\Query\Builder;
@@ -143,7 +144,7 @@ final class SubjectData
 
             foreach ($rows['webhook_receipts'] as $r) {
                 $summary['webhook_receipts'] += $db->table('afina_webhook_receipts')->where('id', $r['id'])->update([
-                    'body' => null, 'body_hash' => 'sha256:' . hash('sha256', 'erased:' . $r['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
+                    'body' => null, 'body_hash' => WebhookReceipts::erasedHash((string) $r['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
                 ]);
             }
 
