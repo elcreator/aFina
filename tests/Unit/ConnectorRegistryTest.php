@@ -71,4 +71,12 @@ it('rejects invalid manifests', function (array $override) {
     'operation without scopes' => [['operations' => ['x' => ['class' => 'read']]]],
     'operation with empty scopes' => [['operations' => ['x' => ['class' => 'read', 'scopes' => []]]]],
     'operation with a PHP class instead of an operation class' => [['operations' => ['x' => ['class' => stdClass::class, 'scopes' => ['erp.order.read']]]]],
+    'money operation with an unknown kind' => [['operations' => ['x' => ['class' => 'financial_write', 'money' => 'payout', 'scopes' => ['payments.payout']]]]],
+    'money kind on a non-financial operation' => [['operations' => ['x' => ['class' => 'normal_write', 'money' => 'refund', 'scopes' => ['erp.order.create']]]]],
 ]);
+
+it('accepts a money operation that declares its kind', function () {
+    $manifest = afinaConnectorManifest(['operations' => ['give_back' => ['class' => 'financial_write', 'money' => 'refund', 'scopes' => ['payments.refund']]]]);
+
+    expect($manifest->operations['give_back']['money'])->toBe('refund');
+});

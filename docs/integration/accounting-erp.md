@@ -430,7 +430,8 @@ if ($result->succeeded()) {
 To let an operator start one of your operations through the `afina.operation.run` MCP tool, register an
 `OperationDescriptor` with `OperationRegistry::register()` (or declare it in your connector manifest's `operations`)
 and a handler implementing `OperationHandlerInterface` with `OperationHandlers::register($connector, $operation,
-$handler)`. Operations without a handler are listed but cannot be run. See [Operations](../operations.md#operations) and
+$handler)`. Operations without a handler are listed but cannot be run. A `FINANCIAL_WRITE` operation must declare its
+money kind (`money: 'refund'` or `'capture'`), or agents cannot start it. See [Operations](../operations.md#operations) and
 [AI agents (MCP)](../mcp.md#ai-agents-mcp).
 
 

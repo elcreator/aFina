@@ -136,8 +136,9 @@ it('seeds the stream counter once', function () {
 
     afinaMigration()->up();
 
-    expect(DB::table('afina_sequences')->get()->map(fn ($row) => (array) $row)->all())
-        ->toBe([['name' => 'stream', 'value' => 7]]);
+    // The wake signal counter is seeded by its own migration (K63b).
+    expect(DB::table('afina_sequences')->orderBy('name')->get()->map(fn ($row) => (array) $row)->all())
+        ->toBe([['name' => 'stream', 'value' => 7], ['name' => 'wake_signals', 'value' => 0]]);
 });
 
 it('stores every envelope member and the record metadata as event columns', function () {
