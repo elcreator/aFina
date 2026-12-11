@@ -7,7 +7,8 @@ use Elcreator\aFina\Connections\Connection;
 /**
  * Default handoff: processes inline, after the receipt is durable. An unprocessable event is
  * quarantined and answered 2xx. A crash leaves the receipt `failed` and is answered 503, as no
- * worker retries it: the sender's redelivery processes it again.
+ * worker retries it: the sender's redelivery processes it again. The receipt is claimed first, so a concurrent
+ * delivery of it is not processed twice: it reports `processing` and is answered 503 to come back later.
  */
 final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
 {
@@ -24,25 +25,29 @@ final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
     {
         $processor = $this->registry->processor($connection->provider());
 
-        if ($processor === null) {
-            $this->receipts->mark($receiptId, 'quarantined', 'no_processor');
+        if (!$this->receipts->claim($receiptId)) {
+            return $this->receipts->state($receiptId) ?? WebhookReceipts::PROCESSING;
+        }
 
-            return 'quarantined';
+        if ($processor === null) {
+            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'no_processor', [WebhookReceipts::PROCESSING]);
+
+            return WebhookReceipts::QUARANTINED;
         }
 
         try {
             $processor->process($connection, $webhook, $rawBody);
-            $this->receipts->mark($receiptId, 'processed');
+            $this->receipts->mark($receiptId, WebhookReceipts::PROCESSED, null, [WebhookReceipts::PROCESSING]);
 
-            return 'processed';
+            return WebhookReceipts::PROCESSED;
         } catch (UnprocessableWebhookException $e) {
-            $this->receipts->mark($receiptId, 'quarantined', $e->getMessage());
+            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, $e->getMessage(), [WebhookReceipts::PROCESSING]);
 
-            return 'quarantined';
+            return WebhookReceipts::QUARANTINED;
         } catch (\Throwable $e) {
-            $this->receipts->mark($receiptId, 'failed', $e::class);
+            $this->receipts->mark($receiptId, WebhookReceipts::FAILED, $e::class, [WebhookReceipts::PROCESSING]);
 
-            return 'failed';
+            return WebhookReceipts::FAILED;
         }
     }
 }

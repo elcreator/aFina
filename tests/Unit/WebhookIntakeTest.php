@@ -904,3 +904,59 @@ it('logs a verifier crash without the payload and answers 503 so the sender retr
         ->and(json_encode($logger->records))->not->toContain('4111')
         ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
 });
+
+it('does not run the processor for a concurrent delivery of a receipt being processed', function () {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $concurrent = null;
+    $calls = 0;
+    // The second delivery arrives while the first is still inside its processor.
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class ($this->processor, function () use (&$concurrent, $body) {
+        $concurrent ??= $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    }, $calls) implements ConnectorWebhookProcessorInterface {
+        public function __construct(private AfinaFactProcessor $inner, private Closure $during, private int &$calls)
+        {
+        }
+
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            if (++$this->calls === 1) {
+                ($this->during)();
+            }
+
+            $this->inner->process($connection, $webhook, $rawBody);
+        }
+    });
+
+    $first = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($calls)->toBe(1)
+        ->and($concurrent->status)->toBe(503)
+        ->and($first->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('does not let a late failed mark overwrite a processed receipt', function () {
+    $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $id = DB::table('afina_webhook_receipts')->value('id');
+
+    $this->receipts->mark($id, 'failed', RuntimeException::class);
+
+    expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'reason' => null]);
+});
+
+it('reclaims a receipt left processing past the claim lease by a redelivery', function (int $age, int $status, string $state, int $facts) {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned($body));
+    // A process that died mid-processing leaves the claim behind.
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'updated_at' => Carbon\Carbon::now()->subSeconds($age)]);
+
+    $response = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($response->status)->toBe($status)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe($state)
+        ->and($this->processor->results)->toHaveCount($facts);
+})->with([
+    'in flight' => [10, 503, 'processing', 0],
+    'abandoned' => [3600, 200, 'processed', 1],
+]);

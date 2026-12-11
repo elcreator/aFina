@@ -15,6 +15,16 @@ use Illuminate\Support\Str;
  */
 final class WebhookReceipts
 {
+    public const RECEIVED = 'received';
+    public const PROCESSING = 'processing';
+    public const PROCESSED = 'processed';
+    public const QUARANTINED = 'quarantined';
+    public const FAILED = 'failed';
+    /** States a delivery may still be processed from. */
+    public const UNSETTLED = [self::RECEIVED, self::FAILED];
+    /** A `processing` claim older than this is taken as abandoned by a dead process and may be claimed again. */
+    public const CLAIM_LEASE_SECONDS = 600;
+
     private const TABLE = 'afina_webhook_receipts';
 
     public function __construct(private ?Erasures $erasures = null)
@@ -37,10 +47,10 @@ final class WebhookReceipts
                 'environment' => $webhook->environment, 'dedup_key' => $dedup, 'event_type' => $webhook->eventType,
                 'body_hash' => $hash, 'body_size' => strlen($rawBody), 'body' => $stored,
                 'stored_body_hash' => $stored === null ? null : self::hash($stored), 'body_stored_at' => $stored === null ? null : $now,
-                'state' => 'received', 'received_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+                'state' => self::RECEIVED, 'received_at' => $now, 'created_at' => $now, 'updated_at' => $now,
             ]);
 
-            return ['id' => $id, 'state' => 'received', 'body_hash' => $hash, 'duplicate' => false];
+            return ['id' => $id, 'state' => self::RECEIVED, 'body_hash' => $hash, 'duplicate' => false];
         } catch (UniqueConstraintViolationException) {
             return $this->existing($connectionId, $webhook, $rawBody);
         }
@@ -67,7 +77,7 @@ final class WebhookReceipts
     {
         $stored = self::storedBody($webhook, $rawBody);
 
-        DB::table(self::TABLE)->where('id', $id)->whereIn('state', ['received', 'failed'])->whereNull('body')
+        DB::table(self::TABLE)->where('id', $id)->whereIn('state', self::UNSETTLED)->whereNull('body')
             ->where('body_hash', '!=', self::erasedHash($id))
             ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'body_stored_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
     }
@@ -86,7 +96,7 @@ final class WebhookReceipts
 
         DB::table(self::TABLE)->where('id', $id)->update([
             'body' => null, 'body_hash' => self::erasedHash($id), 'stored_body_hash' => null,
-            'state' => 'quarantined', 'reason' => 'erased', 'processed_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+            'state' => self::QUARANTINED, 'reason' => 'erased', 'processed_at' => Carbon::now(), 'updated_at' => Carbon::now(),
         ]);
 
         return true;
@@ -110,15 +120,41 @@ final class WebhookReceipts
         return DB::table(self::TABLE)->where('id', $id)->first();
     }
 
-    public function mark(string $id, string $state, ?string $reason = null): void
+    /**
+     * Takes an unsettled receipt (or one whose `processing` claim outlived CLAIM_LEASE_SECONDS) for processing.
+     * False when another delivery or worker holds it, or it is settled.
+     */
+    public function claim(string $id): bool
+    {
+        $now = Carbon::now();
+
+        return DB::table(self::TABLE)->where('id', $id)
+            ->where(fn ($q) => $q->whereIn('state', self::UNSETTLED)
+                ->orWhere(fn ($q) => $q->where('state', self::PROCESSING)->where('updated_at', '<', $now->copy()->subSeconds(self::CLAIM_LEASE_SECONDS))))
+            ->update(['state' => self::PROCESSING, 'updated_at' => $now]) === 1;
+    }
+
+    /**
+     * Moves the receipt to $state only from one of $from, so a late outcome never overwrites a settled one.
+     *
+     * @param list<string> $from
+     */
+    public function mark(string $id, string $state, ?string $reason = null, array $from = [self::RECEIVED, self::FAILED, self::PROCESSING]): bool
     {
         // A settled receipt is never processed again, so its body has no further use.
-        $settled = in_array($state, ['processed', 'quarantined'], true) ? ['body' => null] : [];
+        $settled = in_array($state, [self::PROCESSED, self::QUARANTINED], true) ? ['body' => null] : [];
 
-        DB::table(self::TABLE)->where('id', $id)->update($settled + [
+        return DB::table(self::TABLE)->where('id', $id)->whereIn('state', $from)->update($settled + [
             'state' => $state, 'reason' => $reason === null ? null : mb_substr($reason, 0, 255),
-            'processed_at' => $state === 'received' ? null : Carbon::now(), 'updated_at' => Carbon::now(),
-        ]);
+            'processed_at' => $state === self::RECEIVED ? null : Carbon::now(), 'updated_at' => Carbon::now(),
+        ]) === 1;
+    }
+
+    public function state(string $id): ?string
+    {
+        $state = DB::table(self::TABLE)->where('id', $id)->value('state');
+
+        return $state === null ? null : (string) $state;
     }
 
     /** The body the verifier wants kept (secrets removed), else the raw one. */

@@ -96,13 +96,16 @@ final class ConnectorWebhookIntake
             }
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
-            if (in_array($receipt['state'], ['received', 'failed'], true)
-                && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody)) {
-                if ($this->storeBody) {
+            // One still `processing` goes to the handoff too, which reclaims it only once its claim has expired.
+            $unsettled = in_array($receipt['state'], WebhookReceipts::UNSETTLED, true);
+
+            if (($unsettled && !$this->receipts->settleIfErased($receipt['id'], $connection->id(), $receipt['body_hash'], $request->rawBody))
+                || $receipt['state'] === WebhookReceipts::PROCESSING) {
+                if ($unsettled && $this->storeBody) {
                     $this->receipts->restoreBody($receipt['id'], $verified, $request->rawBody);
                 }
 
-                if ($this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+                if (self::unfinished($this->handOff($receipt['id'], $connection, $verified, $request->rawBody))) {
                     return self::retryLater();
                 }
             }
@@ -110,7 +113,7 @@ final class ConnectorWebhookIntake
             return new WebhookResponse(200, ['status' => 'duplicate']);
         }
 
-        if ($this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+        if (self::unfinished($this->handOff($receipt['id'], $connection, $verified, $request->rawBody))) {
             return self::retryLater();
         }
 
@@ -143,6 +146,12 @@ final class ConnectorWebhookIntake
         $this->handoff->handoff($receiptId, $connection, $webhook, $rawBody);
 
         return null;
+    }
+
+    /** A handoff that crashed, or found the receipt claimed by another delivery still processing it. */
+    private static function unfinished(?string $state): bool
+    {
+        return $state === WebhookReceipts::FAILED || $state === WebhookReceipts::PROCESSING;
     }
 
     private static function retryLater(): WebhookResponse

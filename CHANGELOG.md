@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: the synchronous connector webhook handoff claims a receipt (`received`/`failed` -> new state `processing`)
+  before running the processor, so concurrent deliveries of one event are processed once; the other is answered 503 and
+  comes back later. `WebhookReceipts::mark()` only moves a receipt from an expected prior state, so a late `failed` no
+  longer overwrites `processed`. A claim older than `WebhookReceipts::CLAIM_LEASE_SECONDS` (600) counts as abandoned
+  and a redelivery takes it over.
 - Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
   and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
   `bad_request`.
