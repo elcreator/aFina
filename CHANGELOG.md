@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: admin operations (agent tools and module) refuse a malformed `expected_revision` (anything but digits) on
+  mapping save and delete instead of reading it as 0, and an unknown `lane` filter of the delivery list instead of
+  showing the live lane. The count of dead deliveries on a saved mapping key no longer treats `%` and `_` in the key
+  as wildcards (`sku_1` no longer matches `skuX1`).
+- Changed: `MappingException`, `DeliveryException` and the new `InvalidOrderBackfillFilter` carry a typed `reason` /
+  `field`; the admin operations classify failures by it, not by message text (messages unchanged). The Deliveries tab
+  reads consumer ids with `Operations::consumerIds()` instead of the full per-consumer view. Removed
+  `Operations::errorCode()` (unused) and `Manager\Tabs::PAGE_SIZE` (use `Operations::PAGE_LIMIT`).
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled
