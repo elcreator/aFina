@@ -15,7 +15,10 @@ use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Events\PaymentFailed;
 use Elcreator\aFina\Finance\Events\PaymentRefunded;
+use Elcreator\aFina\Finance\Contracts\RecoversCreate;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\ProviderException;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundClaims;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
@@ -63,7 +66,8 @@ final class PaymentJournal
 
     private SubscriptionInvoices $invoices;
 
-    public function __construct(private EventPublisher $publisher, ?SubscriptionInvoices $invoices = null)
+    /** @param ProviderRegistry|null $providers tells which providers settle an unknown create by recovery; null: all do */
+    public function __construct(private EventPublisher $publisher, ?SubscriptionInvoices $invoices = null, private ?ProviderRegistry $providers = null)
     {
         $this->invoices = $invoices ?? new SubscriptionInvoices($publisher);
     }
@@ -181,7 +185,7 @@ final class PaymentJournal
             return self::DUPLICATE;
         }
 
-        if (PaymentStatus::fail($payment->status, $fact->paymentRef === $payment->uuid) === $payment->status) {
+        if (PaymentStatus::fail($payment->status, $fact->paymentRef === $payment->uuid && !$this->recoversCreate((string) $payment->provider)) === $payment->status) {
             return self::UNCHANGED;
         }
 
@@ -299,6 +303,20 @@ final class PaymentJournal
         }
 
         return self::APPLIED;
+    }
+
+    /** A provider with RecoversCreate settles an unknown create by its lookup on the next attempt, never by a failure fact. */
+    private function recoversCreate(string $provider): bool
+    {
+        if ($this->providers === null) {
+            return true;
+        }
+
+        try {
+            return $this->providers->provider($provider) instanceof RecoversCreate;
+        } catch (ProviderException) {
+            return true; // uninstalled package: leave the create for an operator
+        }
     }
 
     /**

@@ -50,8 +50,8 @@ final class PaymentStatus
 
     /**
      * The status to store when the provider proves the payment failed: a pending payment fails, and an
-     * `unknown` create too when the fact names the payment by its own reference ($byReference), since then
-     * the remote payment that create opened is the one that failed. Captured money stays captured, and a
+     * `unknown` create too when the fact names the payment by its own reference and its provider cannot look the
+     * create up ($byReference), since then the remote payment that create opened is the one that failed. Captured money stays captured, and a
      * create never sent (`created`) stays for its recovery.
      */
     public static function fail(string $current, bool $byReference = false): string

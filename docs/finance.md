@@ -74,10 +74,10 @@ operations come later.
   `CANCELED`. It gives a stable `providerFactId` (one per failure, e.g. `<event kind>:<session id>`), the remote
   payment id and/or the payment reference, the provider time and, as `reason`, a lowercase code of at most 64 bytes
   such as `insufficient_funds`, never message text (empty: `payment_failed`, `expired` or `canceled`). Money is not
-  needed. Only a `pending` payment fails, and an `unknown` create when the fact names it by its payment reference
-  (the remote payment that create opened failed, e.g. a GoPay create that timed out and later reports `CANCELED`):
-  a captured one, one whose create was never sent (`created`), or an `unknown` one linked only by remote id stays as
-  it is. A create answer that arrives after such a failure never revives the payment. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
+  needed. Only a `pending` payment fails, and an `unknown` create when the fact names it by its payment reference and
+  its provider has no `RecoversCreate` (the remote payment that create opened failed, e.g. a GoPay create that timed
+  out and later reports `CANCELED`): a captured one, one whose create was never sent (`created`), an `unknown` one
+  linked only by remote id, or one its provider's recovery settles on the next attempt stays as it is. A create answer that arrives after such a failure never revives the payment. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
   revive it, and money that arrives after all is still captured; it also fires `afina.PaymentCapturedAfterFailure`
   (see [events](events.md)), since the order may now be paid twice. Each failure publishes one `PaymentFailed`
   through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused

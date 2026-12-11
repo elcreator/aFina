@@ -256,9 +256,9 @@ waiting for the customer (see [Pending payments](../finance.md#pending-payments)
 - `EXPIRED` or `CANCELED` fails the payment and lets the order open the next attempt. Report it only when the
   remote payment can no longer take money; money that arrives after all is still recorded and reported for review.
 
-A failure notification (or lookup) that names an `unknown` create by `paymentRef` fails it, so a provider without
-idempotency or lookup at create (GoPay, Comgate) can close a create that timed out once it reports `CANCELED` or
-`EXPIRED`.
+A failure notification that names an `unknown` create by `paymentRef` fails it when the provider has no
+`RecoversCreate`, so a provider without idempotency or lookup at create (GoPay, Comgate) can close a create that timed
+out once it reports `CANCELED` or `EXPIRED`. With `RecoversCreate` the next attempt's recovery settles it, as before.
 
 `RefundRequest::$lines` lists the order lines a refund names (`line_key`, amount, quantity), empty when it names none;
 pass them on when the provider itemizes refunds.
