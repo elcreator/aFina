@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a subject erasure or export no longer takes the external refs of another entity type that shares a
+  local or external id with the subject (erasing customer 42 kept the refs of order 42); refs are matched by type and id.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

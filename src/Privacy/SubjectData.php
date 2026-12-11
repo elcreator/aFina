@@ -57,7 +57,7 @@ final class SubjectData
     public function find(SubjectSelector $subject): array
     {
         $db = $this->db();
-        [$identifiers, $typed, $locals] = $this->expand($db, $subject);
+        [$identifiers, $typed, $locals, $externals] = $this->expand($db, $subject);
         $needles = $this->needles($identifiers);
 
         $events = $db->table('afina_events')->where(fn (Builder $q) => $this->orLike($q, 'canonical_bytes', $needles)
@@ -70,7 +70,7 @@ final class SubjectData
         $eventIds = $events->pluck('event_id')->all();
 
         $rows = [
-            'external_refs' => collect($this->refs($db, $subject, $identifiers)),
+            'external_refs' => collect($this->refs($db, $subject, $locals, $externals)),
             'webhook_receipts' => $db->table('afina_webhook_receipts')->where(fn (Builder $q) => $this->orLike($q, 'body', $needles)
                 ->orWhereIn('dedup_key', $identifiers))->get(),
             'deliveries' => $eventIds === [] ? collect() : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)->get(),
@@ -262,24 +262,26 @@ final class SubjectData
     }
 
     /**
-     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>, 2: list<array{0: string, 1: string, 2: string}>} identifiers,
-     *         those with an entity type, and the local identities (named by the subject or bound to it by a reference) with
-     *         their source, '' when unknown
+     * @return array{0: list<string>, 1: list<array{0: ?string, 1: string}>, 2: list<array{0: string, 1: string, 2: string}>, 3: list<array{0: ?string, 1: string}>}
+     *         identifiers, those with an entity type, the local identities (named by the subject or bound to it by a reference) with
+     *         their source, '' when unknown, and the external ids with their entity type (null when the subject named them)
      */
     private function expand(DbConnection $db, SubjectSelector $subject): array
     {
         $locals = array_map(static fn (array $l) => [(string) $l['type'], (string) $l['id'], (string) ($l['source'] ?? '')], $subject->locals);
-        $typed = [...array_map(static fn (array $l) => [$l[0], $l[1]], $locals), ...array_map(static fn (string $e) => [null, $e], $subject->externals)];
+        $externals = array_map(static fn (string $e) => [null, $e], $subject->externals);
+        $typed = [...array_map(static fn (array $l) => [$l[0], $l[1]], $locals), ...$externals];
 
         foreach ($this->refs($db, $subject) as $ref) {
             $locals[] = [(string) $ref['local_type'], (string) $ref['local_id'], (string) $ref['source']];
+            $externals[] = [(string) $ref['entity_type'], (string) $ref['external_id']];
             $typed[] = [$ref['local_type'], (string) $ref['local_id']];
             $typed[] = [$ref['entity_type'], (string) $ref['external_id']];
         }
 
         $identifiers = array_values(array_unique(array_map(static fn (array $t) => $t[1], $typed)));
 
-        return [$identifiers, $typed, $locals];
+        return [$identifiers, $typed, $locals, $externals];
     }
 
     /**
@@ -303,12 +305,16 @@ final class SubjectData
     }
 
     /**
-     * @param list<string>|null $identifiers
+     * Refs of the subject; with the expanded identities also the refs bound to one of them, matched with its type
+     * (an order sharing a customer's id is another entity).
+     *
+     * @param list<array{0: string, 1: string, 2?: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals entity type null: any
      * @return list<array<string, mixed>>
      */
-    private function refs(DbConnection $db, SubjectSelector $subject, ?array $identifiers = null): array
+    private function refs(DbConnection $db, SubjectSelector $subject, array $locals = [], array $externals = []): array
     {
-        $query = $db->table('afina_external_refs')->where(function (Builder $q) use ($subject, $identifiers) {
+        $query = $db->table('afina_external_refs')->where(function (Builder $q) use ($subject, $locals, $externals) {
             foreach ($subject->locals as $l) {
                 $q->orWhere(fn (Builder $q) => $q->where('local_type', $l['type'])->where('local_id', $l['id']));
             }
@@ -317,8 +323,12 @@ final class SubjectData
                 $q->orWhereIn('external_id', $subject->externals);
             }
 
-            if ($identifiers !== null) {
-                $q->orWhereIn('external_id', $identifiers)->orWhereIn('local_id', $identifiers);
+            foreach ($locals as $l) {
+                $q->orWhere(fn (Builder $q) => $q->where('local_type', $l[0])->where('local_id', $l[1]));
+            }
+
+            foreach ($externals as [$type, $id]) {
+                $q->orWhere(fn (Builder $q) => $q->where('external_id', $id)->when($type !== null, fn (Builder $q) => $q->where('entity_type', $type)));
             }
         });
 

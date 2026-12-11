@@ -218,3 +218,34 @@ it('treats an erased email as erased in any case and spacing, other identifiers 
         ->and($erasures->isErased('Cus_AbC123'))->toBeTrue()
         ->and($erasures->isErased('cus_abc123'))->toBeFalse();
 });
+
+function afinaQa02Ref(string $provider, string $entityType, string $localType, string $localId, string $externalId): void
+{
+    DB::table('afina_external_refs')->insert(['id' => (string) Illuminate\Support\Str::uuid(), 'provider' => $provider, 'connection_id' => 'c1', 'environment' => 'live',
+        'source' => 'shop', 'entity_type' => $entityType, 'local_type' => $localType, 'local_id' => $localId, 'external_id' => $externalId, 'role' => '',
+        'created_at' => '2026-12-06 10:00:00', 'updated_at' => '2026-12-06 10:00:00']);
+}
+
+it('erases only the refs of the subject, not those of another type sharing an id', function () {
+    afinaQa02Ref('stripe', 'invoice', 'order', '42', 'in_ORDER42');
+    afinaQa02Ref('erp', 'product', 'product', '7', '42');
+    // The same customer under another provider and an alias of its external id still belong to it.
+    afinaQa02Ref('crm', 'contact', 'customer', '42', 'crm_JANA');
+    afinaQa02Ref('crm', 'customer', 'contact', '9', 'cus_JANA');
+
+    $result = $this->data->erase($this->jana, 'dpo', 'subject request');
+
+    expect($result['summary']['external_refs'])->toBe(3)
+        ->and(DB::table('afina_external_refs')->where('external_id', 'in_ORDER42')->count())->toBe(1)
+        ->and(DB::table('afina_external_refs')->where('external_id', '42')->count())->toBe(1)
+        ->and(DB::table('afina_external_refs')->whereIn('external_id', ['cus_JANA', 'crm_JANA'])->count())->toBe(0);
+});
+
+it('follows the local identity of an external-only subject to its other refs, typed', function () {
+    afinaQa02Ref('stripe', 'invoice', 'order', '42', 'in_ORDER42');
+    afinaQa02Ref('crm', 'contact', 'customer', '42', 'crm_JANA');
+
+    $refs = array_column($this->data->find(new SubjectSelector([], ['cus_JANA']))['rows']['external_refs'], 'external_id');
+
+    expect($refs)->toEqualCanonicalizing(['cus_JANA', 'crm_JANA']);
+});
