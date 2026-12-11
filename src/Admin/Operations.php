@@ -270,6 +270,23 @@ final class Operations
         return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices];
     }
 
+    /** The reviews for an agent, which cannot resolve translation keys: action labels and warnings come as text. */
+    public function reviewsForAgent(array $a): array
+    {
+        $result = $this->reviews($a);
+
+        foreach ($result['sources'] as &$source) {
+            foreach ($source['items'] as &$item) {
+                foreach ($item['actions'] as &$action) {
+                    $action['label'] = $this->translated($action['label'], [], $action['label']);
+                    $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
+                }
+            }
+        }
+
+        return $result;
+    }
+
     /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
     private static function reviewRow(ReviewSource $source, ReviewItem $item): array
     {

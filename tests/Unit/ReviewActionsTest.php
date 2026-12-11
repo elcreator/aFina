@@ -275,3 +275,27 @@ it('keeps the counts line of a source whose list fails while counting decisions'
     expect($result['counts']['flaky']['open'])->toBe(1)
         ->and($mailer->sent[0])->toContain('Flaky: 1 open')->not->toContain('wait for a decision');
 });
+
+it('gives an agent the action label and warning as text, falling back to the supplied text', function () {
+    $source = new class () implements ResolvesWithAction {
+        public function key(): string { return 'keyed'; }
+        public function label(): string { return 'Keyed'; }
+        public function openCount(?DateTimeInterface $since = null): int { return 1; }
+        public function open(int $page, array $filters = []): array
+        {
+            return $page > 1 ? [] : [new ReviewItem('1', 'X', 'o:1', Carbon::parse('2026-12-01'), 'T', '', [], [
+                ['key' => 'a', 'label' => 'aFina::global.review_digest_subject', 'confirm' => 'aFina::global.review_digest_intro'],
+                ['key' => 'b', 'label' => 'pkg::missing.label', 'confirm' => 'pkg::missing.warn'],
+            ])];
+        }
+        public function resolve(string $id, string $actor, string $reason): void {}
+        public function dismiss(string $id, string $actor, string $reason): void {}
+        public function resolveWith(string $id, string $action, string $actor, string $reason): void {}
+        public function find(string $id): ?ReviewItem { return null; }
+    };
+    $this->app->make(ReviewSources::class)->add($source);
+    $actions = afinaMcpCall(ReviewsTool::class, ['source' => 'keyed'])['data']['sources'][0]['items'][0]['actions'];
+
+    expect($actions[0])->toBe(['key' => 'a', 'label' => 'aFina: reviews need attention', 'confirm' => 'These reviews wait for an operator.'])
+        ->and($actions[1])->toBe(['key' => 'b', 'label' => 'pkg::missing.label', 'confirm' => 'pkg::missing.warn']);
+});

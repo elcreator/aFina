@@ -16,7 +16,7 @@ class ReviewsTool extends AfinaTool
 {
     protected function run(Operations $operations, array $args): array
     {
-        return $operations->reviews($args);
+        return $operations->reviewsForAgent($args);
     }
 
     /**
