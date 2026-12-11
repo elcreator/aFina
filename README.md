@@ -130,109 +130,108 @@ How the kernel is built and how the public aFina packages plug into it. The pack
 runs without any of them.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 170}}}%%
 flowchart LR
     subgraph site["Evolution CMS site"]
-        shop["sCommerce shop (optional)"]
-        manager["Manager module"]
-        cron["Scheduler and afina:deliver"]
-        agents["AI agents via eMCP (optional)"]
+        manager["`**Manager module** connections, deliveries, reviews`"]
+        agents["`**AI agents** through eMCP tools (optional)`"]
+        cron["`**CMS scheduler** and the afina:deliver worker`"]
+        shop["`**sCommerce shop** orders, customers, SKUs (optional)`"]
+    end
+
+    subgraph providers["Payment providers"]
+        kofi["`**aFinaKoFi** Ko-fi support, memberships, shop orders`"]
+        bmc["`**aFinaBuymeacoffee** Buy Me a Coffee support and memberships`"]
+        stripe["`**aFinaStripe** card and SEPA Direct Debit payments, refunds, subscriptions`"]
     end
 
     subgraph kernel["aFina kernel"]
-        direction TB
+        subgraph surfaces["Surfaces"]
+            admin["Admin operations"]
+            mcp["MCP tools"]
+            console["Console commands"]
+        end
+
+        subgraph governance["Governance"]
+            security["Permissions and secret masking"]
+            privacy["Minimisation, data subjects, retention"]
+            reviews["Reviews and digest"]
+        end
+
         subgraph intake["Intake"]
-            webhooks["Webhooks: verified receipts"]
             connectors["Connectors"]
+            webhooks["Webhooks: verified receipts"]
             facts["Facts: canonical, deduplicated"]
             commerce["Commerce and sCommerce adapter: order snapshots"]
         end
-        subgraph core["Durable core"]
-            events["Events and outbox"]
-            delivery["Delivery: consumers, leases, parking"]
-            jobs["Jobs: task queue"]
-            operations["Operations: idempotent remote calls, recovery"]
-        end
-        subgraph state["State"]
-            connections["Connections: secrets, OAuth"]
-            refs["References and mappings"]
-            documents["Legal documents"]
-            checkpoints["Checkpoints"]
-        end
+
         subgraph finance["Finance layer"]
             payments["Payments and captures"]
             refunds["Refunds"]
             subs["Subscriptions"]
             internal["Internal payments"]
         end
-        subgraph governance["Governance"]
-            security["Permissions and secret masking"]
-            privacy["Minimisation, data subjects, retention"]
-            reviews["Reviews and digest"]
+
+        subgraph core["Durable core"]
+            events["Events and outbox"]
+            delivery["Delivery: consumers, leases, parking"]
+            jobs["Jobs: task queue"]
+            operations["Operations: idempotent remote calls, recovery"]
         end
-        subgraph surfaces["Surfaces"]
-            admin["Admin operations"]
-            mcp["MCP tools"]
-            console["Console commands"]
+
+        subgraph state["State"]
+            connections["Connections: secrets, OAuth"]
+            refs["References and mappings"]
+            documents["Legal documents"]
+            checkpoints["Checkpoints"]
         end
+
         transport["Optional hosted transport"]
     end
 
-    subgraph providers["Payment providers"]
-        stripe["aFinaStripe"]
-        kofi["aFinaKoFi"]
-        bmc["aFinaBuymeacoffee"]
-    end
     subgraph books["Invoicing and accounting"]
-        fakturoid["aFinaFakturoid"]
-        efaktura["aFinaEfaktura"]
-        zoho["aZoho"]
-        dolibarr["aDolibarr"]
+        fakturoid["`**aFinaFakturoid** Czech invoices, proformas, tax documents in Fakturoid`"]
+        efaktura["`**aFinaEfaktura** Slovak Peppol e-invoices via efaktura.sk`"]
+        zoho["`**aZoho** Zoho Books accounting (early development)`"]
+        dolibarr["`**aDolibarr** paid orders as Dolibarr sales orders`"]
     end
     subgraph addons["Shop add-ons"]
-        voucher["aVoucher"]
-        subscriptions["aFinaSubscriptions"]
-        paywall["aPaywall"]
+        subscriptions["`**aFinaSubscriptions** memberships and recurring plans`"]
+        voucher["`**aVoucher** gift cards and promo codes`"]
+        paywall["`**aPaywall** paid access to content and digital products`"]
     end
 
-    shop --> commerce
     manager --> admin
     agents --> mcp
     cron --> console
+    shop --> commerce
+    kofi --> connectors
+    bmc --> connectors
+    stripe --> finance
+    finance ~~~ connectors
+    finance ~~~ mcp
+    finance ~~~ console
 
-    webhooks --> facts
-    connectors --> webhooks
-    facts --> events
+    mcp --> admin
+    admin --> security
+    admin --> reviews
+    console --> jobs
+    privacy --> events
+
+    connectors --> webhooks --> facts --> events
     commerce --> events
-    payments --> events
-    refunds --> events
-    subs --> events
-    internal --> events
-    events --> delivery
-    delivery --> operations
+    finance --> events
+
+    events --> delivery --> operations
     jobs --> operations
     operations --> connections
     operations --> refs
     delivery --> transport
-    admin --> security
-    mcp --> admin
-    console --> jobs
-    privacy --> events
-    reviews --> admin
 
-    stripe --> payments
-    stripe --> refunds
-    kofi --> connectors
-    bmc --> connectors
-    fakturoid --> delivery
-    fakturoid --> documents
-    efaktura --> delivery
-    efaktura --> documents
-    zoho --> delivery
-    zoho --> refs
-    dolibarr --> delivery
-    dolibarr --> refs
-    voucher --> internal
-    subscriptions --> subs
-    subscriptions --> refunds
+    delivery --> books
+    books <--> documents
+    books <--> refs
     delivery --> paywall
+    finance <--> subscriptions
+    finance <--> voucher
 ```
