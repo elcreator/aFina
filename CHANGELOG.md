@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `afina_events.correlation_id` and `afina_transactions.correlation_id` are `varchar(64)` (were `char(36)`), so a
+  correlation id of up to 64 bytes fits and is not padded on PostgreSQL.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
