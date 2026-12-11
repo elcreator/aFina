@@ -9,6 +9,7 @@ Developers of packages that sell subscriptions (for example aFinaSubscriptions a
 1. Build the provider first: [Payment provider](payment-provider.md).
 2. Add the recurring capability and open one order per period: [Recurring payments and one order per period](#recurring-payments-and-one-order-per-period).
 3. Refund a period as its order: [Refunds](../finance.md#refunds).
+4. Let customers ask for a refund (withdrawal, a trial that did not suit) and a manager decide: [Refund requests](#refund-requests).
 
 ## Recurring payments and one order per period
 
@@ -115,6 +116,28 @@ bill the next period. A package that refunds a period and then ends the subscrip
 4. **Alert the operator** (e.g. `cancel_failed` in the package's screen or log) while the cancel is not confirmed.
 5. **Retry** on a schedule and on the operator's button until it is confirmed. A period the provider bills meanwhile
    is still allocated (`allocate()`) so its money is booked, but it grants no access or credit; refund it the same way.
+
+### Refund requests
+
+A customer's withdrawal or "not for me" after a trial is not refunded by the package itself: `PaymentRefunder` acts only
+for a manager with `afina_refund`. The package records a request with `RefundRequests::create()` (reason `withdrawal` or
+`trial`, requester `customer`, its own package id and a stable key such as `withdrawal:<subscription>:<period>`, and as
+evidence what the customer confirmed, such as an acknowledged waiver), and a manager approves or rejects it in the
+Payments tab or over MCP ([Refund requests](../finance.md#refund-requests)). The package then:
+
+- emails the customer that the request was received on `RefundRequested`, and the decision on `RefundRequestDecided`:
+  for `rejected` the manager's `reason`; for `approved` the amount and `bank_days` (the text
+  `aFina::global.refund_bank_delay`) only when `refund_status` is not `failed` (an approval is announced only once its
+  refund was sent or failed, never while it is only reserved), or once `PaymentRefunded` of that
+  `refund_id` arrives. A refund that fails later (pending, then failed) publishes no second decision: watch the refund;
+- ends access or credit of an approved request from the refund itself (`PaymentRefunded` with the `invoice_ref`), and
+  cancels at the provider as below;
+- cancels its own waiting request with `RefundRequests::cancel()` when the customer takes it back.
+
+A refund made in the provider's dashboard creates no request: aFina records it as before, and the package sees it in
+`PaymentRefunded` and `RefundQueries::forInvoice()`. The package does not revoke credit or access for such a refund on
+its own: it proposes a revocation proportional to the refunded share of the period, rounded in the customer's favour,
+and a manager confirms it in the package's screen.
 
 ## Reference
 

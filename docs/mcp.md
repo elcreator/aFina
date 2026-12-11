@@ -24,6 +24,7 @@ explicit even for it.
 | `afina.consumers` | read | `afina_view` | |
 | `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
 | `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
+| `afina.refund_requests` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
 | `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
 | `afina.operations` | read | `afina_view` | |
 | `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
@@ -43,12 +44,18 @@ explicit even for it.
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
 | `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
+| `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
+| `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
 
 Write tools need eMCP's write tools enabled and the `mcp:write` scope; destructive ones also the destructive switch
 and `mcp:destructive`. On an eMCP too old to gate writes they are refused.
+
+The refund request decisions are separate tools so that the list stays read-only: an agent with only `afina_view` reads
+requests, and approving or rejecting one needs `afina_refund`, the destructive scope and the owner's confirmation.
+Every decision is logged as `aFina refund request decision`.
 
 `afina.connection.save` is a write tool whose `delete` (and any call carrying secrets) is destructive: such a call
 also needs eMCP's per-call permission (`CallPermissions::destructiveAllowed()`: destructive tools enabled and
