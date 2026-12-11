@@ -35,7 +35,8 @@ Reviewing the rows:
   `--erase=<id> --reason=... --force`. Erase changes the row the way the erasure changed its typed matches
   (tombstone, cleared body or snapshot, restricted document; an event's deliveries too). The subject's identifiers
   were already marked by the erasure. The decision is stored with actor, time and reason, and a decided row is no
-  longer listed. A row decided erase no longer shows up for any subject. Nothing is erased without a decision.
+  longer listed. An event decided erase is not listed again for any subject: its tombstone keeps amounts that may equal
+  an id. Nothing is erased without a decision.
 - The admin operations `subjectReview`, `subjectReviewRow` and `subjectReviewDecide` do the same.
 
 An assistant can run the review via MCP (opt-in, as below): `afina.subject.review` lists a page,
