@@ -44,6 +44,10 @@
   for a confirmation only on review actions the source flagged (a `confirm` warning, or `confirm: true`; new
   `ReviewAction::$needsConfirm`, also in `toArray()` as `needs_confirm`) and the server refuses a flagged action posted
   without it. The reason, Resolve, Dismiss and `afina.review.act` (explicit `confirm=true`) are unchanged.
+- Fixed: a cancelled remote history delivery that a later history decision queues again starts with a fresh wait
+  budget (`waits`, `first_wait_at` and the park columns are reset), like an operator redelivery.
+- Fixed: `afina:deliver` claims a batch consumer's deliveries only when their batch is sent, so a slow single
+  delivery of another consumer in the same round no longer lets a claimed batch run past its lease.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

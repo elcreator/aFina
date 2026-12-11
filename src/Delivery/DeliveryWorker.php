@@ -167,7 +167,8 @@ final class DeliveryWorker
             $capacity = min($this->roundSize($active), $limit - count($seen));
             $live = $capacity > 0 ? $this->candidates($capacity, $seen, $active, DeliveryLane::LIVE) : [];
             $held = $linger ? $this->lingering($live, count($live) >= $capacity, $now) : [];
-            [$stopped, $claimed] = $this->claimAll(array_values(array_diff(array_column($live, 'id'), $held)), DeliveryLane::LIVE, $seen, $report, $shouldStop);
+            $ready = array_values(array_filter($live, static fn (object $row) => !in_array($row->id, $held, true)));
+            [$stopped, $claimed] = $this->claimAll($ready, DeliveryLane::LIVE, $seen, $report, $shouldStop);
             $claimedAny = $claimedAny || $claimed > 0;
 
             // History only with what the round has left: one throttled batch per consumer.
@@ -179,16 +180,16 @@ final class DeliveryWorker
                         break;
                     }
 
-                    $ids = array_column($this->candidates($this->historyBatchSize($consumerId), $seen, [$consumerId], DeliveryLane::HISTORY), 'id');
+                    $rows = $this->candidates($this->historyBatchSize($consumerId), $seen, [$consumerId], DeliveryLane::HISTORY);
 
                     // Full batches only, so a batch that does not fit this run waits for the next one. The slot
                     // is taken only with due deliveries, so an empty pass cannot waste it.
-                    if ($ids === [] || count($ids) > $room || !$this->history->take($consumerId, count($ids), $now)) {
+                    if ($rows === [] || count($rows) > $room || !$this->history->take($consumerId, count($rows), $now)) {
                         continue;
                     }
 
-                    [$stopped, $claimed] = $this->claimAll($ids, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
-                    $this->history->release($consumerId, count($ids), $claimed, $now);
+                    [$stopped, $claimed] = $this->claimAll($rows, DeliveryLane::HISTORY, $seen, $report, $shouldStop);
+                    $this->history->release($consumerId, count($rows), $claimed, $now);
                     $claimedAny = $claimedAny || $claimed > 0;
 
                     if ($stopped) {
@@ -212,56 +213,84 @@ final class DeliveryWorker
 
     /**
      * Claims and runs the given deliveries of one lane, batching per consumer.
+     * A batch consumer's deliveries are claimed only when its batch is sent, so no lease waits behind other work.
      *
-     * @param list<string> $ids
+     * @param list<object{id: string, consumer_id: string}> $rows candidates in claim order
      * @param list<string> $seen
      * @return array{0: bool, 1: int} whether $shouldStop stopped it, and the deliveries claimed
      */
-    private function claimAll(array $ids, string $lane, array &$seen, DeliveryReport $report, ?callable $shouldStop): array
+    private function claimAll(array $rows, string $lane, array &$seen, DeliveryReport $report, ?callable $shouldStop): array
     {
-        /** @var array<string, list<Lease>> $batches */
+        /** @var array<string, list<string>> $batches */
         $batches = [];
         $sizes = [];
         $claimed = 0;
         $stopped = false;
 
-        foreach ($ids as $id) {
+        foreach ($rows as $row) {
             if ($shouldStop !== null && $shouldStop()) {
                 $stopped = true;
                 break;
             }
 
-            $seen[] = $id;
-            $lease = $this->claim($id, $report);
-
-            if ($lease === null) {
-                continue;
-            }
-
-            $claimed++;
-            $report->claimed++;
-            $this->runStats['history'] += $lease->lane === DeliveryLane::HISTORY ? 1 : 0;
-            $size = $sizes[$lease->consumerId] ??= $this->grouping($lease->consumerId, $lane);
+            $seen[] = $row->id;
+            $size = $sizes[$row->consumer_id] ??= $this->grouping($row->consumer_id, $lane);
 
             if ($size === 0) {
-                $report->record($this->process($lease));
+                $lease = $this->claimCounted($row->id, $report, $claimed);
+
+                if ($lease !== null) {
+                    $report->record($this->process($lease));
+                }
+
                 continue;
             }
 
-            $batches[$lease->consumerId][] = $lease;
+            $batches[$row->consumer_id][] = $row->id;
 
-            if (count($batches[$lease->consumerId]) >= $size) {
-                $this->processBatch($batches[$lease->consumerId], $report, $lane);
-                unset($batches[$lease->consumerId]);
+            if (count($batches[$row->consumer_id]) >= $size) {
+                $this->claimBatch($batches[$row->consumer_id], $report, $lane, $claimed);
+                unset($batches[$row->consumer_id]);
             }
         }
 
-        // Also when stopping: a claimed delivery is never left running until its lease runs out.
-        foreach ($batches as $leases) {
-            $this->processBatch($leases, $report, $lane);
+        // Also when stopping: the deliveries a stop interrupts still go in this run.
+        foreach ($batches as $ids) {
+            $this->claimBatch($ids, $report, $lane, $claimed);
         }
 
         return [$stopped, $claimed];
+    }
+
+    /** @param list<string> $ids */
+    private function claimBatch(array $ids, DeliveryReport $report, string $lane, int &$claimed): void
+    {
+        $leases = [];
+
+        foreach ($ids as $id) {
+            $lease = $this->claimCounted($id, $report, $claimed);
+
+            if ($lease !== null) {
+                $leases[] = $lease;
+            }
+        }
+
+        if ($leases !== []) {
+            $this->processBatch($leases, $report, $lane);
+        }
+    }
+
+    private function claimCounted(string $id, DeliveryReport $report, int &$claimed): ?Lease
+    {
+        $lease = $this->claim($id, $report);
+
+        if ($lease !== null) {
+            $claimed++;
+            $report->claimed++;
+            $this->runStats['history'] += $lease->lane === DeliveryLane::HISTORY ? 1 : 0;
+        }
+
+        return $lease;
     }
 
     /** Claims the next due delivery of a consumer that is not paused, without running it; live first. */
