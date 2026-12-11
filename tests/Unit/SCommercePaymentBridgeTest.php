@@ -1228,3 +1228,9 @@ it('refuses a refund event split over several allocations instead of guessing le
     expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'ledger_rejected'])
         ->and(afinaBridgeLedger($order->id))->toHaveCount(1);
 });
+
+it('does not mistake the stubs for the real sCommerce once they are loaded', function () {
+    $file = (new ReflectionClass('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface'))->getFileName();
+
+    expect(afinaRealSCommerce())->toBe(!str_ends_with(str_replace('\\', '/', $file), 'tests/Support/SCommerceStubs.php'));
+});

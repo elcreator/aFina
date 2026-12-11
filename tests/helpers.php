@@ -71,12 +71,18 @@ function afinaBoot(?string $file = null): Container
     return $container;
 }
 
-/** True when the core under test ships the real sCommerce (PHP 8.4 run), not the stubs of tests/Support. */
-/** One rule for every sCommerce test support file: the real sCommerce on PHP 8.4+ when installed, else stubs and fakes. */
+/**
+ * One rule for every sCommerce test support file: the real sCommerce on PHP 8.4+ when installed, else stubs and fakes.
+ * Decided once, before any stub can declare the interface (the stubs would otherwise look like the real package).
+ */
 function afinaRealSCommerce(): bool
 {
-    return PHP_VERSION_ID >= 80400 && interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface');
+    static $real = null;
+
+    return $real ??= PHP_VERSION_ID >= 80400 && interface_exists('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface');
 }
+
+afinaRealSCommerce();
 
 /** Moves the test clock forward. */
 function afinaAdvance(int $seconds): void
