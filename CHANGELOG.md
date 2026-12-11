@@ -2,6 +2,116 @@
 
 ## Unreleased
 
+- Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
+  `docs/architecture.md`.
+- Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with
+  `CapturesApproval`, queueing one capture, so an approval whose notification was lost is still captured before the
+  provider reverses it. A lookup repeating the approval leaves a queued capture and its backoff as they are. A lookup
+  also applies `CAPTURE_REVERSED` naming its capture for a partially captured payment.
+- Added: operator cancel of a pending payment. Optional `Finance\Contracts\CancelsPayment` (`cancelPayment()`,
+  answers `PaymentCancelResult::canceled()`, `alreadyFinal()` or `unknown()`) lets a provider close a payment still
+  open; `Finance\Payments\PaymentCancels` calls it once per payment through the `OperationRunner` (financial write,
+  recovery through `ReportsPaymentStatus`), only on an operator's request (Payments tab or MCP `afina.payment.cancel`,
+  `afina_manage`, reason and confirm required, audited; columns `afina_payments.cancel_requested_at`,
+  `cancel_requested_by`, `cancel_reason`). Refused while an approval capture is queued or in flight; a queued
+  capture in turn waits until a sent cancel is settled (`PaymentCancels::settleSent()`): a status lookup proving the
+  payment open and `APPROVED` 15 minutes after the dispatch ends the cancel as not effective, and a provider without
+  a lookup flags the payment `capture_error = cancel_unresolved` for an operator. Kernel contract
+  `Payments\PaymentCancellations`. `MockPaymentProvider` implements it.
+- Fixed: connection settings are compared without regard to the key order of nested objects, so a database that
+  reorders stored JSON keys (MySQL) no longer makes a repeated config sync or an unchanged manager form save look like
+  a change and raise the config revision.
+- Fixed: a wake that finds a matching delivery running is no longer lost. `Parking::wake()`, `DeliveryOperations::wake()`
+  and `wakeParked()` mark it (column `afina_deliveries.wake_pending_at`, cleared at each claim and by any outcome), and a
+  park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
+  the marked deliveries as a `wake_deferred` action.
+- Fixed: a `Parking::wake()` of a subject that a running delivery parks on only later in that run, such as a review
+  item it opened and an operator closed, is no longer left to the safety recheck; nor is a `DeliveryOperations::wake()`
+  by subject. Non-event wakes leave a signal
+  (table `afina_wake_signals`, counter `wake_signals` in `afina_sequences`), and a park under a lease claimed before
+  the signal is due at once. The worker deletes signals older than its lease plus a day. In a transaction that both
+  publishes and wakes, publish first.
+  the marked deliveries as a `wake_deferred` action. A first park on a subject the running delivery is not yet
+  indexed on still relies on the recheck or `$wakeAt`.
+- Added: review actions. Optional `Review\ResolvesWithAction` (`find`, `resolveWith`) and optional `ReviewItem`
+  arguments `actions` (`Review\ReviewAction`: key, label, confirm warning) and `closableBy` (`any` or
+  `actions_only`). The Reviews tab shows each action as a button (route `reviews/act`), MCP gets the destructive
+  `afina.review.act` (`afina_manage`), and the digest counts reviews waiting for a decision. aFina refuses an action
+  the review does not offer and Resolve or Dismiss of an `actions_only` review without calling the source. Sources
+  without the interface work as before.
+- Changed: `afina.review.act` takes `reason` as optional, so an agent can skip it when the owner says so instead of
+  inventing text; the source then gets an empty reason. `confirm=true` stays required, and the manager screen still
+  requires a reason.
+- Added: setting `reviews.confirm_all_actions` (default `true`, today's behaviour). Set to `false`, the manager asks
+  for a confirmation only on review actions the source flagged (a `confirm` warning, or `confirm: true`; new
+  `ReviewAction::$needsConfirm`, also in `toArray()` as `needs_confirm`) and the server refuses a flagged action posted
+  without it. The reason, Resolve, Dismiss and `afina.review.act` (explicit `confirm=true`) are unchanged.
+- Fixed: a cancelled remote history delivery that a later history decision queues again starts with a fresh wait
+  budget (`waits`, `first_wait_at` and the park columns are reset), like an operator redelivery.
+- Fixed: `afina:deliver` claims a batch consumer's deliveries only when their batch is sent, so a slow single
+  delivery of another consumer in the same round no longer lets a claimed batch run past its lease.
+- Fixed: the synchronous connector webhook handoff claims a receipt (`received`/`failed` -> new state `processing`)
+  before running the processor, so concurrent deliveries of one event are processed once; the other is answered 503 and
+  comes back later. `WebhookReceipts::mark()` only moves a receipt from an expected prior state, so a late `failed` no
+  longer overwrites `processed`. A claim older than `WebhookReceipts::CLAIM_LEASE_SECONDS` (600) counts as abandoned
+  and a redelivery takes it over. The queued `WebhookJobHandler` claims the receipt the same way: one held by another
+  run is retried after the lease, and an abandoned claim is reclaimed instead of being reported as done.
+  Each claim carries a token (new column `afina_webhook_receipts.claim_token`) that settling the receipt requires, so an
+  owner whose claim was taken over after the lease can no longer overwrite the new owner's outcome.
+  A queued job that finds the receipt claimed waits for that claim's lease with the new `Jobs\JobOutcome::deferred()`,
+  which spends no attempt, so its last attempt no longer goes `dead` while the claim is still live.
+  Only a settled receipt ends such a job: one found back in `received`/`failed` after a lost claim or a takeover is run
+  again, instead of the job reporting success over an unprocessed event.
+  A redelivery also stores again the purged body of a receipt still `processing`, leaving its claim token and lease
+  as they are, so the job that reclaims it later finds the body; an erased receipt's body is never restored.
+- Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
+  and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
+  `bad_request`.
+- Fixed: `ConnectionManager::update()` saves the settings and the secrets in one transaction; a secrets revision
+  conflict no longer leaves the new settings saved behind the reported failure.
+- Added: `Connections\RevisionConflictException` (a `ConnectionException`), thrown by `ConnectionRepository` for a
+  stale config or credentials revision; `ConnectionManager` no longer recognises conflicts by the message text.
+- Fixed: the observe view now lists in `transport.redactions` every payload value it drops, also a malformed `status`, `amount_minor`, `currency`, `environment` or `backfill` and the unused keys of `money`.
+- Changed: the minimiser masks an int or float on a masked path as a string (last 4 characters visible) instead of passing it through unmasked.
+- Fixed: the minimiser's `mask` works on characters, not bytes, so a masked multibyte value (Cyrillic, emoji) is no longer cut mid-character and the delivery no longer fails on invalid UTF-8.
+- Fixed: admin operations (agent tools and module) refuse a malformed `expected_revision` (anything but digits) on
+  mapping save and delete instead of reading it as 0, and an unknown `lane` filter of the delivery list instead of
+  showing the live lane. The count of dead deliveries on a saved mapping key no longer treats `%` and `_` in the key
+  as wildcards (`sku_1` no longer matches `skuX1`).
+- Changed: `MappingException`, `DeliveryException` and the new `InvalidOrderBackfillFilter` carry a typed `reason` /
+  `field`; the admin operations classify failures by it, not by message text (messages unchanged). The Deliveries tab
+  reads consumer ids with `Operations::consumerIds()` instead of the full per-consumer view. Removed
+  `Operations::errorCode()` (unused) and `Manager\Tabs::PAGE_SIZE` (use `Operations::PAGE_LIMIT`).
+- Added: Finance logs a warning with the exception class (never the payload) when a webhook receipt fails to process,
+  a verified webhook cannot be stored (the 503 answer) or a refund recovery attempt fails, on `delivery.log_channel`.
+- Fixed: recording a refund's status after the provider answered is retried on a database deadlock (3 attempts, as the
+  journal write is) instead of failing the refund call with a raw database error.
+- Fixed: a refund replayed with its idempotency key returns the same refund after the payment gained another capture,
+  instead of being refused with `capture_required`; a capture named on the replay must still be the refund's own.
+- Changed: erasure marks are keyed: HMAC-SHA256 of the identifier's SHA-256 digest under a new erasure pepper
+  (`AFINA_ERASURE_PEPPER`, else `core/custom/afina-erasure.pepper`), so an erased email or id cannot be confirmed by
+  guessing. A migration creates the pepper file when none is configured and converts existing marks in place (new
+  column `afina_erasure_marks.keyed`); it fails, leaving them unchanged, when old marks exist and no pepper is
+  available, or when a configured pepper is malformed; on a fresh install where no pepper can be created it only logs a
+  warning, and erasing is refused until one is set. The pepper must be backed up with the database and never rotated; without it, erasing fails closed and
+  so does checking marks, except that checks answer "not erased" while no pepper is configured at all and `afina_erasure_marks` is empty
+  (a configured but unusable pepper always fails closed). `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
+  optional `ErasurePepper`. Run the migration with web processes and workers on the new code, or in maintenance
+  mode, not during a rolling deploy where old processes keep serving. See docs/privacy.md.
+- Breaking: a `financial_write` connector operation (manifest or `OperationDescriptor`) must declare the money it
+  moves, `'money' => 'refund'` or `'capture'`; `afina.operation.run` takes the agent permission from that kind instead
+  of looking for "refund" or "capture" in the operation name or scope, and refuses money operations without one.
+  An unknown kind, or a kind on a non-financial operation, is an invalid manifest.
+- Breaking for MCP callers: `afina.operation.run` of a money operation needs `confirm: true`; without it the call is
+  refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and arguments would run.
+  The message shows the arguments whole and verbatim as JSON; only values under secret-like key names (token, password,
+  api_key, ...) are masked, so a free-text value that holds a secret is shown. Arguments over 1000 bytes of JSON are
+  refused instead.
+- Breaking for MCP callers: a money operation through `afina.operation.run` is a destructive call and needs eMCP's
+  destructive permission (`security.enable_destructive_tools`, `mcp:destructive`); normal writes are unchanged.
+- Fixed: the connection view sorts connector check details by key before keeping the first 20, so MySQL's reordered JSON keys show the same checks as SQLite and PostgreSQL.
+- Fixed: `afina_events.correlation_id` and `afina_transactions.correlation_id` are `varchar(64)` (were `char(36)`), so a
+  correlation id of up to 64 bytes fits and is not padded on PostgreSQL.
 - Changed: README states PostgreSQL support next to MySQL and MariaDB.
 - Fixed: on MySQL and MariaDB a job heartbeat or progress report within the same second as the previous renewal
   counted as a lost lease (the update changed no row), so a long job such as the order backfill gave up and retried.

@@ -36,7 +36,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Operations with an external service](docs/operations.md#operations): at most once per idempotency key, recoverable when the outcome is unknown.
 - [Background jobs](docs/operations.md#background-jobs): a queue drained from the CMS scheduler.
 - [sCommerce adapter](docs/scommerce-adapter.md): orders of an existing shop, optional.
-- [Integrating a package](docs/integration.md): the guide for provider and consumer packages.
+- [Architecture](docs/architecture.md), [Integrating a package](docs/integration.md): the guide for provider and consumer packages.
 - [Integration by case](docs/integration/README.md): shop, payment provider, accounting and ERP, subscriptions, analytics, operator.
 
 ### Legal documents
@@ -124,3 +124,15 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 ## License
 
 [GPL-3.0-or-later](LICENSE)
+
+## Architecture
+
+How the kernel is built and how the public aFina packages plug into it. The packages are installed separately; aFina
+runs without any of them.
+
+[![aFina architecture](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/architecture.svg)](https://raw.githubusercontent.com/elcreator/videoassets/main/aFina/architecture.svg)
+
+An arrow from A to B means that A sends B requests or data at runtime; a two-way arrow means both do.
+
+The same diagram as text is in [Architecture](docs/architecture.md); animated walkthroughs of the main flows are in
+[Videos](docs/videos.md#architecture-walkthroughs).

@@ -3,6 +3,7 @@
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\RevisionConflictException;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Support\Facades\DB;
 
@@ -193,4 +194,14 @@ it('accepts the degraded status', function () {
     $id = $this->repo->upsert($this->change)->id();
 
     expect($this->repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'degraded', null, 0))->status())->toBe('degraded');
+});
+
+it('throws a typed revision conflict for stale settings, credentials and deletes', function () {
+    $id = $this->repo->upsert($this->change)->id();
+    $this->repo->replaceCredentials($id, 0, ['api_key' => AFINA_REPO_SECRET]);
+
+    expect(fn () => $this->repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'active', null, 5)))->toThrow(RevisionConflictException::class)
+        ->and(fn () => $this->repo->replaceCredentials($id, 0, ['api_key' => 'x']))->toThrow(RevisionConflictException::class)
+        ->and(fn () => $this->repo->delete($id, 5))->toThrow(RevisionConflictException::class)
+        ->and(is_subclass_of(RevisionConflictException::class, ConnectionException::class))->toBeTrue();
 });

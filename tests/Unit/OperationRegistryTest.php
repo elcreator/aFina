@@ -76,6 +76,22 @@ it('adds package operations and refuses duplicates', function () {
         ->and(fn () => new OperationDescriptor('x', 'read', ''))->toThrow(InvalidArgumentException::class);
 });
 
+it('carries the declared money kind from a manifest and a registration', function () {
+    $this->connectors->register(afinaOpsManifest('stripe', [
+        'give_back' => ['class' => 'financial_write', 'money' => 'refund', 'scopes' => ['payments.refund']],
+    ]));
+    $this->registry->register(new OperationDescriptor('settle', 'FINANCIAL_WRITE', 'payments.settle', 1, '', 'capture'));
+
+    $found = $this->registry->find('stripe', 'give_back')[0];
+
+    expect($found->money)->toBe('refund')
+        ->and($found->toArray())->toMatchArray(['money' => 'refund'])
+        ->and($this->registry->find('', 'settle')[0]->money)->toBe('capture')
+        ->and($this->registry->find('dolibarr', 'export_order')[0]->toArray())->not->toHaveKey('money')
+        ->and(fn () => new OperationDescriptor('x', 'FINANCIAL_WRITE', 'payments.payout', 1, '', 'payout'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => new OperationDescriptor('x', 'NORMAL_WRITE', 'erp.order.create', 1, '', 'refund'))->toThrow(InvalidArgumentException::class);
+});
+
 it('keeps local checkout scopes out of what hello announces', function () {
     $this->registry->register(new OperationDescriptor('start_checkout', 'financial_write', 'payments.initiate'));
     $this->registry->register(new OperationDescriptor('authorize', 'financial_write', 'payments.authorize'));

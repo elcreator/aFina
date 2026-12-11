@@ -7,7 +7,7 @@ use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 

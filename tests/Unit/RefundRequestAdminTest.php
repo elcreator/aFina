@@ -150,7 +150,7 @@ it('lets a manager finish an approval that died before its refund was reserved, 
 });
 
 it('pages the refund requests of the Payments tab', function () {
-    $ids = array_map(static fn (int $i) => afinaAdminRequest('withdrawal/' . $i, 100), range(1, \Elcreator\aFina\Manager\Tabs::PAGE_SIZE + 1));
+    $ids = array_map(static fn (int $i) => afinaAdminRequest('withdrawal/' . $i, 100), range(1, \Elcreator\aFina\Admin\Operations::PAGE_LIMIT + 1));
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::REFUND]);
     $first = afinaManagerGet(['tab' => 'payments'])->getContent();
     $second = afinaManagerGet(['tab' => 'payments', 'request_page' => '2'])->getContent();

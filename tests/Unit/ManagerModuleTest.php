@@ -159,7 +159,7 @@ it('returns the connector check details redacted and bounded, and shows them on 
 
     $many = [];
     for ($i = 0; $i < 30; $i++) {
-        $many['k' . $i] = $i;
+        $many['z' . $i] = $i;
     }
     $repository->recordCheck($id, ['status' => 'active', 'checked' => true, 'message' => 'ok', 'checks' => [
         'webhook_url' => 'https://shop.example.test/webhooks/kofi', 'intake' => 'missing', 'flag' => true, 'none' => null,
@@ -381,9 +381,10 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'index' => 'get', 'documentFile' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
         'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
-        'refundRequestApprove' => 'post', 'refundRequestReject' => 'post', 'deadlineWaive' => 'post',
+        'refundRequestApprove' => 'post', 'paymentCancel' => 'post', 'refundRequestReject' => 'post', 'deadlineWaive' => 'post',
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
+        'reviewAct' => 'post',
         'oauthConnect' => 'post', 'oauthCallback' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
@@ -600,4 +601,24 @@ it('tells how many quarantined notifications the payments tab leaves out and how
 
     expect($html)->toContain('Showing the newest 50 of 60.')->toContain('php artisan afina:finance-receipts --list')
         ->toContain('evt_q_60')->not->toContain('evt_q_10<');
+});
+
+it('shows the same twenty check details whatever order the database returns the keys in', function () {
+    $repository = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class);
+    $admin = fn () => new \Elcreator\aFina\Admin\ConnectionAdmin($this->app, new \Elcreator\aFina\Admin\Access(7), null);
+    $id = $this->connection->id();
+    $checks = [];
+    for ($i = 0; $i < 30; $i++) {
+        $checks['check_' . str_pad((string) $i, 2, '0', STR_PAD_LEFT)] = $i;
+    }
+    $shown = function (array $map) use ($repository, $admin, $id) {
+        $repository->recordCheck($id, ['status' => 'active', 'checked' => true, 'message' => 'ok', 'checks' => $map], null);
+
+        return $admin()->view($repository->get($id))['last_check']['checks'];
+    };
+    $original = $shown($checks);
+    // A reverse stands in for any storage reordering, such as MySQL's shorter-keys-first JSON.
+    $reordered = $shown(array_reverse($checks, true));
+
+    expect(array_keys($reordered))->toBe(array_keys($original))->and(array_key_first($original))->toBe('check_00');
 });
