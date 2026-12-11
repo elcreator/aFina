@@ -720,3 +720,21 @@ it('backfills late captures stored before the review columns', function () {
         ->and((new LateCaptures())->openCount())->toBe(2);
 });
 
+it('opens a reviewed late capture again on a later capture of a payment failed before failure_outcome existed', function () {
+    $reviews = new LateCaptures();
+    $payment = afinaPolledPay();
+    $remote = afinaFinancePayment($payment)->remote_payment_id;
+    DB::table('afina_payments')->where('uuid', $payment)->update(['status' => 'failed', 'failure_code' => 'declined']);
+    $capture = fn (string $part) => DB::transaction(fn () => $this->app->make(PaymentJournal::class)->apply(afinaPolledConnection(),
+        new ProviderFact(FactKind::CAPTURE, 'capture-' . $part . ':' . $remote, $remote, $payment, new Money(1500, 'EUR'), '2026-12-06T10:02:00.000Z'), 'finance-receipt:' . $part));
+
+    $capture('a');
+    $reviews->resolve($payment, '42', 'Refunded the second payment at the provider.');
+    Carbon::setTestNow('2026-12-06 10:20:00');
+    $capture('b');
+
+    expect(afinaFinancePayment($payment)->failure_outcome)->toBeNull()
+        ->and(afinaFinancePayment($payment)->captured_minor)->toBe(3000)
+        ->and($reviews->openCount())->toBe(1);
+});
+
