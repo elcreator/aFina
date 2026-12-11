@@ -16,8 +16,16 @@ final readonly class ReviewItem
      * @param string $title one line
      * @param string $remedy what to do, as finished text in the operator's language
      * @param array<string, scalar|null> $details safe facts (amounts, ids, dates)
+     * @param list<ReviewAction|array{key: string, label: string, confirm?: string}> $actions decisions shown as buttons (needs ResolvesWithAction)
+     * @param string $closableBy `any`, or `actions_only`: Resolve and Dismiss are refused, only an action closes it
      */
     public const MAX_ID_BYTES = 1024;
+    public const MAX_ACTIONS = 10;
+    public const CLOSABLE_ANY = 'any';
+    public const CLOSABLE_ACTIONS_ONLY = 'actions_only';
+
+    /** @var list<ReviewAction> */
+    public array $actions;
 
     public function __construct(
         public string $id,
@@ -27,14 +35,53 @@ final readonly class ReviewItem
         public string $title,
         public string $remedy = '',
         public array $details = [],
+        array $actions = [],
+        public string $closableBy = self::CLOSABLE_ANY,
     ) {
         // the id goes back to resolve()/dismiss() as shown, so it is never cut: a source keeps it within the limit
         if ($id === '' || strlen($id) > self::MAX_ID_BYTES) {
             throw new \InvalidArgumentException('A review id is 1 to ' . self::MAX_ID_BYTES . ' bytes.');
         }
+
+        $list = [];
+
+        foreach (array_values($actions) as $action) {
+            $action = ReviewAction::from($action);
+
+            if (isset($list[$action->key])) {
+                throw new \InvalidArgumentException("The review action {$action->key} is listed twice.");
+            }
+
+            $list[$action->key] = $action;
+        }
+
+        if (count($list) > self::MAX_ACTIONS) {
+            throw new \InvalidArgumentException('A review has at most ' . self::MAX_ACTIONS . ' actions.');
+        }
+
+        if (!in_array($closableBy, [self::CLOSABLE_ANY, self::CLOSABLE_ACTIONS_ONLY], true)) {
+            throw new \InvalidArgumentException('closableBy is any or actions_only.');
+        }
+
+        if ($closableBy === self::CLOSABLE_ACTIONS_ONLY && $list === []) {
+            throw new \InvalidArgumentException('A review closable only through an action needs an action.');
+        }
+
+        $this->actions = array_values($list);
     }
 
-    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>} */
+    public function action(string $key): ?ReviewAction
+    {
+        foreach ($this->actions as $action) {
+            if ($action->key === $key) {
+                return $action;
+            }
+        }
+
+        return null;
+    }
+
+    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string}>, closable_by: string} */
     public function toArray(): array
     {
         $details = [];
@@ -53,6 +100,8 @@ final readonly class ReviewItem
             'title' => SecretMask::redact($this->title, 200),
             'remedy' => SecretMask::redact($this->remedy, 1000),
             'details' => $details,
+            'actions' => array_map(static fn (ReviewAction $a) => $a->toArray(), $this->actions),
+            'closable_by' => $this->closableBy,
         ];
     }
 }

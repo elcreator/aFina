@@ -59,9 +59,11 @@ use Elcreator\aFina\SCommerce\OrderBackfillException;
 use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -252,7 +254,7 @@ final class Operations
 
                 if ($only === '' || $only === $key) {
                     $items = array_slice($source->open($page, $code === '' ? [] : ['code' => $code]), 0, ReviewSource::PAGE_SIZE);
-                    $entry['items'] = array_map(static fn ($item) => $item->toArray(), $items);
+                    $entry['items'] = array_map(static fn ($item) => self::reviewRow($source, $item), $items);
                     $entry['has_more'] = count($items) >= ReviewSource::PAGE_SIZE;
                 }
             } catch (\Throwable $e) {
@@ -266,6 +268,19 @@ final class Operations
         }
 
         return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices];
+    }
+
+    /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
+    private static function reviewRow(ReviewSource $source, ReviewItem $item): array
+    {
+        $row = $item->toArray();
+
+        if (!$source instanceof ResolvesWithAction) {
+            $row['actions'] = [];
+            $row['closable_by'] = ReviewItem::CLOSABLE_ANY;
+        }
+
+        return $row;
     }
 
     /** A source whose label fails is shown by its key, not as a broken tab. */
@@ -1167,6 +1182,13 @@ final class Operations
         $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
 
         try {
+            // the source's own record decides, never the form: an actions_only review is refused before the source is called
+            $item = $source instanceof ResolvesWithAction ? $this->openReview($source, $id) : null;
+
+            if ($item?->closableBy === ReviewItem::CLOSABLE_ACTIONS_ONLY) {
+                throw AdminFailure::refused('This review closes only through one of its actions: ' . implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) . '.');
+            }
+
             $status === 'resolved' ? $source->resolve($id, $this->access->actorId(), $reason) : $source->dismiss($id, $this->access->actorId(), $reason);
         } catch (ReviewException $e) {
             throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
@@ -1175,6 +1197,52 @@ final class Operations
         $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => $status, 'actor' => $this->access->actorId()]);
 
         return ['source' => $key, 'id' => $id, 'status' => $status];
+    }
+
+    /**
+     * Closes an open review through one of its actions (Review\ResolvesWithAction), such as "duplicate" or
+     * "both refunds are real". The action must be one the source lists for this review now.
+     *
+     * @param array<string, mixed> $a source, id, action, reason, confirm
+     */
+    public function reviewAct(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $key = $this->required($a, 'source', 64);
+        $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
+        $id = (string) $a['id'];
+        $action = $this->required($a, 'action', ReviewAction::MAX_KEY_BYTES);
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
+
+        if (!$source instanceof ResolvesWithAction) {
+            throw AdminFailure::invalid('action', 'The review source "' . $key . '" has no review actions; resolve or dismiss the review.');
+        }
+
+        try {
+            $item = $this->openReview($source, $id);
+
+            if ($item->action($action) === null) {
+                throw AdminFailure::invalid('action', 'Unknown action "' . SecretMask::redact($action, 64) . '" for this review; it offers: '
+                    . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
+            }
+
+            $source->resolveWith($id, $action, $this->access->actorId(), $reason);
+        } catch (ReviewException $e) {
+            throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        }
+
+        $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action, 'actor' => $this->access->actorId()]);
+
+        return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action];
+    }
+
+    /** @throws AdminFailure when the source no longer has this review open */
+    private function openReview(ResolvesWithAction $source, string $id): ReviewItem
+    {
+        return $source->find($id) ?? throw AdminFailure::conflict('Review ' . SecretMask::redact($id, 64) . ' is not open.');
     }
 
     /**

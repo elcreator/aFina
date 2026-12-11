@@ -32,6 +32,7 @@ Route::post('/payments/refund-requests/reject', [ModuleController::class, 'refun
 Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
+Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
 // The one GET that changes something: the provider sends the manager's browser back here with the session cookie
 // (SameSite=Lax), so it runs as the manager who started, and the one-time state must belong to that manager.
