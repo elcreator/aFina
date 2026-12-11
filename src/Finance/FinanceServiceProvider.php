@@ -14,6 +14,7 @@ use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\Payments\PendingPayments;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRequests;
@@ -60,6 +61,14 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(EventPublisher::class),
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.max_failed_attempts', 5) : 5),
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.failed_attempts_window_minutes', 1440) : 1440),
+            $app->make(PendingPayments::class),
+        ));
+        $this->app->singleton(PendingPayments::class, static fn ($app) => new PendingPayments(
+            $app->make(ConnectionRepository::class),
+            $app->make(ProviderRegistry::class),
+            $app->make(PaymentJournal::class),
+            firstAfterMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.pending_poll_after_minutes', 10) : 10),
+            maxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
         ));
         $this->app->singleton(ConnectionTester::class);
         $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(

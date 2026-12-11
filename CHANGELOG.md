@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
+  became of a pending payment; `afina:finance:recover` asks it with a backoff (config
+  `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
+  checkout retry asks it about a payment still awaiting the customer, so an expired or canceled checkout is replaced
+  by the next attempt. `PaymentQueries::pending()` lists a connection's pending payments with remote ids and age. A
+  failure fact naming an `unknown` create by payment reference fails it when the provider has no `RecoversCreate`, and one naming a create still in flight fails it for any provider. A capture of a failed or replaced payment
+  fires `afina.PaymentCapturedAfterFailure`.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

@@ -28,6 +28,7 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
 | `afina.WebhookRejected` | aFina fires | `{route, provider, connection_public_id, reason, ip, at}` |
 | `afina.PaymentAttemptRefused` | aFina fires | `{reason, order_local_id, method_code, ip, at}` |
 | `afina.FinanceReceiptQuarantined` | aFina fires | `{receipt_id, connection_id, provider, environment, event_type, code, at}` |
+| `afina.PaymentCapturedAfterFailure` | aFina fires | `{payment_id, connection_id, provider, environment, commerce_source, order_local_id, failure_outcome, replaced, at}` |
 | `evo.SubjectData` | aFina fires, packages answer | see **Data minimisation and data subjects** |
 
 - **`afina.WebhookRejected`** comes from both webhook routes. `route` is the URI template
@@ -41,6 +42,10 @@ other listeners. Payloads never carry request bodies, headers, secrets, card dat
   often, whoever called it; from the sCommerce checkout, `method_unavailable` (method switched off or unusable,
   currency not supported, no live connection) and `nothing_due`. `order_local_id` is null when the order was not read
   yet, and listing or rendering payment methods never fires it.
+- **`afina.PaymentCapturedAfterFailure`**: money was captured for a payment that had failed (`failure_outcome`
+  `expired`, `canceled`, `failure` or `rejected`); `replaced` is true when a newer attempt of the same intent exists,
+  so the order may be paid twice. Review it or refund the extra payment. Fired once per such capture, after it is
+  stored; the money is recorded and `PaymentCaptured` published as usual.
 - **`afina.FinanceReceiptQuarantined`**: a verified payment notification went into quarantine (see **Webhooks** under
   "Finance"), so a mailer or chat package can tell the operator. Fired once when a receipt moves into quarantine, after
   that is stored, from the webhook route or a receipts worker; it carries no IP. `code` is the reason,
