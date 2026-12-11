@@ -452,6 +452,41 @@ it('takes a payment off the capture queue once the provider failed or captured i
         ->and(AfinaApprovalProvider::$finds)->toBe([]);
 });
 
+it('settles an unclear capture from its lookup after a partial capture notification', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    AfinaApprovalProvider::$answers = [function (ApprovalCaptureRequest $request) {
+        afinaApprovalApply(afinaApprovalCaptureFact($request->paymentId, $request->remotePaymentId, 'cap_A', 3000));
+
+        return ApprovalCaptureResult::unknown();
+    }];
+    afinaApprovalSweep();
+    $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;
+    AfinaApprovalProvider::$found = [ApprovalCaptureResult::captured(
+        afinaApprovalCaptureFact($uuid, $remote, 'cap_A', 3000), afinaApprovalCaptureFact($uuid, $remote, 'cap_B', 3000))];
+
+    expect(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PARTIALLY_CAPTURED);
+    afinaAdvance(120);
+
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and(AfinaApprovalProvider::$captures)->toHaveCount(1)
+        ->and(AfinaApprovalProvider::$finds)->toHaveCount(1)
+        ->and(DB::table('afina_transactions')->whereIn('provider_fact_id', ['cap_A', 'cap_B'])->count())->toBe(2)
+        ->and([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->capture_due_at])->toBe([PaymentStatus::CAPTURED, null]);
+});
+
+it('never sends a new capture for a queued payment a notification captured in part', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    afinaApprovalApply(afinaApprovalCaptureFact($uuid, (string) afinaFinancePayment($uuid)->remote_payment_id, 'cap_A', 3000));
+
+    expect(afinaFinancePayment($uuid)->capture_due_at)->not->toBeNull()
+        ->and(afinaApprovalSweep())->toBe(0)
+        ->and(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->toBeNull()
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PARTIALLY_CAPTURED);
+});
+
 it('runs a due capture behind queue entries that no longer owe one', function () {
     $stale = [afinaApprovalPayment('901'), afinaApprovalPayment('902')];
 

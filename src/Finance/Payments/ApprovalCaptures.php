@@ -87,7 +87,7 @@ final class ApprovalCaptures
     /** Runs the captures that are due, oldest first; returns how many payments changed (captured, pending, failed or error). */
     public function sweep(int $limit = 50): int
     {
-        $ids = DB::table('afina_payments')->where('status', PaymentStatus::PENDING)->whereNotNull('capture_due_at')
+        $ids = DB::table('afina_payments')->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])->whereNotNull('capture_due_at')
             ->where('capture_due_at', '<=', Carbon::now())->orderBy('capture_due_at')->orderBy('id')->limit(max(1, $limit))->pluck('id');
         $changed = 0;
 
@@ -127,7 +127,8 @@ final class ApprovalCaptures
 
         $operation = $this->runner->run(
             $this->operationRequest($payment, $connection),
-            fn (OperationContext $op) => self::answer($provider->captureApproval($this->request($payment, $connection, $op))),
+            fn (OperationContext $op) => self::answer($this->mayDispatch($payment) ? $provider->captureApproval($this->request($payment, $connection, $op))
+                : ApprovalCaptureResult::notApproved()),
             fn (OperationContext $op) => self::recovered($provider->findApprovalCapture($this->request($payment, $connection, $op))),
         );
 
@@ -136,14 +137,19 @@ final class ApprovalCaptures
 
     /**
      * The payment if it still owes the capture; a return queues it, so an unclear outcome is swept later. A payment
-     * that no longer owes one (captured or failed meanwhile, e.g. by a notification) leaves the queue here.
+     * that no longer owes one (captured or failed meanwhile, e.g. by a notification) leaves the queue here. A queued
+     * payment a notification captured in part passes too, so a capture already sent is settled from its stored or
+     * looked-up answer (mayDispatch() keeps it from being sent anew).
      */
     private function claim(int $paymentId, bool $returned): ?object
     {
         return DB::transaction(function () use ($paymentId, $returned) {
             $payment = DB::table('afina_payments')->where('id', $paymentId)->lockForUpdate()->first();
 
-            if ($payment === null || $payment->status !== PaymentStatus::PENDING || $payment->collection_owner !== 'afina'
+            $owes = $payment !== null && ($payment->status === PaymentStatus::PENDING
+                || ($payment->status === PaymentStatus::PARTIALLY_CAPTURED && $payment->capture_due_at !== null));
+
+            if (!$owes || $payment->collection_owner !== 'afina'
                 || $payment->connection_id === '' || $payment->remote_payment_id === null || $payment->capture_error !== null) {
                 if ($payment !== null && $payment->capture_due_at !== null) {
                     DB::table('afina_payments')->where('id', $paymentId)->update(['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0]);
@@ -163,6 +169,12 @@ final class ApprovalCaptures
 
             return $payment;
         });
+    }
+
+    /** Only a pending payment sends a new capture; a partly captured one may only settle a capture already sent. */
+    private function mayDispatch(object $payment): bool
+    {
+        return $payment->status === PaymentStatus::PENDING;
     }
 
     private function connection(object $payment): ?Connection
@@ -245,7 +257,7 @@ final class ApprovalCaptures
         return match ($operation->state) {
             OperationState::SUCCEEDED => $this->record($payment, $connection, ApprovalCaptureResult::fromArray((array) $operation->result)),
             OperationState::FAILED => $this->declined($payment, $connection, self::errorCode($operation->error)),
-            OperationState::PENDING => $this->postpone($payment, true, self::NOT_APPROVED),
+            OperationState::PENDING => $this->mayDispatch($payment) ? $this->postpone($payment, true, self::NOT_APPROVED) : $this->dequeue($payment),
             OperationState::UNKNOWN => $this->postpone($payment, false, self::UNKNOWN),
             default => self::BUSY,
         };
@@ -324,6 +336,15 @@ final class ApprovalCaptures
         });
 
         return $outcome;
+    }
+
+    /** A partly captured payment with no capture sent owes none from aFina: it leaves the queue. */
+    private function dequeue(object $payment): string
+    {
+        DB::table('afina_payments')->where('id', $payment->id)
+            ->update(['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0, 'updated_at' => Carbon::now()]);
+
+        return self::SKIPPED;
     }
 
     /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
