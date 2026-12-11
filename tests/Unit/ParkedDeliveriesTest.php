@@ -1418,6 +1418,31 @@ it('wakes a delivery that parks between the wake\'s read of running deliveries a
         ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
 });
 
+it('wakes a delivery that parks between a read of parked and of running candidates', function (string $how) {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $eventId = ($this->publish)();
+    $worker = ($this->worker)();
+    $lease = $worker->claimNext();
+    $parked = false;
+    // Parks right after the first candidate read that looks for parked deliveries, as another worker could.
+    DB::listen(function ($query) use (&$parked, $worker, $lease) {
+        if (!$parked && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'afina_deliveries')
+            && in_array(DeliveryStatus::PARKED, $query->bindings, true)) {
+            $parked = true;
+            $worker->complete($lease, afinaParkOutcome('p-1'));
+        }
+    });
+
+    $woken = $how === 'wakeParked'
+        ? $this->ops->wakeParked('erp')
+        : $this->ops->wake(Subject::of(afinaParkSubject('1001', 'order')), 'manager:5', 'order fixed', 'erp');
+
+    expect($woken)->toBe(1)
+        ->and($parked)->toBeTrue()
+        ->and(afinaParkRow('erp', $eventId)->status)->toBe(DeliveryStatus::PARKED)
+        ->and(Carbon::parse(afinaParkRow('erp', $eventId)->next_at)->equalTo(Carbon::now()))->toBeTrue();
+})->with(['wakeParked', 'wake']);
+
 it('marks running deliveries past the first batch when wakeParked is called again', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
 

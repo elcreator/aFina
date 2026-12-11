@@ -190,8 +190,8 @@ return DeliveryOutcome::park(
     `wakeParked()` does the same.
   - `wakeParked(string $consumerId, ?string $connectionId = null, ?string $reason = null, ?string $actorId = null): int`
     makes due the consumer's parked deliveries, for a change that is not an event, such as a routing mapping. With
-    `$connectionId`, only those of events of that connection or of none (the shop's). Parked ones only, at most 500
-    per call (`WAKE_PARKED_BATCH`); call again for the rest. aFina calls it itself after a mapping is saved and after
+    `$connectionId`, only those of events of that connection or of none (the shop's). Parked ones only (running
+    ones are marked), at most 500 of both per call (`WAKE_PARKED_BATCH`); call again for the rest. aFina calls it itself after a mapping is saved and after
     a connection is created, changed or enabled, for the consumers bound to that connection and those bound to none
     in its environment; such calls, without an actor, are recorded as `afina` only when they woke something. MCP:
     `afina.deliveries.wake_parked`.
