@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Operations;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -92,14 +93,15 @@ final class DatabaseOperationRunner implements OperationRunner
             $now = Carbon::now();
 
             try {
-                $db->table(self::TABLE)->insert([
+                // A request built before its connection was bound still carries the provisional key.
+                $db->transaction(fn (DbConnection $db) => $db->table(self::TABLE)->insert([
                     'id' => (string) Str::uuid(),
                     'idempotency_key' => $request->idempotencyKey,
                     'class' => $request->class->value,
                     'scope' => $request->scope,
                     'connection_id' => $request->connectionId,
                     'environment' => $request->environment,
-                    'account_key' => $request->accountKey,
+                    'account_key' => ConnectionRepository::currentAccountKey($db, $request->accountKey),
                     'target' => $request->target,
                     'request_hash' => $request->hash,
                     'request' => self::storedRequest($request),
@@ -111,7 +113,7 @@ final class DatabaseOperationRunner implements OperationRunner
                     'attempts' => 0,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ]));
             } catch (UniqueConstraintViolationException) {
                 // Another caller recorded the same key first.
             } catch (QueryException $e) {

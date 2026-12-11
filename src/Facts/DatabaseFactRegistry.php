@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Facts;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
@@ -36,6 +37,9 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
     private function attempt(FactCandidate $c): CanonicalFactResult
     {
         return $this->db()->transaction(function (DbConnection $db) use ($c) {
+            // First, as bindAccountKey() locks the connection before the facts: a candidate built before the
+            // binding is stored under the bound key, never left behind under the provisional one.
+            $c = self::withAccountKey($c, ConnectionRepository::currentAccountKey($db, $c->accountKey));
             $own = $db->table('afina_facts')
                 ->where('provider', $c->provider)->where('account_key', $c->accountKey)
                 ->where('environment', $c->environment)->where('kind', $c->kind)
@@ -138,6 +142,12 @@ final class DatabaseFactRegistry implements CanonicalFactRegistry
         }
 
         return new CanonicalFactResult($factId, null, CanonicalFactResult::QUARANTINED, $conflict);
+    }
+
+    private static function withAccountKey(FactCandidate $c, string $accountKey): FactCandidate
+    {
+        return $accountKey === $c->accountKey ? $c : new FactCandidate($c->kind, $c->producer, $c->provider, $accountKey, $c->environment,
+            $c->receiptId, $c->money, $c->occurredAt, $c->evidenceHash, $c->evidenceRef, $c->aliases, $c->allocations, $c->context);
     }
 
     /** @return array<string, string> */

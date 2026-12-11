@@ -20,6 +20,14 @@ use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Facts\CanonicalFactResult;
+use Elcreator\aFina\Facts\DatabaseFactRegistry;
+use Elcreator\aFina\Facts\FactCandidate;
+use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationConflictException;
+use Elcreator\aFina\Operations\OperationRequest;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -191,6 +199,34 @@ it('moves rows recorded under the provisional key with the binding, and only tho
             ->and(DB::table($table)->where('account_key', $provisional)->count())->toBe(0, $table)
             ->and(DB::table($table)->where('account_key', $other->accountKey())->count())->toBe(1, $table);
     }
+});
+
+it('stores operations and facts written with a stale provisional key under the key bound meanwhile', function () {
+    $stale = ($this->create)();
+    $registry = new DatabaseFactRegistry();
+    $runner = new DatabaseOperationRunner(60);
+    $operation = fn (string $account, string $key) => new OperationRequest(idempotencyKey: $key, class: OperationClass::NORMAL_WRITE,
+        body: ['order' => '1'], scope: 'test.write', connectionId: $stale->id(), environment: 'live', accountKey: $account);
+    $fact = fn (string $account, string $receipt) => new FactCandidate('payment.captured', 'test', 'fakedeferred', $account, 'live', $receipt,
+        new Money(100, 'EUR'), '2026-12-01T10:00:00.000Z', aliases: ['charge' => 'ch_' . $receipt]);
+    $before = $registry->record($fact($stale->accountKey(), 'r1'));
+
+    $this->manager->bindAccountKey($stale->id(), 'acct_1', $this->source);
+    // Writers that loaded the connection before the binding still hold its provisional key.
+    $runner->run($operation($stale->accountKey(), 'op-1'), fn () => 'done');
+    $created = $registry->record($fact($stale->accountKey(), 'r2'));
+    $replay = $registry->record($fact($stale->accountKey(), 'r1'));
+
+    foreach (['afina_operations', 'afina_facts', 'afina_event_aliases'] as $table) {
+        expect(DB::table($table)->where('account_key', $stale->accountKey())->count())->toBe(0, $table)
+            ->and(DB::table($table)->where('account_key', 'acct_1')->count())->toBeGreaterThan(0, $table);
+    }
+
+    expect($created->status)->toBe(CanonicalFactResult::CREATED)
+        ->and($replay->status)->toBe(CanonicalFactResult::EXISTING)
+        ->and($replay->factId)->toBe($before->factId)
+        ->and($runner->run($operation('acct_1', 'op-1'), fn () => 'again')->executed)->toBeFalse()
+        ->and(fn () => $runner->run($operation('acct_2', 'op-1'), fn () => 'other'))->toThrow(OperationConflictException::class);
 });
 
 it('rolls the binding back, rows included, when the real key collides while it is written', function () {

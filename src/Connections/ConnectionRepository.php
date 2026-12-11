@@ -417,7 +417,8 @@ final class ConnectionRepository
     /**
      * Replaces the provisional account key of a connection with its real one, once: only while it is still
      * provisional (compare-and-set), and in one transaction with the rows that copied the provisional key, so
-     * payments, facts and receipts recorded before stay with their connection. Call under withLock().
+     * payments, facts and receipts recorded before stay with their connection. Call under withLock(). Writers of
+     * those rows resolve a provisional key under the same row lock (currentAccountKey()), so none is left behind.
      *
      * @return bool false when the connection is bound already (nothing changed)
      * @throws \Illuminate\Database\UniqueConstraintViolationException when another connection, fact or receipt holds
@@ -447,6 +448,23 @@ final class ConnectionRepository
 
             return true;
         });
+    }
+
+    /**
+     * The key to store for an account key a writer loaded earlier: a provisional key becomes the real one if it was
+     * bound meanwhile. Locks the connection row as bindAccountKey() does, so call it first in the writer's transaction,
+     * on the connection the rows are written to; a bound key never changes and is returned as is.
+     */
+    public static function currentAccountKey(DbConnection $db, string $accountKey): string
+    {
+        if (!str_starts_with($accountKey, Connection::PROVISIONAL_ACCOUNT_PREFIX)) {
+            return $accountKey;
+        }
+
+        $id = substr($accountKey, strlen(Connection::PROVISIONAL_ACCOUNT_PREFIX));
+        $current = $db->table(self::TABLE)->where('id', $id)->lockForUpdate()->value('account_key');
+
+        return is_string($current) ? $current : $accountKey;
     }
 
     /**
