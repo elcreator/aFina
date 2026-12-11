@@ -63,6 +63,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 
 - PHP 8.3+ with `ext-json`, `ext-mbstring`, `ext-openssl` and `ext-pdo`
 - Evolution CMS 3.5.9+
+- A database Evolution CMS runs on: MySQL, MariaDB or PostgreSQL (SQLite runs the test suite)
 
 Optional, never required:
 

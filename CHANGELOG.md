@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed: README states PostgreSQL support next to MySQL and MariaDB.
 - Fixed: on MySQL and MariaDB a job heartbeat or progress report within the same second as the previous renewal
   counted as a lost lease (the update changed no row), so a long job such as the order backfill gave up and retried.
 - Fixed: subject export, erasure and the subject lookups failed on PostgreSQL (no LIKE on json columns); they search
