@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Added: the connector's check details (`checks`, e.g. the webhook URL to enter at Ko-fi) are shown on the connection's
   Edit panel and returned by `afina.connections`, `afina.connection.save` and `afina.connection.test`.
 - Removed: the probe for the `s_orders.meta` column; the sCommerce 1.4.2 migration `add_meta_to_orders` is required.

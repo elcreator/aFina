@@ -81,6 +81,25 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
 
 The lease length and batch size are in the `jobs` section of `config/aFina.php`.
 
+## Scheduled tasks
+
+aFina adds these commands to the CMS scheduler, each every minute without overlapping:
+
+| Command | Registered | What it does |
+| --- | --- | --- |
+| `afina:jobs:drain` | always | runs queued background jobs (see [Background jobs](#background-jobs)) |
+| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see [sCommerce adapter](scommerce-adapter.md)) |
+| `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see [Finance](finance.md)) |
+| `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
+
+They run only if the server's cron calls the CMS scheduler every minute, for example:
+
+```
+* * * * * cd /path/to/site/core && php artisan schedule:run >> /dev/null 2>&1
+```
+
+`afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](delivery.md)).
+
 ## Video
 
 Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
