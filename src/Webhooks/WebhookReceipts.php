@@ -117,7 +117,13 @@ final class WebhookReceipts
             ->orWhere(fn ($q) => $q->whereNull('body_stored_at')->where('received_at', '<', $before)));
         $ids = $expired()->orderBy('received_at')->limit(max(1, $limit))->pluck('id')->all();
 
-        return $ids === [] ? 0 : $expired()->whereIn('id', $ids)->update(['body' => null, 'updated_at' => Carbon::now()]);
+        if ($ids === []) {
+            return 0;
+        }
+
+        // A `processing` claim's lease runs from updated_at, so purging must not extend it.
+        return $expired()->whereIn('id', $ids)->where('state', '!=', self::PROCESSING)->update(['body' => null, 'updated_at' => Carbon::now()])
+            + $expired()->whereIn('id', $ids)->where('state', self::PROCESSING)->update(['body' => null]);
     }
 
     public function find(string $id): ?object

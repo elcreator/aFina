@@ -723,6 +723,22 @@ it('processes a queued webhook whose body a redelivery restored between its firs
         ->and($this->processor->results)->toHaveCount(1);
 });
 
+it('does not extend the claim lease of a processing receipt when purging its body', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    [$intake] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $this->receipts->claim(DB::table('afina_webhook_receipts')->value('id'));
+    afinaAdvance(Elcreator\aFina\Webhooks\WebhookReceipts::CLAIM_LEASE_SECONDS - 10);
+
+    $purged = $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    afinaAdvance(20);
+    $taken = $this->receipts->claim(DB::table('afina_webhook_receipts')->value('id'));
+    Carbon\Carbon::setTestNow();
+
+    expect($purged)->toBe(1)
+        ->and($taken)->not->toBeNull();
+});
+
 it('quarantines a queued webhook whose stored body no longer matches its hash', function () {
     [$intake, $worker] = afinaQueuedIntake($this);
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
