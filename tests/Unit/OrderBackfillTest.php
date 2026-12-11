@@ -725,7 +725,7 @@ it('logs the class and order id of an order it could not ingest, keeps the last 
         $this->app->make(OrderScanner::class), $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class),
         $this->app->make(TaskQueue::class), $this->app->make(SubscriptionRegistry::class), null, $logger);
 
-    $run->step(10);
+    afinaQa18Drain($run);
 
     // Once in the run, once in the automatic retry at its end.
     expect($logger->records)->toBe(array_fill(0, 2, ['order' => '2', 'exception' => \RuntimeException::class]))
@@ -771,6 +771,16 @@ function afinaQa18Backfill(object $flaky): OrderBackfill
     return $run;
 }
 
+/** Steps until the run is over, retry phase included. */
+function afinaQa18Drain(OrderBackfill $run, int $limit = 10): bool
+{
+    do {
+        $over = $run->step($limit);
+    } while (!$over);
+
+    return $over;
+}
+
 it('records the failed order with its error class while the run goes on, and the automatic retry at the end sends a transient failure', function () {
     afinaK32History(3);
     $this->app->make(OrderScanner::class)->scan();
@@ -780,6 +790,10 @@ it('records the failed order with its error class while the run goes on, and the
 
     expect($run->step(2))->toBeFalse()
         ->and($run->status())->toMatchArray(['status' => 'running', 'errors' => 1, 'failed' => [2 => \RuntimeException::class], 'failed_overflow' => 0]);
+
+    // The scan is over; the retry of the failed order is a step of its own.
+    expect($run->step(2))->toBeFalse()
+        ->and($run->status())->toMatchArray(['status' => 'running', 'failed' => [2 => \RuntimeException::class]]);
 
     expect($run->step(2))->toBeTrue()
         ->and($run->status())->toMatchArray(['status' => 'done', 'done' => 3, 'published' => 3, 'errors' => 0, 'failed' => [], 'percent' => 100])
@@ -793,7 +807,7 @@ it('keeps a permanent failure recorded and ends as completed with errors', funct
     $run = afinaQa18Backfill($flaky);
     $run->start(new OrderBackfillFilter(), 'manager:5');
 
-    expect($run->step(10))->toBeTrue()
+    expect(afinaQa18Drain($run))->toBeTrue()
         ->and($run->status())->toMatchArray(['status' => 'completed_with_errors', 'active' => false, 'done' => 3, 'published' => 2, 'errors' => 1,
             'failed' => [2 => \RuntimeException::class], 'last_error' => \RuntimeException::class])
         // Once in the run, once in the automatic retry: never more.
@@ -828,12 +842,12 @@ it('sends again only the recorded failed orders, and repeating it sends nothing 
     expect(fn () => $run->retryFailed('cli'))->toThrow(OrderBackfillException::class, 'no failed orders');
 
     $run->start(new OrderBackfillFilter(), 'manager:5');
-    $run->step(10);
+    afinaQa18Drain($run);
     $flaky->fail = [];
     $flaky->seen = [];
 
     $queued = $run->retryFailed('cli', 'ERP is back');
-    $run->step(10);
+    afinaQa18Drain($run);
 
     expect($queued)->toMatchArray(['status' => 'queued', 'total' => 2, 'started_by' => 'cli', 'reason' => 'ERP is back', 'retry_of_failed' => true, 'filter' => ['from' => null, 'to' => null, 'statuses' => [], 'ids' => [2, 3]]])
         ->and($run->status())->toMatchArray(['status' => 'done', 'published' => 2, 'errors' => 0, 'failed' => []])
@@ -859,7 +873,7 @@ it('retries the failed orders from the CLI, the MCP tool and the manager page be
     $flaky = (object) ['fail' => [2 => null], 'seen' => []];
     $run = afinaQa18Backfill($flaky);
     $run->start(new OrderBackfillFilter(), 'manager:5');
-    $run->step(10);
+    afinaQa18Drain($run);
     $flaky->fail = [];
 
     $shown = afinaRunCommand(new BackfillCommand(), ['--show' => true], $run);
@@ -888,11 +902,11 @@ it('retries through the MCP tool and the CLI when failures remain recorded', fun
     $flaky = (object) ['fail' => [2 => null], 'seen' => []];
     $run = afinaQa18Backfill($flaky);
     $run->start(new OrderBackfillFilter(), 'manager:5');
-    $run->step(10);
+    afinaQa18Drain($run);
     $flaky->fail = [];
 
     $tool = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['retry_failed' => true, 'reason' => 'ERP is back', 'confirm' => true])['data'];
-    $run->step(10);
+    afinaQa18Drain($run);
     $cli = afinaRunCommand(new BackfillCommand(), ['--retry-failed' => true, '--force' => true], $run);
 
     expect($tool['backfill'])->toMatchArray(['status' => 'queued', 'total' => 1, 'retry_of_failed' => true, 'started_by' => 'mcp:' . AFINA_MCP_MANAGER])
@@ -929,7 +943,7 @@ it('previews a retry of the failed orders on a dry run and queues nothing', func
     $flaky = (object) ['fail' => [2 => null], 'seen' => []];
     $run = afinaQa18Backfill($flaky);
     $run->start(new OrderBackfillFilter(), 'manager:5');
-    $run->step(10);
+    afinaQa18Drain($run);
     $flaky->fail = [];
     $flaky->seen = [];
 
@@ -946,7 +960,7 @@ it('previews the failed-order retry on a CLI dry run and queues nothing, even wi
     $flaky = (object) ['fail' => [2 => null], 'seen' => []];
     $run = afinaQa18Backfill($flaky);
     $run->start(new OrderBackfillFilter(), 'manager:5');
-    $run->step(10);
+    afinaQa18Drain($run);
     $flaky->fail = [];
     $flaky->seen = [];
 
@@ -956,6 +970,45 @@ it('previews the failed-order retry on a CLI dry run and queues nothing, even wi
         ->and($cli[1])->toContain('1 failed orders would be sent again')->toContain('nothing queued')
         ->and($run->status()['status'])->toBe('completed_with_errors')
         ->and($flaky->seen)->toBe([]);
+});
+
+it('retries the failed orders in checkpointed batches, and the progress survives a step boundary', function () {
+    afinaK32History(4);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [1 => 1, 2 => 1, 3 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+
+    expect($run->step(10))->toBeFalse()
+        ->and($flaky->seen)->toBe([1, 2, 3, 4]);
+
+    // One order per step: the first is sent and saved before the others are touched.
+    expect($run->step(1))->toBeFalse()
+        ->and($flaky->seen)->toBe([1, 2, 3, 4, 1])
+        ->and($run->status())->toMatchArray(['status' => 'running', 'published' => 2, 'errors' => 2, 'failed' => [2 => \RuntimeException::class, 3 => \RuntimeException::class]]);
+
+    expect($run->step(1))->toBeFalse()
+        ->and($run->step(1))->toBeTrue()
+        ->and($flaky->seen)->toBe([1, 2, 3, 4, 1, 2, 3])
+        ->and($run->status())->toMatchArray(['status' => 'completed_with_errors', 'published' => 3, 'errors' => 1, 'failed' => [3 => \RuntimeException::class]]);
+});
+
+it('stops the automatic retry when the run is cancelled during it, sending nothing more', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [1 => null, 2 => null, 3 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    $run->step(1);
+    $seen = $flaky->seen;
+    $run->cancel('manager:6');
+
+    expect($run->step(1))->toBeTrue()
+        ->and($flaky->seen)->toBe($seen)
+        ->and($run->status()['status'])->toBeIn(['cancelling', 'cancelled'])
+        ->and($run->step(1))->toBeTrue()
+        ->and($flaky->seen)->toBe($seen);
 });
 
 it('does not start the automatic retry when the run was cancelled during its last batch', function () {
@@ -987,7 +1040,7 @@ it('no longer counts as errors a failed order that was deleted before the automa
         }
     };
 
-    $run->step(10);
+    afinaQa18Drain($run);
 
     expect($run->status())->toMatchArray(['status' => 'done', 'published' => 2, 'errors' => 0, 'failed' => []]);
 });
@@ -1037,7 +1090,7 @@ it('keeps ingesting and counts the error when the logger throws on the warning',
         $this->app->make(OrderScanner::class), $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class),
         $this->app->make(TaskQueue::class), $this->app->make(SubscriptionRegistry::class), null, $logger);
 
-    $run->step(10);
+    afinaQa18Drain($run);
 
     expect(afinaK32Backfill()->status())->toMatchArray(['done' => 3, 'published' => 2, 'errors' => 1, 'last_error' => \RuntimeException::class]);
 });
