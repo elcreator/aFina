@@ -1,0 +1,271 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Using nullsafe property access "\?\-\>fields" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Admin/ConnectionAdmin.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>revision" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Admin/Operations.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>waits" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Admin/Operations.php
+
+		-
+			message: '#^Method Elcreator\\aFina\\Connections\\ConnectorConnectionSource\:\:check\(\) never returns null so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: ../../src/Connections/ConnectorConnectionSource.php
+
+		-
+			message: '#^Property Elcreator\\aFina\\Connections\\OAuth\\OAuthTokens\:\:\$expiresAt is never read, only written\.$#'
+			identifier: property.onlyWritten
+			count: 1
+			path: ../../src/Connections/OAuth/OAuthTokens.php
+
+		-
+			message: '#^Match expression does not handle remaining value\: string$#'
+			identifier: match.unhandled
+			count: 1
+			path: ../../src/Delivery/DeliveryReport.php
+
+		-
+			message: '#^Match arm comparison between ''size'' and ''size'' is always true\.$#'
+			identifier: match.alwaysTrue
+			count: 1
+			path: ../../src/Documents/DocumentContract.php
+
+		-
+			message: '#^Argument of an invalid type stdClass supplied for foreach, only iterables are supported\.$#'
+			identifier: foreach.nonIterable
+			count: 1
+			path: ../../src/Events/Jcs.php
+
+		-
+			message: '#^Match expression does not handle remaining value\: string$#'
+			identifier: match.unhandled
+			count: 3
+			path: ../../src/Events/Payments/PaymentContract.php
+
+		-
+			message: '#^Method Elcreator\\aFina\\Finance\\Payments\\FinanceConnectionSource\:\:check\(\) never returns null so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: ../../src/Finance/Payments/FinanceConnectionSource.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>uuid" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Finance/Payments/PaymentJournal.php
+
+		-
+			message: '#^Match expression does not handle remaining value\: string$#'
+			identifier: match.unhandled
+			count: 1
+			path: ../../src/Jobs/JobReport.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>filters" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Manager/ModuleController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>key" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Manager/ModuleController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>status" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Manager/ModuleController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/Operations/OperationDescriptor.php
+
+		-
+			message: '#^Cannot call method getAttributes\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 2
+			path: ../../src/SCommerce/OrderBackfill.php
+
+		-
+			message: '#^Cannot call method getKey\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 3
+			path: ../../src/SCommerce/OrderBackfill.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>cursor" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 2
+			path: ../../src/SCommerce/OrderBackfill.php
+
+		-
+			message: '#^If condition is always false\.$#'
+			identifier: if.alwaysFalse
+			count: 1
+			path: ../../src/SCommerce/OrderBackfillJob.php
+
+		-
+			message: '#^Right side of && is always false\.$#'
+			identifier: booleanAnd.rightAlwaysFalse
+			count: 1
+			path: ../../src/SCommerce/OrderBackfillJob.php
+
+		-
+			message: '#^Method Elcreator\\aFina\\SCommerce\\OrderMapper\:\:meta\(\) never returns array\<string, mixed\> so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: ../../src/SCommerce/OrderMapper.php
+
+		-
+			message: '#^Method Elcreator\\aFina\\SCommerce\\OrderMapper\:\:meta\(\) should return array\<string, mixed\>\|null but returns bool\|int\|string\|null\.$#'
+			identifier: return.type
+			count: 1
+			path: ../../src/SCommerce/OrderMapper.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$updated_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: ../../src/SCommerce/OrderScanner.php
+
+		-
+			message: '#^Cannot call method getAttributes\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 2
+			path: ../../src/SCommerce/OrderScanner.php
+
+		-
+			message: '#^Cannot call method getKey\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 3
+			path: ../../src/SCommerce/OrderScanner.php
+
+		-
+			message: '#^Access to an undefined property Seiger\\sCommerce\\Models\\sPaymentMethod\:\:\$active\.$#'
+			identifier: property.notFound
+			count: 3
+			path: ../../src/SCommerce/Payments/AFinaPaymentMethod.php
+
+		-
+			message: '#^Access to an undefined property Seiger\\sCommerce\\Models\\sPaymentMethod\:\:\$identifier\.$#'
+			identifier: property.notFound
+			count: 7
+			path: ../../src/SCommerce/Payments/AFinaPaymentMethod.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: ../../src/SCommerce/Payments/AFinaPaymentMethodTrait.php
+
+		-
+			message: '#^Parameter \#1 \$callback of static method Illuminate\\Console\\Application\:\:starting\(\) expects Closure\(Illuminate\\Console\\Application\)\: void, Closure\(Illuminate\\Console\\Application\)\: Illuminate\\Console\\Application given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentBridge.php
+
+		-
+			message: '#^Access to an undefined property Seiger\\sCommerce\\Models\\sPaymentMethod\:\:\$active\.$#'
+			identifier: property.notFound
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentMethodCatalog.php
+
+		-
+			message: '#^Access to an undefined property Seiger\\sCommerce\\Models\\sPaymentMethod\:\:\$identifier\.$#'
+			identifier: property.notFound
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentMethodCatalog.php
+
+		-
+			message: '#^Access to an undefined property Seiger\\sCommerce\\Models\\sPaymentMethod\:\:\$settings\.$#'
+			identifier: property.notFound
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentMethodCatalog.php
+
+		-
+			message: '#^Cannot call method getKey\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentMethodCatalog.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$provider\.$#'
+			identifier: property.notFound
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentOperations.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$provider_ref\.$#'
+			identifier: property.notFound
+			count: 1
+			path: ../../src/SCommerce/Payments/PaymentOperations.php
+
+		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:withTrashed\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:getDeletedAtColumn\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Cannot call method getAttributes\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 1
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Cannot call method getKey\(\) on stdClass\.$#'
+			identifier: method.nonObject
+			count: 2
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Method Elcreator\\aFina\\SCommerce\\SCommerceAdapter\:\:changedAfter\(\) should return Illuminate\\Database\\Eloquent\\Builder but returns Illuminate\\Database\\Query\\Builder\.$#'
+			identifier: return.type
+			count: 1
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Parameter \#1 \$orders of method Elcreator\\aFina\\SCommerce\\SCommerceAdapter\:\:page\(\) expects Illuminate\\Database\\Eloquent\\Builder, Illuminate\\Database\\Query\\Builder given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Parameter \#1 \$rows of method Elcreator\\aFina\\SCommerce\\SCommerceAdapter\:\:snapshots\(\) expects Illuminate\\Database\\Eloquent\\Collection, Illuminate\\Support\\Collection\<int, stdClass\> given\.$#'
+			identifier: argument.type
+			count: 2
+			path: ../../src/SCommerce/SCommerceAdapter.php
+
+		-
+			message: '#^Parameter \#1 \$callback of static method Illuminate\\Console\\Application\:\:starting\(\) expects Closure\(Illuminate\\Console\\Application\)\: void, Closure\(mixed\)\: Illuminate\\Console\\Application given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../src/SCommerce/SCommerceBootstrap.php
+
+		-
+			message: '#^Cannot call method setFallback\(\) on class\-string\|object\.$#'
+			identifier: method.nonObject
+			count: 1
+			path: ../../src/aFinaServiceProvider.php

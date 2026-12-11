@@ -90,6 +90,42 @@ with its exception class, never its message, and the other listeners still run. 
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
 
+## Erasure marks and the erasure pepper
+
+An erasure keeps one mark per erased identifier in `afina_erasure_marks`, so that a later import, replay or webhook
+naming the subject is refused. A mark is an HMAC-SHA256 of the identifier's SHA-256 digest under the erasure pepper,
+not a plain hash: without the pepper nobody can confirm whether a guessed email or id was erased. The pepper comes from
+the `AFINA_ERASURE_PEPPER` environment variable, or else from `core/custom/afina-erasure.pepper` (32 random bytes
+encoded as base64 or hex). It is separate from the encryption secret, which can be rotated.
+
+- **Created once.** The migration that keys the marks creates the pepper file when no pepper is configured and never
+  overwrites it. Marks written before that migration are converted in place; the `keyed` column records which rows are
+  done. If marks exist and no usable pepper can be read or created, the migration fails and the marks stay unchanged.
+  It never creates a replacement while keyed marks exist: restore the original pepper instead. On a fresh install
+  with no marks, no `AFINA_ERASURE_PEPPER` and a `core/custom` that is not writable, the migration only writes a
+  warning to the PHP error log and finishes; erasing is then refused until `AFINA_ERASURE_PEPPER` is set, or
+  `core/custom` is made writable and the migration is run again. A pepper that is set but malformed fails it.
+- **Not during a rolling deploy.** Code from before this migration looks marks up by their plain digest, so while
+  the migration converts rows an old process no longer finds them. Run the migration with the site's web processes
+  and workers already on the new code, or in maintenance mode, not while old processes keep serving.
+- **Readable by every process.** The file is created with mode 0600 by the OS user that runs the migration, like
+  the encryption secret helper. If the web server or the workers run as another user, give that user read access
+  (for example change the file's owner or group), or set `AFINA_ERASURE_PEPPER` for all of them instead. When the
+  environment variable is used, set it for both the web server and the console (migrations, workers), or the two
+  compute different marks.
+- **Never rotated.** Every mark depends on it; a different pepper silently stops matching the existing marks.
+- **Back it up with the database.** Keep the file out of version control and web-readable backups, but restore it
+  whenever the database is restored.
+- **If it is missing**, erasing a subject fails, and so does every check against the marks (binding an external
+  reference, intake of webhooks with personal identifiers) instead of treating the subject as not erased. The one
+  exception is a site with no pepper configured at all (no environment value and no file) where `afina_erasure_marks`
+  holds no rows: nobody was erased, so the checks answer "not erased" and bindings and webhooks keep working; as soon
+  as any mark exists they fail closed again. A pepper that is set but unusable (a malformed value, or a file that is
+  empty, invalid or unreadable) always fails closed, marks or not. **If it is lost
+  or replaced**, existing marks no longer match: restore the original pepper. Without it, erased subjects can no
+  longer be recognised and their data could come back through a re-import, so the erasures would have to be repeated
+  for the subjects you can still identify.
+
 ## Payer contact for payment providers
 
 Some payment APIs need the payer's contact to open a payment (Przelewy24 an email; Comgate a name and an email or a

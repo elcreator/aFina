@@ -295,6 +295,7 @@ class aFinaServiceProvider extends ServiceProvider
                 (int) ($config['max_body_bytes'] ?? 262144),
                 (int) ($config['replay_tolerance_seconds'] ?? 300),
                 (bool) ($config['store_body'] ?? false),
+                self::logger($app),
             );
         });
         // Same site URL as the sCommerce return URLs, so callbacks and return pages share one origin.
@@ -310,7 +311,7 @@ class aFinaServiceProvider extends ServiceProvider
     }
 
     /** The site's logger, or its `delivery.log_channel` channel; a NullLogger when none is usable. */
-    private static function logger($app): LoggerInterface
+    public static function logger($app): LoggerInterface
     {
         try {
             $logger = $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null;

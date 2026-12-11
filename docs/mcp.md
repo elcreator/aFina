@@ -26,7 +26,7 @@ explicit even for it.
 | `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
 | `afina.refund_requests` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
 | `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
-| `afina.reviews` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; closing is manager-only |
+| `afina.reviews` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`; resolve and dismiss are manager-only |
 | `afina.operations` | read | `afina_view` | |
 | `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |
@@ -37,7 +37,7 @@ explicit even for it.
 | `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
 | `afina.deliveries.wake_parked` | write | `afina_manage` | parked of one consumer; connection; 500 per call |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
-| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture` for money; see below |
+| `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture`, the destructive scope and `confirm=true` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
 | `afina.connection.test` | write (status) | `afina_manage` | |
@@ -46,7 +46,9 @@ explicit even for it.
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
 | `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
+| `afina.payment.cancel` | destructive, money | `afina_manage` | pending payment, provider with `CancelsPayment`; `reason`, `confirm=true`; repeats the same cancel |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
+| `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `confirm=true`; `reason` optional (omit it when the owner skips it) |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
@@ -72,9 +74,16 @@ connection, secret field names, reason, outcome), never a value.
 
 `afina.operation.run` starts a registered connector operation only if its package registered a runner for it in
 `Operations\OperationHandlers` (an `OperationHandlerInterface`); listed operations without one are refused. Read and
-normal-write operations need `afina_manage`; financial operations need `afina_refund` (refunds) or `afina_capture`
-(captures), other money moves and irreversible operations are refused, and so are checkout-only scopes. The handler
-gets a `LocalAuthorization` with the manager and the reason.
+normal-write operations need `afina_manage`. A `FINANCIAL_WRITE` operation declares the money it moves (`money` is
+`refund` or `capture`, see [the connector manifest](integration.md#the-connector-manifest)) and needs `afina_refund` or
+`afina_capture` to match; the name or scope plays no part. Money operations without a declared kind, irreversible
+operations and checkout-only scopes are refused. A money operation is a destructive call: eMCP must allow
+destructive tools for the caller (`security.enable_destructive_tools` and `mcp:destructive`), otherwise it is
+`refused`; normal writes keep the write gate. It also needs `confirm: true`: called without it, the
+answer is `invalid` with `errors.confirm`, and its message says what would run (money kind, operation, scope and the
+arguments in full, with secret-named fields masked), so the agent can ask the owner first. Arguments over 1000 bytes
+of JSON cannot be shown whole and are refused (`refused`), even with `confirm: true`. The handler gets a
+`LocalAuthorization` with the manager and the reason.
 
 **Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
 `core/custom/config/cms/settings/aFina.php`; there is no settings screen) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on

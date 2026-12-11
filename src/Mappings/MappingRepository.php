@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Mappings;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Security\SecretMask;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Throwable;
@@ -200,7 +200,7 @@ final class MappingRepository
             }
 
             if ($row->managed_by !== $change->managedBy) {
-                throw new MappingException("Mapping {$row->id} is managed by {$row->managed_by}.");
+                throw new MappingException("Mapping {$row->id} is managed by {$row->managed_by}.", MappingException::MANAGED);
             }
 
             if ($change->remoteVersion !== null && $row->remote_version !== null && $change->remoteVersion <= (int) $row->remote_version) {
@@ -208,7 +208,7 @@ final class MappingRepository
             }
 
             if ($change->expectedRevision !== (int) $row->revision) {
-                throw new MappingException("Mapping {$row->id} changed: revision conflict.");
+                throw new MappingException("Mapping {$row->id} changed: revision conflict.", MappingException::REVISION);
             }
 
             $db->table(self::TABLE)->where('id', $row->id)->update($fields + ['revision' => (int) $row->revision + 1]);
@@ -249,15 +249,15 @@ final class MappingRepository
             $row = $this->scope($db, $domain, $sourceKey, $connectionId, $environment, $source)->lockForUpdate()->first();
 
             if ($row === null || (bool) $row->tombstone) {
-                throw new MappingException("Mapping {$domain}:{$sourceKey} does not exist.");
+                throw new MappingException("Mapping {$domain}:{$sourceKey} does not exist.", MappingException::MISSING);
             }
 
             if ($row->managed_by !== 'local') {
-                throw new MappingException("Mapping {$row->id} is managed by {$row->managed_by}.");
+                throw new MappingException("Mapping {$row->id} is managed by {$row->managed_by}.", MappingException::MANAGED);
             }
 
             if ($expectedRevision !== (int) $row->revision) {
-                throw new MappingException("Mapping {$row->id} changed: revision conflict.");
+                throw new MappingException("Mapping {$row->id} changed: revision conflict.", MappingException::REVISION);
             }
 
             $now = Carbon::now();
