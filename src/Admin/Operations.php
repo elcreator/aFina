@@ -47,6 +47,8 @@ use Elcreator\aFina\Operations\OperationDescriptor;
 use Elcreator\aFina\Operations\OperationHandlers;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Payments\PaymentCancelException;
+use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Payments\RefundRequestRecord;
@@ -616,12 +618,14 @@ final class Operations
             'ledger_kind', 'method_code', 'status', 'authorized_minor', 'captured_minor', 'refunded_minor', 'disputed_minor', 'remote_payment_id',
             'failure_code', 'failure_fact_id', 'failure_outcome', 'failed_at', 'pending_stage', 'created_at', 'updated_at', 'create_operation_key',
             ...(Schema::hasColumn('afina_payments', 'poll_next_at') ? ['poll_attempts', 'poll_next_at'] : []),
+            ...(Schema::hasColumn('afina_payments', 'cancel_requested_at') ? ['cancel_requested_at', 'cancel_requested_by', 'cancel_reason'] : []),
             ...(Schema::hasColumn('afina_payments', 'late_captured_at')
                 ? ['late_captured_at', 'late_capture_reviewed_at', 'late_capture_reviewed_by', 'late_capture_review', 'late_capture_review_reason'] : []),
         ]);
         $facts = $rows->isEmpty() ? collect() : $this->db()->table('afina_transactions')->whereIn('payment_id', $rows->pluck('id')->all())
             ->orderBy('occurred_at')->get(['payment_id', 'type', 'amount_minor', 'currency', 'effect_code', 'occurred_at', 'event_id'])->groupBy('payment_id');
         $references = $this->orderReferences($rows->all());
+        $cancels = $this->app->bound(PaymentCancellations::class) ? $this->app->make(PaymentCancellations::class) : null;
         // By table name: the kernel reads Finance tables but never imports Finance.
         $refunds = $rows->isEmpty() || !Schema::hasTable('afina_refunds') ? collect() : $this->db()->table('afina_refunds')
             ->whereIn('payment_id', $rows->pluck('id')->all())->orderBy('id')
@@ -655,6 +659,14 @@ final class Operations
                 'poll' => !in_array($p->status, ['pending', 'partially_captured'], true) || !isset($p->poll_attempts) ? null : [
                     'attempts' => (int) $p->poll_attempts,
                     'next_at' => self::time($p->poll_next_at),
+                ],
+                // Whether its provider can cancel it now (pending only); a queued approval capture still refuses then.
+                'can_cancel' => $p->status === 'pending' && $p->remote_payment_id !== null && $cancels?->cancellable((string) $p->provider) === true,
+                // An operator's cancel request: who, when and why (the first request).
+                'cancel' => ($p->cancel_requested_at ?? null) === null ? null : [
+                    'at' => self::time($p->cancel_requested_at),
+                    'by' => (string) $p->cancel_requested_by,
+                    'reason' => SecretMask::redact((string) $p->cancel_reason, 500),
                 ],
                 // Money captured after the payment had failed (review source late_capture): the order may be paid twice.
                 'late_capture' => ($p->late_captured_at ?? null) === null ? null : [
@@ -1631,6 +1643,52 @@ final class Operations
         }
 
         return ['operation' => $descriptor->toArray() + ['connector' => $descriptor->connector], 'result' => SecretMask::tree($result, [], 500)];
+    }
+
+    /**
+     * Cancels a pending payment at its provider (Finance, a provider with CancelsPayment), e.g. for a customer who pays
+     * another way; the next checkout opens a new attempt. Once per payment: calling again replays or looks up the first
+     * outcome. Refused while an approval capture is queued or in flight. Needs afina_manage; audited.
+     *
+     * @param array<string, mixed> $a payment, reason, confirm
+     */
+    public function paymentCancel(array $a): array
+    {
+        $this->writeGate(true);
+        $this->access->require(Permissions::MANAGE);
+        $id = strtolower($this->required($a, 'payment', 36));
+
+        if (preg_match(self::UUID, $id) !== 1) {
+            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payments.');
+        }
+
+        $reason = $this->reason($a);
+        $this->confirmed($a);
+
+        if (!$this->app->bound(PaymentCancellations::class)) {
+            throw AdminFailure::refused('aFina Finance is not installed on this site.');
+        }
+
+        $outcome = 'error';
+
+        try {
+            $outcome = $this->app->make(PaymentCancellations::class)->cancel($id, $this->access->actorId(), $reason);
+        } catch (PaymentCancelException $e) {
+            $outcome = 'refused:' . $e->reason;
+
+            throw $e->reason === PaymentCancelException::NOT_FOUND ? AdminFailure::notFound('No payment ' . $id . '.')
+                : new AdminFailure('refused', $this->translated('aFina::global.payment_cancel_refused_' . $e->reason, [], $e->getMessage()), 409,
+                    ['refusal' => $e->reason]);
+        } finally {
+            $this->logger()->info('aFina payment cancel', [
+                'payment' => $id,
+                'actor_id' => $this->access->actorId(),
+                'reason' => SecretMask::redact($reason, 200),
+                'outcome' => $outcome,
+            ]);
+        }
+
+        return ['payment' => $id, 'outcome' => $outcome];
     }
 
     /**

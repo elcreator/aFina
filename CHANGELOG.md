@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: operator cancel of a pending payment. Optional `Finance\Contracts\CancelsPayment` (`cancelPayment()`,
+  answers `PaymentCancelResult::canceled()`, `alreadyFinal()` or `unknown()`) lets a provider close a payment still
+  open; `Finance\Payments\PaymentCancels` calls it once per payment through the `OperationRunner` (financial write,
+  recovery through `ReportsPaymentStatus`), only on an operator's request (Payments tab or MCP `afina.payment.cancel`,
+  `afina_manage`, reason and confirm required, audited; columns `afina_payments.cancel_requested_at`,
+  `cancel_requested_by`, `cancel_reason`). Refused while an approval capture is queued or in flight; a queued
+  capture in turn waits until a sent cancel is settled (`PaymentCancels::settleSent()`): a status lookup proving the
+  payment open and `APPROVED` 15 minutes after the dispatch ends the cancel as not effective, and a provider without
+  a lookup flags the payment `capture_error = cancel_unresolved` for an operator. Kernel contract
+  `Payments\PaymentCancellations`. `MockPaymentProvider` implements it.
 - Fixed: a wake that finds a matching delivery running is no longer lost. `Parking::wake()`, `DeliveryOperations::wake()`
   and `wakeParked()` mark it (column `afina_deliveries.wake_pending_at`, cleared at each claim and by any outcome), and a
   park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record

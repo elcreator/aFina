@@ -295,6 +295,27 @@ payment of such a provider would wait for ever, and the order could not be paid 
   change. `afina.payments` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
   and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
   changed nothing and `next_at`).
+- **Operator cancel.** A payment still open at a provider that implements the optional
+  `Finance\Contracts\CancelsPayment` can be canceled by an operator, e.g. when the customer wants to pay another way
+  or a PayPal order was never approved: Payments tab (*Cancel payment*) or `afina.payment.cancel`, with
+  `afina_manage`, a mandatory reason and `confirm`. Only a pending payment collected by aFina with a remote id; refused
+  (`capture_in_progress`) while an approval capture is queued (`capture_due_at`) or its operation is running,
+  unknown or succeeded (money taken whose facts could not be recorded, `capture_error`), since the money may be taken
+  already. A capture operation that is only `pending` was never dispatched
+  (the payer had not approved) and does not block; a capture dispatched while a cancel's provider call is on its way
+  waits in the queue until that cancel has an outcome. `Payments\PaymentCancels` calls `cancelPayment()` through the
+  `OperationRunner` (financial write, key `afina.payment.cancel:<connection>:<payment uuid>`), so a repeated or
+  concurrent request reaches the provider once and replays its answer. A cancel fails the payment once (outcome
+  `CANCELED`, one `PaymentFailed`) and the next checkout opens a new attempt; when the provider gives no fact,
+  aFina records `operator_cancel:<uuid>` with reason `canceled_by_operator`. When the provider had captured or
+  failed the payment already, that is recorded instead (deduplicated with its notification by `providerFactId`) and
+  nothing is canceled; a capture whose id is recorded on another payment is recorded nowhere and leaves
+  `capture_error = capture_fact_conflict` on the payment for an operator. An unclear answer keeps the payment pending and the operation unknown: a repeated request only
+  looks it up with `ReportsPaymentStatus` (if the provider has it) and never sends the cancel again; status lookups
+  and notifications settle it as usual. A capture notified after the cancel goes to the late capture review above.
+  The first request's operator, time and reason stay on the payment (`cancel_requested_by`, `cancel_requested_at`,
+  `cancel_reason`; `cancel` in `afina.payments`, which also gives `can_cancel`); every call is logged. aFina never
+  cancels on its own, also not when a checkout replaces an attempt.
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
   package that sweeps its own; it never reads `afina_payments` itself.

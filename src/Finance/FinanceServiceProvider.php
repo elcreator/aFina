@@ -13,6 +13,7 @@ use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
 use Elcreator\aFina\Finance\Payments\LateCaptures;
+use Elcreator\aFina\Finance\Payments\PaymentCancels;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
@@ -28,6 +29,7 @@ use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
 use Elcreator\aFina\Finance\Webhooks\ReceiptQuarantine;
 use Elcreator\aFina\Finance\Webhooks\WebhookReceiver;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Review\ReviewSources;
 use EvolutionCMS\ServiceProvider;
@@ -75,6 +77,8 @@ class FinanceServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(ConnectionTester::class);
         $this->app->singleton(ApprovalCaptures::class);
+        $this->app->singleton(PaymentCancels::class);
+        $this->app->bind(PaymentCancellations::class, PaymentCancels::class);
         // As callAfterResolving(): also when the sources were resolved before Finance registered.
         $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(LateCaptures::KEY) === null
             && $sources->add(new LateCaptures($app->bound('translator') ? $app->make('translator') : null)));
