@@ -107,6 +107,9 @@ final class Operations
     /** A worker whose last heartbeat is older than this is reported stale. */
     public const WORKER_STALE_SECONDS = 600;
 
+    /** Bytes of argument JSON a money operation may carry: the confirmation shows all of them. */
+    private const MONEY_ARGUMENTS_SHOWN = 1000;
+
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
 
     /** `[domain:key]` that subscribers append when a mapping is missing. */
@@ -1641,9 +1644,11 @@ final class Operations
         $permission = self::permissionFor($descriptor);
 
         if ($permission === null) {
-            throw AdminFailure::refused(in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true)
-                ? 'This operation runs only from the checkout.'
-                : "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.");
+            throw AdminFailure::refused(match (true) {
+                in_array($descriptor->scope, OperationRegistry::LOCAL_ONLY_SCOPES, true) => 'This operation runs only from the checkout.',
+                $descriptor->operationClass() === OperationClass::FINANCIAL_WRITE => "The money operation {$connector}:{$name} does not declare whether it is a refund or a capture, so an agent cannot start it; its package must declare the kind, or a manager runs it on the site.",
+                default => "Operations of class {$descriptor->class} cannot be started by an agent; a manager runs them on the site.",
+            });
         }
 
         $this->access->require($permission);
@@ -1651,6 +1656,27 @@ final class Operations
 
         if ($handler === null) {
             throw AdminFailure::refused("The operation {$connector}:{$name} has no runner on this site; it is listed but can only be run by its package.");
+        }
+
+        if ($descriptor->operationClass() === OperationClass::FINANCIAL_WRITE) {
+            // Moving money is destructive for this one call, although the tool also runs normal writes.
+            if ($this->gate instanceof DestructiveCallGate) {
+                $this->gate->checkDestructiveCall();
+            } else {
+                $this->writeGate(true);
+            }
+
+            // The owner must see every argument the handler gets, so arguments that cannot be shown whole are refused.
+            $raw = json_encode($arguments, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+            if ($raw === false || strlen($raw) > self::MONEY_ARGUMENTS_SHOWN) {
+                throw AdminFailure::refused('The arguments of this money operation are too long to show the owner in full (over '
+                    . self::MONEY_ARGUMENTS_SHOWN . ' bytes of JSON), so it cannot be confirmed here; shorten them, or a manager runs it on the site.');
+            }
+
+            // Values are shown verbatim so the owner can check the destination; only secret-named keys are masked.
+            $shown = json_encode(SecretMask::secretKeys($arguments), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            $this->confirmed($a, "This moves money ({$descriptor->money}): {$descriptor->connector}:{$descriptor->operation} in scope {$descriptor->scope} with arguments {$shown}.");
         }
 
         try {
@@ -2030,8 +2056,8 @@ final class Operations
 
     /**
      * The manager permission that lets an agent start an operation of this descriptor, null when
-     * no agent may: irreversible operations, local checkout scopes, and money moves that are
-     * neither a refund nor a capture.
+     * no agent may: irreversible operations, local checkout scopes, and money moves that do not
+     * declare their kind (refund or capture).
      */
     public static function permissionFor(OperationDescriptor $d): ?string
     {
@@ -2041,9 +2067,9 @@ final class Operations
 
         return match ($d->operationClass()) {
             OperationClass::READ, OperationClass::NORMAL_WRITE => Permissions::MANAGE,
-            OperationClass::FINANCIAL_WRITE => match (true) {
-                str_contains($d->scope . ' ' . $d->operation, 'refund') => Permissions::REFUND,
-                str_contains($d->scope . ' ' . $d->operation, 'capture') => Permissions::CAPTURE,
+            OperationClass::FINANCIAL_WRITE => match ($d->money) {
+                'refund' => Permissions::REFUND,
+                'capture' => Permissions::CAPTURE,
                 default => null,
             },
             OperationClass::IRREVERSIBLE => null,
@@ -2110,11 +2136,16 @@ final class Operations
         return $lane === '' ? $default : $lane;
     }
 
-    /** @param array<string, mixed> $a */
-    private function confirmed(array $a): void
+    /**
+     * @param array<string, mixed> $a
+     * @param string $what what will happen, for a refusal that has to name it
+     */
+    private function confirmed(array $a, string $what = ''): void
     {
         if (!$this->flag($a, 'confirm')) {
-            throw AdminFailure::invalid('confirm', 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.');
+            throw AdminFailure::invalid('confirm', $what === ''
+                ? 'This cannot be undone: tell the owner exactly what will happen and call again with confirm=true only after they agreed.'
+                : $what . ' Tell the owner exactly this and call again with confirm=true only after they agreed.');
         }
     }
 

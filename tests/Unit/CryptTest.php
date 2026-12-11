@@ -236,3 +236,21 @@ it('masks secrets at any depth of a nested structure', function () {
         'lines' => [['sku' => 'A-1', 'password' => '********']],
     ]);
 });
+
+it('masks only secret-named keys and keeps every other value verbatim', function () {
+    $masked = SecretMask::secretKeys([
+        'account_ref' => 'AB12CD34EF56GH78IJ90KL12MN34OP56QR78',
+        'note' => "a  b\n\tc token=" . AFINA_DEMO_SECRET,
+        'empty_token' => '',
+        'payer' => ['api_key' => AFINA_DEMO_SECRET, 'name' => 'Jana  Novak'],
+        'lines' => [['sku' => 'A-1', 'password' => ['nested' => 'x']]],
+    ]);
+
+    expect($masked)->toBe([
+        'account_ref' => 'AB12CD34EF56GH78IJ90KL12MN34OP56QR78',
+        'note' => "a  b\n\tc token=" . AFINA_DEMO_SECRET,
+        'empty_token' => '',
+        'payer' => ['api_key' => '********', 'name' => 'Jana  Novak'],
+        'lines' => [['sku' => 'A-1', 'password' => '********']],
+    ]);
+});

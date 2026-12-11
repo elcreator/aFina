@@ -98,6 +98,17 @@
   (a configured but unusable pepper always fails closed). `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
   optional `ErasurePepper`. Run the migration with web processes and workers on the new code, or in maintenance
   mode, not during a rolling deploy where old processes keep serving. See docs/privacy.md.
+- Breaking: a `financial_write` connector operation (manifest or `OperationDescriptor`) must declare the money it
+  moves, `'money' => 'refund'` or `'capture'`; `afina.operation.run` takes the agent permission from that kind instead
+  of looking for "refund" or "capture" in the operation name or scope, and refuses money operations without one.
+  An unknown kind, or a kind on a non-financial operation, is an invalid manifest.
+- Breaking for MCP callers: `afina.operation.run` of a money operation needs `confirm: true`; without it the call is
+  refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and arguments would run.
+  The message shows the arguments whole and verbatim as JSON; only values under secret-like key names (token, password,
+  api_key, ...) are masked, so a free-text value that holds a secret is shown. Arguments over 1000 bytes of JSON are
+  refused instead.
+- Breaking for MCP callers: a money operation through `afina.operation.run` is a destructive call and needs eMCP's
+  destructive permission (`security.enable_destructive_tools`, `mcp:destructive`); normal writes are unchanged.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
