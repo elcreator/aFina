@@ -148,7 +148,7 @@ final class SubjectData
     /**
      * The stored content of one row on the subject's review list, for an operator or assistant to decide: the reviewed
      * columns, decoded when they are JSON (an event's payload only), else as text. Null when the row is not listed.
-     * Personal data by design. `version` is a hash of the stored reviewed columns: an erase decision must pass it back.
+     * Personal data by design. `version` is a hash of all an erase of the row changes: an erase decision must pass it back.
      *
      * @return ?array{id: string, reason: string, content: array<string, mixed>, version: string}
      */
@@ -174,24 +174,47 @@ final class SubjectData
     {
         $row = $this->stored($db, $location, $id);
 
-        return ['content' => $this->content($location, $row), 'version' => self::version($location, $row)];
+        return ['content' => $this->content($location, $row), 'version' => $this->version($db, $location, $row)];
     }
 
-    /** @return array<string, mixed> the stored reviewed columns of one row, empty when it is gone */
+    /** @return array<string, mixed> the stored row, every column, empty when it is gone */
     private function stored(DbConnection $db, string $location, string $id, bool $lock = false): array
     {
-        [$key, $columns] = self::REVIEWED[$location];
+        [$key] = self::REVIEWED[$location];
         $query = $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id);
 
-        return (array) ($lock ? $query->lockForUpdate() : $query)->first($columns);
+        return (array) ($lock ? $query->lockForUpdate() : $query)->first();
     }
 
-    /** Hash of the stored reviewed columns; values as strings, so drivers that return numbers differently agree. */
-    private static function version(string $location, array $row): string
+    /**
+     * Hash of everything an erase decision on the row changes: the whole stored row and the dependent rows eraseRow
+     * clears (an event's deliveries; a document's statuses, deadlines and visual files). Values as strings, so drivers
+     * that return numbers differently agree; dependents are locked when the row is.
+     *
+     * @param array<string, mixed> $row as stored()
+     */
+    private function version(DbConnection $db, string $location, array $row, bool $lock = false): string
     {
-        $values = array_map(static fn (string $c) => isset($row[$c]) ? (string) $row[$c] : null, self::REVIEWED[$location][1]);
+        $rows = static function (Builder $q) use ($lock): array {
+            return array_map(static fn ($r) => (array) $r, ($lock ? $q->lockForUpdate() : $q)->orderBy('id')->get()->all());
+        };
+        $dependents = [];
 
-        return hash('sha256', serialize($values));
+        if ($row !== [] && $location === 'events') {
+            $dependents[] = $rows($db->table('afina_deliveries')->where('event_id', $row['event_id']));
+        } elseif ($row !== [] && $location === 'documents') {
+            $dependents[] = $rows($db->table('afina_document_statuses')->where('document_id', $row['id']));
+            $dependents[] = DeadlineStore::installed($db) ? $rows($db->table(DeadlineStore::TABLE)->where('document_id', $row['id'])) : [];
+            $dependents[] = $rows($db->table('afina_document_files')->where('document_id', $row['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'));
+        }
+
+        $normal = static function (array $r): array {
+            ksort($r);
+
+            return array_map(static fn ($v) => $v === null ? null : (is_resource($v) ? (string) stream_get_contents($v, -1, 0) : (string) $v), $r);
+        };
+
+        return hash('sha256', serialize([$normal($row), array_map(static fn (array $set) => array_map($normal, $set), $dependents)]));
     }
 
     /** The outstanding review rows of an erasure in one location. */
@@ -546,7 +569,7 @@ final class SubjectData
             }
 
             // Checked under the row lock, so what is erased is what the reviewer read.
-            if ($version !== '' && !hash_equals(self::version($location, $this->stored($db, $location, $id, true)), $version)) {
+            if ($version !== '' && !hash_equals($this->version($db, $location, $this->stored($db, $location, $id, true), true), $version)) {
                 throw new \InvalidArgumentException('That row changed since it was read; read it again.');
             }
 

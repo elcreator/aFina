@@ -329,3 +329,33 @@ it('copies the stored review rows of an erasure made before the review table int
         ->and(DB::table('afina_erasure_review')->count())->toBe($once)
         ->and(DB::table('afina_erasure_review')->where('erasure_id', $decided)->count())->toBe(1);
 });
+
+it('refuses an erase when a column or dependent row the erase would clear changed since the row was read', function () {
+    $now = Carbon::now();
+    DB::table('afina_facts')->insert(['fact_id' => $factId = (string) \Illuminate\Support\Str::uuid(), 'kind' => 'payment.captured', 'producer' => 'test',
+        'provider' => 'stripe', 'account_key' => 'acct', 'environment' => 'live', 'receipt_id' => 'r1', 'evidence_ref' => 'ev_1', 'context' => '{"buyer":"42"}',
+        'money' => '{"amount_minor":100,"currency":"EUR"}', 'occurred_at' => $now, 'state' => 'verified', 'created_at' => $now, 'updated_at' => $now]);
+    $registry = new \Elcreator\aFina\Events\SubscriptionRegistry();
+    $registry->subscribe('erp', [\Elcreator\aFina\Events\SubscriptionRegistry::ALL]);
+    $event = \Elcreator\aFina\Events\IntegrationEvent::fromArray([
+        'event_id' => \Elcreator\aFina\Events\IntegrationEvent::newId(), 'event_type' => 'OrderNoted', 'schema_version' => 1, 'source' => 'shop',
+        'source_entity_type' => 'note', 'source_entity_id' => 'n1', 'occurred_at' => '2026-12-06T10:00:00.000Z', 'recorded_at' => '2026-12-06T10:00:00.250Z',
+        'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'payload' => ['buyer' => '42'],
+    ]);
+    (new \Elcreator\aFina\Outbox\OutboxPublisher($registry, 'eu'))->publish($event);
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    $fact = $this->data->reviewRow($id, 'facts', $factId);
+    $listed = $this->data->reviewRow($id, 'events', $event->event_id);
+    DB::table('afina_facts')->where('fact_id', $factId)->update(['evidence_ref' => 'ev_2']);
+    DB::table('afina_deliveries')->where('event_id', $event->event_id)->update(['remedy' => 'Call Another Customer']);
+
+    expect($fact)->not->toBeNull()
+        ->and(fn () => $this->data->decide($id, 'facts', $factId, 'erase', 'dpo', 'the subject', $fact['version']))->toThrow(InvalidArgumentException::class, 'changed since it was read')
+        ->and(fn () => $this->data->decide($id, 'events', $event->event_id, 'erase', 'dpo', 'the subject', $listed['version']))->toThrow(InvalidArgumentException::class, 'changed since it was read')
+        ->and(DB::table('afina_facts')->where('fact_id', $factId)->value('evidence_ref'))->toBe('ev_2')
+        ->and(DB::table('afina_deliveries')->where('event_id', $event->event_id)->value('remedy'))->toBe('Call Another Customer');
+
+    $this->data->decide($id, 'facts', $factId, 'erase', 'dpo', 'the subject', $this->data->reviewRow($id, 'facts', $factId)['version']);
+
+    expect(DB::table('afina_facts')->where('fact_id', $factId)->value('evidence_ref'))->toBe('');
+});
