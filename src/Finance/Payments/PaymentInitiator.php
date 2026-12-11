@@ -63,6 +63,7 @@ final class PaymentInitiator
     /**
      * @param int $maxFailedAttempts counted failures after which an intent opens no more; 0: no limit
      * @param int $windowMinutes how far back failures count, by their failed_at
+     * @param PendingPayments|null $pending asks a ReportsPaymentStatus provider about a payment still waiting for the customer
      */
     public function __construct(
         private ConnectionRepository $connections,
@@ -71,6 +72,7 @@ final class PaymentInitiator
         private EventPublisher $publisher,
         private int $maxFailedAttempts = 5,
         private int $windowMinutes = 1440,
+        private ?PendingPayments $pending = null,
     ) {
         if ($maxFailedAttempts < 0 || $windowMinutes < 1) {
             throw new \InvalidArgumentException('The failed attempts limit is 0 or more and its window at least a minute.');
@@ -221,10 +223,17 @@ final class PaymentInitiator
     /** Finds the live attempt of this intent or creates the next one, committed before any network call. */
     private function open(string $key, PaymentInitiation $in, string $provider): object
     {
-        $latest = DB::table('afina_payments')
+        $latestOf = static fn (): ?object => DB::table('afina_payments')
             ->where(static fn ($q) => $q->where('create_operation_key', $key)->orWhere('create_operation_key', 'like', $key . self::ATTEMPT . '%'))
             ->orderByDesc('id')
             ->first();
+        $latest = $latestOf();
+
+        if ($latest !== null && $latest->status === PaymentStatus::PENDING) {
+            $this->refresh($this->sameIntent($latest, $in));
+            // Even when this refresh changed nothing: a notification may have failed it, or another retry replaced it meanwhile.
+            $latest = $latestOf();
+        }
 
         if ($latest !== null && $latest->status !== PaymentStatus::FAILED) {
             return $this->sameIntent($latest, $in);
@@ -277,6 +286,19 @@ final class PaymentInitiator
         return $this->sameIntent(DB::table('afina_payments')->where('create_operation_key', $key)->first(), $in);
     }
 
+    /**
+     * A retry of an intent whose payment still waits for the customer asks a ReportsPaymentStatus provider first
+     * (at most once a minute), so a checkout the provider reports expired or canceled is replaced by the next
+     * attempt instead of handing out a dead one. A payment the customer finished (`processing`) is never asked here.
+     */
+    private function refresh(object $latest): void
+    {
+        if ($this->pending !== null && ($latest->pending_stage ?? null) === PaymentStatus::AWAITING_CUSTOMER
+            && Carbon::parse((string) $latest->created_at)->lte(Carbon::now()->subMinutes($this->pending->firstAfterMinutes()))) {
+            $this->pending->refresh((string) $latest->uuid, 60);
+        }
+    }
+
     private static function attempt(string $key, string $attemptKey): int
     {
         return $attemptKey === $key ? 1 : (int) substr($attemptKey, strlen($key . self::ATTEMPT));
@@ -297,6 +319,8 @@ final class PaymentInitiator
         return DB::transaction(function () use ($paymentId, $operationId, $status, $result, $error) {
             $payment = DB::table('afina_payments')->where('id', $paymentId)->lockForUpdate()->first();
             $next = PaymentStatus::advance($payment->status, $status);
+            // A failure the provider proved before this create answer arrived stays: the answer never revives it.
+            $next = $payment->failure_fact_id !== null && $next === PaymentStatus::PENDING ? $payment->status : $next;
             $remote = $payment->remote_payment_id ?? $result?->remotePaymentId;
             $now = Carbon::now();
             $failure = $next === PaymentStatus::FAILED && $payment->failure_code === null
