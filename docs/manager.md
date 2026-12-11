@@ -36,6 +36,10 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
   `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
   its hash).
+- **Reviews**: the open cases packages hand over through `Review\ReviewSource` (a possible duplicate refund, say),
+  by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
+  need `afina_manage`, a reason and a confirmation. A daily digest (`afina:reviews:digest`, to `operator_email`)
+  counts them; see [Operator reviews](integration/operator.md#operator-reviews).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
 - **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),

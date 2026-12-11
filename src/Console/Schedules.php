@@ -16,6 +16,28 @@ final class Schedules
         self::every($app, $command, 1);
     }
 
+    /** Once a day at $time (HH:MM, server time). */
+    public static function daily(Container $app, string $command, string $time): void
+    {
+        $time = preg_match('/^([01]\d|2[0-3]):[0-5]\d$/D', $time) === 1 ? $time : '08:00';
+
+        $add = static function (Schedule $schedule) use ($command, $time): void {
+            foreach ($schedule->events() as $event) {
+                if ((string) ($event->description ?? '') === $command) {
+                    return;
+                }
+            }
+
+            $schedule->command($command)->dailyAt($time)->withoutOverlapping()->name($command);
+        };
+
+        $app->afterResolving(Schedule::class, $add);
+
+        if ($app->resolved(Schedule::class)) {
+            $add($app->make(Schedule::class));
+        }
+    }
+
     /** Every $minutes minutes (1 to 60) from the top of the hour. */
     public static function every(Container $app, string $command, int $minutes): void
     {

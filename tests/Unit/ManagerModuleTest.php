@@ -309,6 +309,8 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
         'deadlineWaive' => 'post',
+        'reviewResolve' => 'post',
+        'reviewDismiss' => 'post',
         'oauthConnect' => 'post', 'oauthCallback' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });

@@ -25,6 +25,7 @@ explicit even for it.
 | `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
 | `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
 | `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
+| `afina.reviews` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; closing is manager-only |
 | `afina.operations` | read | `afina_view` | |
 | `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |

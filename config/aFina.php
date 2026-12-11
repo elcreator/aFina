@@ -159,6 +159,17 @@ return [
         ],
     ],
 
+    // Where the daily review digest goes (afina:reviews:digest); empty sends none. Counts only, no review content.
+    'operator_email' => '',
+
+    // Reviews that packages hand over with Review\ReviewSource: the Reviews tab, the digest and health.
+    'reviews' => [
+        // The digest also reminds about reviews open longer than this many days.
+        'overdue_days' => 3,
+        // When the scheduler runs afina:reviews:digest (HH:MM, server time).
+        'digest_at' => '08:00',
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's

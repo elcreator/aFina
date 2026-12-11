@@ -25,11 +25,19 @@ final class OAuthCallback
             return $configured;
         }
 
+        $base = self::moduleBase();
+
+        return $base === '' ? '' : $base . '/' . self::PATH;
+    }
+
+    /** The module's absolute root URL from the site's EVO_MANAGER_URL (never from a request), or ''. */
+    public static function moduleBase(): string
+    {
         foreach (['EVO_MANAGER_URL', 'MODX_MANAGER_URL'] as $name) {
             $manager = defined($name) ? constant($name) : null;
 
             if (is_string($manager) && preg_match('~^https?://~i', $manager) === 1) {
-                return rtrim($manager, '/') . '/modules/' . md5(aFinaServiceProvider::NAME) . '/' . self::PATH;
+                return rtrim($manager, '/') . '/modules/' . md5(aFinaServiceProvider::NAME);
             }
         }
 

@@ -97,6 +97,12 @@ final class Tabs
     }
 
     /** @param array<string, string> $filters */
+    public function reviews(array $filters): array
+    {
+        return ['list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
+    }
+
+    /** @param array<string, string> $filters */
     public function consumers(array $filters): array
     {
         return $this->operations->consumers([]);
