@@ -386,3 +386,25 @@ it('refunds a retried approval in the name of the manager who decided it', funct
     expect(afinaRequests()->approve($request->id, 'manager:8'))->toMatchObject(['status' => 'refunded', 'decidedBy' => 'manager:7'])
         ->and(DB::table('afina_refunds')->value('actor'))->toBe('manager:7');
 });
+
+it('never takes a refund of another payment under the same key for the refund of a request', function () {
+    $payment = afinaRequestsCaptured();
+    $other = afinaFinancePay('test', 12500, '814');
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_' . $other, 'payment.captured', $other, ['capture_id' => 'cap_2']));
+    $request = afinaRequestCreate($payment, 4000);
+    DB::table('afina_refund_requests')->where('uuid', $request->id)->update(['status' => 'approved', 'approved_minor' => 4000, 'decided_by' => 'manager:7',
+        'decided_at' => Carbon::now()]);
+    // A direct refund of another payment whose caller chose the key of this request.
+    $this->app->make(PaymentRefunder::class)->refund(new \Elcreator\aFina\Finance\Refunds\RefundInstruction($other,
+        new \Elcreator\aFina\Events\Money(4000, 'EUR'), 'afina.refund_request:' . $request->id, 'manager:7', 'damaged'));
+
+    expect(afinaRequests()->sync())->toBe(0)
+        ->and(afinaRequests()->find($request->id))->toMatchObject(['status' => 'approved', 'refundId' => null]);
+
+    // A refusal of its own refund puts it back to requested: the other payment's refund reserved nothing for it.
+    DB::table('afina_connections')->update(['status' => 'disabled']);
+
+    expect(afinaRequestFailure(fn () => afinaRequests()->approve($request->id, 'manager:7'))?->refusal)->toBe('connection_unavailable')
+        ->and(afinaRequests()->find($request->id)->status)->toBe('requested')
+        ->and($this->mock->refunds)->toHaveCount(1);
+});

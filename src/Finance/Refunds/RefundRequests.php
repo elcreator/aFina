@@ -169,7 +169,7 @@ final class RefundRequests implements RefundRequestDecisions
                 DB::table('afina_payments')->where('id', $row->payment_id)->lockForUpdate()->first();
                 // Only the decision this call was built from: a stale refusal never undoes a newer approval.
                 self::sameDecision(DB::table('afina_refund_requests')->where('id', $row->id), $row)->whereNull('refund_uuid')
-                    ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('request_key', self::key($row)))->update([
+                    ->whereNotExists(static fn ($q) => $q->from('afina_refunds')->where('payment_id', $row->payment_id)->where('request_key', self::key($row)))->update([
                     'status' => RefundRequestRecord::REQUESTED, 'approved_minor' => null, 'decided_by' => null, 'decided_at' => null, 'decision_reason' => '',
                     'error_code' => $e->reason, 'updated_at' => Carbon::now(),
                 ]);
@@ -312,10 +312,15 @@ final class RefundRequests implements RefundRequestDecisions
             }
 
             $after = (int) $unlinked->last()->id;
-            $refunds = DB::table('afina_refunds')->whereIn('request_key', $unlinked->keys()->all())->get(['uuid', 'request_key', 'status', 'error_code']);
+            $refunds = DB::table('afina_refunds')->whereIn('request_key', $unlinked->keys()->all())->get(['uuid', 'payment_id', 'request_key', 'status', 'error_code']);
 
             foreach ($refunds as $r) {
                 $q = $unlinked[$r->request_key];
+
+                // The caller picks a refund's request_key, so the same key on another payment is not this request's refund.
+                if ((int) $r->payment_id !== (int) $q->payment_id) {
+                    continue;
+                }
                 $changed += $this->attach((string) $q->uuid, DB::table('afina_payments')->where('id', $q->payment_id)->first(), (string) $r->uuid,
                     (string) $r->status, $r->error_code === null ? null : (string) $r->error_code) ? 1 : 0;
             }
