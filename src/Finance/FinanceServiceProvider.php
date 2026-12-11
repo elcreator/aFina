@@ -8,6 +8,7 @@ use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
+use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
@@ -60,6 +61,7 @@ class FinanceServiceProvider extends ServiceProvider
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.failed_attempts_window_minutes', 1440) : 1440),
         ));
         $this->app->singleton(ConnectionTester::class);
+        $this->app->singleton(ApprovalCaptures::class);
         $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
             new FinanceConnectionSource($app->make(ProviderRegistry::class), static fn () => $app->make(ConnectionTester::class)),
         ));
@@ -85,7 +87,7 @@ class FinanceServiceProvider extends ServiceProvider
     {
         require __DIR__ . '/routes.php';
         $this->commands([ProcessReceiptsCommand::class, RecoverCommand::class]);
-        // Stored receipts and unclear refunds settle only through these runs.
+        // Stored receipts, unclear refunds and owed captures settle only through these runs.
         Schedules::everyMinute($this->app, 'afina:finance-receipts');
         Schedules::everyMinute($this->app, 'afina:finance:recover');
     }
