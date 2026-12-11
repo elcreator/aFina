@@ -23,10 +23,12 @@ final class SynchronousWebhookHandoff implements ReportingWebhookHandoff
 
     public function handoffReporting(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): string
     {
-        if (!$this->receipts->claim($receiptId)) {
+        $claim = $this->receipts->claim($receiptId);
+
+        if ($claim === null) {
             return $this->receipts->state($receiptId) ?? WebhookReceipts::PROCESSING;
         }
 
-        return $this->receipts->processClaimed($receiptId, $this->registry->processor($connection->provider()), $connection, $webhook, $rawBody)[0];
+        return $this->receipts->processClaimed($receiptId, $claim, $this->registry->processor($connection->provider()), $connection, $webhook, $rawBody)[0];
     }
 }

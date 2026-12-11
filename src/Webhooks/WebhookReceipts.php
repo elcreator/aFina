@@ -123,64 +123,68 @@ final class WebhookReceipts
 
     /**
      * Takes an unsettled receipt (or one whose `processing` claim outlived CLAIM_LEASE_SECONDS) for processing.
-     * False when another delivery or worker holds it, or it is settled.
+     * Returns the claim token that settling it requires; null when another delivery or worker holds it, or it is settled.
      */
-    public function claim(string $id): bool
+    public function claim(string $id): ?string
     {
         $now = Carbon::now();
+        $token = Str::random(40);
 
-        return DB::table(self::TABLE)->where('id', $id)
+        $claimed = DB::table(self::TABLE)->where('id', $id)
             ->where(fn ($q) => $q->whereIn('state', self::UNSETTLED)
                 ->orWhere(fn ($q) => $q->where('state', self::PROCESSING)->where('updated_at', '<', $now->copy()->subSeconds(self::CLAIM_LEASE_SECONDS))))
-            ->update(['state' => self::PROCESSING, 'updated_at' => $now]) === 1;
+            ->update(['state' => self::PROCESSING, 'claim_token' => $token, 'updated_at' => $now]) === 1;
+
+        return $claimed ? $token : null;
     }
 
     /**
-     * Moves the receipt to $state only from one of $from, so a late outcome never overwrites a settled one.
-     *
-     * @param list<string> $from
+     * Moves the receipt to $state: with $claim only from `processing` held by that claim, so an owner whose claim was
+     * taken over cannot settle it; without, only from an unsettled state, so a late outcome never overwrites a settled one.
      */
-    public function mark(string $id, string $state, ?string $reason = null, array $from = [self::RECEIVED, self::FAILED, self::PROCESSING]): bool
+    public function mark(string $id, string $state, ?string $reason = null, ?string $claim = null): bool
     {
         // A settled receipt is never processed again, so its body has no further use.
         $settled = in_array($state, [self::PROCESSED, self::QUARANTINED], true) ? ['body' => null] : [];
+        $query = DB::table(self::TABLE)->where('id', $id);
+        $query = $claim === null ? $query->whereIn('state', self::UNSETTLED) : $query->where('state', self::PROCESSING)->where('claim_token', $claim);
 
-        return DB::table(self::TABLE)->where('id', $id)->whereIn('state', $from)->update($settled + [
-            'state' => $state, 'reason' => $reason === null ? null : mb_substr($reason, 0, 255),
+        return $query->update($settled + [
+            'state' => $state, 'reason' => $reason === null ? null : mb_substr($reason, 0, 255), 'claim_token' => null,
             'processed_at' => $state === self::RECEIVED ? null : Carbon::now(), 'updated_at' => Carbon::now(),
         ]) === 1;
     }
 
     /**
      * Runs a receipt this caller has claimed and settles it: no processor or an unprocessable event quarantines it,
-     * a crash leaves it `failed`. Shared by the synchronous handoff and the queued job.
+     * a crash leaves it `failed`. Shared by the synchronous handoff and the queued job. When the claim was taken over
+     * meanwhile, nothing is written and the state is the one the new owner left.
      *
      * @return array{0: string, 1: ?\Throwable} the state left and, for `failed`, the crash
      */
-    public function processClaimed(string $id, ?ConnectorWebhookProcessorInterface $processor, Connection $connection, VerifiedWebhook $webhook, string $body): array
+    public function processClaimed(string $id, string $claim, ?ConnectorWebhookProcessorInterface $processor, Connection $connection, VerifiedWebhook $webhook, string $body): array
     {
-        $claimed = [self::PROCESSING];
-
         if ($processor === null) {
-            $this->mark($id, self::QUARANTINED, 'no_processor', $claimed);
-
-            return [self::QUARANTINED, null];
+            return [$this->settle($id, $claim, self::QUARANTINED, 'no_processor'), null];
         }
 
         try {
             $processor->process($connection, $webhook, $body);
-            $this->mark($id, self::PROCESSED, null, $claimed);
 
-            return [self::PROCESSED, null];
+            return [$this->settle($id, $claim, self::PROCESSED), null];
         } catch (UnprocessableWebhookException $e) {
-            $this->mark($id, self::QUARANTINED, $e->getMessage(), $claimed);
-
-            return [self::QUARANTINED, null];
+            return [$this->settle($id, $claim, self::QUARANTINED, $e->getMessage()), null];
         } catch (\Throwable $e) {
-            $this->mark($id, self::FAILED, $e::class, $claimed);
+            $state = $this->settle($id, $claim, self::FAILED, $e::class);
 
-            return [self::FAILED, $e];
+            return [$state, $state === self::FAILED ? $e : null];
         }
+    }
+
+    /** Marks a claimed receipt and returns the state it is in afterwards. */
+    public function settle(string $id, string $claim, string $state, ?string $reason = null): string
+    {
+        return $this->mark($id, $state, $reason, $claim) ? $state : ($this->state($id) ?? $state);
     }
 
     public function state(string $id): ?string

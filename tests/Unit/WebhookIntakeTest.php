@@ -1006,3 +1006,30 @@ it('does not process an abandoned claim whose redelivery names an erased subject
         ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])
         ->and($this->processor->results)->toBe([]);
 });
+
+it('lets only the claim that holds a receipt settle it after a takeover', function () {
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $id = DB::table('afina_webhook_receipts')->value('id');
+    $old = $this->receipts->claim($id);
+    // The first owner outlives the lease; a redelivery takes the receipt over.
+    Carbon\Carbon::setTestNow(Carbon\Carbon::now()->addSeconds(WebhookReceipts::CLAIM_LEASE_SECONDS + 1));
+    $new = $this->receipts->claim($id);
+
+    try {
+        $staleFailed = $this->receipts->mark($id, 'failed', RuntimeException::class, $old);
+        $thirdClaim = $this->receipts->claim($id);
+        $staleProcessed = $this->receipts->processClaimed($id, $old, null, $this->connection, new VerifiedWebhook('live', 'payment', 'e1'), '{}');
+        $state = DB::table('afina_webhook_receipts')->value('state');
+        $owned = $this->receipts->mark($id, 'processed', null, $new);
+    } finally {
+        Carbon\Carbon::setTestNow();
+    }
+
+    expect($old)->toBeString()->and($new)->toBeString()->not->toBe($old)
+        ->and($staleFailed)->toBeFalse()
+        ->and($thirdClaim)->toBeNull()
+        ->and($staleProcessed)->toBe(['processing', null])
+        ->and($state)->toBe('processing')
+        ->and($owned)->toBeTrue()
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'claim_token' => null]);
+});

@@ -39,7 +39,9 @@ final class WebhookJobHandler implements JobHandlerInterface
             return JobOutcome::succeeded(['receipt' => $receipt->state]);
         }
 
-        if (!$this->receipts->claim($receiptId)) {
+        $claim = $this->receipts->claim($receiptId);
+
+        if ($claim === null) {
             $state = $this->receipts->state($receiptId);
 
             return $state === WebhookReceipts::PROCESSING
@@ -47,17 +49,15 @@ final class WebhookJobHandler implements JobHandlerInterface
                 : JobOutcome::succeeded(['receipt' => $state]);
         }
 
-        $claimed = [WebhookReceipts::PROCESSING];
-
         if ($receipt->body_hash === WebhookReceipts::erasedHash($receiptId)) {
-            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'erased', $claimed);
+            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'erased', $claim);
 
             return JobOutcome::succeeded(['receipt' => WebhookReceipts::QUARANTINED]);
         }
 
         if ($receipt->body === null) {
             // Left `failed`, not settled: a redelivery stores the body again and queues the receipt anew.
-            $this->receipts->mark($receiptId, WebhookReceipts::FAILED, 'body_unavailable', $claimed);
+            $this->receipts->mark($receiptId, WebhookReceipts::FAILED, 'body_unavailable', $claim);
 
             return JobOutcome::permanent('The receipt holds no body.',
                 'Enable webhooks.store_body before switching to the queued handoff, and keep webhooks.body_retention_hours longer than the queue can stall; a redelivery by the sender runs it again.');
@@ -65,7 +65,7 @@ final class WebhookJobHandler implements JobHandlerInterface
 
         // The stored copy may be sanitised, so it is checked against its own hash; rows from before that column against body_hash.
         if ('sha256:' . hash('sha256', $receipt->body) !== ($receipt->stored_body_hash ?? $receipt->body_hash)) {
-            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'body_mismatch', $claimed);
+            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'body_mismatch', $claim);
 
             return JobOutcome::permanent('The receipt holds no intact body.', 'The stored body does not match its hash; check what changed the row.');
         }
@@ -73,7 +73,7 @@ final class WebhookJobHandler implements JobHandlerInterface
         try {
             $connection = $this->connections->get((string) $receipt->connection_id);
         } catch (ConnectionException) {
-            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'no_connection', $claimed);
+            $this->receipts->mark($receiptId, WebhookReceipts::QUARANTINED, 'no_connection', $claim);
 
             return JobOutcome::succeeded(['receipt' => WebhookReceipts::QUARANTINED]);
         }
@@ -88,9 +88,9 @@ final class WebhookJobHandler implements JobHandlerInterface
         );
 
         $processor = $this->registry->processor($connection->provider());
-        [$state, $error] = $this->receipts->processClaimed($receiptId, $processor, $connection, $webhook, $receipt->body);
+        [$state, $error] = $this->receipts->processClaimed($receiptId, $claim, $processor, $connection, $webhook, $receipt->body);
 
-        if ($state === WebhookReceipts::FAILED) {
+        if ($error !== null) {
             return JobOutcome::retry((new \ReflectionClass($error))->getShortName() . ': ' . $error->getMessage());
         }
 

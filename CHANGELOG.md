@@ -8,6 +8,8 @@
   longer overwrites `processed`. A claim older than `WebhookReceipts::CLAIM_LEASE_SECONDS` (600) counts as abandoned
   and a redelivery takes it over. The queued `WebhookJobHandler` claims the receipt the same way: one held by another
   run is retried after the lease, and an abandoned claim is reclaimed instead of being reported as done.
+  Each claim carries a token (new column `afina_webhook_receipts.claim_token`) that settling the receipt requires, so an
+  owner whose claim was taken over after the lease can no longer overwrite the new owner's outcome.
 - Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
   and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
   `bad_request`.
