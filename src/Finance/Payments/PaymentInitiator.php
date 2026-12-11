@@ -223,15 +223,16 @@ final class PaymentInitiator
     /** Finds the live attempt of this intent or creates the next one, committed before any network call. */
     private function open(string $key, PaymentInitiation $in, string $provider): object
     {
-        $latest = DB::table('afina_payments')
+        $latestOf = static fn (): ?object => DB::table('afina_payments')
             ->where(static fn ($q) => $q->where('create_operation_key', $key)->orWhere('create_operation_key', 'like', $key . self::ATTEMPT . '%'))
             ->orderByDesc('id')
             ->first();
+        $latest = $latestOf();
 
         if ($latest !== null && $latest->status === PaymentStatus::PENDING) {
             $this->refresh($this->sameIntent($latest, $in));
-            // Even when this refresh changed nothing: a notification or another retry may have failed it meanwhile.
-            $latest = DB::table('afina_payments')->where('id', $latest->id)->first();
+            // Even when this refresh changed nothing: a notification may have failed it, or another retry replaced it meanwhile.
+            $latest = $latestOf();
         }
 
         if ($latest !== null && $latest->status !== PaymentStatus::FAILED) {
