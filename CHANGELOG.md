@@ -8,6 +8,7 @@
   An unknown kind, or a kind on a non-financial operation, is an invalid manifest.
 - Breaking for MCP callers: `afina.operation.run` of a money operation needs `confirm: true`; without it the call is
   refused (`invalid`, `errors.confirm`) with a message that says which operation, scope and masked arguments would run.
+  The message shows the arguments whole; arguments over 1000 bytes of JSON are refused instead.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

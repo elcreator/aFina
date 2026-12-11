@@ -101,6 +101,9 @@ final class Operations
     /** A worker whose last heartbeat is older than this is reported stale. */
     public const WORKER_STALE_SECONDS = 600;
 
+    /** Bytes of argument JSON a money operation may carry: the confirmation shows all of them. */
+    private const MONEY_ARGUMENTS_SHOWN = 1000;
+
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
 
     /** `[domain:key]` that subscribers append when a mapping is missing. */
@@ -1488,9 +1491,16 @@ final class Operations
         }
 
         if ($descriptor->operationClass() === OperationClass::FINANCIAL_WRITE) {
-            $shown = json_encode(SecretMask::tree($arguments, [], 100), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-            $this->confirmed($a, "This moves money ({$descriptor->money}): {$descriptor->connector}:{$descriptor->operation} in scope {$descriptor->scope} with arguments "
-                . mb_strimwidth((string) $shown, 0, 500, '...') . '.');
+            // The owner must see every argument the handler gets, so arguments that cannot be shown whole are refused.
+            $raw = json_encode($arguments, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+            if ($raw === false || strlen($raw) > self::MONEY_ARGUMENTS_SHOWN) {
+                throw AdminFailure::refused('The arguments of this money operation are too long to show the owner in full (over '
+                    . self::MONEY_ARGUMENTS_SHOWN . ' bytes of JSON), so it cannot be confirmed here; shorten them, or a manager runs it on the site.');
+            }
+
+            $shown = json_encode(SecretMask::tree($arguments, [], self::MONEY_ARGUMENTS_SHOWN), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            $this->confirmed($a, "This moves money ({$descriptor->money}): {$descriptor->connector}:{$descriptor->operation} in scope {$descriptor->scope} with arguments {$shown}.");
         }
 
         try {

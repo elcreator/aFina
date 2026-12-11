@@ -463,6 +463,27 @@ it('runs an operation only within the class the manager may start and with the m
         ->and($listed['sync'])->toMatchArray(['permission' => 'afina_manage', 'runnable' => false]);
 });
 
+it('shows every argument of a money operation before confirm and refuses arguments too long to show whole', function () {
+    $this->app->make(OperationRegistry::class)->register(new OperationDescriptor('refund', 'FINANCIAL_WRITE', 'payments.refund', 1, 'mock', 'refund'));
+    $handler = new AfinaMcpRefundHandler();
+    $this->app->make(OperationHandlers::class)->register('mock', 'refund', $handler);
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE, Permissions::REFUND]);
+    $run = static fn (array $arguments, bool $confirm) => afinaMcpCall(Tools\OperationRunTool::class,
+        ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'owner asked', 'arguments' => $arguments, 'confirm' => $confirm])['data'];
+    $note = trim(str_repeat('refund to the second account of the customer ', 6)) . ' end';
+    $cyrillic = str_repeat('возврат ', 40) . 'конец';
+
+    $shown = $run(['note' => $note, 'label' => $cyrillic, 'amount_minor' => 1250], false);
+    $tooLong = $run(['note' => str_repeat('pad ', 300), 'amount_minor' => 1250, 'currency' => 'EUR'], true);
+
+    expect(strlen($note))->toBeGreaterThan(100)
+        ->and($shown['errors'])->toHaveKey('confirm')
+        ->and($shown['message'])->toContain($note)->toContain(trim($cyrillic))->toContain('"amount_minor":1250')
+        ->and($tooLong['error'])->toBe('refused')
+        ->and($tooLong['message'])->toContain('too long')
+        ->and($handler->calls)->toBe([]);
+});
+
 it('refuses writes on an eMCP that cannot gate them', function () {
     $dead = afinaMcpDelivery(afinaMcpEvent(), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
 

@@ -73,7 +73,8 @@ normal-write operations need `afina_manage`. A `FINANCIAL_WRITE` operation decla
 `afina_capture` to match; the name or scope plays no part. Money operations without a declared kind, irreversible
 operations and checkout-only scopes are refused. A money operation also needs `confirm: true`: called without it, the
 answer is `invalid` with `errors.confirm`, and its message says what would run (money kind, operation, scope and the
-arguments with secret-named fields masked), so the agent can ask the owner first. The handler gets a
+arguments in full, with secret-named fields masked), so the agent can ask the owner first. Arguments over 1000 bytes
+of JSON cannot be shown whole and are refused (`refused`), even with `confirm: true`. The handler gets a
 `LocalAuthorization` with the manager and the reason.
 
 **Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
