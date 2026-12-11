@@ -604,7 +604,7 @@ it('serializes captures of two new invoices with one remote id on a lock row, op
     // SQLite cannot block a second session on a row, so the hook checks what the second capture would wait on:
     // at the first capture's lock, the lock row exists and no payment of the remote id does yet.
     DB::listen(function ($query) use (&$sql, &$seen) {
-        $sql[] = strtolower($query->sql);
+        $sql[] = strtolower(afinaPlainSql($query->sql));
 
         if ($seen === null && str_contains($query->sql, 'afina_payment_remote_locks') && str_starts_with(strtolower(ltrim($query->sql)), 'insert')) {
             $seen = [DB::table('afina_payment_remote_locks')->where('remote_payment_id', 'pi_shared')->count(),
@@ -625,8 +625,8 @@ it('serializes captures of two new invoices with one remote id on a lock row, op
     afinaSubsDeliver('evt_inv_b', 'invoice.paid', afinaSubsInvoice('in_b', 'ch_b', extra: ['payment_id' => 'pi_shared']));
 
     expect($seen)->toBe([1, 0])
-        ->and($order('from "afina_subscription_invoices"'))->toBeLessThan($order('afina_payment_remote_locks'))
-        ->and($order('afina_payment_remote_locks'))->toBeLessThan($order('insert into "afina_payments"'))
+        ->and($order('from afina_subscription_invoices'))->toBeLessThan($order('afina_payment_remote_locks'))
+        ->and($order('afina_payment_remote_locks'))->toBeLessThan($order('insert into afina_payments'))
         ->and(DB::table('afina_payments')->where('remote_payment_id', 'pi_shared')->count())->toBe(1)
         ->and(DB::table('afina_finance_webhook_receipts')->where('provider_event_id', 'evt_inv_b')->value('last_error_code'))->toBe('invoice_payment_mismatch')
         ->and(DB::table('afina_payment_remote_locks')->count())->toBe(1);

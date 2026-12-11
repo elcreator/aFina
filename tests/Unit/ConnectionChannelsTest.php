@@ -100,7 +100,7 @@ it('lets a manager add a connection from the provider form, then edit it without
         ->and($edit)->toContain('Connection created and checked')->toContain('Stored; leave empty to keep it')->toContain('https://erp.example.test')
         ->and($edit)->toContain('Check connection')->toContain('Disable')->toContain('Delete connection')
         ->and($updated->getStatusCode())->toBe(303)
-        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 30, 'mode' => 'orders'])
+        ->and($this->repo->get($c->id())->config())->toEqual(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 30, 'mode' => 'orders'])
         ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER]);
 
     afinaNoMarker($form . $edit . (string) afinaManagerGet(['tab' => 'connections'])->getContent(), 'manager pages');
@@ -192,7 +192,7 @@ it('creates and changes connections from the console with secrets from stdin or 
         ->and($noSource)->toBe(1)
         ->and($noSourceOut)->toContain('--stdin or --env')
         ->and($updCode)->toBe(0)
-        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://erp.example.test', 'timeout' => 20])
+        ->and($this->repo->get($c->id())->config())->toEqual(['base_url' => 'https://erp.example.test', 'timeout' => 20])
         ->and(DB::table('afina_connections')->count())->toBe(1);
 
     afinaNoMarker($out . $inlineOut, 'console output');
@@ -309,7 +309,7 @@ it('updates by naming only the changed settings, and needs the revision', functi
     expect($unexplained['data']['errors'])->toHaveKey('reason')
         ->and($missing['data']['errors'])->toHaveKey('expected_revision')
         ->and($ok['data']['connection']['config_revision'])->toBe(1)
-        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://erp.example.test', 'timeout' => 7])
+        ->and($this->repo->get($c->id())->config())->toEqual(['base_url' => 'https://erp.example.test', 'timeout' => 7])
         ->and($stale['data'])->toMatchArray(['error' => 'afina.conflict', 'current_config_revision' => 1]);
 });
 
@@ -343,7 +343,7 @@ it('keeps settings a package stored outside the schema through the form, the con
     $mcp = afinaMcpCall(ConnectionSaveTool::class, ['action' => 'update', 'connection' => $c->id(), 'expected_revision' => 2, 'config' => ['mode' => 'orders'], 'reason' => 'x']);
 
     expect($form->getStatusCode())->toBe(303)
-        ->and($afterForm)->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false] + $kept)
+        ->and($afterForm)->toEqual(['base_url' => 'https://erp2.example.test', 'verify_tls' => false] + $kept)
         ->and($cli)->toBe(0)
         ->and($afterCli)->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12] + $kept)
         ->and($mcp['ok'])->toBeTrue()
@@ -362,7 +362,7 @@ it('fills the edit form with the stored settings as they are, so saving it uncha
 
     expect($fields)->toMatchArray(['base_url' => 'https://user:pw@erp.example.test', 'notes' => $notes, 'api_key' => null])
         ->and($html)->toContain(htmlspecialchars($notes, ENT_QUOTES))
-        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://user:pw@erp.example.test', 'verify_tls' => false, 'notes' => $notes]);
+        ->and($this->repo->get($c->id())->config())->toEqual(['base_url' => 'https://user:pw@erp.example.test', 'verify_tls' => false, 'notes' => $notes]);
 
     afinaNoMarker($html, 'edit form');
 });

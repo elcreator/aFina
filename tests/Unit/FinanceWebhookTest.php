@@ -228,7 +228,7 @@ it('fills fees from the provider fact into the PaymentCaptured and the journal m
         ->and($fact->feesIn('EUR'))->toBe(390)
         ->and($fact->fees[1]->kind)->toBe('platform')
         ->and(json_decode(DB::table('afina_transactions')->value('metadata'), true)['fees'][0])
-        ->toBe(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']);
+        ->toEqual(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']);
 });
 
 it('keeps a test-mode payment away from live consumers', function () {

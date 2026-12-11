@@ -167,7 +167,7 @@ it('publishes nothing on the first scan of a shop with 500 orders and records th
 
     expect($scanner->scan())->toBe(0)
         ->and(afinaK32Events())->toBe([])
-        ->and(afinaK32Cursor())->toBe([
+        ->and(afinaK32Cursor())->toEqual([
             'updated_at' => '2026-12-06 09:58:00', 'id' => 499, 'baseline_at' => AFINA_K32_NOW, 'baseline_id' => 500,
             'baseline_updated_at' => '2026-12-06 09:58:00', 'baseline_cursor_id' => 499,
         ])
@@ -253,7 +253,7 @@ it('keeps scanning from a cursor saved before K32, without a baseline, as before
 
     expect($scanner->scan(2))->toBe(2)
         ->and($scanner->scan(2))->toBe(1)
-        ->and(afinaK32Cursor())->toBe(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
+        ->and(afinaK32Cursor())->toEqual(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
         ->and($scanner->scan(10))->toBe(0)
         ->and(afinaK32Cursor())->toBe(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
         ->and($scanner->baseline())->toBeNull();

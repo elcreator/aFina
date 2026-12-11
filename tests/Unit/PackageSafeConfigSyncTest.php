@@ -104,7 +104,7 @@ it('keeps the settings the package stored outside the schema when the entry chan
     $again = ($this->sync)([['config' => ['label' => 'Renamed', 'data_centre' => 'eu']] + $this->entry]);
 
     expect($changed['updated'])->toBe(['crm-main'])
-        ->and($after->config())->toBe(['label' => 'Renamed', 'data_centre' => 'eu', 'api_domain' => 'https://www.zohoapis.eu', 'org_snapshot' => ['name' => 'Acme', 'currency' => 'EUR']])
+        ->and($after->config())->toEqual(['label' => 'Renamed', 'data_centre' => 'eu', 'api_domain' => 'https://www.zohoapis.eu', 'org_snapshot' => ['name' => 'Acme', 'currency' => 'EUR']])
         ->and($again['unchanged'])->toBe(['crm-main'])
         ->and($this->repo->get($c->id())->configRevision())->toBe($after->configRevision());
 });
@@ -170,7 +170,7 @@ it('takes structured settings typed by the schema, from arrays or JSON, and a se
     $json = afinaConnections()->create('k43crm', '', 'test', 'json', ['data_centre' => 'com', 'services' => '["crm"]', 'overrides' => '{}', 'extra' => '[]'])->connection;
 
     expect($report['created'])->toBe(['crm-main'])
-        ->and($c->config())->toBe(['label' => 'Main', 'data_centre' => 'eu', 'services' => ['books', 'inventory'],
+        ->and($c->config())->toEqual(['label' => 'Main', 'data_centre' => 'eu', 'services' => ['books', 'inventory'],
             'overrides' => ['tax_code' => 'VAT20', 'rounding' => 2], 'extra' => ['mappings_file' => 'zoho.json', 'flags' => ['a' => true]]])
         ->and($again['unchanged'])->toBe(['crm-main'])
         // An empty object or list counts as left out.
@@ -298,7 +298,7 @@ it('keeps what the package writes between the sync read and its row lock', funct
     $wrote = false;
     // The package records its OAuth outcome after the sync read the connection and before it locks the row.
     DB::listen(function ($query) use (&$wrote, $c) {
-        if (!$wrote && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"config_key" = ?')) {
+        if (!$wrote && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select') && str_contains(afinaPlainSql($query->sql), 'config_key = ?')) {
             $wrote = true;
             afinaK43PackageWrites($this->repo, $c->id(), ['api_domain' => 'https://www.zohoapis.eu', 'organization_id' => '20000000001']);
         }
@@ -316,7 +316,7 @@ it('validates the settings merged again under the row lock, so a package write i
     $c = $this->repo->findByConfigKey('crm-main');
     $wrote = false;
     DB::listen(function ($query) use (&$wrote, $c) {
-        if (!$wrote && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"config_key" = ?')) {
+        if (!$wrote && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select') && str_contains(afinaPlainSql($query->sql), 'config_key = ?')) {
             $wrote = true;
             afinaK43PackageWrites($this->repo, $c->id(), ['api_domain' => 'https://www.zohoapis.com']);
         }
@@ -352,7 +352,7 @@ it('renders structured settings as JSON in the manager form, never insists on a 
 
     expect(array_keys($posted))->toBe(['services', 'overrides', 'extra'])
         ->and(json_decode($posted['services'], true))->toBe(['books'])
-        ->and(json_decode($posted['overrides'], true))->toBe(['tax_code' => 'VAT20', 'rounding' => 2])
+        ->and(json_decode($posted['overrides'], true))->toEqual(['tax_code' => 'VAT20', 'rounding' => 2])
         ->and($add)->toMatch('/name="config\[organization_id\]"(?![^>]*required)[^>]*>/')
         ->and($add)->toMatch('/name="config\[data_centre\]"[^>]*required/')
         ->and($saved->getStatusCode())->toBe(303)

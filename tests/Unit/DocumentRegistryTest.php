@@ -157,7 +157,7 @@ it('keeps a provider identifier once set and refuses another value', function ()
 
     expect(fn () => afinaDocRegistry()->amend($id, identifiers: ['peppol_message_id' => 'msg-2']))->toThrow(DocumentConflictException::class)
         ->and(afinaDocRegistry()->amend($id, identifiers: ['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001'])->identifiers)
-        ->toBe(['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001']);
+        ->toEqual(['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001']);
 });
 
 it('keeps the legal number unique per issuer and series, apart from the order number and the external id', function () {

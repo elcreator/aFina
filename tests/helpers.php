@@ -173,6 +173,12 @@ function afinaSyncSequence(string $table, string $column = 'id'): void
     }
 }
 
+/** A SQL text without identifier quotes (double quotes or backticks), to match a query on any driver. */
+function afinaPlainSql(string $sql): string
+{
+    return str_replace(['"', '`'], '', $sql);
+}
+
 /** Whether the suite runs on a server database instead of in-memory SQLite. */
 function afinaOnServer(): bool
 {
