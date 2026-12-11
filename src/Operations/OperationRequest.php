@@ -60,15 +60,21 @@ final readonly class OperationRequest
             }
         }
 
+        $this->hash = $this->hashWith($accountKey);
+    }
+
+    /** The hash of this request under another account key, e.g. the provisional one it replaced. */
+    public function hashWith(string $accountKey): string
+    {
         try {
-            $this->hash = hash('sha256', Jcs::encode([
-                'class' => $class->value,
-                'scope' => $scope,
-                'connection_id' => $connectionId,
-                'environment' => $environment,
+            return hash('sha256', Jcs::encode([
+                'class' => $this->class->value,
+                'scope' => $this->scope,
+                'connection_id' => $this->connectionId,
+                'environment' => $this->environment,
                 'account_key' => $accountKey,
-                'target' => $target,
-                'body' => $body,
+                'target' => $this->target,
+                'body' => $this->body,
             ]));
         } catch (JcsException $e) {
             throw new \InvalidArgumentException('The request body is not canonical JSON: ' . $e->getMessage(), 0, $e);

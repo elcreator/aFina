@@ -3,6 +3,8 @@
 namespace Elcreator\aFina\Operations;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\ConnectionInterface as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -91,14 +93,15 @@ final class DatabaseOperationRunner implements OperationRunner
             $now = Carbon::now();
 
             try {
-                $db->table(self::TABLE)->insert([
+                // A request built before its connection was bound still carries the provisional key.
+                $db->transaction(fn (DbConnection $db) => $db->table(self::TABLE)->insert([
                     'id' => (string) Str::uuid(),
                     'idempotency_key' => $request->idempotencyKey,
                     'class' => $request->class->value,
                     'scope' => $request->scope,
                     'connection_id' => $request->connectionId,
                     'environment' => $request->environment,
-                    'account_key' => $request->accountKey,
+                    'account_key' => ConnectionRepository::currentAccountKey($db, $request->accountKey),
                     'target' => $request->target,
                     'request_hash' => $request->hash,
                     'request' => self::storedRequest($request),
@@ -110,7 +113,7 @@ final class DatabaseOperationRunner implements OperationRunner
                     'attempts' => 0,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ]));
             } catch (UniqueConstraintViolationException) {
                 // Another caller recorded the same key first.
             } catch (QueryException $e) {
@@ -123,11 +126,42 @@ final class DatabaseOperationRunner implements OperationRunner
         }
 
         // Strict comparison as well: MySQL collations pad trailing spaces.
-        if ((string) $row->idempotency_key !== $request->idempotencyKey || !hash_equals((string) $row->request_hash, $request->hash)) {
+        if ((string) $row->idempotency_key !== $request->idempotencyKey
+            || (!hash_equals((string) $row->request_hash, $request->hash) && !self::recordedBeforeBinding($row, $request)
+                && !self::retriedWithStaleKey($db, $row, $request))) {
             throw new OperationConflictException("Idempotency key {$request->idempotencyKey} is already used by a different request.");
         }
 
         return $row;
+    }
+
+    /**
+     * The same request recorded while its connection still held the provisional account key: binding the real key
+     * moves the row (ConnectionRepository::bindAccountKey()) but cannot rehash it, so a retry hashes differently.
+     * Only a retry under the key the row was bound to matches; any other account is a different request.
+     */
+    private static function recordedBeforeBinding(object $row, OperationRequest $request): bool
+    {
+        return $request->connectionId !== '' && (string) $row->connection_id === $request->connectionId
+            && (string) $row->account_key === $request->accountKey
+            && hash_equals((string) $row->request_hash, $request->hashWith(Connection::provisionalAccountKey($request->connectionId)));
+    }
+
+    /**
+     * The same request from a caller that loaded its connection before the binding, while the row was first recorded
+     * after it under the bound key: the retry matches under the key its provisional key resolves to now.
+     */
+    private static function retriedWithStaleKey(DbConnection $db, object $row, OperationRequest $request): bool
+    {
+        if ($request->connectionId === '' || (string) $row->connection_id !== $request->connectionId
+            || $request->accountKey !== Connection::provisionalAccountKey($request->connectionId)) {
+            return false;
+        }
+
+        $current = ConnectionRepository::currentAccountKey($db, $request->accountKey);
+
+        return $current !== $request->accountKey && (string) $row->account_key === $current
+            && hash_equals((string) $row->request_hash, $request->hashWith($current));
     }
 
     /** A running row whose lease ran out may have reached the remote: it becomes unknown, never claimable. */

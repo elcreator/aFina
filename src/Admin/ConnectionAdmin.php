@@ -238,6 +238,7 @@ final class ConnectionAdmin
             'type' => $c->type(),
             'environment' => $c->environment(),
             'account' => $c->accountKey(),
+            'account_provisional' => $c->accountKeyProvisional(),
             'status' => $c->status(),
             'sync_mode' => $c->syncMode(),
             'polling_owner' => $c->pollingOwner(),
