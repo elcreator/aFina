@@ -169,6 +169,7 @@ flowchart LR
             refunds["Refunds"]
             subs["Subscriptions"]
             payments["Payments and captures"]
+            receipts["Provider webhooks: verified receipts"]
             internal["Internal payments"]
         end
 
@@ -208,6 +209,7 @@ flowchart LR
     kofi --> connectors
     bmc --> connectors
     stripe --> finance
+    commerce --> finance
 
     surfaces --> governance
     connectors --> webhooks --> facts
