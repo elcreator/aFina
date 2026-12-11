@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed: the order backfill records the orders it could not send (up to 1000 ids with the last error class, plus an
+  overflow count), retries them once at the end of the run and ends as `completed_with_errors` when some still fail.
+  `afina:scommerce:backfill --retry-failed`, the `retry_failed` argument of `afina.scommerce.backfill` and a button on
+  the sCommerce tab send only those orders again, behind the same gate and confirmation as a start.
 - Fixed: an order whose `meta.integration` context has no `environment` is `test` in the event mapper too, as in the
   checkout payments and sCommerce (it was `live` there). The unreachable `AFINA_NO_CONNECTION_FOR_ENVIRONMENT` code is gone.
 - Changed: the order backfill logs the exception class and order id of an order it could not send and keeps the last

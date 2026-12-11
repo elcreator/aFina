@@ -727,6 +727,177 @@ it('logs the class and order id of an order it could not ingest, keeps the last 
 
     $run->step(10);
 
-    expect($logger->records)->toBe([['order' => '2', 'exception' => \RuntimeException::class]])
+    // Once in the run, once in the automatic retry at its end.
+    expect($logger->records)->toBe(array_fill(0, 2, ['order' => '2', 'exception' => \RuntimeException::class]))
         ->and(afinaK32Backfill()->status())->toMatchArray(['done' => 3, 'published' => 2, 'errors' => 1, 'last_error' => \RuntimeException::class]);
+});
+
+/** A backfill whose publisher throws for the order ids in $flaky->fail (id => attempts left, null for always) and logs what it sends. */
+function afinaQa18Backfill(object $flaky): OrderBackfill
+{
+    $app = Container::getInstance();
+    $publisher = new class ($app->make(EventPublisher::class), $flaky) implements EventPublisher {
+        public function __construct(private EventPublisher $inner, private object $flaky)
+        {
+        }
+
+        public function publish(\Elcreator\aFina\Events\IntegrationEvent $event): \Elcreator\aFina\Events\PublishResult
+        {
+            $id = (int) $event->source_entity_id;
+            $this->flaky->seen[] = $id;
+
+            if (array_key_exists($id, $this->flaky->fail)) {
+                if ($this->flaky->fail[$id] !== null && --$this->flaky->fail[$id] < 0) {
+                    unset($this->flaky->fail[$id]);
+
+                    return $this->inner->publish($event);
+                }
+
+                throw new \RuntimeException('down');
+            }
+
+            return $this->inner->publish($event);
+        }
+    };
+    $run = new OrderBackfill($app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), new \Elcreator\aFina\SCommerce\OrderIngest($publisher),
+        $app->make(OrderScanner::class), $app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class),
+        $app->make(TaskQueue::class), $app->make(SubscriptionRegistry::class));
+    $app->instance(OrderBackfill::class, $run);
+
+    return $run;
+}
+
+it('records the failed order with its error class while the run goes on, and the automatic retry at the end sends a transient failure', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => 1], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+
+    expect($run->step(2))->toBeFalse()
+        ->and($run->status())->toMatchArray(['status' => 'running', 'errors' => 1, 'failed' => [2 => \RuntimeException::class], 'failed_overflow' => 0]);
+
+    expect($run->step(2))->toBeTrue()
+        ->and($run->status())->toMatchArray(['status' => 'done', 'done' => 3, 'published' => 3, 'errors' => 0, 'failed' => [], 'percent' => 100])
+        ->and($flaky->seen)->toBe([1, 2, 3, 2]);
+});
+
+it('keeps a permanent failure recorded and ends as completed with errors', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+
+    expect($run->step(10))->toBeTrue()
+        ->and($run->status())->toMatchArray(['status' => 'completed_with_errors', 'active' => false, 'done' => 3, 'published' => 2, 'errors' => 1,
+            'failed' => [2 => \RuntimeException::class], 'last_error' => \RuntimeException::class])
+        // Once in the run, once in the automatic retry: never more.
+        ->and($flaky->seen)->toBe([1, 2, 3, 2]);
+});
+
+it('bounds the recorded failed ids and counts the rest', function () {
+    afinaK32History(1003);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => array_fill_keys(range(1, 1003), null), 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+
+    do {
+        $over = $run->step(200);
+    } while (!$over);
+
+    $state = $run->status();
+
+    expect($state['status'])->toBe('completed_with_errors')
+        ->and($state['failed'])->toHaveCount(OrderBackfill::MAX_FAILED)
+        ->and($state['failed_overflow'])->toBe(3)
+        ->and($state['errors'])->toBe(1003);
+});
+
+it('sends again only the recorded failed orders, and repeating it sends nothing twice', function () {
+    afinaK32History(4);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null, 3 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+
+    expect(fn () => $run->retryFailed('cli'))->toThrow(OrderBackfillException::class, 'no failed orders');
+
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    $flaky->fail = [];
+    $flaky->seen = [];
+
+    $queued = $run->retryFailed('cli', 'ERP is back');
+    $run->step(10);
+
+    expect($queued)->toMatchArray(['status' => 'queued', 'total' => 2, 'started_by' => 'cli', 'reason' => 'ERP is back', 'retry_of_failed' => true, 'filter' => ['from' => null, 'to' => null, 'statuses' => [], 'ids' => [2, 3]]])
+        ->and($run->status())->toMatchArray(['status' => 'done', 'published' => 2, 'errors' => 0, 'failed' => []])
+        ->and($flaky->seen)->toBe([2, 3])
+        ->and(fn () => $run->retryFailed('cli'))->toThrow(OrderBackfillException::class, 'no failed orders')
+        ->and(collect(afinaK32Events())->where('type', 'OrderCreated')->pluck('id')->sort()->values()->all())->toBe(['1', '2', '3', '4']);
+});
+
+it('refuses a retry of failed orders while a run is active', function () {
+    afinaK32History(2);
+    $this->app->make(OrderScanner::class)->scan();
+    $run = afinaQa18Backfill((object) ['fail' => [1 => null], 'seen' => []]);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(1);
+
+    expect($run->status()['failed'])->toBe([1 => \RuntimeException::class])
+        ->and(fn () => $run->retryFailed('cli'))->toThrow(OrderBackfillException::class, 'already');
+});
+
+it('retries the failed orders from the CLI, the MCP tool and the manager page behind the same gate as a start', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    $flaky->fail = [];
+
+    $shown = afinaRunCommand(new BackfillCommand(), ['--show' => true], $run);
+    $page = (string) afinaManagerGet(['tab' => 'scommerce'])->getContent();
+    $unconfirmed = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['retry_failed' => true, 'reason' => 'ERP is back'])['data'];
+    $noReason = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['retry_failed' => true, 'confirm' => true])['data'];
+    $refusedPage = afinaManagerPost('backfillRetryFailed', ['reason' => 'ERP is back']);
+
+    expect($shown[1])->toContain('completed_with_errors')->toContain('failed orders: 2 (RuntimeException)')->toContain('--retry-failed')
+        ->and($page)->toContain('Done, some orders failed')->toContain('Send 1 failed orders again')->toContain('scommerce/backfill/retry-failed')
+        ->and($unconfirmed['error'])->toBe('invalid')
+        ->and($noReason['error'])->toBe('invalid')
+        ->and($refusedPage->getStatusCode())->toBe(422)
+        ->and($run->status()['status'])->toBe('completed_with_errors');
+
+    $started = afinaManagerPost('backfillRetryFailed', ['reason' => 'ERP is back', 'confirm' => '1']);
+
+    expect($started->getStatusCode())->toBe(303)
+        ->and((string) $started->headers->get('Location'))->toContain('notice=backfill_retry_started')
+        ->and($run->status())->toMatchArray(['status' => 'queued', 'total' => 1, 'retry_of_failed' => true]);
+});
+
+it('retries through the MCP tool and the CLI when failures remain recorded', function () {
+    afinaK32History(3);
+    $this->app->make(OrderScanner::class)->scan();
+    $flaky = (object) ['fail' => [2 => null], 'seen' => []];
+    $run = afinaQa18Backfill($flaky);
+    $run->start(new OrderBackfillFilter(), 'manager:5');
+    $run->step(10);
+    $flaky->fail = [];
+
+    $tool = afinaMcpCall(Tools\ScommerceBackfillTool::class, ['retry_failed' => true, 'reason' => 'ERP is back', 'confirm' => true])['data'];
+    $run->step(10);
+    $cli = afinaRunCommand(new BackfillCommand(), ['--retry-failed' => true, '--force' => true], $run);
+
+    expect($tool['backfill'])->toMatchArray(['status' => 'queued', 'total' => 1, 'retry_of_failed' => true, 'started_by' => 'mcp:' . AFINA_MCP_MANAGER])
+        ->and($cli[0])->toBe(1)
+        ->and($cli[1])->toContain('no failed orders');
+});
+
+it('has English strings for the completed-with-errors status and the retry button', function () {
+    $lang = require afinaPath('lang/en/global.php');
+
+    expect($lang)->toHaveKeys(['ui_backfill_status_' . OrderBackfill::DONE_WITH_ERRORS, 'ui_backfill_failed_orders', 'ui_backfill_failed_more', 'ui_backfill_retry_failed', 'notice_backfill_retry_started']);
 });

@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.scommerce.backfill')]
-#[Description('DESTRUCTIVE: send sCommerce orders that existed before aFina (by default they are never sent) as OrderCreated with backfill=true to every consumer of OrderCreated, such as the ERP. Cannot be taken back. First call with dry_run=true: it counts the orders and lists the consumers; tell the owner, and start only after their explicit yes, with confirm=true. One run at a time, in the background; read progress with afina.scommerce.backfill_status. cancel=true stops a running one.')]
+#[Description('DESTRUCTIVE: send sCommerce orders that existed before aFina (by default they are never sent) as OrderCreated with backfill=true to every consumer of OrderCreated, such as the ERP. Cannot be taken back. First call with dry_run=true: it counts the orders and lists the consumers; tell the owner, and start only after their explicit yes, with confirm=true. One run at a time, in the background; read progress with afina.scommerce.backfill_status. cancel=true stops a running one. retry_failed=true (with reason and confirm) sends again only the orders the last run could not send; the status lists them.')]
 class ScommerceBackfillTool extends AfinaTool implements DestructiveSite, WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
@@ -30,9 +30,11 @@ class ScommerceBackfillTool extends AfinaTool implements DestructiveSite, Writes
 
     protected function run(Operations $operations, array $args): array
     {
-        return filter_var($args['cancel'] ?? false, FILTER_VALIDATE_BOOLEAN)
-            ? $operations->scommerceBackfillCancel($args)
-            : $operations->scommerceBackfill($args);
+        return match (true) {
+            filter_var($args['cancel'] ?? false, FILTER_VALIDATE_BOOLEAN) => $operations->scommerceBackfillCancel($args),
+            filter_var($args['retry_failed'] ?? false, FILTER_VALIDATE_BOOLEAN) => $operations->scommerceBackfillRetryFailed($args),
+            default => $operations->scommerceBackfill($args),
+        };
     }
 
     /**
@@ -47,6 +49,7 @@ class ScommerceBackfillTool extends AfinaTool implements DestructiveSite, Writes
             'ids' => $schema->string()->description('Only these order ids, comma-separated'),
             'dry_run' => $schema->boolean()->description('Only count the orders and list the consumers; sends nothing'),
             'cancel' => $schema->boolean()->description('Stop the running backfill between two batches instead of starting one'),
+            'retry_failed' => $schema->boolean()->description('Send again only the failed orders of the last run instead of starting a new one; needs reason and confirm'),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept with the run (not needed for dry_run)'),
             'confirm' => $schema->boolean()->description('Must be true to start, set only after the owner agreed to exactly this'),
         ];

@@ -21,6 +21,7 @@ class BackfillCommand extends Command
         {--dry-run : Count the orders and list the consumers, send nothing}
         {--show : Show the current or last run}
         {--cancel : Cancel the running backfill}
+        {--retry-failed : Send again only the orders the last backfill could not send}
         {--reason= : Why, kept with the run}
         {--force : Start without asking}';
 
@@ -35,6 +36,18 @@ class BackfillCommand extends Command
 
             if ($this->option('cancel')) {
                 return $this->show($backfill->cancel('cli', trim((string) $this->option('reason'))));
+            }
+
+            if ($this->option('retry-failed')) {
+                $failed = $backfill->status()['failed'] ?? [];
+
+                if ($failed !== [] && !$this->option('force') && !$this->confirm(sprintf('Send OrderCreated (backfill: true) again for the %d failed orders?', count($failed)))) {
+                    $this->line('[afina:scommerce:backfill] nothing sent.');
+
+                    return self::SUCCESS;
+                }
+
+                return $this->show($backfill->retryFailed('cli', trim((string) $this->option('reason'))));
             }
 
             $filter = OrderBackfillFilter::fromInput(['from' => $this->option('from'), 'to' => $this->option('to'),
@@ -75,6 +88,12 @@ class BackfillCommand extends Command
 
         $this->info(sprintf('[afina:scommerce:backfill] %s: %d of %d orders (%d%%), %d published, %d errors; job %s.',
             $state['status'], $state['done'], $state['total'], $state['percent'], $state['published'], $state['errors'], (string) $state['job_id']));
+
+        if ($state['failed'] !== [] || $state['failed_overflow'] > 0) {
+            $this->warn(sprintf('[afina:scommerce:backfill] failed orders: %s%s; --retry-failed sends them again.',
+                implode(', ', array_map(static fn ($id, $class) => "{$id} ({$class})", array_keys($state['failed']), $state['failed'])),
+                $state['failed_overflow'] > 0 ? sprintf(' and %d more not listed', $state['failed_overflow']) : ''));
+        }
 
         if ($state['error'] !== null) {
             $this->warn('[afina:scommerce:backfill] ' . $state['error']);
