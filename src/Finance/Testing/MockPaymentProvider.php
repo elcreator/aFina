@@ -119,6 +119,9 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     /** @var (\Closure(RefundRequest, RefundResult): void)|null */
     public ?\Closure $beforeRefundAnswer = null;
 
+    /** @var (\Closure(PaymentRequest): void)|null runs while create() is in flight, before it answers */
+    public ?\Closure $beforeCreateAnswer = null;
+
     /** @var list<PaymentFee> fees the simulated provider reports with a confirmed refund */
     public array $refundFees = [];
 
@@ -186,6 +189,10 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
         $lost = $this->nextOutcome === OutcomeStatus::UNKNOWN;
         $opened = new PaymentResult($lost ? OutcomeStatus::PENDING : $this->nextOutcome, $remote, null, null, ['simulated' => true]);
         $this->remote[$request->idempotencyKey] = $opened->toArray();
+
+        if ($this->beforeCreateAnswer !== null) {
+            ($this->beforeCreateAnswer)($request);
+        }
 
         return $lost ? new PaymentResult(OutcomeStatus::UNKNOWN) : $opened;
     }
@@ -431,6 +438,8 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
 
         $kind = match ($notification->eventType) {
             'payment.pending' => FactKind::PENDING,
+            'payment.approved' => FactKind::APPROVED,
+            'capture.reversed' => FactKind::CAPTURE_REVERSED,
             'payment.captured', 'charge.succeeded', 'invoice.paid' => FactKind::CAPTURE,
             'payment.failed', 'invoice.payment_failed' => FactKind::FAILURE,
             'payment.expired' => FactKind::EXPIRED,
@@ -452,19 +461,20 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             match (true) {
                 $kind === FactKind::CAPTURE => (string) $data['capture_id'],
                 $refund => (string) $data['refund_id'],
+                $kind === FactKind::CAPTURE_REVERSED => (string) $data['reversal_id'],
                 $invoice !== null => $kind->value . ':' . $invoice->invoiceRef . ':' . $invoice->attempt,
                 default => $kind->value . ':' . $data['payment_id'],
             },
             (string) $data['payment_id'],
             isset($data['payment_ref']) ? (string) $data['payment_ref'] : null,
-            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND, FactKind::REFUND_PENDING], true) || ($invoice !== null && isset($data['amount_minor']))
+            in_array($kind, [FactKind::CAPTURE, FactKind::REFUND, FactKind::REFUND_PENDING, FactKind::CAPTURE_REVERSED], true) || ($invoice !== null && isset($data['amount_minor']))
                 ? new Money((int) $data['amount_minor'], (string) $data['currency']) : null,
             (string) $data['occurred_at'],
             (string) ($data['method'] ?? ''),
             ['event_id' => $notification->providerEventId, 'type' => $notification->eventType],
             is_string($data['failure_code'] ?? null) && preg_match(ProviderFact::REASON, $data['failure_code']) ? $data['failure_code'] : '',
             $refund && isset($data['refund_ref']) ? (string) $data['refund_ref'] : null,
-            $refund && isset($data['capture_id']) ? (string) $data['capture_id'] : null,
+            ($refund || $kind === FactKind::CAPTURE_REVERSED) && isset($data['capture_id']) ? (string) $data['capture_id'] : null,
             array_map(static fn ($fee) => PaymentFee::fromArray($fee), array_values(is_array($data['fees'] ?? null) ? $data['fees'] : [])),
             $invoice,
         ));
