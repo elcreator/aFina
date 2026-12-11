@@ -228,6 +228,24 @@ it('records money the provider had captured already instead of canceling, once w
         ->and(afinaCancelEvents('PaymentFailed'))->toBe(0);
 });
 
+it('records nothing and flags the payment for review when a cancel answer reports a capture recorded on another payment', function () {
+    $capture = fn (string $uuid) => PaymentCancelResult::alreadyFinal(new ProviderFact(FactKind::CAPTURE, 'cap_1',
+        (string) afinaFinancePayment($uuid)->remote_payment_id, $uuid, new Money(12500, 'EUR'), '2026-12-06T09:59:00.000Z', 'card'));
+    $other = afinaFinancePay(order: '814');
+    afinaFinanceMock()->cancelAnswers = [$capture($other)];
+    expect(afinaCancel($other))->toBe(PaymentCancellations::CAPTURED);
+
+    $uuid = afinaFinancePay(order: '815');
+    afinaFinanceMock()->cancelAnswers = [$capture($uuid)];
+    $payment = afinaFinancePayment($uuid);
+
+    expect(afinaCancel($uuid))->toBe(PaymentCancellations::UNKNOWN)
+        ->and(afinaFinancePayment($uuid))->toMatchObject(['status' => PaymentStatus::PENDING, 'captured_minor' => 0, 'capture_error' => 'capture_fact_conflict'])
+        ->and(DB::table('afina_transactions')->where('payment_id', $payment->id)->count())->toBe(0)
+        ->and(DB::table('afina_transactions')->where('payment_id', afinaFinancePayment($other)->id)->count())->toBe(1)
+        ->and(afinaCancelEvents('PaymentCaptured'))->toBe(1);
+});
+
 it('records a failure the provider had reported already', function () {
     $uuid = afinaFinancePay();
     $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;

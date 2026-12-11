@@ -302,13 +302,15 @@ payment of such a provider would wait for ever, and the order could not be paid 
   (`capture_in_progress`) while an approval capture is queued (`capture_due_at`) or its operation is running,
   unknown or succeeded (money taken whose facts could not be recorded, `capture_error`), since the money may be taken
   already. A capture operation that is only `pending` was never dispatched
-  (the payer had not approved) and does not block. `Payments\PaymentCancels` calls `cancelPayment()` through the
+  (the payer had not approved) and does not block; a capture dispatched while a cancel's provider call is on its way
+  waits in the queue until that cancel has an outcome. `Payments\PaymentCancels` calls `cancelPayment()` through the
   `OperationRunner` (financial write, key `afina.payment.cancel:<connection>:<payment uuid>`), so a repeated or
   concurrent request reaches the provider once and replays its answer. A cancel fails the payment once (outcome
   `CANCELED`, one `PaymentFailed`) and the next checkout opens a new attempt; when the provider gives no fact,
   aFina records `operator_cancel:<uuid>` with reason `canceled_by_operator`. When the provider had captured or
   failed the payment already, that is recorded instead (deduplicated with its notification by `providerFactId`) and
-  nothing is canceled. An unclear answer keeps the payment pending and the operation unknown: a repeated request only
+  nothing is canceled; a capture whose id is recorded on another payment is recorded nowhere and leaves
+  `capture_error = capture_fact_conflict` on the payment for an operator. An unclear answer keeps the payment pending and the operation unknown: a repeated request only
   looks it up with `ReportsPaymentStatus` (if the provider has it) and never sends the cancel again; status lookups
   and notifications settle it as usual. A capture notified after the cancel goes to the late capture review above.
   The first request's operator, time and reason stay on the payment (`cancel_requested_by`, `cancel_requested_at`,

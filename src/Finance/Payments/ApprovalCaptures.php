@@ -385,8 +385,8 @@ final class ApprovalCaptures
             ->where('state', OperationState::RUNNING->value)->where('lease_until', '>', Carbon::now())->exists();
     }
 
-    /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
-    private static function capturedElsewhere(object $payment, ProviderFact $fact): bool
+    /** A capture fact whose provider id is recorded on another payment: the journal would read it as a duplicate. */
+    public static function capturedElsewhere(object $payment, ProviderFact $fact): bool
     {
         return DB::table('afina_transactions')
             ->where('provider', $payment->provider)
@@ -398,6 +398,7 @@ final class ApprovalCaptures
             ->exists();
     }
 
+    /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
     private function stop(object $payment, string $code): string
     {
         DB::table('afina_payments')->where('id', $payment->id)

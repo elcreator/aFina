@@ -46,6 +46,7 @@ final class PaymentCancels implements PaymentCancellations
 {
     public const SCOPE = 'finance.payment.cancel';
 
+    private const CAPTURE_CONFLICT = 'capture_fact_conflict';
     private const FINAL_KINDS = [FactKind::CAPTURE, FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED];
 
     public function __construct(
@@ -235,12 +236,22 @@ final class PaymentCancels implements PaymentCancellations
         try {
             $status = DB::transaction(function () use ($payment, $connection, $facts) {
                 foreach ($facts as $fact) {
+                    if ($fact->kind === FactKind::CAPTURE && ApprovalCaptures::capturedElsewhere($payment, $fact)) {
+                        throw new QuarantineException(self::CAPTURE_CONFLICT);
+                    }
+
                     $this->journal->apply($connection, $fact, 'cancel:' . $payment->uuid);
                 }
 
                 return DB::table('afina_payments')->where('id', $payment->id)->value('status');
             }, 3);
-        } catch (QuarantineException) {
+        } catch (QuarantineException $e) {
+            if ($e->reason === self::CAPTURE_CONFLICT) {
+                // Money reported under another payment's capture id: recorded nowhere, so an operator reviews it.
+                DB::table('afina_payments')->where('id', $payment->id)
+                    ->update(['capture_due_at' => null, 'capture_error' => self::CAPTURE_CONFLICT, 'updated_at' => Carbon::now()]);
+            }
+
             return self::UNKNOWN; // the provider still holds the state; the status lookups ask again
         }
 
