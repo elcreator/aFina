@@ -53,7 +53,8 @@ final class SubjectData
 
     /**
      * Event and document contracts: a member `<x>_local_id` names a local identity of type x, or of the type in
-     * a sibling `<x>_local_type` (a payment allocation and a document name their order `order_local_id`).
+     * a sibling `<x>_local_type` (a payment allocation and a document name their order `order_local_id`), within
+     * the shop in a sibling `commerce_source`.
      */
     public const CONTRACTS = [PaymentContract::class, SubscriptionContract::class, DocumentContract::class];
 
@@ -434,7 +435,7 @@ final class SubjectData
     }
 
     /** @param array<array-key, mixed> $object the JSON object holding the key */
-    private static function isIdKey(string $key, string $type, array $object): bool
+    private static function isIdKey(string $key, string $type, string $source, array $object): bool
     {
         if ($key === $type . '_id' || in_array($key, self::ID_KEYS[$type] ?? [], true)) {
             return true;
@@ -442,6 +443,12 @@ final class SubjectData
 
         $prefix = str_ends_with($key, '_local_id') ? substr($key, 0, -strlen('_local_id')) : '';
         if (!in_array($prefix, self::localPrefixes(), true)) {
+            return false;
+        }
+
+        // Order 77 of another shop is another order.
+        $shop = $object['commerce_source'] ?? '';
+        if ($source !== '' && is_string($shop) && $shop !== '' && $shop !== $source) {
             return false;
         }
 
@@ -479,7 +486,7 @@ final class SubjectData
      * Whether a decoded JSON value, at any depth, holds one of the local ids as a string under an id key of its type.
      *
      * @internal
-     * @param list<array{0: string, 1: string}> $locals
+     * @param list<array{0: string, 1: string, 2?: string}> $locals type, id and, when known, the source
      */
     public static function namesLocal(mixed $node, array $locals): bool
     {
@@ -496,7 +503,7 @@ final class SubjectData
             }
 
             foreach ($locals as $local) {
-                if (is_string($key) && $value === $local[1] && self::isIdKey($key, $local[0], $node)) {
+                if (is_string($key) && $value === $local[1] && self::isIdKey($key, $local[0], $local[2] ?? '', $node)) {
                     return true;
                 }
             }

@@ -428,16 +428,36 @@ it('covers every local id member of the event and document contracts', function 
     $members = [];
     foreach ($contracts as $class) {
         $constants = (new ReflectionClass($class))->getConstants();
-        array_walk_recursive($constants, function ($v) use (&$members) {
-            if (is_string($v) && preg_match('/^([a-z][a-z0-9_]*)_local_id$/D', $v)) {
-                $members[] = $v;
+        array_walk_recursive($constants, function ($v) use (&$ids) {
+            if (is_string($v) && preg_match('/^[a-z][a-z0-9_]*(_id|_ref|local[a-z_]*)$/D', $v)) {
+                $ids[] = $v;
             }
         });
     }
+    // Contract ids that name no local identity: provider and aFina ids, plus the untyped `local_ref` (see CHANGELOG).
+    $notLocal = ['fact_id', 'parent_fact_id', 'payment_id', 'transaction_id', 'refund_id', 'provider_ref', 'parent_provider_ref', 'allocation_id',
+        'subscription_id', 'invoice_id', 'invoice_ref', 'plan_ref', 'price_ref', 'document_id', 'local_ref', 'order_local_type'];
+    $members = array_values(array_diff(array_unique($ids ?? []), $notLocal));
 
     expect($contracts)->not->toBe([])->and(array_diff($contracts, SubjectData::CONTRACTS))->toBe([])->and($members)->toContain('order_local_id');
+    expect(array_filter($members, fn ($m) => !str_ends_with($m, '_local_id')))->toBe([]);
     foreach (array_unique($members) as $member) {
         $type = substr($member, 0, -strlen('_local_id'));
         expect(SubjectData::namesLocal([[$member => 'v1']], [[$type, 'v1']]))->toBeTrue($member);
     }
+});
+
+it('does not take an order of another shop with the same local id', function () {
+    $own = afinaQa02Event('payment', 'pay_a', ['status' => 'captured',
+        'allocations' => [['allocation_id' => 'a1', 'commerce_source' => 'shop_a', 'order_local_id' => '77', 'amount_minor' => 900]]]);
+    $other = afinaQa02Event('payment', 'pay_b', ['status' => 'captured',
+        'allocations' => [['allocation_id' => 'a2', 'commerce_source' => 'shop_b', 'order_local_id' => '77', 'amount_minor' => 900]]]);
+    $this->publisher->publish($own);
+    $this->publisher->publish($other);
+
+    $scoped = $this->data->find(new SubjectSelector([['type' => 'order', 'id' => '77', 'source' => 'shop_a']]))['rows']['events'];
+    $any = $this->data->find(new SubjectSelector([['type' => 'order', 'id' => '77']]))['rows']['events'];
+
+    expect(array_column($scoped, 'event_id'))->toBe([$own->event_id])
+        ->and(array_column($any, 'event_id'))->toEqualCanonicalizing([$own->event_id, $other->event_id]);
 });
