@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: on PostgreSQL, columns that may hold an empty connection id, hash or refund id are varchar, so an empty
+  value no longer reads back as spaces (internal payments were refused as refundable sources, events carried a blank
+  connection). New migrations; MySQL, MariaDB and SQLite are unchanged.
 - Fixed: on PostgreSQL the delivery worker's wake index sync waits for locks at most 3 seconds (`lock_timeout`), as on
   MySQL and MariaDB, and a wait that gives up makes the park due at once instead of failing the completion.
 - Fixed: an enqueue that loses the race for a job's active key inside a caller's transaction no longer aborts that
