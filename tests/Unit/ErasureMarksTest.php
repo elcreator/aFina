@@ -7,6 +7,7 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Security\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -122,7 +123,7 @@ it('converts marks written as plain sha256 in place, once', function () {
     (new Erasures())->remember('e-new', ['petr@example.com']);
     $erasures = new Erasures();
 
-    expect($erasures->isErased('jana@example.com'))->toBeFalse();
+    expect($erasures->isErased('jana@example.com'))->toBeTrue();
 
     afinaQa14KeyMarks();
     $after = DB::table('afina_erasure_marks')->orderBy('identifier_hash')->get()->map(fn ($r) => (array) $r)->all();
@@ -135,6 +136,39 @@ it('converts marks written as plain sha256 in place, once', function () {
     afinaQa14KeyMarks();
 
     expect(DB::table('afina_erasure_marks')->orderBy('identifier_hash')->get()->map(fn ($r) => (array) $r)->all())->toBe($after);
+});
+
+it('still recognises a mark the keys migration has not converted yet, and one it has', function () {
+    DB::table('afina_erasure_marks')->insert([
+        ['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e-old', 'keyed' => false],
+        ['identifier_hash' => hash('sha256', "connection\0c1\0cus_AbC123"), 'erasure_id' => 'e-old', 'keyed' => false],
+    ]);
+    $erasures = new Erasures();
+
+    expect($erasures->isErased('Jana@Example.com'))->toBeTrue()
+        ->and($erasures->namesErased(['cus_AbC123'], 'c1'))->toBeTrue()
+        ->and($erasures->namesErased(['cus_AbC123'], 'c2'))->toBeFalse()
+        ->and($erasures->isErased('petr@example.com'))->toBeFalse()
+        ->and(fn () => (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'jana@example.com')))
+        ->toThrow(ReferenceException::class);
+
+    // Interrupted after converting only the first mark.
+    DB::table('afina_erasure_marks')->where('identifier_hash', hash('sha256', 'jana@example.com'))
+        ->update(['identifier_hash' => $erasures->hash('jana@example.com'), 'keyed' => true]);
+
+    expect($erasures->isErased('jana@example.com'))->toBeTrue()
+        ->and($erasures->namesErased(['cus_AbC123'], 'c1'))->toBeTrue();
+});
+
+it('never matches a plain digest against a keyed mark or a keyed hash against a plain mark', function () {
+    $erasures = new Erasures();
+    DB::table('afina_erasure_marks')->insert([
+        ['identifier_hash' => hash('sha256', 'jana@example.com'), 'erasure_id' => 'e1', 'keyed' => true],
+        ['identifier_hash' => $erasures->hash('petr@example.com'), 'erasure_id' => 'e2', 'keyed' => false],
+    ]);
+
+    expect($erasures->isErased('jana@example.com'))->toBeFalse()
+        ->and($erasures->isErased('petr@example.com'))->toBeFalse();
 });
 
 it('drops a plain mark whose keyed twin already exists', function () {

@@ -48,7 +48,7 @@ final class Erasures
             return false;
         }
 
-        return self::exists(array_values(array_unique([$this->hash($identifier), $this->hash(self::normalize($identifier))])));
+        return $this->exists([$identifier, self::normalize($identifier)]);
     }
 
     /**
@@ -64,7 +64,7 @@ final class Erasures
             return false;
         }
 
-        $hashes = [];
+        $identifiers = [];
 
         foreach (array_unique($strings) as $string) {
             $trimmed = trim($string);
@@ -74,14 +74,14 @@ final class Erasures
             }
 
             if (self::isEmail($trimmed)) {
-                $hashes[] = $this->hash($string);
-                $hashes[] = $this->hash(self::normalize($string));
+                $identifiers[] = $string;
+                $identifiers[] = self::normalize($string);
             } else {
-                $hashes[] = $this->scopedHash($connectionId, $string);
+                $identifiers[] = "connection\0{$connectionId}\0{$string}";
             }
         }
 
-        return self::exists(array_values(array_unique($hashes)));
+        return $this->exists($identifiers);
     }
 
     /**
@@ -138,11 +138,24 @@ final class Erasures
         return true;
     }
 
-    /** @param list<string> $hashes */
-    private static function exists(array $hashes): bool
+    /**
+     * Matches keyed rows by their keyed hash and rows not yet converted by the keys migration (keyed = false) by
+     * their plain sha256 digest, so a subject stays erased while that migration is interrupted or running.
+     *
+     * @param list<string> $identifiers
+     */
+    private function exists(array $identifiers): bool
     {
-        foreach (array_chunk($hashes, 500) as $chunk) {
-            if (DB::table('afina_erasure_marks')->whereIn('identifier_hash', $chunk)->exists()) {
+        foreach (array_chunk(array_values(array_unique($identifiers)), 250) as $chunk) {
+            $digests = array_map(static fn (string $id) => hash('sha256', $id), $chunk);
+            $keyed = array_map(fn (string $digest) => $this->pepper->mark($digest), $digests);
+
+            $found = DB::table('afina_erasure_marks')
+                ->where(fn ($q) => $q->where('keyed', true)->whereIn('identifier_hash', $keyed))
+                ->orWhere(fn ($q) => $q->where('keyed', false)->whereIn('identifier_hash', $digests))
+                ->exists();
+
+            if ($found) {
                 return true;
             }
         }
