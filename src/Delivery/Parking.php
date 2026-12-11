@@ -153,9 +153,10 @@ final class Parking
 
     /**
      * Marks the running deliveries among the ids as woken during their run (DeliveryWorker::settle()).
+     * One already marked under its lease is left as it is.
      *
      * @param list<string> $ids
-     * @return int deliveries marked
+     * @return int deliveries newly marked
      */
     public static function markPending(DbConnection $db, array $ids, Carbon $now, ?string $consumerId = null): int
     {
@@ -165,6 +166,7 @@ final class Parking
             $marked += $db->table('afina_deliveries')
                 ->whereIn('id', $chunk)
                 ->where('status', DeliveryStatus::RUNNING)
+                ->whereNull('wake_pending_at')
                 ->when($consumerId !== null, static fn (Builder $q) => $q->where('consumer_id', $consumerId))
                 ->update(['wake_pending_at' => $now]);
         }

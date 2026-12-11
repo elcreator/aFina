@@ -1294,7 +1294,9 @@ it('makes a park due at once when the package wakes its subject while the delive
 it('makes a first park due at once after wakeParked found the delivery running, recorded as a deferred wake', function () {
     $ops = $this->ops;
     ($this->subscribe)('erp', function () use ($ops) {
-        expect($ops->wakeParked('erp'))->toBe(0);
+        // A repeat during the same run marks nothing more and records nothing.
+        expect($ops->wakeParked('erp'))->toBe(0)
+            ->and($ops->wakeParked('erp'))->toBe(0);
 
         return afinaParkOutcome('p-1');
     });
@@ -1334,8 +1336,19 @@ it('ends the mark with any other outcome: a retry, a parked_expired death and a 
 
     $lease = $worker->claimNext();
     expect($mark())->toBe(1)
+        ->and($mark())->toBe(0)
         ->and($worker->complete($lease, DeliveryOutcome::retry('ERP busy')))->toBe(DeliveryStatus::RETRY)
         ->and(afinaParkRow('erp', $eventId)->wake_pending_at)->toBeNull();
+
+    $other = ($this->publish)('2002');
+    afinaAdvance(3600);
+    DB::table('afina_deliveries')->where('event_id', $eventId)->update(['next_at' => Carbon::now()->addDay()]);
+    $lease = $worker->claimNext();
+    Parking::markPending(DB::connection(), [$lease->deliveryId], Carbon::now());
+    expect($lease->eventId)->toBe($other)
+        ->and($worker->complete($lease, DeliveryOutcome::succeeded()))->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(afinaParkRow('erp', $other)->wake_pending_at)->toBeNull();
+    DB::table('afina_deliveries')->where('event_id', $eventId)->update(['next_at' => Carbon::now()]);
 
     afinaAdvance(3600);
     $worker->run();

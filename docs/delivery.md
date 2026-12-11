@@ -168,11 +168,12 @@ return DeliveryOutcome::park(
   (logged as `parked_expired`) and a remedy. It keeps its park code, reason and subjects, so it does not disappear
   quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
 - **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
-  `park_checks`, and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
+  `park_checks` (and `wake_pending_at` while a running delivery has a pending wake), and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
   `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
   translation key of the package or plain text) is kept in `remedy` while the delivery stays parked and shown as
   "what to do"; a park without one, or any other outcome, clears it. An expired park gets the kernel's remedy.
-- **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones. Each
+- **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones, and
+  a wake marks matching running ones once per lease (see above). Each
   is recorded in `afina_delivery_actions` with the operator, the reason and the number changed (`affected`), and a
   bulk action also records its filters (`scope`). An action that changes a delivery and its wake rows locks the wake
   rows first, in the publisher's order, so the two cannot deadlock on InnoDB. A bulk action picks its deliveries
