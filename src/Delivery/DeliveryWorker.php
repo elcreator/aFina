@@ -85,6 +85,9 @@ final class DeliveryWorker
     /** Wake signals are kept this long past a lease, and pruned at most this often (pruneSignals()). */
     private const SIGNAL_RETENTION_SECONDS = 86400;
     private const SIGNAL_PRUNE_SECONDS = 3600;
+    /** Signals deleted per statement, and most statements per run(); a full last one prunes again at the next run(). */
+    private const SIGNAL_PRUNE_BATCH = 1000;
+    private const SIGNAL_PRUNE_BATCHES = 10;
 
     private ConsumerPauses $pauses;
 
@@ -789,7 +792,8 @@ final class DeliveryWorker
 
     /**
      * At most hourly, deletes wake signals older than a lease plus a day: only a park under a lease claimed
-     * before a signal looks for it, and a run that outlasts that falls back to the safety recheck.
+     * before a signal looks for it, and a run that outlasts that falls back to the safety recheck. A backlog
+     * larger than one run's batches is pruned further at the next run().
      */
     private function pruneSignals(): void
     {
@@ -799,8 +803,17 @@ final class DeliveryWorker
             return;
         }
 
-        $this->signalsPrunedAt = $now->getTimestamp();
-        Parking::pruneSignals($this->db(), $now->copy()->subSeconds($this->leaseSeconds + self::SIGNAL_RETENTION_SECONDS));
+        $before = $now->copy()->subSeconds($this->leaseSeconds + self::SIGNAL_RETENTION_SECONDS);
+
+        for ($batch = 0; $batch < self::SIGNAL_PRUNE_BATCHES; $batch++) {
+            if (Parking::pruneSignals($this->db(), $before, self::SIGNAL_PRUNE_BATCH) < self::SIGNAL_PRUNE_BATCH) {
+                $this->signalsPrunedAt = $now->getTimestamp();
+
+                return;
+            }
+        }
+
+        $this->signalsPrunedAt = null;
     }
 
     /** Whether a wait outcome still costs no attempt: an outage always, a wait of one delivery within its limit. */

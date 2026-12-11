@@ -1668,6 +1668,30 @@ it('prunes wake signals older than a lease plus a day from the worker, at most h
         ->and($seqs())->toBe([6]);
 });
 
+it('prunes a backlog of expired wake signals in several batches per run, and continues at the next run past the cap', function () {
+    $old = Carbon::now()->subDays(2);
+    $insert = function (int $from, int $to) use ($old) {
+        foreach (array_chunk(range($from, $to), 400) as $chunk) {
+            DB::table('afina_wake_signals')->insert(array_map(fn (int $seq) => ['seq' => $seq, 'subject_key' => 'shop|review|rv-' . $seq,
+                'consumer_id' => null, 'woken_at' => $old], $chunk));
+        }
+    };
+    $worker = ($this->worker)();
+
+    $insert(1, 2500);
+    $worker->run();
+    expect(DB::table('afina_wake_signals')->count())->toBe(0);
+
+    // Ten batches of 1,000 per run: the rest goes at the next run, not an hour later.
+    afinaAdvance(3600);
+    $insert(2501, 12505);
+    $worker->run();
+    expect(DB::table('afina_wake_signals')->count())->toBe(5);
+
+    $worker->run();
+    expect(DB::table('afina_wake_signals')->count())->toBe(0);
+});
+
 it('migrates the wake signals idempotently, keeping the counter', function () {
     $migration = require afinaPath('database/migrations/2026_12_24_000064_create_afina_wake_signals.php');
     $this->parking->wake(afinaParkSubject('rv-1', 'review'));
