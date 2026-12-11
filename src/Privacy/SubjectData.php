@@ -354,10 +354,10 @@ final class SubjectData
         // PostgreSQL has no LIKE for json columns; their text keeps the stored bytes.
         $pg = $q->getConnection()->getDriverName() === 'pgsql';
         $text = $pg ? "cast({$wrapped} as text)" : $wrapped;
-        // MySQL collations and SQLite match case-insensitively; PostgreSQL needs ILIKE for the same candidates.
-        $like = $pg ? 'ILIKE' : 'LIKE';
 
         foreach ($needles as $needle) {
+            // PostgreSQL LIKE is case-sensitive: identifiers stay exact there, emails match in any case as erasure marks do.
+            $like = $pg && Erasures::isEmail((string) json_decode($needle)) ? 'ILIKE' : 'LIKE';
             $q->orWhereRaw($text . " {$like} ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
         }
 

@@ -91,7 +91,7 @@ final class Erasures
         ], array_values(array_unique($hashes))));
     }
 
-    private static function isEmail(string $value): bool
+    public static function isEmail(string $value): bool
     {
         return preg_match('/^[^@\s]+@[^@\s]+\.[^@\s]+$/u', $value) === 1;
     }
