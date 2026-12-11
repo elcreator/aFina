@@ -112,6 +112,24 @@
 - Fixed: the connection view sorts connector check details by key before keeping the first 20, so MySQL's reordered JSON keys show the same checks as SQLite and PostgreSQL.
 - Fixed: `afina_events.correlation_id` and `afina_transactions.correlation_id` are `varchar(64)` (were `char(36)`), so a
   correlation id of up to 64 bytes fits and is not padded on PostgreSQL.
+- Added: page through the rows to review (`needs_review`) of one location by primary key cursor:
+  `afina:subject:review --location= --after= --limit=`, the admin operation `subjectReview` and the MCP tool
+  `afina.subject.review`. The find, export and erase results gain a `next` cursor per location after their first
+  page of 200.
+- Added: an erasure stores every row it left for review in the new table `afina_erasure_review`, so they can be listed
+  and decided later by erasure id (`--erasure=`), after the subject's refs are gone.
+- Added: decisions on those rows: `keep` with a mandatory reason, or `erase`, which erases that row as the erasure
+  erased its typed matches. Each decision is stored with actor, time and reason, and decided rows are no longer
+  listed. Available as `afina:subject:review --keep=|--erase= --force`, the admin operation `subjectReviewDecide` and
+  the MCP tools `afina.subject.review.keep` and `afina.subject.review.erase` (destructive gate and `confirm`).
+  An erase needs the row's `version` (a hash of the whole row and the dependent rows its erase changes, from reading the row: `--show=`, the admin
+  operation `subjectReviewRow` or `afina.subject.review.row`) and is refused when the row changed since it was read.
+- Added: the migration copies the stored first-page review rows of erasures made before `afina_erasure_review` into it.
+- Added: the opt-in MCP tool `afina.subject.review.row` returns one listed row's stored content so an assistant can
+  decide it. It is personal data sent to the AI provider, follows the export rule (reason required) and is audited
+  with location and row id. A row whose content it would cut (a string over 20,000 bytes) is marked `truncated`
+  and has no version, and its MCP erase is refused: decide it in the console (`--show=` prints it whole).
+
 - Added: subject find, export and erase list the rows that hold an id of the subject without a typed match as
   `needs_review` (location, primary key and a reason: `bare_local_id`, `short_external_id` or `not_json`; never the
   row content), at most 200 per location plus an overflow count. Those rows are never erased. The console commands

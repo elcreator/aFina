@@ -107,6 +107,9 @@ final class Operations
     /** A worker whose last heartbeat is older than this is reported stale. */
     public const WORKER_STALE_SECONDS = 600;
 
+    /** Bytes of one string a review row shows over the admin surfaces; longer ones are cut. */
+    private const REVIEW_LEAF = 20000;
+
     /** Bytes of argument JSON a money operation may carry: the confirmation shows all of them. */
     private const MONEY_ARGUMENTS_SHOWN = 1000;
 
@@ -1936,6 +1939,133 @@ final class Operations
         }, true);
     }
 
+    /**
+     * One page of the rows to review of one location for the subject (id and reason only).
+     *
+     * Given `erasure` instead of a subject, the rows that erasure left.
+     *
+     * @param array<string, mixed> $a local, external, provider or erasure, location, after, limit, reason
+     */
+    public function subjectReview(array $a): array
+    {
+        return $this->subject('afina.subject.review', $a, function (SubjectSelector|string $s) use ($a) {
+            $location = $this->required($a, 'location', 32);
+            $after = $this->text($a, 'after', 64);
+
+            return ['location' => $location] + $this->subjects()->review($s, $location, $after === '' ? null : $after,
+                $this->int($a, 'limit', SubjectData::REVIEW_LIMIT, 1, SubjectData::REVIEW_PAGE_MAX));
+        }, false, ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : ''], true);
+    }
+
+    /**
+     * The stored content of one row on the subject's review list, so an assistant can decide it. Personal data: same
+     * rule as export (reason required); the audit line names the location and row id, never the content.
+     *
+     * @param array<string, mixed> $a local, external, provider or erasure, location, id, reason
+     */
+    public function subjectReviewRow(array $a): array
+    {
+        $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
+            'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : ''];
+
+        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector|string $s) use ($a) {
+            $row = $this->subjects()->reviewRow($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64));
+
+            if ($row === null) {
+                throw AdminFailure::refused('That row is not on the review list of this subject: only listed rows can be read.', 403);
+            }
+
+            // The version is a hash, not a secret: kept out of the mask, which would hide it.
+            $version = $row['version'];
+            unset($row['version']);
+
+            if (self::cut($row['content'])) {
+                // No version for content the assistant cannot see whole: it cannot approve erasing it.
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => true, 'masked' => self::masked($row['content'])],
+                    'hint' => 'The content is cut here; review and decide this row in the console: afina:subject:review --show.'];
+            }
+
+            if (self::masked($row['content'])) {
+                // Masked values (secret-like keys, opaque tokens) are as unseen as cut ones: no version either.
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'masked' => true],
+                    'hint' => 'Parts of the content are masked here; review and decide this row in the console: afina:subject:review --show.'];
+            }
+
+            return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'masked' => false, 'version' => $version]];
+        }, true, $context, true);
+    }
+
+    /** Whether the review surface cuts a string of the content (SecretMask::tree at REVIEW_LEAF bytes). */
+    private static function cut(array $content): bool
+    {
+        foreach ($content as $value) {
+            if (is_array($value) ? self::cut($value) : (is_string($value) && strlen($value) > self::REVIEW_LEAF)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the review surface masks any part of the content (a non-empty value under a secret-like key, or a
+     * string redact() changes beyond collapsing whitespace). Call after cut(): length cuts are reported there.
+     */
+    private static function masked(array $content): bool
+    {
+        foreach ($content as $key => $value) {
+            if (is_string($key) && SecretMask::isSecretName($key) && $value !== null && $value !== '' && $value !== []) {
+                return true;
+            }
+
+            if (is_array($value) ? self::masked($value)
+                : (is_string($value) && SecretMask::redact($value, self::REVIEW_LEAF) !== trim((string) preg_replace('~\s+~u', ' ', mb_scrub($value, 'UTF-8'))))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Records the decision on one row an erasure left for review. `erase` is destructive: behind the destructive gate
+     * and confirm, as the erasure. `keep` needs its reason too. The audit line names the erasure, row and decision.
+     *
+     * @param array<string, mixed> $a erasure, location, id, decision (erase or keep), version (the row's, as read; erase needs it), reason, confirm
+     */
+    public function subjectReviewDecide(array $a): array
+    {
+        $decision = is_scalar($a['decision'] ?? null) ? (string) $a['decision'] : '';
+        $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
+            'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : '', 'decision' => mb_substr($decision, 0, 8)];
+
+        return $this->subject('afina.subject.review.' . ($decision === 'erase' ? 'erase' : 'keep'), $a, function (SubjectSelector|string $s, string $reason) use ($a, $decision) {
+            if (!is_string($s)) {
+                throw AdminFailure::invalid('erasure', 'Decisions are recorded on the rows an erasure left: pass its erasure id.');
+            }
+
+            $this->writeGate($decision === 'erase');
+            if ($decision === 'erase') {
+                $this->confirmed($a);
+            }
+
+            $version = $decision === 'erase' ? $this->required($a, 'version', 64) : (is_scalar($a['version'] ?? null) ? mb_substr((string) $a['version'], 0, 64) : null);
+            $location = $this->required($a, 'location', 32);
+            $id = $this->required($a, 'id', 64);
+            $read = $decision === 'erase' ? $this->subjects()->reviewRow($s, $location, $id) : null;
+
+            if ($read !== null && self::cut($read['content'])) {
+                throw AdminFailure::refused('This row is too long to be shown here whole: review and decide it in the console (afina:subject:review --show).');
+            }
+
+            if ($read !== null && self::masked($read['content'])) {
+                throw AdminFailure::refused('Parts of this row are masked here: review and decide it in the console (afina:subject:review --show).');
+            }
+
+            return ['decision' => $this->subjects()->decide($s, $location, $id, $decision, $this->access->actorId(), $reason, $version)];
+        }, true, $context, true);
+    }
+
     public static function subjectToolsEnabled(): bool
     {
         $app = Container::getInstance();
@@ -1949,8 +2079,10 @@ final class Operations
      *
      * @param array<string, mixed> $a
      * @param callable(SubjectSelector, string): array<string, mixed> $run
+     * @param array<string, string> $context logged with the outcome, such as the location and row id
+     * @param bool $byErasure an `erasure` id may name the scope instead of a subject; it is passed to $run as a string
      */
-    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false): array
+    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = [], bool $byErasure = false): array
     {
         $outcome = 'refused';
         $hash = null;
@@ -1962,14 +2094,21 @@ final class Operations
             }
 
             $this->access->require(Permissions::MANAGE);
-            $subject = $this->selector($a);
-            $hash = $this->subjectHash($subject);
+            $erasure = $byErasure ? $this->text($a, 'erasure', 36) : '';
+
+            if ($erasure !== '') {
+                $context['erasure'] = $erasure;
+                $subject = $erasure;
+            } else {
+                $subject = $this->selector($a);
+                $hash = $this->subjectHash($subject);
+            }
             $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
 
             $result = $run($subject, $reason);
             $outcome = 'ok';
 
-            return $result + ['subject' => $hash];
+            return $result + ['subject' => $hash] + ($erasure === '' ? [] : ['erasure' => $erasure]);
         } catch (AdminFailure $e) {
             $outcome = $e->error;
 
@@ -1989,7 +2128,7 @@ final class Operations
                 'subject' => $hash,
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
                 'outcome' => $outcome,
-            ]);
+            ] + $context);
         }
     }
 

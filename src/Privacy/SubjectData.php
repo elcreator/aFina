@@ -61,6 +61,12 @@ final class SubjectData
     /** Rows listed for review per location; the rest is only counted. */
     public const REVIEW_LIMIT = 200;
 
+    /** Largest page of {@see review()}. */
+    public const REVIEW_PAGE_MAX = 500;
+
+    /** Reviewed locations keyed by an integer, so their cursor is a number. */
+    private const INT_KEYS = ['source_state', 'source_journal', 'documents'];
+
     /** Locations scanned for review: primary key and the JSON columns. */
     private const REVIEWED = [
         'events' => ['event_id', ['canonical_bytes']],
@@ -86,12 +92,180 @@ final class SubjectData
     /**
      * `needs_review` lists, per location, rows that hold an id of the subject without a typed match: never erased,
      * only named by primary key and reason (bare_local_id, short_external_id, not_json) for an operator to check.
+     * The first page is listed in key order; `next` pages on through {@see review()}, null when nothing is left.
      *
-     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>}
+     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>}
      */
     public function find(SubjectSelector $subject): array
     {
         $db = $this->db();
+        [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
+        $match = self::probes($locals, $externals);
+        $review = [];
+
+        foreach (array_keys(self::REVIEWED) as $location) {
+            $review[$location] = $this->scan($db, $location, $rows[$location], $match, null, self::REVIEW_LIMIT, true);
+        }
+
+        return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $review];
+    }
+
+    /**
+     * One page of the rows of $location to review for the subject, in primary key order after the cursor $after,
+     * matched as `needs_review` is; `next` is the cursor of the following page, null at the end. Never row content.
+     * Given an erasure id instead, the rows that erasure left, as kept at erase time (its refs are gone by then).
+     *
+     * @return array{rows: list<array{id: string, reason: string}>, next: ?string}
+     */
+    public function review(SubjectSelector|string $subject, string $location, ?string $after = null, int $limit = self::REVIEW_LIMIT): array
+    {
+        self::checkPage($location, $after);
+        $db = $this->db();
+        $limit = max(1, min($limit, self::REVIEW_PAGE_MAX));
+
+        if (is_string($subject)) {
+            // Entries were written in key order, so their own id keeps a numeric key's order; a cursor decided meanwhile still counts.
+            $from = $after === null ? 0 : $db->table('afina_erasure_review')->where('erasure_id', $subject)->where('location', $location)->where('row_id', $after)->value('id');
+
+            if ($from === null) {
+                throw new \InvalidArgumentException('The cursor is not a review row of this erasure.');
+            }
+
+            $rows = $this->left($db, $subject, $location)->where('id', '>', $from)->orderBy('id')->limit($limit + 1)->get(['row_id', 'reason'])
+                ->map(static fn ($r) => ['id' => (string) $r->row_id, 'reason' => (string) $r->reason])->all();
+            $more = count($rows) > $limit;
+            $rows = array_slice($rows, 0, $limit);
+
+            return ['rows' => $rows, 'next' => $more ? $rows[$limit - 1]['id'] : null];
+        }
+
+        [, $rows, $locals, $externals] = $this->locate($db, $subject);
+        $page = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), $after, $limit);
+
+        return ['rows' => $page['rows'], 'next' => $page['next']];
+    }
+
+    /**
+     * The stored content of one row on the subject's review list, for an operator or assistant to decide: the reviewed
+     * columns, decoded when they are JSON (an event's payload only), else as text. Null when the row is not listed.
+     * Personal data by design. `version` is a hash of all an erase of the row changes: an erase decision must pass it back.
+     *
+     * @return ?array{id: string, reason: string, content: array<string, mixed>, version: string}
+     */
+    public function reviewRow(SubjectSelector|string $subject, string $location, string $id): ?array
+    {
+        self::checkPage($location, $id);
+        $db = $this->db();
+
+        if (is_string($subject)) {
+            $reason = $this->left($db, $subject, $location)->where('row_id', $id)->value('reason');
+
+            return $reason === null ? null : ['id' => $id, 'reason' => (string) $reason] + $this->read($db, $location, $id);
+        }
+
+        [, $rows, $locals, $externals] = $this->locate($db, $subject);
+        $listed = $this->scan($db, $location, $rows[$location], self::probes($locals, $externals), null, 1, false, $id)['rows'][0] ?? null;
+
+        return $listed === null ? null : $listed + $this->read($db, $location, $id);
+    }
+
+    /** @return array{content: array<string, mixed>, version: string} */
+    private function read(DbConnection $db, string $location, string $id): array
+    {
+        $row = $this->stored($db, $location, $id);
+
+        return ['content' => $this->content($location, $row), 'version' => $this->version($db, $location, $row)];
+    }
+
+    /** @return array<string, mixed> the stored row, every column, empty when it is gone */
+    private function stored(DbConnection $db, string $location, string $id, bool $lock = false): array
+    {
+        [$key] = self::REVIEWED[$location];
+        $query = $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id);
+
+        return (array) ($lock ? $query->lockForUpdate() : $query)->first();
+    }
+
+    /**
+     * Hash of everything an erase decision on the row changes: the whole stored row and the dependent rows eraseRow
+     * clears (an event's deliveries; a document's statuses, deadlines and visual files). Values as strings, so drivers
+     * that return numbers differently agree; dependents are locked when the row is.
+     *
+     * @param array<string, mixed> $row as stored()
+     * @param array<string, list<mixed>>|null $scope set to the ids of the hashed dependent rows, by table
+     */
+    private function version(DbConnection $db, string $location, array $row, bool $lock = false, ?array &$scope = null): string
+    {
+        $rows = static function (Builder $q) use ($lock): array {
+            return array_map(static fn ($r) => (array) $r, ($lock ? $q->lockForUpdate() : $q)->orderBy('id')->get()->all());
+        };
+        $dependents = [];
+
+        if ($row !== [] && $location === 'events') {
+            $dependents[] = $rows($db->table('afina_deliveries')->where('event_id', $row['event_id']));
+        } elseif ($row !== [] && $location === 'documents') {
+            $dependents[] = $rows($db->table('afina_document_statuses')->where('document_id', $row['id']));
+            $dependents[] = DeadlineStore::installed($db) ? $rows($db->table(DeadlineStore::TABLE)->where('document_id', $row['id'])) : [];
+            $dependents[] = $rows($db->table('afina_document_files')->where('document_id', $row['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'));
+        }
+
+        $tables = $location === 'events' ? ['deliveries'] : ['statuses', 'deadlines', 'files'];
+        $scope = array_combine(array_slice($tables, 0, count($dependents)), array_map(static fn (array $set) => array_column($set, 'id'), $dependents));
+
+        $normal = static function (array $r): array {
+            ksort($r);
+
+            return array_map(static fn ($v) => $v === null ? null : (is_resource($v) ? (string) stream_get_contents($v, -1, 0) : (string) $v), $r);
+        };
+
+        return hash('sha256', serialize([$normal($row), array_map(static fn (array $set) => array_map($normal, $set), $dependents)]));
+    }
+
+    /** The outstanding review rows of an erasure in one location. */
+    private function left(DbConnection $db, string $erasureId, string $location): Builder
+    {
+        if (!$db->table('afina_erasures')->where('id', $erasureId)->exists()) {
+            throw new \InvalidArgumentException('No erasure has that id.');
+        }
+
+        return $db->table('afina_erasure_review')->where('erasure_id', $erasureId)->where('location', $location)->whereNull('decision');
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function content(string $location, array $row): array
+    {
+        $content = [];
+
+        foreach (self::REVIEWED[$location][1] as $column) {
+            $value = $row[$column] ?? null;
+            $decoded = is_string($value) ? self::decode($value) : null;
+            $content[$column] = $decoded === null ? (is_string($value) ? mb_scrub($value, 'UTF-8') : $value)
+                : ($location === 'events' ? ($decoded['payload'] ?? null) : $decoded);
+        }
+
+        return $content;
+    }
+
+    private static function checkPage(string $location, ?string $after): void
+    {
+        if (!isset(self::REVIEWED[$location])) {
+            throw new \InvalidArgumentException('Rows to review are in one of: ' . implode(', ', array_keys(self::REVIEWED)) . '.');
+        }
+
+        if ($after !== null && in_array($location, self::INT_KEYS, true) && preg_match('/^[0-9]{1,19}$/D', $after) !== 1) {
+            throw new \InvalidArgumentException("The cursor of {$location} is a row id (a number).");
+        }
+    }
+
+    /**
+     * @return array{0: list<string>, 1: array<string, list<array<string, mixed>>>, 2: list<array{0: string, 1: string, 2: string}>, 3: list<array{0: ?string, 1: string}>}
+     *         identifiers, the rows found per location, the local identities and the external ids
+     */
+    private function locate(DbConnection $db, SubjectSelector $subject): array
+    {
         [$identifiers, $typed, $locals, $externals] = $this->expand($db, $subject);
         $needles = $this->needles($externals);
         $named = fn (string $table, string $key, string ...$columns) => $this->naming($db, $table, $key, $columns, $locals);
@@ -139,73 +313,96 @@ final class SubjectData
 
         $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
 
-        return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $this->review($db, $rows, $locals, $externals)];
+        return [$identifiers, $rows, $locals, $externals];
     }
 
     /**
-     * Rows not found that still hold a local id of the subject as a JSON value (string or number) under any key,
-     * a short external id as a whole string value, or any id in text that is not valid JSON. An event is read
-     * by its payload only: its envelope holds a schema version and other entities' ids.
-     *
-     * @param array<string, list<array<string, mixed>>> $found
      * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<array{0: ?string, 1: string}> $externals
-     * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>
+     * @return array{0: list<string>, 1: list<string>, 2: list<string>} local ids, short external ids, every probe
      */
-    private function review(DbConnection $db, array $found, array $locals, array $externals): array
+    private static function probes(array $locals, array $externals): array
     {
         $ids = array_values(array_unique(array_filter(array_map(static fn (array $l) => $l[1], $locals), static fn (string $id) => $id !== '')));
         $short = array_values(array_unique(array_filter(array_map(static fn (array $e) => $e[1], $externals),
             static fn (string $id) => $id !== '' && mb_strlen($id) < self::NEEDLE_MIN && !str_contains($id, '@'))));
         // Text that is not valid JSON is matched on every external id, a JSON value only on the short ones.
         $all = array_filter(array_map(static fn (array $e) => $e[1], $externals), static fn (string $id) => $id !== '');
-        $probes = array_values(array_unique([...$ids, ...$all]));
-        $review = [];
 
-        foreach (self::REVIEWED as $location => [$key, $columns]) {
-            $review[$location] = ['rows' => [], 'overflow' => 0];
-            $table = 'afina_' . $location;
+        return [$ids, $short, array_values(array_unique([...$ids, ...$all]))];
+    }
 
-            if ($probes === [] || ($location === 'documents' && !$db->getSchemaBuilder()->hasTable($table))) {
-                continue;
-            }
+    /**
+     * Rows of $location not found that still hold a local id of the subject as a JSON value (string or number) under
+     * any key, a short external id as a whole string value, or any id in text that is not valid JSON. An event is read
+     * by its payload only: its envelope holds a schema version and other entities' ids. Scanned in key order after
+     * $after: $limit rows are listed; with $count the rest is counted, else the scan stops at the first one past them.
+     *
+     * @param list<array<string, mixed>> $found
+     * @param array{0: list<string>, 1: list<string>, 2: list<string>} $match
+     * @return array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}
+     */
+    private function scan(DbConnection $db, string $location, array $found, array $match, ?string $after, int $limit, bool $count = false, ?string $only = null): array
+    {
+        [$key, $columns] = self::REVIEWED[$location];
+        [$ids, $short, $probes] = $match;
+        $result = ['rows' => [], 'overflow' => 0, 'next' => null];
+        $table = 'afina_' . $location;
 
-            $known = array_flip(array_map('strval', array_column($found[$location], $key)));
-            $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
-
-            $db->table($table)->select([$key, ...$columns])
-                ->where(function (Builder $q) use ($table, $columns, $needles) {
-                    foreach ($columns as $column) {
-                        $this->orContains($q, $column, $needles);
-                        // Foreign JSON may spell an id with \u escapes; JCS event bytes never do.
-                        if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
-                            $this->orContains($q, $column, ['\\u']);
-                        }
-                    }
-                })
-                ->chunkById(500, function ($chunk) use (&$review, $location, $key, $columns, $known, $ids, $short, $probes) {
-                    foreach ($chunk as $row) {
-                        $id = (string) $row->{$key};
-                        if (isset($known[$id])) {
-                            continue;
-                        }
-
-                        foreach ($columns as $column) {
-                            $reason = is_string($row->{$column}) ? self::uncertain($row->{$column}, $location === 'events', $ids, $short, $probes) : null;
-                            if ($reason !== null) {
-                                if (count($review[$location]['rows']) < self::REVIEW_LIMIT) {
-                                    $review[$location]['rows'][] = ['id' => $id, 'reason' => $reason];
-                                } else {
-                                    $review[$location]['overflow']++;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }, $key);
+        if ($probes === [] || ($location === 'documents' && !$db->getSchemaBuilder()->hasTable($table))) {
+            return $result;
         }
 
-        return $review;
+        // An event decided erase stays done: its tombstone may still hold a kept amount equal to the id. Other rows are
+        // blanked, so one that holds the id again is new data and is listed again.
+        $known = array_flip([...array_map('strval', array_column($found, $key)), ...($location !== 'events' ? []
+            : $db->table('afina_erasure_review')->where('location', $location)->where('decision', 'erase')->pluck('row_id')->map('strval')->all())]);
+        $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
+        $int = in_array($location, self::INT_KEYS, true);
+        $more = false;
+
+        $db->table($table)->select([$key, ...$columns])
+            ->where(function (Builder $q) use ($table, $columns, $needles) {
+                foreach ($columns as $column) {
+                    $this->orContains($q, $column, $needles);
+                    // Foreign JSON may spell an id with \u escapes; JCS event bytes never do.
+                    if ($table . '.' . $column !== 'afina_events.canonical_bytes') {
+                        $this->orContains($q, $column, ['\\u']);
+                    }
+                }
+            })
+            ->when($after !== null, fn (Builder $q) => $q->where($key, '>', $int ? (int) $after : $after))
+            ->when($only !== null, fn (Builder $q) => $q->where($key, $int ? (int) $only : $only))
+            ->chunkById(500, function ($chunk) use (&$result, &$more, $location, $key, $columns, $known, $ids, $short, $probes, $limit, $count) {
+                foreach ($chunk as $row) {
+                    $id = (string) $row->{$key};
+                    if (isset($known[$id])) {
+                        continue;
+                    }
+
+                    foreach ($columns as $column) {
+                        $reason = is_string($row->{$column}) ? self::uncertain($row->{$column}, $location === 'events', $ids, $short, $probes) : null;
+                        if ($reason !== null) {
+                            if (count($result['rows']) < $limit) {
+                                $result['rows'][] = ['id' => $id, 'reason' => $reason];
+                            } elseif ($count) {
+                                $result['overflow']++;
+                            } else {
+                                $more = true;
+
+                                return false;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }, $key);
+
+        if ($more || $result['overflow'] > 0) {
+            $result['next'] = $result['rows'][count($result['rows']) - 1]['id'];
+        }
+
+        return $result;
     }
 
     /**
@@ -272,7 +469,7 @@ final class SubjectData
         return ['exported_at' => Carbon::now()->toIso8601String(), 'identifiers' => $found['identifiers'], 'locations' => $found['rows'], 'needs_review' => $found['needs_review']];
     }
 
-    /** @return array{erasure_id: string, summary: array<string, int>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>} */
+    /** @return array{erasure_id: string, summary: array<string, int>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>} */
     public function erase(SubjectSelector $subject, string $actorId, string $reason): array
     {
         $actorId = trim($actorId);
@@ -284,61 +481,172 @@ final class SubjectData
 
         $removed = [];
         $result = $this->db()->transaction(function (DbConnection $db) use ($subject, $actorId, $reason, &$removed) {
-            $found = $this->find($subject);
-            $rows = $found['rows'];
+            [$identifiers, $rows, $locals, $externals] = $this->locate($db, $subject);
+            $match = self::probes($locals, $externals);
+            $left = [];
+            $review = [];
+
+            foreach (array_keys(self::REVIEWED) as $location) {
+                $left[$location] = $this->scan($db, $location, $rows[$location], $match, null, PHP_INT_MAX)['rows'];
+                $first = array_slice($left[$location], 0, self::REVIEW_LIMIT);
+                $overflow = count($left[$location]) - count($first);
+                $review[$location] = ['rows' => $first, 'overflow' => $overflow, 'next' => $overflow > 0 ? $first[self::REVIEW_LIMIT - 1]['id'] : null];
+            }
+
             $now = Carbon::now();
             $summary = array_fill_keys(self::LOCATIONS, 0);
 
             $erasureId = (string) Str::uuid();
 
-            foreach ($rows['events'] as $event) {
-                if ($event['erased_at'] === null) {
-                    $this->tombstone($db, $event, $now);
-                    $summary['events']++;
+            foreach (array_keys(self::REVIEWED) as $location) {
+                foreach ($rows[$location] as $row) {
+                    $summary[$location] += $this->eraseRow($db, $location, $row, $now, $removed);
                 }
             }
-
-            $eventIds = array_column($rows['events'], 'event_id');
-            $summary['deliveries'] = $eventIds === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)
-                ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'park_reason' => null, 'updated_at' => $now]);
-
-            foreach ($rows['webhook_receipts'] as $r) {
-                $summary['webhook_receipts'] += $db->table('afina_webhook_receipts')->where('id', $r['id'])->update([
-                    'body' => null, 'body_hash' => WebhookReceipts::erasedHash((string) $r['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
-                ]);
-            }
-
-            foreach ($rows['facts'] as $f) {
-                $summary['facts'] += $db->table('afina_facts')->where('fact_id', $f['fact_id'])
-                    ->update(['context' => null, 'conflict' => null, 'evidence_ref' => '', 'updated_at' => $now]);
-            }
-
-            foreach ($rows['source_state'] as $s) {
-                $summary['source_state'] += $db->table('afina_source_state')->where('id', $s['id'])->update(['last_snapshot' => null, 'updated_at' => $now]);
-            }
-
-            foreach ($rows['source_journal'] as $j) {
-                $summary['source_journal'] += $db->table('afina_source_journal')->where('id', $j['id'])->update(['before' => null, 'after' => null]);
-            }
+            $summary['deliveries'] = $this->eraseDeliveries($db, array_column($rows['events'], 'event_id'), $now);
 
             foreach ($rows['external_refs'] as $ref) {
                 $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
             }
 
-            foreach ($rows['documents'] as $document) {
-                $removed = [...$removed, ...$this->restrict($db, $document, $now)];
-                $summary['documents']++;
-            }
-
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
-                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($found['needs_review'], JSON_THROW_ON_ERROR), 'created_at' => $now,
+                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($review, JSON_THROW_ON_ERROR), 'created_at' => $now,
             ]);
-            $this->erasures->remember($erasureId, $found['identifiers'], $this->scopedExternals($subject, $rows));
+            $entries = [];
+            foreach ($left as $location => $list) {
+                foreach ($list as $row) {
+                    $entries[] = ['erasure_id' => $erasureId, 'location' => $location, 'row_id' => $row['id'], 'reason' => $row['reason']];
+                }
+            }
+            foreach (array_chunk($entries, 200) as $chunk) {
+                $db->table('afina_erasure_review')->insert($chunk);
+            }
+            $this->erasures->remember($erasureId, $identifiers, $this->scopedExternals($subject, $rows));
 
-            return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $found['needs_review']];
+            return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
 
+        $this->deleteFiles($removed);
+
+        return $result;
+    }
+
+    /**
+     * Records the decision on one row an erasure left for review: `erase` erases that row as the erasure erased its
+     * typed matches (the erasure already marked the subject's identifiers), `keep` leaves it. Both need an actor and a
+     * reason; a decided row is listed no more and cannot be decided again. `erase` needs the `version` reviewRow gave
+     * and is refused when the row changed since; `keep` checks a version only when one is given.
+     *
+     * @return array{erasure_id: string, location: string, id: string, decision: string, decided_at: string}
+     */
+    public function decide(string $erasureId, string $location, string $id, string $decision, string $actorId, string $reason, ?string $version = null): array
+    {
+        $actorId = trim($actorId);
+        $version = trim((string) $version);
+        $reason = trim($reason);
+
+        if (!in_array($decision, ['erase', 'keep'], true)) {
+            throw new \InvalidArgumentException('A decision is erase or keep.');
+        }
+
+        if ($actorId === '' || $reason === '') {
+            throw new \InvalidArgumentException('A decision needs an actor and a reason.');
+        }
+
+        if ($decision === 'erase' && $version === '') {
+            throw new \InvalidArgumentException('An erase decision needs the version of the row as read: read the row first.');
+        }
+
+        self::checkPage($location, $id);
+        $removed = [];
+        $now = Carbon::now();
+
+        $this->db()->transaction(function (DbConnection $db) use ($erasureId, $location, $id, $decision, $actorId, $reason, $version, $now, &$removed) {
+            // The conditional update claims the row, so two decisions cannot both apply.
+            $claimed = $this->left($db, $erasureId, $location)->where('row_id', $id)->update([
+                'decision' => $decision, 'decision_reason' => mb_substr($reason, 0, 255), 'decided_by' => mb_substr($actorId, 0, 64), 'decided_at' => $now,
+            ]);
+
+            if ($claimed !== 1) {
+                throw new \InvalidArgumentException('That row is not an outstanding review row of this erasure.');
+            }
+
+            // Checked under the row lock, so what is erased is what the reviewer read.
+            // Only the dependent rows hashed here are erased: one inserted after this check was never reviewed.
+            $scope = null;
+            if ($version !== '' && !hash_equals($this->version($db, $location, $this->stored($db, $location, $id, true), true, $scope), $version)) {
+                throw new \InvalidArgumentException('That row changed since it was read; read it again.');
+            }
+
+            if ($decision === 'erase') {
+                [$key] = self::REVIEWED[$location];
+                $row = $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id)->first();
+
+                if ($row !== null) {
+                    $this->eraseRow($db, $location, (array) $row, $now, $removed, $scope);
+                    $location === 'events' && $this->eraseDeliveries($db, [$id], $now, $scope['deliveries'] ?? null);
+                }
+            }
+        });
+
+        $this->deleteFiles($removed);
+
+        return ['erasure_id' => $erasureId, 'location' => $location, 'id' => $id, 'decision' => $decision, 'decided_at' => $now->toIso8601String()];
+    }
+
+    /**
+     * Erases the personal data of one row of a reviewed location; documents are restricted and their renderings
+     * queued in $removed.
+     *
+     * @param array<string, mixed> $row
+     * @param list<DocumentFile> $removed
+     * @param array<string, list<mixed>>|null $scope the dependent rows to erase, by table, as version() set it; null for all
+     * @return int rows changed
+     */
+    private function eraseRow(DbConnection $db, string $location, array $row, Carbon $now, array &$removed, ?array $scope = null): int
+    {
+        switch ($location) {
+            case 'events':
+                if ($row['erased_at'] !== null) {
+                    return 0;
+                }
+                $this->tombstone($db, $row, $now);
+
+                return 1;
+            case 'webhook_receipts':
+                return $db->table('afina_webhook_receipts')->where('id', $row['id'])->update([
+                    'body' => null, 'body_hash' => WebhookReceipts::erasedHash((string) $row['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
+                ]);
+            case 'facts':
+                return $db->table('afina_facts')->where('fact_id', $row['fact_id'])
+                    ->update(['context' => null, 'conflict' => null, 'evidence_ref' => '', 'updated_at' => $now]);
+            case 'source_state':
+                return $db->table('afina_source_state')->where('id', $row['id'])->update(['last_snapshot' => null, 'updated_at' => $now]);
+            case 'source_journal':
+                return $db->table('afina_source_journal')->where('id', $row['id'])->update(['before' => null, 'after' => null]);
+            case 'documents':
+                $removed = [...$removed, ...$this->restrict($db, $row, $now, $scope)];
+
+                return 1;
+        }
+
+        throw new \LogicException("No erasure for {$location}.");
+    }
+
+    /**
+     * @param list<string> $eventIds
+     * @param list<mixed>|null $ids only these delivery rows; null for all of the events
+     */
+    private function eraseDeliveries(DbConnection $db, array $eventIds, Carbon $now, ?array $ids = null): int
+    {
+        return $eventIds === [] || $ids === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)->when($ids !== null, fn (Builder $q) => $q->whereIn('id', $ids))
+            ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'park_reason' => null, 'updated_at' => $now]);
+    }
+
+    /** @param list<DocumentFile> $removed */
+    private function deleteFiles(array $removed): void
+    {
         // After the outermost commit: a rollback must not leave rows pointing at removed bytes.
         $delete = function () use ($removed): void {
             foreach ($removed as $file) {
@@ -346,8 +654,6 @@ final class SubjectData
             }
         };
         $this->db()->transactionLevel() > 0 ? $this->db()->afterCommit($delete) : $delete();
-
-        return $result;
     }
 
     /**
@@ -374,15 +680,18 @@ final class SubjectData
      * except visual renderings.
      *
      * @param array<string, mixed> $document
+     * @param array<string, list<mixed>>|null $scope only these dependent rows, by table (statuses, deadlines, files); null for all
      * @return list<DocumentFile> renderings whose bytes no other file row still needs
      */
-    private function restrict(DbConnection $db, array $document, Carbon $now): array
+    private function restrict(DbConnection $db, array $document, Carbon $now, ?array $scope = null): array
     {
+        $only = static fn (Builder $q, string $table) => $scope === null ? $q : $q->whereIn('id', $scope[$table] ?? []);
         $db->table('afina_documents')->where('id', $document['id'])
             ->update(['recipient' => null, 'checks' => null, 'restricted_at' => $document['restricted_at'] ?? $now, 'updated_at' => $now]);
-        $db->table('afina_document_statuses')->where('document_id', $document['id'])->update(['reason' => null, 'actor' => null]);
-        DeadlineStore::forget($db, (int) $document['id']);
-        $visuals = $db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at')->get();
+        $only($db->table('afina_document_statuses')->where('document_id', $document['id']), 'statuses')->update(['reason' => null, 'actor' => null]);
+        $scope === null ? DeadlineStore::forget($db, (int) $document['id'])
+            : (DeadlineStore::installed($db) && $only($db->table(DeadlineStore::TABLE)->where('document_id', $document['id']), 'deadlines')->update(['waive_reason' => null]));
+        $visuals = $only($db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'), 'files')->get();
         $removed = [];
 
         foreach ($visuals as $file) {

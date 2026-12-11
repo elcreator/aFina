@@ -99,9 +99,9 @@ abstract class SubjectCommand extends Command
     /**
      * Rows holding an id of the subject without a typed match: primary key and reason only, never content.
      *
-     * @param array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}> $review
+     * @param array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next?: ?string}> $review
      */
-    protected function reviewLines(array $review, bool $erased = false): void
+    protected function reviewLines(array $review, bool $erased = false, ?string $erasureId = null): void
     {
         $total = array_sum(array_map(static fn (array $r) => count($r['rows']) + $r['overflow'], $review));
         $this->line(sprintf('%-17s %d%s', 'needs_review', $total, $total > 0 && $erased ? ' (not erased: check these rows by hand)' : ''));
@@ -111,7 +111,8 @@ abstract class SubjectCommand extends Command
                 $this->line(sprintf('  %-17s %s %s', $location, $row['id'], $row['reason']));
             }
             if ($r['overflow'] > 0) {
-                $this->line(sprintf('  %-17s +%d more', $location, $r['overflow']));
+                $this->line(sprintf('  %-17s +%d more, next page: afina:subject:review %s--location=%s --after=%s', $location, $r['overflow'],
+                    $erasureId === null ? '' : "--erasure={$erasureId} ", $location, $r['next'] ?? ''));
             }
         }
     }
