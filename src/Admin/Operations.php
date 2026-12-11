@@ -225,7 +225,7 @@ final class Operations
      * What a source reports is cut and scrubbed (ReviewItem); a failing source is shown as failed.
      *
      * @param array<string, mixed> $a
-     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int, choices: list<array{source: string, label: string}>}
+     * @return array{sources: list<array<string, mixed>>, open_total: int, page: int, choices: list<array{source: string, label: string}>, confirm_all_actions: bool}
      */
     public function reviews(array $a): array
     {
@@ -267,7 +267,7 @@ final class Operations
             }
         }
 
-        return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices];
+        return ['sources' => $out, 'open_total' => $total, 'page' => $page, 'choices' => $choices, 'confirm_all_actions' => $this->confirmAllReviewActions()];
     }
 
     /** The reviews for an agent, which cannot resolve translation keys: action labels and warnings come as text. */
@@ -285,6 +285,12 @@ final class Operations
         }
 
         return $result;
+    }
+
+    /** `reviews.confirm_all_actions`: the manager confirms every review action, not only the flagged ones. */
+    public function confirmAllReviewActions(): bool
+    {
+        return filter_var($this->app['config']->get('cms.settings.' . aFinaServiceProvider::NAME . '.reviews.confirm_all_actions', true), FILTER_VALIDATE_BOOLEAN);
     }
 
     /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
@@ -1220,9 +1226,12 @@ final class Operations
      * Closes an open review through one of its actions (Review\ResolvesWithAction), such as "duplicate" or
      * "both refunds are real". The action must be one the source lists for this review now.
      *
+     * The manager asks for a reason and, per `reviews.confirm_all_actions`, a confirmation of every action or only of the
+     * ones the source flagged. An agent ($agent) may omit the reason and always passes confirm=true.
+     *
      * @param array<string, mixed> $a source, id, action, reason, confirm
      */
-    public function reviewAct(array $a, bool $reasonOptional = false): array
+    public function reviewAct(array $a, bool $agent = false): array
     {
         $this->writeGate(true);
         $this->access->require(Permissions::MANAGE);
@@ -1230,8 +1239,12 @@ final class Operations
         $this->required($a, 'id', ReviewItem::MAX_ID_BYTES);
         $id = (string) $a['id'];
         $action = $this->required($a, 'action', ReviewAction::MAX_KEY_BYTES);
-        $reason = $reasonOptional ? $this->text($a, 'reason', 500) : $this->reason($a);
-        $this->confirmed($a);
+        $reason = $agent ? $this->text($a, 'reason', 500) : $this->reason($a);
+
+        if ($agent) {
+            $this->confirmed($a); // an agent always confirms explicitly
+        }
+
         $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
 
         if (!$source instanceof ResolvesWithAction) {
@@ -1241,9 +1254,15 @@ final class Operations
         try {
             $item = $this->openReview($source, $id);
 
-            if ($item->action($action) === null) {
+            $chosen = $item->action($action);
+
+            if ($chosen === null) {
                 throw AdminFailure::invalid('action', 'Unknown action "' . SecretMask::redact($action, 64) . '" for this review; it offers: '
                     . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
+            }
+
+            if (!$agent && ($this->confirmAllReviewActions() || $chosen->needsConfirm)) {
+                $this->confirmed($a);
             }
 
             $source->resolveWith($id, $action, $this->access->actorId(), $reason);

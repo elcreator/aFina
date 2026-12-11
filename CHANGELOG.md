@@ -11,6 +11,10 @@
 - Changed: `afina.review.act` takes `reason` as optional, so an agent can skip it when the owner says so instead of
   inventing text; the source then gets an empty reason. `confirm=true` stays required, and the manager screen still
   requires a reason.
+- Added: setting `reviews.confirm_all_actions` (default `true`, today's behaviour). Set to `false`, the manager asks
+  for a confirmation only on review actions the source flagged (a `confirm` warning, or `confirm: true`; new
+  `ReviewAction::$needsConfirm`, also in `toArray()` as `needs_confirm`) and the server refuses a flagged action posted
+  without it. The reason, Resolve, Dismiss and `afina.review.act` (explicit `confirm=true`) are unchanged.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

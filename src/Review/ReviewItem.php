@@ -81,7 +81,7 @@ final readonly class ReviewItem
         return null;
     }
 
-    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string}>, closable_by: string} */
+    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string, needs_confirm: bool}>, closable_by: string} */
     public function toArray(): array
     {
         $details = [];

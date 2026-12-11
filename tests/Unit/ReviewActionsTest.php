@@ -157,8 +157,12 @@ it('validates review actions and closableBy and keeps the old constructor workin
 
     expect($plain->actions)->toBe([])->and($plain->closableBy)->toBe('any')
         ->and($plain->toArray())->toMatchArray(['actions' => [], 'closable_by' => 'any'])
-        ->and($item->toArray()['actions'])->toBe([['key' => 'dup.1', 'label' => 'pkg::global.dup', 'confirm' => 'Sure?']])
+        ->and($item->toArray()['actions'])->toBe([['key' => 'dup.1', 'label' => 'pkg::global.dup', 'confirm' => 'Sure?', 'needs_confirm' => true]])
         ->and(ReviewAction::from(['key' => 'a', 'label' => 'A', 'confirm' => true])->confirm)->toBe('')
+        ->and(ReviewAction::from(['key' => 'a', 'label' => 'A', 'confirm' => true])->toArray())->toMatchArray(['confirm' => '', 'needs_confirm' => true])
+        ->and(ReviewAction::from(['key' => 'a', 'label' => 'A'])->needsConfirm)->toBeFalse()
+        ->and(ReviewAction::from(['key' => 'a', 'label' => 'A', 'confirm' => false])->needsConfirm)->toBeFalse()
+        ->and(ReviewAction::from(['key' => 'a', 'label' => 'A', 'confirm' => 'Warn'])->needsConfirm)->toBeTrue()
         ->and($item->action('dup.1')?->label)->toBe('pkg::global.dup')->and($item->action('nope'))->toBeNull()
         ->and(fn () => new ReviewAction('bad key', 'L'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => new ReviewAction(str_repeat('a', 65), 'L'))->toThrow(InvalidArgumentException::class)
@@ -296,8 +300,8 @@ it('gives an agent the action label and warning as text, falling back to the sup
     $this->app->make(ReviewSources::class)->add($source);
     $actions = afinaMcpCall(ReviewsTool::class, ['source' => 'keyed'])['data']['sources'][0]['items'][0]['actions'];
 
-    expect($actions[0])->toBe(['key' => 'a', 'label' => 'aFina: reviews need attention', 'confirm' => 'These reviews wait for an operator.'])
-        ->and($actions[1])->toBe(['key' => 'b', 'label' => 'pkg::missing.label', 'confirm' => 'pkg::missing.warn']);
+    expect($actions[0])->toBe(['key' => 'a', 'label' => 'aFina: reviews need attention', 'confirm' => 'These reviews wait for an operator.', 'needs_confirm' => true])
+        ->and($actions[1])->toBe(['key' => 'b', 'label' => 'pkg::missing.label', 'confirm' => 'pkg::missing.warn', 'needs_confirm' => true]);
 });
 
 it('marks the digest decision count as a lower bound when the scan stops early', function () {
@@ -338,4 +342,40 @@ it('lets an agent act without a reason and keeps no filler, while the manager pa
 
     expect($with['ok'])->toBeTrue()
         ->and(end($this->source->calls))->toBe(['action', '2', 'both_real', 'mcp:' . AFINA_MCP_MANAGER, 'Both real']);
+});
+
+it('asks the manager to confirm only flagged actions when reviews.confirm_all_actions is off', function () {
+    $args = ['source' => 'acting', 'id' => '1', 'reason' => 'Checked'];
+    $ops = afinaMcpOps();
+    $both = fn () => $ops->reviewAct(['action' => 'both_real'] + $args); // unflagged
+    $dup = fn () => $ops->reviewAct(['action' => 'duplicate'] + $args); // has a warning
+
+    // default: every action asks, flagged or not
+    expect(afinaReviewFailure($both)?->error)->toBe('invalid')->and($ops->confirmAllReviewActions())->toBeTrue();
+
+    $this->app['config']->set('cms.settings.aFina.reviews.confirm_all_actions', false);
+
+    expect(afinaReviewFailure($dup)?->error)->toBe('invalid')
+        ->and(afinaReviewFailure(fn () => $ops->reviewAct(['action' => 'duplicate', 'confirm' => 'false'] + $args))?->error)->toBe('invalid')
+        ->and(afinaMcpCall(ReviewActTool::class, ['source' => 'acting', 'id' => '1', 'action' => 'both_real'])['ok'])->toBeFalse() // an agent still confirms
+        ->and($ops->reviewAct(['action' => 'both_real'] + $args)['status'])->toBe('action')
+        ->and($this->source->rows['1'])->toBeFalse();
+
+    $this->source->rows['1'] = true;
+
+    expect($ops->reviewAct(['action' => 'duplicate', 'confirm' => '1'] + $args)['action'])->toBe('duplicate');
+});
+
+it('treats a bool confirm flag as flagged and hides the checkbox of unflagged actions when the setting is off', function () {
+    $flagged = new ReviewAction('x', 'X', '', true);
+    $all = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'acting'])->getContent();
+    $this->app['config']->set('cms.settings.aFina.reviews.confirm_all_actions', false);
+    $page = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'acting'])->getContent();
+    $post = afinaManagerPost('reviewAct', ['source' => 'acting', 'id' => '1', 'action' => 'both_real', 'reason' => 'ok', 'return' => 'source=acting']);
+
+    expect($flagged->needsConfirm)->toBeTrue()
+        // checkboxes: resolve and dismiss of review 1, then per review "duplicate" (warning) and, only when all ask, "both_real"
+        ->and(substr_count($all, 'name="confirm"'))->toBe(2 + 2 * 2)
+        ->and(substr_count($page, 'name="confirm"'))->toBe(2 + 2)
+        ->and($post->headers->get('Location'))->toContain('notice=review_acted');
 });

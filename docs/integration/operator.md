@@ -132,14 +132,18 @@ When a review is a choice between named decisions, or must not close without one
   `['key' => ..., 'label' => ..., 'confirm' => ...]`), at most 10; and `closableBy`, `ReviewItem::CLOSABLE_ANY`
   (default) or `ReviewItem::CLOSABLE_ACTIONS_ONLY`. A key is 1 to 64 ASCII letters, digits, dots, dashes and
   underscores; a label (and the optional `confirm` warning shown before the action runs) is a translation key of
-  your package or plain text. `actions_only` needs at least one action.
+  your package or plain text. `actions_only` needs at least one action. A non-empty `confirm` warning, or
+  `'confirm' => true` (or `new ReviewAction(..., needsConfirm: true)`) without a text, flags the action as one that
+  always needs a confirmation.
 - `find($id)` returns the open item as `open()` lists it, or null. aFina calls it before every Resolve, Dismiss and
   action and decides from it, never from the posted form.
 - `resolveWith($id, $action, $actor, $reason)` applies the decision, records actor, action and reason, and usually
   closes the item. Throw `ReviewException` when it cannot.
 
 aFina shows each action as a button in the Reviews tab and offers it to agents as `afina.review.act`; both need
-`afina_manage` and a confirmation; the manager also needs a reason, while an agent may omit it when the owner skips it (your source then gets `''`). It refuses an action the item does not list, and Resolve or Dismiss of
+`afina_manage` and a confirmation; the manager also needs a reason (and with the setting `reviews.confirm_all_actions`
+set to `false` it asks for a confirmation only on flagged actions, refusing a flagged one posted without it; the default
+`true` asks on every action; `afina.review.act` always needs `confirm=true`), while an agent may omit it when the owner skips it (your source then gets `''`). It refuses an action the item does not list, and Resolve or Dismiss of
 an `actions_only` item (in the manager, through MCP and through `Admin\Operations`), without calling your source.
 The digest adds how many open items of the source offer a decision. A source without the interface keeps working as
 before: actions and `closableBy` on its items are ignored.

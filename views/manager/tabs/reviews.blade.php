@@ -49,7 +49,7 @@
                                             <input type="hidden" name="action" value="{{ $act['key'] }}">
                                             @if($act['confirm'] !== '')<p class="af-small af-warn">{{ $ui->label($act['confirm']) }}</p>@endif
                                             <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
-                                            <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_confirm_irreversible') }}</label>
+                                            @if($list['confirm_all_actions'] || $act['needs_confirm'])<label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_confirm_irreversible') }}</label>@endif
                                             <button type="submit" class="af-btn is-plain">{{ $ui->label($act['label']) }}</button>
                                         </form>
                                     </details>
