@@ -69,8 +69,8 @@ goes into `extras`.
   environment) and a processor in `WebhookRegistry`. A bad signature answers 4xx with no receipt; a verified event gets
   a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. A stored body
   lives only until the receipt is `processed` or `quarantined`; one still `received` or `failed` is dropped
-  `webhooks.body_retention_hours` (default 24) after receipt by the hourly `afina:webhooks:purge-bodies`, and a
-  redelivery of that unsettled receipt stores it again. A verifier may set `VerifiedWebhook::$storedBody` to a copy
+  `webhooks.body_retention_hours` (default 24) after it was stored by the hourly `afina:webhooks:purge-bodies`, and a
+  redelivery of that unsettled receipt stores it again, for a fresh retention period. A verifier may set `VerifiedWebhook::$storedBody` to a copy
   without secrets (a verification token, say): it is stored and handed to the processor instead of the raw body, in
   both handoffs, so it must keep what the processor reads. Dedup, `body_hash`, `body_size` and the conflict check
   stay on the raw bytes; the queued job checks the stored copy against `stored_body_hash`. Processing goes

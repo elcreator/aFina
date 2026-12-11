@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
 
 /**
  * Storage for `afina_webhook_receipts`. With `webhooks.store_body` the body is kept only until the receipt settles
- * (`processed` or `quarantined`); purgeBodies() drops the rest after `webhooks.body_retention_hours`. `body_hash`,
+ * (`processed` or `quarantined`); purgeBodies() drops the rest `webhooks.body_retention_hours` after it was stored. `body_hash`,
  * `body_size` and `dedup_key` always describe the raw bytes; `stored_body_hash` the stored (possibly sanitised) copy.
  */
 final class WebhookReceipts
@@ -36,7 +36,7 @@ final class WebhookReceipts
                 'id' => $id, 'connection_id' => $connectionId, 'provider' => $provider,
                 'environment' => $webhook->environment, 'dedup_key' => $dedup, 'event_type' => $webhook->eventType,
                 'body_hash' => $hash, 'body_size' => strlen($rawBody), 'body' => $stored,
-                'stored_body_hash' => $stored === null ? null : self::hash($stored),
+                'stored_body_hash' => $stored === null ? null : self::hash($stored), 'body_stored_at' => $stored === null ? null : $now,
                 'state' => 'received', 'received_at' => $now, 'created_at' => $now, 'updated_at' => $now,
             ]);
 
@@ -69,7 +69,7 @@ final class WebhookReceipts
 
         DB::table(self::TABLE)->where('id', $id)->whereIn('state', ['received', 'failed'])->whereNull('body')
             ->where('body_hash', '!=', self::erasedHash($id))
-            ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'updated_at' => Carbon::now()]);
+            ->update(['body' => $stored, 'stored_body_hash' => self::hash($stored), 'body_stored_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
     }
 
     /**
@@ -92,13 +92,17 @@ final class WebhookReceipts
         return true;
     }
 
-    /** Drops the bodies of receipts received before $before, whatever their state; hashes and sizes stay. */
+    /**
+     * Drops the bodies stored before $before, whatever the receipt's state; hashes and sizes stay. Rows from before
+     * `body_stored_at` count from `received_at`. The clearing rechecks the age, so a body restored meanwhile stays.
+     */
     public function purgeBodies(\DateTimeInterface $before, int $limit = 1000): int
     {
-        $ids = DB::table(self::TABLE)->whereNotNull('body')->where('received_at', '<', $before)
-            ->orderBy('received_at')->limit(max(1, $limit))->pluck('id')->all();
+        $expired = static fn () => DB::table(self::TABLE)->whereNotNull('body')->where(fn ($q) => $q->where('body_stored_at', '<', $before)
+            ->orWhere(fn ($q) => $q->whereNull('body_stored_at')->where('received_at', '<', $before)));
+        $ids = $expired()->orderBy('received_at')->limit(max(1, $limit))->pluck('id')->all();
 
-        return $ids === [] ? 0 : DB::table(self::TABLE)->whereIn('id', $ids)->update(['body' => null, 'updated_at' => Carbon::now()]);
+        return $ids === [] ? 0 : $expired()->whereIn('id', $ids)->update(['body' => null, 'updated_at' => Carbon::now()]);
     }
 
     public function find(string $id): ?object

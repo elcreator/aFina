@@ -709,3 +709,34 @@ it('still processes a redelivery of a purged receipt that names no erased identi
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
         ->and($this->processor->results)->toHaveCount(1);
 });
+
+it('gives a body restored by a redelivery a fresh retention window', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    Carbon\Carbon::setTestNow('2026-12-07 11:00:00');
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->subHours(24));
+    $worker->run();
+    Carbon\Carbon::setTestNow('2026-12-07 11:30:00');
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    Carbon\Carbon::setTestNow('2026-12-07 12:00:00');
+    $cleared = $this->receipts->purgeBodies(Carbon\Carbon::now()->subHours(24));
+    $kept = DB::table('afina_webhook_receipts')->value('body');
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($cleared)->toBe(0)->and($kept)->not->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('counts a body stored before body_stored_at existed from received_at', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    ($this->make)(262144, true, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+    DB::table('afina_webhook_receipts')->update(['body_stored_at' => null]);
+    Carbon\Carbon::setTestNow();
+
+    expect($this->receipts->purgeBodies(Carbon\Carbon::parse('2026-12-06 10:00:01')))->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
+});

@@ -10,6 +10,7 @@
 - Added: `VerifiedWebhook::$storedBody`, an optional sanitised body (e.g. without a verification token) that the
   kernel stores and hands to the processor instead of the raw one. Dedup and the conflict check stay on the raw bytes;
   new column `afina_webhook_receipts.stored_body_hash` lets the queued job check the stored copy.
+  New column `afina_webhook_receipts.body_stored_at` starts a body's retention, also when a redelivery restores it.
 
 - Added: the connector's check details (`checks`, e.g. the webhook URL to enter at Ko-fi) are shown on the connection's
   Edit panel and returned by `afina.connections`, `afina.connection.save` and `afina.connection.test`.
