@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
+  `docs/architecture.md`.
 - Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with
   `CapturesApproval`, queueing one capture, so an approval whose notification was lost is still captured before the
   provider reverses it. A lookup repeating the approval leaves a queued capture and its backoff as they are. A lookup
