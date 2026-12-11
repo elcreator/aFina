@@ -187,3 +187,9 @@ file out of version control and web-readable backups. A missing key fails closed
 `AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
 under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
 restart of long-running workers.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [Connections without secrets](videos.md#connections-without-secrets)

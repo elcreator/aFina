@@ -5,3 +5,10 @@ The migrations register the manager permissions `afina_view`, `afina_manage`, `a
 `afina_documents_view` downloads the files of legal documents and shows their recipients; viewing alone lists
 documents without them. Refund and capture are not part of manage and are not assigned to any role by default. A refund from the sCommerce order screen needs both sCommerce's
 `scommerce_payment_refund` and `afina_refund`.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [The shop manager](videos.md#the-shop-manager)
+- [Role permissions](videos.md#role-permissions)

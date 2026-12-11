@@ -146,5 +146,9 @@ Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, 
 - [Shop health](../videos.md#shop-health)
 - [Retry with a reason](../videos.md#retry-with-a-reason)
 - [Payments of an order (MCP)](../videos.md#payments-of-an-order-mcp)
+- [A manager token cannot write](../videos.md#a-manager-token-cannot-write)
+- [No secrets in agent answers](../videos.md#no-secrets-in-agent-answers)
+- [The destructive gate](../videos.md#the-destructive-gate)
+- [History pause by an agent](../videos.md#history-pause-by-an-agent)
 
-Coming soon: Quarantine: release an event with its reason; Retry through MCP with the destructive gate; Subject tools via MCP when enabled.
+Coming soon: Quarantine: release an event with its reason; Retry through MCP; Subject tools via MCP when enabled.
