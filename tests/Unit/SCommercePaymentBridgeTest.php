@@ -923,7 +923,7 @@ it('offers refunds on the order screen for a provider that declares them, never 
         ->and([$method->supportsPaymentOperation('refund'), $method->supportsPaymentOperation('capture'), $method->supportsPaymentOperation('cancel')])
         ->toBe([true, false, false])
         ->and(afinaCheckoutMethods()[$pal['key']]->supportsPaymentOperation('refund'))->toBeFalse();
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('refunds a card payment from the order screen once and writes one refund row to the ledger before succeeding', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -953,7 +953,7 @@ it('refunds a card payment from the order screen once and writes one refund row 
         ->and($again->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
         ->and(afinaBridgeLedger($order->id))->toHaveCount(2)
         ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('refunds part, then the rest, moving the order to partially refunded and then refunded', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -974,7 +974,7 @@ it('refunds part, then the rest, moving the order to partially refunded and then
 
     expect(afinaBridgeLedger($order->id))->toHaveCount(3)
         ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(2);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('records a subscription period paid only by notification on the order created after it, and refunds that period alone', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -1003,7 +1003,7 @@ it('records a subscription period paid only by notification on the order created
         ->and((int) $second->fresh()->payment_status)->toBe(6)
         ->and(afinaFinanceMock()->refunds)->toHaveCount(1)
         ->and(afinaFinanceMock()->refunds[0])->toMatchArray(['remote_payment_id' => 'pi_in_2', 'capture_ref' => 'ch_2']);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('keeps one refund, one event and one ledger row when the webhook comes before the provider answer', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -1023,7 +1023,7 @@ it('keeps one refund, one event and one ledger row when the webhook comes before
         ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1)
         ->and(DB::table('s_order_payments')->where('kind', 'refund')->count())->toBe(1)
         ->and((int) $order->fresh()->payment_status)->toBe(6);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('tells the order screen when the provider answered with a refund recorded as another refund, and writes one ledger row', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -1042,7 +1042,7 @@ it('tells the order screen when the provider answered with a refund recorded as 
         ->and(DB::table('afina_transactions')->where('type', 'refund')->count())->toBe(1)
         ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1)
         ->and(DB::table('s_order_payments')->where('kind', 'refund')->count())->toBe(1);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('answers pending while the outcome is unknown and refuses a second refund of the reserved money', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -1066,7 +1066,7 @@ it('answers pending while the outcome is unknown and refuses a second refund of 
     expect(afinaBridgeLedger($order->id)[1][0])->toBe('refund')
         ->and((int) $order->fresh()->payment_status)->toBe(6)
         ->and(afinaFinanceMock()->refunds)->toHaveCount(1);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('refuses as failed before any provider call', function (Closure $arrange, string $message) {
     AfinaTestCore::$loginUserId = 42;
@@ -1080,7 +1080,7 @@ it('refuses as failed before any provider call', function (Closure $arrange, str
         ->and(afinaFinanceMock()->refunds)->toBe([])
         ->and(DB::table('afina_refunds')->count())->toBe(0)
         ->and(DB::table('s_order_payments')->where('kind', 'refund')->count())->toBe(0);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations')->with([
+})->with([
     'a row aFina did not write' => [function (FakeOrder $order) {
         DB::table('s_order_payments')->insert(['order_id' => $order->id, 'sequence' => 2, 'kind' => 'manual', 'status' => 'captured', 'amount' => '5.00',
             'currency' => 'EUR', 'provider' => 'manual', 'provider_ref' => 'cap_' . $order->id]);
@@ -1116,7 +1116,7 @@ it('refuses a gift card row: an internal source refunds through its own package'
     expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'giftcard-live', $reference]])
         ->and([$result->outcome, $result->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_not_afina'])
         ->and(DB::table('afina_refunds')->count())->toBe(0);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 /** A refund-capable provider that returns only whole captures (no `partial_refund`). */
 final class AfinaBridgeWholeProvider implements PaymentProviderInterface, Refundable
@@ -1186,7 +1186,7 @@ it('refuses a partial refund for a provider without partial_refund and one for a
         ->and([$none->outcome, $none->message])->toBe([PaymentOperationResult::FAILED, 'aFina::global.refund_refused_refund_unsupported'])
         ->and($whole->outcome)->toBe(PaymentOperationResult::SUCCEEDED)
         ->and(AfinaBridgeWholeProvider::$refunds)->toBe(1);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('lists the refunds of a payment for the manager module and the MCP tool', function () {
     AfinaTestCore::$loginUserId = 42;
@@ -1202,7 +1202,7 @@ it('lists the refunds of a payment for the manager module and the MCP tool', fun
         ->and($refunds[0]['provider_refund_id'])->toStartWith('re_mock_')
         ->and($listed['payments'][0]['refunded_minor'])->toBe(1000)
         ->and(array_column($listed['payments'][0]['facts'], 'type'))->toBe(['capture', 'refund']);
-})->skip(fn () => !afinaDelegatedOperations(), 'needs sCommerce with delegated payment operations');
+});
 
 it('loads the plain method on an sCommerce without delegated payment operations', function () {
     $out = [];
