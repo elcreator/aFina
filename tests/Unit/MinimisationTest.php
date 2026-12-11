@@ -260,3 +260,10 @@ it('masks by characters so a multibyte value is never split', function () {
     expect($view->event->payload['customer'])->toBe(['name' => '****** мир', 'tag' => '**' . "\u{1F600}\u{1F600}cd", 'short' => '**'])
         ->and(json_decode($view->toJson(), true, 512, JSON_THROW_ON_ERROR))->toBeArray();
 });
+
+it('masks an int or float on a masked path as a string', function () {
+    $view = afinaQa05Mask(['customer' => ['pin' => 1234567, 'rate' => 12.5, 'flag' => true, 'none' => null]], ['/customer/pin', '/customer/rate', '/customer/flag', '/customer/none']);
+
+    expect($view->event->payload['customer'])->toBe(['pin' => '***4567', 'rate' => '****', 'flag' => true, 'none' => null])
+        ->and(array_column($view->redactions, 'path'))->toBe(['/customer/pin', '/customer/rate']);
+});

@@ -14,7 +14,7 @@ use Elcreator\aFina\Events\EventValidator;
  * Per consumer id: `observe` (default) keeps an opaque id, status, amount, currency,
  * time, environment, a `backfill: true` marker and an order's `payment_method`; `allowlist` keeps the listed JSON
  * Pointers (`*` matches one segment, but never the top-level `extras`: source-specific data
- * reaches a consumer only when its policy names `/extras`) and may mask listed ones to their last
+ * reaches a consumer only when its policy names `/extras`) and may mask listed ones (strings, ints and floats, the result is a string) to their last
  * 4 characters; `full` keeps the payload. Observe and analytics drop `extras` and `fees`.
  * `analytics` is the observe view plus `method_code` and the order link of each allocation
  * (`commerce_source`, `order_local_id`): conversions with a value, nothing about the payer or
@@ -284,8 +284,8 @@ final class Minimiser
         foreach ($node as $key => &$child) {
             $at = self::pointer($pointer, (string) $key);
 
-            if (self::matches($at, $mask, true) && is_string($child)) {
-                $child = self::maskString($child);
+            if (self::matches($at, $mask, true) && (is_string($child) || is_int($child) || is_float($child))) {
+                $child = self::maskString((string) $child);
                 $redactions[] = ['path' => $at, 'method' => 'mask'];
             } elseif (is_array($child)) {
                 self::mask($child, $at, $mask, $redactions);

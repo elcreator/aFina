@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed: the minimiser masks an int or float on a masked path as a string (last 4 characters visible) instead of passing it through unmasked.
 - Fixed: the minimiser's `mask` works on characters, not bytes, so a masked multibyte value (Cyrillic, emoji) is no longer cut mid-character and the delivery no longer fails on invalid UTF-8.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
