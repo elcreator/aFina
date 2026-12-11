@@ -10,6 +10,14 @@ final class Connection implements ConnectionInterface
 {
     public const STATUSES = ['pending_auth', 'active', 'degraded', 'needs_reauth', 'paused', 'disabled', 'error'];
     public const MANAGED_BY = ['ui', 'config'];
+    /** Prefix of the account key a connection holds until its package binds the real one (accountKeyProvisional()). */
+    public const PROVISIONAL_ACCOUNT_PREFIX = 'afina-provisional:';
+
+    /** The provisional account key a connection holds until its real one is bound. */
+    public static function provisionalAccountKey(string $connectionId): string
+    {
+        return self::PROVISIONAL_ACCOUNT_PREFIX . $connectionId;
+    }
     public const SYNC_DIRECT = 'direct';
     public const SYNC_HOSTED = 'hosted';
     public const POLL_INSTANCE = 'instance';
@@ -39,6 +47,7 @@ final class Connection implements ConnectionInterface
         private ?\DateTimeImmutable $throttledUntil = null,
         private ?string $statusReason = null,
         private ?\DateTimeImmutable $statusChangedAt = null,
+        private bool $accountKeyProvisional = false,
     ) {
     }
 
@@ -65,6 +74,15 @@ final class Connection implements ConnectionInterface
     public function accountKey(): string
     {
         return $this->accountKey;
+    }
+
+    /**
+     * True while the account key is a stand-in of a provider whose account id is known only after the grant
+     * (ConnectionSchema::$deferredAccount); its package binds the real key once (ConnectionManager::bindAccountKey()).
+     */
+    public function accountKeyProvisional(): bool
+    {
+        return $this->accountKeyProvisional;
     }
 
     public function status(): string
@@ -171,6 +189,7 @@ final class Connection implements ConnectionInterface
             'type' => $this->type,
             'environment' => $this->environment,
             'account_key' => $this->accountKey,
+            'account_key_provisional' => $this->accountKeyProvisional,
             'status' => $this->status,
             'config' => $this->config,
             'config_revision' => $this->configRevision,

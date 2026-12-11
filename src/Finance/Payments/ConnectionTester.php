@@ -57,7 +57,8 @@ final class ConnectionTester
             return $health->failed('environment', 'The provider reports a different environment than the connection.');
         }
 
-        if ($health->accountKey !== null && $connection->accountKey() !== '' && $health->accountKey !== $connection->accountKey()) {
+        // A provisional key stands in for the account the provider reports until its package binds it.
+        if ($health->accountKey !== null && $connection->accountKey() !== '' && !$connection->accountKeyProvisional() && $health->accountKey !== $connection->accountKey()) {
             return $health->failed('account', 'The provider reports a different account than the connection.');
         }
 

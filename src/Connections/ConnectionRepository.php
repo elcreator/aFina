@@ -20,6 +20,14 @@ final class ConnectionRepository
     private const TABLE = 'afina_connections';
     private const STATUS_REASON_BYTES = 255;
 
+    /**
+     * Tables whose rows copy their connection's account key, by connection id ... Payments, transactions and
+     * subscriptions are never written under a provisional key (Finance refuses or quarantines), so not listed.
+     */
+    private const ACCOUNT_ROWS_BY_CONNECTION = ['afina_operations', 'afina_finance_webhook_receipts'];
+    /** ... and by provider, account key and environment. */
+    private const ACCOUNT_ROWS_BY_SCOPE = ['afina_facts', 'afina_event_aliases'];
+
     public function __construct(private Crypt $crypt)
     {
     }
@@ -71,7 +79,7 @@ final class ConnectionRepository
         }
 
         return $this->db()->transaction(function (DbConnection $db) use ($change) {
-            $row = $db->table(self::TABLE)
+            $row = $change->provisionalAccount ? null : $db->table(self::TABLE)
                 ->where('provider', $change->provider)
                 ->where('account_key', $change->accountKey)
                 ->where('environment', $change->environment)
@@ -82,13 +90,15 @@ final class ConnectionRepository
                 $id = (string) Str::uuid();
                 $now = Carbon::now();
                 $db->table(self::TABLE)->insert([
+                    // Unique per connection: the binding index allows many waiting for their account.
+                    'account_key' => $change->provisionalAccount ? Connection::provisionalAccountKey($id) : $change->accountKey,
+                    'account_key_bound_at' => $change->provisionalAccount ? null : self::utc($now),
                     'id' => $id,
                     'public_id' => (string) Str::uuid(),
                     'managed_by' => $change->configKey === null ? 'ui' : 'config',
                     'provider' => $change->provider,
                     'type' => $change->type,
                     'environment' => $change->environment,
-                    'account_key' => $change->accountKey,
                     'status' => $change->status,
                     'config' => $change->config === null ? null : json_encode($change->config, JSON_THROW_ON_ERROR),
                     'config_key' => $change->configKey,
@@ -405,6 +415,59 @@ final class ConnectionRepository
     }
 
     /**
+     * Replaces the provisional account key of a connection with its real one, once: only while it is still
+     * provisional (compare-and-set), and in one transaction with the rows that copied the provisional key, so
+     * payments, facts and receipts recorded before stay with their connection. Call under withLock(). Writers of
+     * those rows resolve a provisional key under the same row lock (currentAccountKey()), so none is left behind.
+     *
+     * @return bool false when the connection is bound already (nothing changed)
+     * @throws \Illuminate\Database\UniqueConstraintViolationException when another connection, fact or receipt holds
+     *         the key meanwhile; the transaction is then rolled back
+     */
+    public function bindAccountKey(Connection $connection, string $accountKey): bool
+    {
+        $db = $this->db();
+
+        return $db->transaction(function (DbConnection $db) use ($connection, $accountKey) {
+            $old = $connection->accountKey();
+            $bound = $db->table(self::TABLE)->where('id', $connection->id())->where('account_key', $old)->whereNull('account_key_bound_at')
+                ->update(['account_key' => $accountKey, 'account_key_bound_at' => self::utc(Carbon::now()), 'updated_at' => Carbon::now()]);
+
+            if ($bound !== 1) {
+                return false;
+            }
+
+            foreach (self::ACCOUNT_ROWS_BY_CONNECTION as $table) {
+                $db->table($table)->where('connection_id', $connection->id())->where('account_key', $old)->update(['account_key' => $accountKey]);
+            }
+
+            foreach (self::ACCOUNT_ROWS_BY_SCOPE as $table) {
+                $db->table($table)->where('provider', $connection->provider())->where('account_key', $old)
+                    ->where('environment', $connection->environment())->update(['account_key' => $accountKey]);
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * The key to store for an account key a writer loaded earlier: a provisional key becomes the real one if it was
+     * bound meanwhile. Locks the connection row as bindAccountKey() does, so call it first in the writer's transaction,
+     * on the connection the rows are written to; a bound key never changes and is returned as is.
+     */
+    public static function currentAccountKey(DbConnection $db, string $accountKey): string
+    {
+        if (!str_starts_with($accountKey, Connection::PROVISIONAL_ACCOUNT_PREFIX)) {
+            return $accountKey;
+        }
+
+        $id = substr($accountKey, strlen(Connection::PROVISIONAL_ACCOUNT_PREFIX));
+        $current = $db->table(self::TABLE)->where('id', $id)->lockForUpdate()->value('account_key');
+
+        return is_string($current) ? $current : $accountKey;
+    }
+
+    /**
      * Stores the outcome of a connection check and, while the connection is in a status a check
      * may move (not disabled or paused), the status it maps to. An observation, not a change of
      * settings: the config revision stays. A status move works as in transitionStatus() without
@@ -554,6 +617,7 @@ final class ConnectionRepository
             self::readTime($row->throttled_until ?? null),
             isset($row->status_reason) ? (string) $row->status_reason : null,
             self::readTime($row->status_changed_at ?? null),
+            property_exists($row, 'account_key_bound_at') && $row->account_key_bound_at === null,
         );
     }
 

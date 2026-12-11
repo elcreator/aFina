@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\LocalAuthorization;
 use Elcreator\aFina\Operations\OperationClass;
@@ -158,6 +159,42 @@ it('refuses the same key for a different request', function (array $change) {
     'target' => [['target' => 'order:1002']],
     'environment' => [['environment' => 'live']],
 ]);
+
+it('matches a retry after the account was bound to the operation recorded under the provisional key', function () {
+    $connectionId = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01';
+    $first = $this->runner->run(afinaOperation(['accountKey' => Connection::provisionalAccountKey($connectionId)]), $this->effect, $this->recover);
+    // What ConnectionRepository::bindAccountKey() does to the row.
+    DB::table('afina_operations')->where('idempotency_key', 'invoice:order-1001')->update(['account_key' => 'acct_real']);
+
+    $again = $this->runner->run(afinaOperation(['accountKey' => 'acct_real']), $this->effect, $this->recover);
+
+    expect($again->executed)->toBeFalse()
+        ->and($again->result)->toBe($first->result)
+        ->and($this->calls)->toBe(1)
+        ->and(fn () => $this->runner->run(afinaOperation(['accountKey' => 'acct_real', 'body' => ['order' => '1001', 'total' => 2999]]), $this->effect, $this->recover))
+        ->toThrow(OperationConflictException::class)
+        ->and(fn () => $this->runner->run(afinaOperation(['accountKey' => 'acct_real', 'connectionId' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e09']), $this->effect, $this->recover))
+        ->toThrow(OperationConflictException::class)
+        ->and($this->calls)->toBe(1);
+});
+
+it('refuses a retry under another account than the one the provisional operation was bound to', function () {
+    $connectionId = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e01';
+    $this->runner->run(afinaOperation(['accountKey' => Connection::provisionalAccountKey($connectionId)]), $this->effect, $this->recover);
+    DB::table('afina_operations')->where('idempotency_key', 'invoice:order-1001')->update(['account_key' => 'acct_real']);
+
+    expect(fn () => $this->runner->run(afinaOperation(['accountKey' => 'acct_other']), $this->effect, $this->recover))
+        ->toThrow(OperationConflictException::class)
+        ->and($this->calls)->toBe(1);
+});
+
+it('still refuses a retry under another account when none was provisional', function () {
+    $this->runner->run(afinaOperation(['accountKey' => 'acct_one']), $this->effect, $this->recover);
+
+    expect(fn () => $this->runner->run(afinaOperation(['accountKey' => 'acct_two']), $this->effect, $this->recover))
+        ->toThrow(OperationConflictException::class)
+        ->and($this->calls)->toBe(1);
+});
 
 it('keeps a falsy result such as 0', function () {
     $this->runner->run(afinaOperation(), fn () => 0, $this->recover);

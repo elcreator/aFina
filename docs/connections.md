@@ -97,6 +97,30 @@ A connection kind whose package declares an OAuth profile (see
    the owner approved another company than the connection is bound to. The card shows `grant_refused`, the stored
    grant keeps working, and `OAuthOutcome::$detail` carries the package's reason.
 
+**Account key bound after connect.** Some providers (Stripe Connect, Fakturoid) tell the account id only after the
+grant. Their schema sets `deferredAccount: true`; a connection created without an account key (in the manager, the
+console, an agent or a config entry without `account_key`) then gets a provisional key (`afina-provisional:<uuid>`,
+`Connection::accountKeyProvisional()` is true, the manager's view shows `account_provisional`). The provider's
+package binds the real key once, typically in its check after the connect:
+`ConnectionManager::bindAccountKey($connectionId, $accountKey, $this)`.
+
+- Only the source that answers for the provider binds (`not_owner` otherwise), and only while the key is
+  provisional: binding the same key again changes nothing, another key is refused (`account_bound`). The key never
+  changes after that; another account is another connection. A schema without `deferredAccount` keeps the key given
+  at create, the empty one included, and connections from before this change count as bound.
+- A key another connection of the provider and environment holds is refused (`account_taken`): neither connection
+  changes, nothing is merged, and a warning with both connection ids is logged for the operator.
+- Operations (their request hash stays as sent), payment webhook receipts, facts and event aliases recorded under
+  the provisional key move to the real key in the same transaction. Events published before the binding keep the
+  provisional key in their payload, since events never change. No payment or recurring charge starts while the
+  key is provisional (payments freeze it in their context), payment webhooks are quarantined as `binding_mismatch`
+  (not replayable), so no payment, transaction or subscription is recorded under it, and a payment provider's check
+  does not compare a provisional key with the account the provider reports.
+- A reconnect with a grant of another account is refused by the package's `acceptGrant()` against the bound key,
+  as above. `afina:connections:sync` treats an entry without `account_key` as matching the bound key; an entry
+  with another key fails as any changed binding.
+- The refusals are `ConnectionRefused` with these reasons, translated as `aFina::global.connection_refused_<reason>`.
+
 The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
 request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
 `localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves

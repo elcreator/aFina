@@ -8,7 +8,10 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Creates and changes connections for the manager module, the console, the AI agent tools and
@@ -29,7 +32,9 @@ final class ConnectionManager
         private ConnectionSources $sources,
         private ?SubscriptionRegistry $subscriptions = null,
         private ?DeliveryOperations $deliveries = null,
+        private ?LoggerInterface $logger = null,
     ) {
+        $this->logger ??= new NullLogger();
     }
 
     /** @return list<ConnectionSchema> */
@@ -65,12 +70,13 @@ final class ConnectionManager
         $config = $this->normalizeConfig($schema, $config);
         $credentials = $this->normalizeCredentials($schema, $credentials);
         $this->validateFields($schema, $config, $environment);
+        $provisional = self::provisional($schema, $accountKey);
 
-        if (($existing = $this->connections->find($schema->provider, $accountKey, $environment)) !== null) {
+        if (!$provisional && ($existing = $this->connections->find($schema->provider, $accountKey, $environment)) !== null) {
             throw new ConnectionRefused(ConnectionRefused::EXISTS, "A {$provider} connection for this account and environment exists already ({$existing->id()}); change that one.", 'account');
         }
 
-        $connection = $this->connections->upsert(new ConnectionChange($provider, $type, $environment, $accountKey, 'pending_auth', $config));
+        $connection = $this->connections->upsert(new ConnectionChange($provider, $type, $environment, $accountKey, 'pending_auth', $config, provisionalAccount: $provisional));
 
         if ($credentials !== []) {
             try {
@@ -343,6 +349,64 @@ final class ConnectionManager
     }
 
     /**
+     * Binds the real account key of a connection created with a provisional one (ConnectionSchema::$deferredAccount),
+     * once, for the package that answers for its provider, typically after the grant told it the account id. Binding
+     * the key it holds again changes nothing; afterwards the key never changes. A key another connection of the
+     * provider and environment holds is refused and an operator warning logged; neither connection changes.
+     * Rows recorded under the provisional key move to the real one in the same transaction.
+     *
+     * @throws ConnectionRefused not_found, not_owner, invalid, account_bound or account_taken
+     */
+    public function bindAccountKey(string $connectionId, string $accountKey, ConnectionSource $source): Connection
+    {
+        $connection = $this->get($connectionId);
+
+        if (!$this->sources->answers($source, $connection->provider())) {
+            throw new ConnectionRefused(ConnectionRefused::NOT_OWNER, "Only the package that answers for {$connection->provider()} binds its account keys.", 'source');
+        }
+
+        $accountKey = trim($accountKey);
+
+        if ($accountKey === '' || preg_match(self::ACCOUNT_PATTERN, $accountKey) !== 1 || str_starts_with($accountKey, Connection::PROVISIONAL_ACCOUNT_PREFIX)) {
+            throw ConnectionRefused::invalid('account', 'The account is 1 to 191 characters without control characters.');
+        }
+
+        try {
+            return $this->connections->withLock($connectionId, function (Connection $current) use ($accountKey): Connection {
+                if (!$current->accountKeyProvisional()) {
+                    if ($current->accountKey() === $accountKey) {
+                        return $current;
+                    }
+
+                    throw new ConnectionRefused(ConnectionRefused::ACCOUNT_BOUND, 'The account of this connection is bound already, to another account; connect that account as a new connection.', 'account');
+                }
+
+                if (($other = $this->connections->find($current->provider(), $accountKey, $current->environment())) !== null) {
+                    throw $this->accountTaken($current, $other->id());
+                }
+
+                if (!$this->connections->bindAccountKey($current, $accountKey)) {
+                    throw new ConnectionException("Connection {$current->id()} was bound meanwhile.");
+                }
+
+                return $this->connections->get($current->id());
+            });
+        } catch (UniqueConstraintViolationException) {
+            // Taken by another connection (or rows left by one) between the check above and the write: rolled back.
+            throw $this->accountTaken($connection, null);
+        }
+    }
+
+    /**
+     * True when the connection is to be created with a provisional account key: its provider learns the account
+     * only from the grant and none was given.
+     */
+    public static function provisional(ConnectionSchema $schema, string $accountKey): bool
+    {
+        return $schema->deferredAccount && trim($accountKey) === '';
+    }
+
+    /**
      * @return array{0: ConnectionSchema, 1: string, 2: string, 3: string} schema, type, environment and account key
      */
     public function binding(string $provider, string $type, string $environment, string $accountKey): array
@@ -360,7 +424,7 @@ final class ConnectionManager
             throw ConnectionRefused::invalid('environment', "The environment is one of: " . implode(', ', $schema->environments) . '.');
         }
 
-        if (preg_match(self::ACCOUNT_PATTERN, $accountKey) !== 1) {
+        if (preg_match(self::ACCOUNT_PATTERN, $accountKey) !== 1 || str_starts_with($accountKey, Connection::PROVISIONAL_ACCOUNT_PREFIX)) {
             throw ConnectionRefused::invalid('account', 'The account is at most 191 characters without control characters.');
         }
 
@@ -777,6 +841,17 @@ final class ConnectionManager
         return $this->connections->withLock($connection->id(), fn (Connection $current) => $expectedRevision === $current->configRevision()
             ? $move()
             : throw $this->conflict($connection));
+    }
+
+    private function accountTaken(Connection $connection, ?string $otherId): ConnectionRefused
+    {
+        $this->logger->warning('aFina connection account key refused: another connection has this account', [
+            'connection_id' => $connection->id(), 'other_connection_id' => $otherId, 'provider' => $connection->provider(), 'environment' => $connection->environment(),
+        ]);
+
+        return new ConnectionRefused(ConnectionRefused::ACCOUNT_TAKEN, $otherId === null
+            ? 'Another connection of this provider and environment, or records one left, has this account; nothing was merged.'
+            : "Another connection of this provider and environment has this account ({$otherId}); use that one and delete this one.", 'account', $otherId === null ? [] : [$otherId]);
     }
 
     private function conflict(Connection $connection): ConnectionRefused
