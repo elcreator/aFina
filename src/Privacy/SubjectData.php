@@ -192,8 +192,9 @@ final class SubjectData
      * that return numbers differently agree; dependents are locked when the row is.
      *
      * @param array<string, mixed> $row as stored()
+     * @param array<string, list<mixed>>|null $scope set to the ids of the hashed dependent rows, by table
      */
-    private function version(DbConnection $db, string $location, array $row, bool $lock = false): string
+    private function version(DbConnection $db, string $location, array $row, bool $lock = false, ?array &$scope = null): string
     {
         $rows = static function (Builder $q) use ($lock): array {
             return array_map(static fn ($r) => (array) $r, ($lock ? $q->lockForUpdate() : $q)->orderBy('id')->get()->all());
@@ -207,6 +208,9 @@ final class SubjectData
             $dependents[] = DeadlineStore::installed($db) ? $rows($db->table(DeadlineStore::TABLE)->where('document_id', $row['id'])) : [];
             $dependents[] = $rows($db->table('afina_document_files')->where('document_id', $row['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'));
         }
+
+        $tables = $location === 'events' ? ['deliveries'] : ['statuses', 'deadlines', 'files'];
+        $scope = array_combine(array_slice($tables, 0, count($dependents)), array_map(static fn (array $set) => array_column($set, 'id'), $dependents));
 
         $normal = static function (array $r): array {
             ksort($r);
@@ -569,7 +573,9 @@ final class SubjectData
             }
 
             // Checked under the row lock, so what is erased is what the reviewer read.
-            if ($version !== '' && !hash_equals($this->version($db, $location, $this->stored($db, $location, $id, true), true), $version)) {
+            // Only the dependent rows hashed here are erased: one inserted after this check was never reviewed.
+            $scope = null;
+            if ($version !== '' && !hash_equals($this->version($db, $location, $this->stored($db, $location, $id, true), true, $scope), $version)) {
                 throw new \InvalidArgumentException('That row changed since it was read; read it again.');
             }
 
@@ -578,8 +584,8 @@ final class SubjectData
                 $row = $db->table('afina_' . $location)->where($key, in_array($location, self::INT_KEYS, true) ? (int) $id : $id)->first();
 
                 if ($row !== null) {
-                    $this->eraseRow($db, $location, (array) $row, $now, $removed);
-                    $location === 'events' && $this->eraseDeliveries($db, [$id], $now);
+                    $this->eraseRow($db, $location, (array) $row, $now, $removed, $scope);
+                    $location === 'events' && $this->eraseDeliveries($db, [$id], $now, $scope['deliveries'] ?? null);
                 }
             }
         });
@@ -595,9 +601,10 @@ final class SubjectData
      *
      * @param array<string, mixed> $row
      * @param list<DocumentFile> $removed
+     * @param array<string, list<mixed>>|null $scope the dependent rows to erase, by table, as version() set it; null for all
      * @return int rows changed
      */
-    private function eraseRow(DbConnection $db, string $location, array $row, Carbon $now, array &$removed): int
+    private function eraseRow(DbConnection $db, string $location, array $row, Carbon $now, array &$removed, ?array $scope = null): int
     {
         switch ($location) {
             case 'events':
@@ -619,7 +626,7 @@ final class SubjectData
             case 'source_journal':
                 return $db->table('afina_source_journal')->where('id', $row['id'])->update(['before' => null, 'after' => null]);
             case 'documents':
-                $removed = [...$removed, ...$this->restrict($db, $row, $now)];
+                $removed = [...$removed, ...$this->restrict($db, $row, $now, $scope)];
 
                 return 1;
         }
@@ -627,10 +634,13 @@ final class SubjectData
         throw new \LogicException("No erasure for {$location}.");
     }
 
-    /** @param list<string> $eventIds */
-    private function eraseDeliveries(DbConnection $db, array $eventIds, Carbon $now): int
+    /**
+     * @param list<string> $eventIds
+     * @param list<mixed>|null $ids only these delivery rows; null for all of the events
+     */
+    private function eraseDeliveries(DbConnection $db, array $eventIds, Carbon $now, ?array $ids = null): int
     {
-        return $eventIds === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)
+        return $eventIds === [] || $ids === [] ? 0 : $db->table('afina_deliveries')->whereIn('event_id', $eventIds)->when($ids !== null, fn (Builder $q) => $q->whereIn('id', $ids))
             ->update(['remote_receipt' => null, 'last_error' => null, 'remedy' => null, 'error_code' => null, 'park_reason' => null, 'updated_at' => $now]);
     }
 
@@ -670,15 +680,18 @@ final class SubjectData
      * except visual renderings.
      *
      * @param array<string, mixed> $document
+     * @param array<string, list<mixed>>|null $scope only these dependent rows, by table (statuses, deadlines, files); null for all
      * @return list<DocumentFile> renderings whose bytes no other file row still needs
      */
-    private function restrict(DbConnection $db, array $document, Carbon $now): array
+    private function restrict(DbConnection $db, array $document, Carbon $now, ?array $scope = null): array
     {
+        $only = static fn (Builder $q, string $table) => $scope === null ? $q : $q->whereIn('id', $scope[$table] ?? []);
         $db->table('afina_documents')->where('id', $document['id'])
             ->update(['recipient' => null, 'checks' => null, 'restricted_at' => $document['restricted_at'] ?? $now, 'updated_at' => $now]);
-        $db->table('afina_document_statuses')->where('document_id', $document['id'])->update(['reason' => null, 'actor' => null]);
-        DeadlineStore::forget($db, (int) $document['id']);
-        $visuals = $db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at')->get();
+        $only($db->table('afina_document_statuses')->where('document_id', $document['id']), 'statuses')->update(['reason' => null, 'actor' => null]);
+        $scope === null ? DeadlineStore::forget($db, (int) $document['id'])
+            : (DeadlineStore::installed($db) && $only($db->table(DeadlineStore::TABLE)->where('document_id', $document['id']), 'deadlines')->update(['waive_reason' => null]));
+        $visuals = $only($db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'), 'files')->get();
         $removed = [];
 
         foreach ($visuals as $file) {

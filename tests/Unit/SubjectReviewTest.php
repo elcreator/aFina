@@ -359,3 +359,34 @@ it('refuses an erase when a column or dependent row the erase would clear change
 
     expect(DB::table('afina_facts')->where('fact_id', $factId)->value('evidence_ref'))->toBe('');
 });
+
+it('erases only the dependent rows the version covered: a delivery inserted after the check survives the erase', function () {
+    $registry = new \Elcreator\aFina\Events\SubscriptionRegistry();
+    $registry->subscribe('erp', [\Elcreator\aFina\Events\SubscriptionRegistry::ALL]);
+    $event = \Elcreator\aFina\Events\IntegrationEvent::fromArray([
+        'event_id' => \Elcreator\aFina\Events\IntegrationEvent::newId(), 'event_type' => 'OrderNoted', 'schema_version' => 1, 'source' => 'shop',
+        'source_entity_type' => 'note', 'source_entity_id' => 'n1', 'occurred_at' => '2026-12-06T10:00:00.000Z', 'recorded_at' => '2026-12-06T10:00:00.250Z',
+        'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'payload' => ['buyer' => '42'],
+    ]);
+    (new \Elcreator\aFina\Outbox\OutboxPublisher($registry, 'eu'))->publish($event);
+    $id = $this->data->erase($this->jana, 'dpo', 'subject request')['erasure_id'];
+    DB::table('afina_deliveries')->where('event_id', $event->event_id)->update(['remedy' => 'Reviewed Remedy']);
+    $version = $this->data->reviewRow($id, 'events', $event->event_id)['version'];
+    $reviewed = DB::table('afina_deliveries')->where('event_id', $event->event_id)->value('id');
+    $late = (string) \Illuminate\Support\Str::uuid();
+    $inserted = false;
+    // Stands in for a concurrent insert that lands after the version check, before the erase.
+    DB::listen(function ($query) use (&$inserted, $late, $reviewed) {
+        if (!$inserted && str_contains($query->sql, 'afina_deliveries') && str_starts_with(strtolower(ltrim($query->sql)), 'select')) {
+            $inserted = true;
+            $row = (array) DB::table('afina_deliveries')->where('id', $reviewed)->first();
+            DB::table('afina_deliveries')->insert(['id' => $late, 'consumer_id' => 'late', 'remedy' => 'Unreviewed Remedy'] + $row);
+        }
+    });
+
+    $this->data->decide($id, 'events', $event->event_id, 'erase', 'dpo', 'the subject', $version);
+
+    expect($inserted)->toBeTrue()
+        ->and(DB::table('afina_deliveries')->where('id', $reviewed)->value('remedy'))->toBeNull()
+        ->and(DB::table('afina_deliveries')->where('id', $late)->value('remedy'))->toBe('Unreviewed Remedy');
+});
