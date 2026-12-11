@@ -41,8 +41,6 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
     /** Order statuses that end an order (sOrder::ORDER_STATUS_*): deleted, cancelled, returned, failed. */
     public const CLOSED_ORDER_STATUSES = [0, 9, 12, 13];
 
-    private ?bool $hasMeta = null;
-
     /** @param class-string<Model> $orderModel */
     public function __construct(
         private string $orderModel,
@@ -167,15 +165,6 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
             return;
         }
 
-        if (!$this->hasMeta()) {
-            // The `meta` migration has not run: every order is live.
-            if ($environment === 'test') {
-                $orders->whereRaw('1 = 0');
-            }
-
-            return;
-        }
-
         $path = 'meta->integration->environment';
 
         if ($environment === 'live') {
@@ -196,13 +185,6 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
 
             return $draft->withRevision($revisions[$draft->environment . ':' . $draft->localId] ?? 0);
         }, $rows);
-    }
-
-    private function hasMeta(): bool
-    {
-        $model = new $this->orderModel();
-
-        return $this->hasMeta ??= $model->getConnection()->getSchemaBuilder()->hasColumn($model->getTable(), 'meta');
     }
 
     private function softDeletes(): bool
