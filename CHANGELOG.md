@@ -67,6 +67,10 @@
 - Changed: a connector webhook verifier crash (database outage, bug) is logged with the provider and exception class
   and answered 503 `verification_failed`, so the sender retries; only `Webhooks\MalformedWebhookException` answers 400
   `bad_request`.
+- Fixed: `ConnectionManager::update()` saves the settings and the secrets in one transaction; a secrets revision
+  conflict no longer leaves the new settings saved behind the reported failure.
+- Added: `Connections\RevisionConflictException` (a `ConnectionException`), thrown by `ConnectionRepository` for a
+  stale config or credentials revision; `ConnectionManager` no longer recognises conflicts by the message text.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
