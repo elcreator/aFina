@@ -37,6 +37,10 @@ operations come later.
   retries. A fact links to its payment by remote payment id, or by its own payment reference when the remote id is
   another object of that payment. The same event id with a different body, a notification for another environment
   or account, and an unknown payment are quarantined, never matched by amount.
+- **Webhook URL and client IP.** `Finance\Webhooks\PaymentWebhookUrls::for($connection)` gives the absolute URL of
+  that route for providers that send it with each payment (null without a public id or an absolute site URL). The
+  route passes `request()->ip()` to `verify()` as `WebhookRequest::$clientIp` (null when unknown) for providers that
+  whitelist source IPs; it is never stored. See [Connection helpers](integration/payment-provider.md#connection-helpers).
 ## Quarantine of unmatched receipts
 
 - **Quarantine.** A quarantined receipt waits for an operator; nothing was recorded from it. A receipt still failing

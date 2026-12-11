@@ -311,6 +311,25 @@ The most important rule: **answer `unknown` when you do not know.** A timeout af
 your recovery callback or `findRefund()` instead of opening a second payment or refunding twice. Money is recorded only
 from verified provider facts, never from the answer to `create()` alone.
 
+### Connection helpers
+
+- **Notification URL.** A provider that sends its callback URL with each payment (Przelewy24 `urlStatus`, GoPay
+  `notification_url`) injects `Finance\Webhooks\PaymentWebhookUrls` and calls `for($request->connection)`. It answers
+  the absolute `{site}/afina/finance/webhooks/{publicId}`, or null when the connection has no public id (it does not
+  implement `Connections\HasPublicId`; the kernel's `Connection` does) or the site URL is not an absolute http(s) URL.
+  On null, refuse the create (for example REJECTED `invalid_notification_url`) or create without a URL; never send a
+  relative one. The site URL is `aFina.scommerce.site_url` when set, else the CMS `site_url`, read on each call: the
+  same origin as the return URLs. A connector (not a payment provider) uses `Webhooks\WebhookUrls::connector()`
+  for `afina/webhooks/{publicId}`.
+- **Client IP.** `WebhookRequest::$clientIp` is `request()->ip()` of the notification, so the site's trusted proxy
+  setup decides it; forwarded headers from an untrusted peer are ignored. It is null when unknown (a direct
+  `WebhookReceiver::receive()` call without it): a provider that whitelists source IPs throws
+  `WebhookVerificationException` on null. aFina never stores it in the receipt. The connector `Webhooks\WebhookRequest`
+  carries it too.
+- **Remote payment id.** `PaymentRecord::$remotePaymentId` (from `PaymentQueries::forOrder()`) is the id the provider
+  returned from `create()` or named in a verified fact; null until aFina knows it. `RefundRequest::$remotePaymentId`
+  already carries it to refunds.
+
 aFinaStripe is the reference for `create()`, webhooks and `RecoversCreate`. `Finance\Testing\MockPaymentProvider`
 implements all five contracts, including refunds and subscriptions, and is the shortest complete example. See
 [Finance](../finance.md#finance) and [Refunds](../finance.md#refunds).

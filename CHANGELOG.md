@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: connection helpers for providers. `Finance\Webhooks\PaymentWebhookUrls::for($connection)` and
+  `Webhooks\WebhookUrls::connector($connection)` give a connection's absolute webhook URL (null without a public id
+  or an absolute site URL); the optional `Connections\HasPublicId` exposes `publicId()` (`Connection` implements it,
+  `ConnectionInterface` is unchanged). Both `WebhookRequest` classes carry `clientIp` from `request()->ip()` (null when
+  unknown, never stored); `WebhookReceiver::receive()` takes it as an optional fourth argument.
+  `PaymentRecord::$remotePaymentId` exposes the stored remote payment id.
 - Added: the connector's check details (`checks`, e.g. the webhook URL to enter at Ko-fi) are shown on the connection's
   Edit panel and returned by `afina.connections`, `afina.connection.save` and `afina.connection.test`.
 - Removed: the probe for the `s_orders.meta` column; the sCommerce 1.4.2 migration `add_meta_to_orders` is required.
