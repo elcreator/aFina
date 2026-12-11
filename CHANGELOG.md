@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removed: the probe for the `s_orders.meta` column; the sCommerce 1.4.2 migration `add_meta_to_orders` is required.
 - Removed: support for sCommerce older than 1.4.2. `AFinaPaymentMethod` is one class with refunds (no plain variant);
   without the delegated payment operations the sCommerce bridge stays off and a warning is logged ("sCommerce ^1.4.2 is
   required"). composer `conflict` on `seiger/scommerce <1.4.2`. A site without sCommerce is unchanged.

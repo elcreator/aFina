@@ -456,18 +456,12 @@ it('pages changes by (updated_at, id) without skips or repeats among equal times
         ->and(afinaK40Ids($this->adapter->changes(new ChangeQuery($after->nextCursor))))->toBe([]);
 });
 
-it('filters changes by environment and treats every order as live without a meta column', function () {
+it('filters changes by environment', function () {
     afinaK40Insert(afinaK40BaseRow(['id' => 1]));
     afinaK40Insert(afinaK40BaseRow(['id' => 2, 'meta' => json_encode(['integration' => ['environment' => 'test']])]));
 
     expect(afinaK40Ids($this->adapter->changes(new ChangeQuery(environment: 'test'))))->toBe(['2'])
         ->and(afinaK40Ids($this->adapter->changes(new ChangeQuery(environment: 'live'))))->toBe(['1']);
-
-    Schema::table('s_orders', fn (Blueprint $t) => $t->dropColumn('meta'));
-    $old = new SCommerceAdapter(FakeOrder::class, new OrderMapper(), $this->app->make(OrderIngest::class));
-
-    expect(afinaK40Ids($old->list(new OrderQuery(environment: 'live'))))->toBe(['1', '2'])
-        ->and(afinaK40Ids($old->list(new OrderQuery(environment: 'test'))))->toBe([]);
 });
 
 it('refuses invalid queries, pages and cursors', function () {
