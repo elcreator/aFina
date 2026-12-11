@@ -13,6 +13,17 @@ external refs, webhook receipts, deliveries, facts, events and source copies. `e
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 
+Matching is precise: a local id counts only under its typed key, an external id only as a whole JSON value of 6 or
+more characters (an email always). Rows that still hold an id of the subject without such a match are listed as
+`needs_review`, never changed: each entry names the location, the row's primary key and a reason,
+`bare_local_id` (a local id as a string or number under another key; for an event, in its payload),
+`short_external_id` (a whole value equal to an external id under 6 characters) or `not_json` (text that is not
+valid JSON holding either id). At most 200 rows per location are listed, the rest only counted as `overflow`. The row
+content is never included. `find`, `export` and `erase` (with and without `--force`) print or return the list, the
+admin and MCP subject tools return it, and each erasure keeps it in `afina_erasures.needs_review`. The operator
+opens each listed row, decides whether it is about the subject and, if so, removes the personal data by hand or
+names the subject more precisely (another `--local` or `--external`) and erases again.
+
 Connector webhook receipts keep a body only with `webhooks.store_body`, and only until the receipt is processed or
 quarantined, or at most `webhooks.body_retention_hours` (default 24) for one still waiting or failed
 (`afina:webhooks:purge-bodies`, hourly). A connector's verifier can store a copy without its secrets
