@@ -10,7 +10,7 @@ final class PaymentCancelException extends \RuntimeException
     public const NOT_PENDING = 'not_pending';
     /** Its provider cannot cancel (no CancelsPayment) or has not answered create() yet. */
     public const UNSUPPORTED = 'unsupported';
-    /** An approval capture is queued or in flight (Finance ApprovalCaptures): the money may be taken right now. */
+    /** An approval capture is queued, in flight or sent (Finance ApprovalCaptures): the money may be taken already. */
     public const CAPTURE_IN_PROGRESS = 'capture_in_progress';
     /** The connection the payment was opened with is no longer the active one. */
     public const CONNECTION_UNAVAILABLE = 'connection_unavailable';

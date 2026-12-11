@@ -286,6 +286,18 @@ it('recovers an unclear cancel of a payment the lookup proves captured as money'
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
 });
 
+it('answers unknown when the status lookup of an unclear cancel fails', function () {
+    $uuid = afinaCancelStatusPayment();
+    AfinaCancelStatusProvider::$cancelAnswers = [PaymentCancelResult::unknown()];
+    AfinaCancelStatusProvider::$statusAnswers = [static fn () => throw new \RuntimeException('timeout')];
+
+    expect(afinaCancel($uuid))->toBe(PaymentCancellations::UNKNOWN)
+        ->and(afinaCancel($uuid))->toBe(PaymentCancellations::UNKNOWN)
+        ->and([AfinaCancelStatusProvider::$cancels, AfinaCancelStatusProvider::$lookups])->toBe([1, 1])
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING)
+        ->and(afinaCancelOperation($uuid)->state)->toBe('unknown');
+});
+
 it('keeps the money when a capture notification is recorded while the cancel is in flight', function () {
     $uuid = afinaFinancePay();
     $mock = afinaFinanceMock();
@@ -320,7 +332,7 @@ it('refuses while an approval capture is queued or may be in flight, but not for
 
     expect(afinaCancelRefusal($queued))->toBe(PaymentCancelException::CAPTURE_IN_PROGRESS);
 
-    foreach (['running', 'unknown'] as $i => $state) {
+    foreach (['running', 'unknown', 'succeeded'] as $i => $state) {
         $uuid = afinaFinancePay(order: '91' . $i);
         afinaCancelCaptureOperation($uuid, $state);
 
@@ -348,7 +360,8 @@ it('checks again right before sending, so an approval queued meanwhile stops the
     expect(fn () => afinaCancel($uuid, $cancels))->toThrow(PaymentCancelException::class, 'An approval capture')
         ->and(afinaFinanceMock()->cancels)->toBe([])
         ->and(afinaCancelOperation($uuid)->state)->toBe('pending')
-        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING);
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PENDING)
+        ->and(afinaFinancePayment($uuid)->cancel_requested_at)->toBeNull(); // nothing sent, nothing audited on the payment
 });
 
 it('refuses payments that are not pending, of a provider that cannot cancel, or of an inactive connection', function () {

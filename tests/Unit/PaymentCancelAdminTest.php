@@ -60,7 +60,7 @@ it('explains a refusal while an approval capture is queued and logs it', functio
     $log = array_values(array_filter(afinaMcpLog()->records, static fn ($r) => $r['message'] === 'aFina payment cancel'));
 
     expect($refused)->toMatchArray(['error' => 'refused', 'refusal' => 'capture_in_progress'])
-        ->and($refused['message'])->toContain('capture is queued or in progress')
+        ->and($refused['message'])->toContain('capture is queued, in progress or was sent')
         ->and(end($log)['context']['outcome'])->toBe('refused:capture_in_progress')
         ->and(afinaFinancePayment($uuid)->status)->toBe('pending');
 });

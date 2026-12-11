@@ -37,8 +37,8 @@ use Illuminate\Support\Facades\DB;
  * PaymentFailed, the next checkout opens a new attempt); money the provider had captured already is recorded as usual.
  * A capture notified after the cancel lands in the late capture review (LateCaptures), so it is never lost.
  *
- * Refused while an approval capture (ApprovalCaptures) is queued or may be in flight (its operation running or
- * unknown): the money may be taken right now. A capture operation merely `pending` was never dispatched (the payer had
+ * Refused while an approval capture (ApprovalCaptures) is queued, may be in flight (its operation running or unknown)
+ * or went through without its facts recorded (succeeded on a payment still pending): the money may be taken already. A capture operation merely `pending` was never dispatched (the payer had
  * not approved), so it does not block a cancel; if it is dispatched later anyway, the provider decides which call wins.
  */
 final class PaymentCancels implements PaymentCancellations
@@ -83,16 +83,9 @@ final class PaymentCancels implements PaymentCancellations
         $connection = $this->connection($payment)
             ?? throw new PaymentCancelException(PaymentCancelException::CONNECTION_UNAVAILABLE, 'The connection the payment was opened with is not active any more.');
 
-        // Audit: the first request's operator and reason stay; each call is logged by the caller.
-        DB::table('afina_payments')->where('id', $payment->id)->whereNull('cancel_requested_at')->update([
-            'cancel_requested_at' => Carbon::now(),
-            'cancel_requested_by' => mb_substr($actorId, 0, 191),
-            'cancel_reason' => mb_substr($reason, 0, 2000),
-        ]);
-
         $operation = $this->runner->run(
             $this->operationRequest($payment, $connection),
-            function (OperationContext $op) use ($payment, $connection, $provider) {
+            function (OperationContext $op) use ($payment, $connection, $provider, $actorId, $reason) {
                 $fresh = DB::table('afina_payments')->where('id', $payment->id)->first();
 
                 try {
@@ -100,6 +93,13 @@ final class PaymentCancels implements PaymentCancellations
                 } catch (PaymentCancelException $e) {
                     throw new OperationNotSentException($e->reason);
                 }
+
+                // Audit of the request that is sent; each call is logged by the caller.
+                DB::table('afina_payments')->where('id', $payment->id)->whereNull('cancel_requested_at')->update([
+                    'cancel_requested_at' => Carbon::now(),
+                    'cancel_requested_by' => mb_substr($actorId, 0, 191),
+                    'cancel_reason' => mb_substr($reason, 0, 2000),
+                ]);
 
                 return self::answer($provider->cancelPayment($this->statusRequest($fresh, $connection), $op->idempotencyKey));
             },
@@ -122,8 +122,10 @@ final class PaymentCancels implements PaymentCancellations
 
         $capture = self::operationState(ApprovalCaptures::SCOPE, $payment->uuid);
 
-        if (($payment->capture_due_at ?? null) !== null || in_array($capture, [OperationState::RUNNING->value, OperationState::UNKNOWN->value], true)) {
-            throw new PaymentCancelException(PaymentCancelException::CAPTURE_IN_PROGRESS, 'An approval capture of this payment is queued or in flight.');
+        // Succeeded: money taken whose facts could not be recorded yet (capture_error); the payment only looks pending.
+        if (($payment->capture_due_at ?? null) !== null
+            || in_array($capture, [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value], true)) {
+            throw new PaymentCancelException(PaymentCancelException::CAPTURE_IN_PROGRESS, 'An approval capture of this payment is queued, in flight or sent.');
         }
     }
 

@@ -299,8 +299,9 @@ payment of such a provider would wait for ever, and the order could not be paid 
   `Finance\Contracts\CancelsPayment` can be canceled by an operator, e.g. when the customer wants to pay another way
   or a PayPal order was never approved: Payments tab (*Cancel payment*) or `afina.payment.cancel`, with
   `afina_manage`, a mandatory reason and `confirm`. Only a pending payment collected by aFina with a remote id; refused
-  (`capture_in_progress`) while an approval capture is queued (`capture_due_at`) or its operation is running or
-  unknown, since the money may be taken right now. A capture operation that is only `pending` was never dispatched
+  (`capture_in_progress`) while an approval capture is queued (`capture_due_at`) or its operation is running,
+  unknown or succeeded (money taken whose facts could not be recorded, `capture_error`), since the money may be taken
+  already. A capture operation that is only `pending` was never dispatched
   (the payer had not approved) and does not block. `Payments\PaymentCancels` calls `cancelPayment()` through the
   `OperationRunner` (financial write, key `afina.payment.cancel:<connection>:<payment uuid>`), so a repeated or
   concurrent request reaches the provider once and replays its answer. A cancel fails the payment once (outcome

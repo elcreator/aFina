@@ -54,7 +54,7 @@ return [
     'refund_refused_capture_required' => 'aFina cannot tell which capture of this payment to refund.',
     'payment_cancel_refused_not_pending' => 'Only a pending payment taken through aFina can be canceled.',
     'payment_cancel_refused_unsupported' => 'The payment provider of this payment cannot cancel it, or has not opened it yet.',
-    'payment_cancel_refused_capture_in_progress' => 'The payer approved this payment and its capture is queued or in progress, so the money may be taken right now. Wait for the capture to finish, then refund if needed.',
+    'payment_cancel_refused_capture_in_progress' => 'The payer approved this payment and its capture is queued, in progress or was sent, so the money may be taken already. Wait for the capture to be recorded (or resolve its capture error), then refund if needed.',
     'payment_cancel_refused_connection_unavailable' => 'The aFina payment connection of this payment is not active.',
     'refund_refused_exceeds_refundable' => 'The amount is more than is left to refund, counting refunds that are still in progress.',
     'refund_refused_allocation_pending' => 'This subscription payment is not linked to the order of its period yet. Try again in a minute.',
