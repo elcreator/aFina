@@ -14,7 +14,8 @@
     "elcreator/hybridauth": "^3.13.1"
   },
   "require-dev": {
-    "pestphp/pest": "^4.0"
+    "pestphp/pest": "^4.0",
+    "phpstan/phpstan": "^2.1"
   },
   "conflict": {
     "seiger/scommerce": "<1.4.2"
@@ -30,7 +31,8 @@
     }
   },
   "scripts": {
-    "test": "pest --no-coverage"
+    "test": "pest --no-coverage",
+    "phpstan": "phpstan analyse --memory-limit=2G"
   },
   "extra": {
     "laravel": {
