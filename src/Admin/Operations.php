@@ -101,6 +101,9 @@ final class Operations
     /** A worker whose last heartbeat is older than this is reported stale. */
     public const WORKER_STALE_SECONDS = 600;
 
+    /** Bytes of one string a review row shows over the admin surfaces; longer ones are cut. */
+    private const REVIEW_LEAF = 20000;
+
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
 
     /** `[domain:key]` that subscribers append when a mapping is missing. */
@@ -1769,8 +1772,26 @@ final class Operations
             $version = $row['version'];
             unset($row['version']);
 
-            return ['row' => SecretMask::tree($row, [], 20000) + ['version' => $version]];
+            if (self::cut($row['content'])) {
+                // No version for content the assistant cannot see whole: it cannot approve erasing it.
+                return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => true],
+                    'hint' => 'The content is cut here; review and decide this row in the console: afina:subject:review --show.'];
+            }
+
+            return ['row' => SecretMask::tree($row, [], self::REVIEW_LEAF) + ['truncated' => false, 'version' => $version]];
         }, true, $context, true);
+    }
+
+    /** Whether the review surface cuts a string of the content (SecretMask::tree at REVIEW_LEAF bytes). */
+    private static function cut(array $content): bool
+    {
+        foreach ($content as $value) {
+            if (is_array($value) ? self::cut($value) : (is_string($value) && strlen($value) > self::REVIEW_LEAF)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1796,8 +1817,15 @@ final class Operations
             }
 
             $version = $decision === 'erase' ? $this->required($a, 'version', 64) : (is_scalar($a['version'] ?? null) ? mb_substr((string) $a['version'], 0, 64) : null);
+            $location = $this->required($a, 'location', 32);
+            $id = $this->required($a, 'id', 64);
+            $read = $decision === 'erase' ? $this->subjects()->reviewRow($s, $location, $id) : null;
 
-            return ['decision' => $this->subjects()->decide($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64), $decision, $this->access->actorId(), $reason, $version)];
+            if ($read !== null && self::cut($read['content'])) {
+                throw AdminFailure::refused('This row is too long to be shown here whole: review and decide it in the console (afina:subject:review --show).');
+            }
+
+            return ['decision' => $this->subjects()->decide($s, $location, $id, $decision, $this->access->actorId(), $reason, $version)];
         }, true, $context, true);
     }
 

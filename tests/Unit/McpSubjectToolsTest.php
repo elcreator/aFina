@@ -225,3 +225,45 @@ it('records review decisions via MCP: keep with a reason, erase only confirmed b
         ->and(new Tools\SubjectReviewEraseTool())->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class)
         ->and(new Tools\SubjectReviewKeepTool())->not->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class);
 });
+
+it('gives no version for a review row cut over MCP and refuses its erase there; the console shows it whole and decides it', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    $note = str_repeat('word ', 5000) . 'Hidden Tail Person';
+    afinaQa23McpReceipt('u1', json_encode(['buyer' => '42', 'note' => $note]));
+    $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
+    $row = ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => 'u1'];
+
+    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row + ['reason' => 'request'])['data'];
+    $data = new \Elcreator\aFina\Privacy\SubjectData();
+    $version = $data->reviewRow($erasure, 'webhook_receipts', 'u1')['version'];
+    $erase = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row + ['version' => $version, 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+
+    $output = new \Symfony\Component\Console\Output\BufferedOutput();
+    $command = new \Elcreator\aFina\Console\SubjectReviewCommand();
+    $input = new \Symfony\Component\Console\Input\ArrayInput(['--erasure' => $erasure, '--location' => 'webhook_receipts', '--show' => 'u1'], $command->getDefinition());
+    $command->setInput($input);
+    $command->setOutput(new \Illuminate\Console\OutputStyle($input, $output));
+    $command->handle($data);
+    $shown = json_decode($output->fetch(), true);
+    $data->decide($erasure, 'webhook_receipts', 'u1', 'erase', 'dpo', 'the buyer is the subject', $shown['version']);
+
+    expect($read['row']['truncated'])->toBeTrue()
+        ->and($read['row'])->not->toHaveKey('version')
+        ->and($read['hint'])->toContain('afina:subject:review --show')
+        ->and(json_encode($read))->not->toContain('Hidden Tail Person')
+        ->and($erase['error'])->toBe('refused')
+        ->and($erase['message'] ?? json_encode($erase))->toContain('afina:subject:review --show')
+        ->and($shown['content']['body']['note'])->toBe($note)
+        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull();
+});
+
+it('marks a review row shown whole over MCP as not truncated, with its version', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
+
+    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'request'])['data'];
+
+    expect($read['row']['truncated'])->toBeFalse()
+        ->and($read['row']['version'])->toMatch('/^[0-9a-f]{64}$/');
+});

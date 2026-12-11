@@ -31,7 +31,8 @@ Reviewing the rows:
 - After an erasure the subject's refs are gone, so the subject may no longer match the same rows. The erasure
   therefore stores every row it left (not just the first page) in `afina_erasure_review`, and
   `afina:subject:review --erasure=<erasure id> --location=...` lists its outstanding rows, and `--show=<id>` prints
-  one listed row's stored content (personal data) with its `version`, a hash of the reviewed columns.
+  one listed row's stored content (personal data) with its `version`, a hash of the whole
+  row and of the dependent rows its erase changes (an event's deliveries; a document's statuses, deadlines and files).
   An erasure made before `afina_erasure_review` existed stored only the first page per location; the migration copies
   those entries in, but rows past that first page are not known: run a new subject find for them.
 - Each row of an erasure gets one decision: `--keep=<id> --reason=...` (the reason is mandatory) or
@@ -46,7 +47,8 @@ Reviewing the rows:
 
 An assistant can run the review via MCP (opt-in, as below): `afina.subject.review` lists a page,
 `afina.subject.review.row` returns one listed row's stored content (the reviewed columns, an event's payload only)
-and its `version`,
+and its `version`; a row with a string over 20,000 bytes is shown cut, marked `truncated`, without a version, and its
+MCP erase is refused: decide it in the console with `--show=`, which prints it whole.
 `afina.subject.review.keep` records a keep, and `afina.subject.review.erase` erases a row given that version. Erase is destructive: it goes
 through the eMCP destructive gate and needs `confirm=true`. Reading a row sends its content, which is personal
 data, to the AI provider. Only rows on the review list can be read, and every call is audited with the actor, a keyed
