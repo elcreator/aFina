@@ -852,3 +852,55 @@ it('marks the external ids bound to an erased local identity, not those of anoth
     'bound to the subject' => ['evo_user', 'quarantined'],
     'an order with the same id' => ['order', 'processed'],
 ]);
+
+/** A verifier that throws $e, after a valid signature. */
+function afinaThrowingVerifier(Throwable $e): ConnectorWebhookVerifierInterface
+{
+    return new class ($e) implements ConnectorWebhookVerifierInterface {
+        public function __construct(private Throwable $e)
+        {
+        }
+
+        public function verify(WebhookRequest $request, Connection $connection): VerifiedWebhook
+        {
+            throw $this->e;
+        }
+    };
+}
+
+final class AfinaMemoryLogger extends Psr\Log\AbstractLogger
+{
+    public array $records = [];
+
+    public function log($level, string|Stringable $message, array $context = []): void
+    {
+        $this->records[] = [$level, (string) $message, $context];
+    }
+}
+
+it('answers 400 to a body the verifier reports as malformed', function () {
+    $this->registry->register('dolibarr', afinaThrowingVerifier(new Elcreator\aFina\Webhooks\MalformedWebhookException('not json')), $this->processor);
+    $logger = new AfinaMemoryLogger();
+    $intake = new ConnectorWebhookIntake($this->repo, $this->registry, $this->receipts, new SynchronousWebhookHandoff($this->registry, $this->receipts), 262144, 300, false, $logger);
+
+    $response = $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1']));
+
+    expect($response->status)->toBe(400)->and($response->body)->toBe(['error' => 'bad_request'])
+        ->and($logger->records)->toBe([])
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});
+
+it('logs a verifier crash without the payload and answers 503 so the sender retries', function () {
+    $this->registry->register('dolibarr', afinaThrowingVerifier(new RuntimeException('SQLSTATE: gone, body {"card":"4111"}')), $this->processor);
+    $logger = new AfinaMemoryLogger();
+    $intake = new ConnectorWebhookIntake($this->repo, $this->registry, $this->receipts, new SynchronousWebhookHandoff($this->registry, $this->receipts), 262144, 300, false, $logger);
+
+    $response = $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'card' => '4111']));
+
+    expect($response->status)->toBe(503)->and($response->body)->toBe(['error' => 'verification_failed'])
+        ->and($logger->records)->toHaveCount(1)
+        ->and($logger->records[0][0])->toBe('error')
+        ->and($logger->records[0][2])->toBe(['provider' => 'dolibarr', 'exception' => RuntimeException::class])
+        ->and(json_encode($logger->records))->not->toContain('4111')
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});

@@ -294,6 +294,7 @@ class aFinaServiceProvider extends ServiceProvider
                 (int) ($config['max_body_bytes'] ?? 262144),
                 (int) ($config['replay_tolerance_seconds'] ?? 300),
                 (bool) ($config['store_body'] ?? false),
+                self::logger($app),
             );
         });
         // Same site URL as the sCommerce return URLs, so callbacks and return pages share one origin.

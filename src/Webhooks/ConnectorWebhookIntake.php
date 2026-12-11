@@ -6,6 +6,8 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Hooks\SoftEvents;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Generic connector webhook intake. Order: size limit, connection by public id, signature over the
@@ -14,7 +16,8 @@ use Elcreator\aFina\Hooks\SoftEvents;
  * that reports (ReportingWebhookHandoff) leaving the receipt `failed` answers 503, so the sender
  * redelivers and the redelivery retries it, even past the replay window: a stale delivery is
  * accepted only as a redelivery of an existing receipt.
- * Unknown connections, unusable states and unregistered providers all answer a bare 404.
+ * Unknown connections, unusable states and unregistered providers all answer a bare 404. A body the verifier reports
+ * as malformed answers 400; any other verifier crash is logged (provider and exception class only) and answers 503.
  * Size, connection, signature and replay refusals also fire `afina.WebhookRejected` (no body, no headers).
  */
 final class ConnectorWebhookIntake
@@ -30,6 +33,7 @@ final class ConnectorWebhookIntake
         private int $maxBodyBytes = 262144,
         private int $replayToleranceSeconds = 300,
         private bool $storeBody = false,
+        private LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
@@ -60,8 +64,13 @@ final class ConnectorWebhookIntake
             $verified = $verifier->verify($request, $connection);
         } catch (WebhookRejectedException) {
             return self::rejected(new WebhookResponse(401, ['error' => 'invalid_signature']), $connection->provider(), $publicId, 'signature');
-        } catch (\Throwable) {
+        } catch (MalformedWebhookException) {
             return new WebhookResponse(400, ['error' => 'bad_request']);
+        } catch (\Throwable $e) {
+            // The message may quote the payload, so only the class is logged.
+            $this->logger->error('aFina webhook verification crashed.', ['provider' => $connection->provider(), 'exception' => $e::class]);
+
+            return new WebhookResponse(503, ['error' => 'verification_failed']);
         }
 
         if ($verified->environment !== $connection->environment()) {
