@@ -33,8 +33,10 @@ skipped with a reason.
 docker.exe run -d --name afina-qa-pg -p 127.0.0.1:55432:5432 -e POSTGRES_DB=afina -e POSTGRES_USER=afina -e POSTGRES_PASSWORD=afina postgres:16
 docker.exe run -d --name afina-qa-mysql -p 127.0.0.1:53306:3306 -e MYSQL_DATABASE=afina -e MYSQL_USER=afina -e MYSQL_PASSWORD=afina -e MYSQL_ROOT_PASSWORD=afina mysql:8.4
 
-AFINA_TEST_DB=pgsql AFINA_TEST_DB_PORT=55432 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
-AFINA_TEST_DB=mysql AFINA_TEST_DB_PORT=53306 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
+export EVO_CORE_PATH_TEST=/path/to/evolution/core
+
+AFINA_TEST_DB=pgsql AFINA_TEST_DB_PORT=55432 php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
+AFINA_TEST_DB=mysql AFINA_TEST_DB_PORT=53306 php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
 ```
 
 PHP needs `pdo_pgsql` or `pdo_mysql` for the chosen server. See
