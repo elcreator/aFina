@@ -69,6 +69,7 @@ use Elcreator\aFina\Webhooks\ConnectorWebhookIntake;
 use Elcreator\aFina\Webhooks\QueuedWebhookHandoff;
 use Elcreator\aFina\Webhooks\SynchronousWebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookController;
+use Elcreator\aFina\Webhooks\WebhookUrls;
 use Elcreator\aFina\Webhooks\WebhookHandoff;
 use Elcreator\aFina\Webhooks\WebhookJobHandler;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
@@ -295,6 +296,12 @@ class aFinaServiceProvider extends ServiceProvider
                 (bool) ($config['store_body'] ?? false),
             );
         });
+        // Same site URL as the sCommerce return URLs, so callbacks and return pages share one origin.
+        $this->app->singleton(WebhookUrls::class, static fn ($app) => new WebhookUrls(static function () use ($app): string {
+            $configured = $app->bound('config') ? trim((string) $app['config']->get('cms.settings.' . self::NAME . '.scommerce.site_url', '')) : '';
+
+            return $configured !== '' ? $configured : (function_exists('evo') ? (string) evo()->getConfig('site_url') : '');
+        }));
         $this->app->bind(WebhookController::class, static fn ($app) => new WebhookController(
             $app->make(ConnectorWebhookIntake::class),
             (int) $app['config']->get('cms.settings.' . self::NAME . '.webhooks.max_seconds', 20),
