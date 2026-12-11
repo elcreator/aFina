@@ -40,3 +40,22 @@ it('leaves no other char column on PostgreSQL that defaults to an empty string',
 
     expect(array_map(static fn ($c) => "{$c->table_name}.{$c->column_name}", $columns))->toBe([]);
 })->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');
+
+it('changes the char columns of a prefixed install on PostgreSQL', function () {
+    $db = DB::connection();
+    $db->statement('create table "qa_afina_refund_claims" ("connection_id" char(36) not null, "refund_uuid" char(36) not null default \'\')');
+    $db->setTablePrefix('qa_');
+
+    try {
+        (require afinaPath('database/migrations/2026_12_24_000002_use_varchar_for_afina_finance_optional_char_columns.php'))->up();
+    } finally {
+        $db->setTablePrefix('');
+    }
+
+    $types = array_map(static fn ($c) => $c->data_type, DB::select(
+        "select data_type from information_schema.columns where table_schema = current_schema() and table_name = 'qa_afina_refund_claims' order by column_name",
+    ));
+    $db->statement('drop table "qa_afina_refund_claims"');
+
+    expect($types)->toBe(['character varying', 'character varying']);
+})->skip((afinaServerConnection()['driver'] ?? '') !== 'pgsql', 'PostgreSQL only');

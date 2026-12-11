@@ -40,6 +40,8 @@ return new class extends Migration {
         }
 
         foreach (self::COLUMNS as $table => $columns) {
+            $table = $db->getTablePrefix() . $table;
+
             foreach ($columns as $column => $length) {
                 $type = DB::connection($db->getName())->selectOne(
                     'select data_type from information_schema.columns where table_schema = current_schema() and table_name = ? and column_name = ?',
