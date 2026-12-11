@@ -26,7 +26,7 @@ explicit even for it.
 | `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
 | `afina.refund_requests` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
 | `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
-| `afina.reviews` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; closing is manager-only |
+| `afina.reviews` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`; resolve and dismiss are manager-only |
 | `afina.operations` | read | `afina_view` | |
 | `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |
@@ -47,6 +47,7 @@ explicit even for it.
 | `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
+| `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `reason`, `confirm=true` |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |

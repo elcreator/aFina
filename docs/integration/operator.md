@@ -123,7 +123,32 @@ $this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->add(new MyReview
 - `resolve($id, $actor, $reason)` and `dismiss(...)` close an item and record the actor (`manager:<id>`) and the
   reason in your table. Throw `ReviewException` when the item is unknown or closed already.
 
-Reading needs `afina_view`; Resolve and Dismiss need `afina_manage`, a reason and a confirmation (no new
+### Review actions
+
+When a review is a choice between named decisions, or must not close without one, also implement the optional
+`Review\ResolvesWithAction` (it extends `ReviewSource`, so the registration stays the same):
+
+- `ReviewItem` takes two more optional arguments: `actions`, a list of `ReviewAction` (or
+  `['key' => ..., 'label' => ..., 'confirm' => ...]`), at most 10; and `closableBy`, `ReviewItem::CLOSABLE_ANY`
+  (default) or `ReviewItem::CLOSABLE_ACTIONS_ONLY`. A key is 1 to 64 ASCII letters, digits, dots, dashes and
+  underscores; a label (and the optional `confirm` warning shown before the action runs) is a translation key of
+  your package or plain text. `actions_only` needs at least one action.
+- `find($id)` returns the open item as `open()` lists it, or null. aFina calls it before every Resolve, Dismiss and
+  action and decides from it, never from the posted form.
+- `resolveWith($id, $action, $actor, $reason)` applies the decision, records actor, action and reason, and usually
+  closes the item. Throw `ReviewException` when it cannot.
+
+aFina shows each action as a button in the Reviews tab and offers it to agents as `afina.review.act`; both need
+`afina_manage`, a reason and a confirmation. It refuses an action the item does not list, and Resolve or Dismiss of
+an `actions_only` item (in the manager, through MCP and through `Admin\Operations`), without calling your source.
+The digest adds how many open items of the source offer a decision. A source without the interface keeps working as
+before: actions and `closableBy` on its items are ignored.
+
+Examples: a possible duplicate refund offers `duplicate` and `both_real` instead of reading Resolve and Dismiss
+through the remedy text; a Peppol invoice without a reachable recipient is `actions_only`, so it closes only through
+the hold or consent decisions the package records.
+
+Reading needs `afina_view`; Resolve, Dismiss and actions need `afina_manage`, a reason and a confirmation (no new
 permission). The digest goes to `operator_email` (empty: none) once a day at `reviews.digest_at`, when something is
 new since the last digest or has been open longer than `reviews.overdue_days`; it has counts per source and a link,
 nothing else. Needs the CMS scheduler (`schedule:run`) like the other aFina commands.

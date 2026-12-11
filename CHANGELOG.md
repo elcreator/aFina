@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: review actions. Optional `Review\ResolvesWithAction` (`find`, `resolveWith`) and optional `ReviewItem`
+  arguments `actions` (`Review\ReviewAction`: key, label, confirm warning) and `closableBy` (`any` or
+  `actions_only`). The Reviews tab shows each action as a button (route `reviews/act`), MCP gets the destructive
+  `afina.review.act` (`afina_manage`), and the digest counts reviews waiting for a decision. aFina refuses an action
+  the review does not offer and Resolve or Dismiss of an `actions_only` review without calling the source. Sources
+  without the interface work as before.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
