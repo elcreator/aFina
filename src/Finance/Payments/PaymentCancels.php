@@ -39,7 +39,8 @@ use Illuminate\Support\Facades\DB;
  *
  * Refused while an approval capture (ApprovalCaptures) is queued, may be in flight (its operation running or unknown)
  * or went through without its facts recorded (succeeded on a payment still pending): the money may be taken already. A capture operation merely `pending` was never dispatched (the payer had
- * not approved), so it does not block a cancel; if it is dispatched later anyway, the provider decides which call wins.
+ * not approved), so it does not block a cancel. Each side checks the other only once its own operation is running, so
+ * of a cancel and a capture dispatched together one stops: a capture meeting a running cancel waits for its outcome.
  */
 final class PaymentCancels implements PaymentCancellations
 {

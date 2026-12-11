@@ -313,6 +313,21 @@ it('keeps the money when a capture notification is recorded while the cancel is 
         ->and(afinaCancelEvents('PaymentFailed'))->toBe(0);
 });
 
+it('keeps its operation running with a live lease while the provider call is on its way, which holds an approval capture back', function () {
+    $uuid = afinaFinancePay();
+    $seen = null;
+    afinaFinanceMock()->cancelAnswers = [function (PaymentStatusRequest $r) use ($uuid, &$seen) {
+        $op = afinaCancelOperation($uuid);
+        $seen = [$op->state, Carbon::parse($op->lease_until)->isFuture()];
+        $remote = (string) $r->payment->remotePaymentId;
+
+        return PaymentCancelResult::canceled(new ProviderFact(FactKind::CANCELED, 'canceled:' . $remote, $remote, $uuid, null, '2026-12-06T10:00:00.000Z'));
+    }];
+
+    expect(afinaCancel($uuid))->toBe(PaymentCancellations::CANCELED)
+        ->and($seen)->toBe(['running', true]);
+});
+
 it('sends a capture notified after the cancel to the late capture review', function () {
     $uuid = afinaFinancePay();
 

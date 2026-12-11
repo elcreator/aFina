@@ -64,6 +64,7 @@ final class ApprovalCaptures
     /** Tries without the payer's approval before the queue entry is dropped; a later APPROVED fact queues it again. */
     private const MAX_NOT_APPROVED = 24;
     private const MAX_BACKOFF_MINUTES = 60;
+    private const CANCEL_IN_FLIGHT = 'cancel_in_flight';
 
     public function __construct(
         private ConnectionRepository $connections,
@@ -127,8 +128,18 @@ final class ApprovalCaptures
 
         $operation = $this->runner->run(
             $this->operationRequest($payment, $connection),
-            fn (OperationContext $op) => self::answer($this->mayDispatch((int) $payment->id) ? $provider->captureApproval($this->request($payment, $connection, $op))
-                : ApprovalCaptureResult::notApproved()),
+            function (OperationContext $op) use ($payment, $connection, $provider) {
+                if (!$this->mayDispatch((int) $payment->id)) {
+                    return self::answer(ApprovalCaptureResult::notApproved());
+                }
+
+                // Read after this operation went running; PaymentCancels checks the other way round, so one of two racing calls stops.
+                if (self::cancelInFlight($payment)) {
+                    throw new OperationNotSentException(self::CANCEL_IN_FLIGHT);
+                }
+
+                return self::answer($provider->captureApproval($this->request($payment, $connection, $op)));
+            },
             fn (OperationContext $op) => self::recovered($provider->findApprovalCapture($this->request($payment, $connection, $op))),
         );
 
@@ -262,7 +273,11 @@ final class ApprovalCaptures
         return match ($operation->state) {
             OperationState::SUCCEEDED => $this->record($payment, $connection, ApprovalCaptureResult::fromArray((array) $operation->result)),
             OperationState::FAILED => $this->declined($payment, $connection, self::errorCode($operation->error)),
-            OperationState::PENDING => $this->mayDispatch((int) $payment->id) ? $this->postpone($payment, true, self::NOT_APPROVED) : $this->dequeue($payment),
+            OperationState::PENDING => match (true) {
+                self::errorCode($operation->error) === self::CANCEL_IN_FLIGHT => $this->postpone($payment, false, self::BUSY),
+                $this->mayDispatch((int) $payment->id) => $this->postpone($payment, true, self::NOT_APPROVED),
+                default => $this->dequeue($payment),
+            },
             OperationState::UNKNOWN => $this->postpone($payment, false, self::UNKNOWN),
             default => self::BUSY,
         };
@@ -358,6 +373,16 @@ final class ApprovalCaptures
             ->update(['capture_due_at' => null, 'capture_attempts' => 0, 'capture_not_approved' => 0, 'updated_at' => Carbon::now()]);
 
         return self::SKIPPED;
+    }
+
+    /**
+     * An operator's cancel of the payment (PaymentCancels) being sent right now: the capture waits for its outcome. A
+     * running cancel whose lease ran out may have been sent or not, like an unknown one; neither blocks the capture.
+     */
+    private static function cancelInFlight(object $payment): bool
+    {
+        return DB::table('afina_operations')->where('scope', PaymentCancels::SCOPE)->where('target', 'payment:' . $payment->uuid)
+            ->where('state', OperationState::RUNNING->value)->where('lease_until', '>', Carbon::now())->exists();
     }
 
     /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
