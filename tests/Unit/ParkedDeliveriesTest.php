@@ -1459,6 +1459,22 @@ it('marks running deliveries past the first batch when wakeParked is called agai
         ->toBe([DeliveryOperations::WAKE_PARKED_BATCH, 1]);
 });
 
+it('wakes parked deliveries in the same call when a full batch of running ones is marked', function () {
+    ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
+    $parked = ($this->publish)('parked');
+    ($this->worker)()->run();
+
+    for ($i = 0; $i < DeliveryOperations::WAKE_PARKED_BATCH; $i++) {
+        ($this->publish)('e-' . $i);
+    }
+
+    DB::table('afina_deliveries')->where('event_id', '!=', $parked)
+        ->update(['status' => DeliveryStatus::RUNNING, 'lease_token' => 't', 'lease_until' => Carbon::now()->addMinute()]);
+
+    expect($this->ops->wakeParked('erp'))->toBe(1)
+        ->and(DB::table('afina_deliveries')->where('status', DeliveryStatus::RUNNING)->whereNull('wake_pending_at')->count())->toBe(0);
+});
+
 it('leaves running deliveries unmarked by the outbox, whose events the park catches by the stream position', function () {
     ($this->subscribe)('erp', fn () => afinaParkOutcome('p-1'));
     $eventId = ($this->publish)();
