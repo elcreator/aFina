@@ -182,13 +182,20 @@ final class PaymentJournal
 
     /**
      * An approved payment that stays pending owes one capture: queued for ApprovalCaptures now. A payment already
-     * queued, or whose capture answer could not be recorded (capture_error, for an operator), is left as it is.
+     * queued restarts its not-approved count, so a try in flight that answers not approved does not drop this approval.
+     * One whose capture answer could not be recorded (capture_error, for an operator) is left as it is.
      */
     private static function captureDue(object $payment): array
     {
-        return PaymentStatus::advance($payment->status, PaymentStatus::PENDING) === PaymentStatus::PENDING
-            && ($payment->capture_due_at ?? null) === null && ($payment->capture_error ?? null) === null
-            ? ['capture_due_at' => Carbon::now(), 'capture_attempts' => 0] : [];
+        if (PaymentStatus::advance($payment->status, PaymentStatus::PENDING) !== PaymentStatus::PENDING || ($payment->capture_error ?? null) !== null) {
+            return [];
+        }
+
+        if (($payment->capture_due_at ?? null) !== null) {
+            return (int) ($payment->capture_not_approved ?? 0) > 0 ? ['capture_not_approved' => 0] : [];
+        }
+
+        return ['capture_due_at' => Carbon::now(), 'capture_attempts' => 0, 'capture_not_approved' => 0];
     }
 
     /** A reversal is journaled as a refund made outside aFina, under the reversal's own provider id. */

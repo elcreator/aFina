@@ -260,6 +260,30 @@ it('counts only not-approved answers in a row towards giving up, not unknown out
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
 });
 
+it('keeps an approval that arrives while the last not-approved try is in flight', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    AfinaApprovalProvider::$answers = array_fill(0, 23, ApprovalCaptureResult::notApproved());
+    AfinaApprovalProvider::$answers[] = function (ApprovalCaptureRequest $request) use ($uuid) {
+        afinaApprovalApprove($uuid);
+
+        return ApprovalCaptureResult::notApproved();
+    };
+
+    for ($i = 0; $i < 24; $i++) {
+        afinaApprovalSweep();
+        afinaAdvance(3600);
+    }
+
+    $waiting = afinaFinancePayment($uuid);
+
+    expect(AfinaApprovalProvider::$captures)->toHaveCount(24)
+        ->and((int) $waiting->capture_not_approved)->toBe(1)
+        ->and($waiting->capture_due_at)->not->toBeNull()
+        ->and(afinaApprovalSweep())->toBe(1)
+        ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::CAPTURED);
+});
+
 it('reaches the provider once for repeated and concurrent triggers', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);
