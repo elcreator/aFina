@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Schema;
 final class ReviewDigest
 {
     public const TABLE = 'afina_review_digests';
+    public const ACTION_SCAN_PAGES = 10;
 
     public function __construct(
         private ReviewSources $sources,
@@ -50,6 +51,7 @@ final class ReviewDigest
         $cutoff = $now->copy()->subDays(max(1, $this->overdueDays));
         $counts = [];
         $labels = [];
+        $deciding = [];
         $failed = [];
         $seen = [];
         $new = 0;
@@ -70,12 +72,19 @@ final class ReviewDigest
 
             $seen[] = $key; // only when every count succeeded
 
+            try {
+                $waiting = $open > 0 && $source instanceof ResolvesWithAction ? $this->awaitingAction($source, $open) : '0';
+            } catch (\Throwable) {
+                $waiting = '0'; // the hint is extra: a failing list never drops the source's counts
+            }
+
             if ($open <= 0) {
                 continue;
             }
 
             $counts[$key] = ['open' => $open, 'new' => min($open, $fresh), 'overdue' => $late];
             $labels[$key] = $this->label($source, $key);
+            $waiting !== '0' && $deciding[$key] = $waiting;
             $new += $counts[$key]['new'];
             $overdue += $late;
         }
@@ -84,10 +93,32 @@ final class ReviewDigest
             return ['sent' => false, 'reason' => 'nothing_new', 'counts' => $counts];
         }
 
-        $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels));
+        $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels, $deciding));
         DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($counts + ['_seen' => $seen] + ($failed === [] ? [] : ['_failed' => $failed]), JSON_THROW_ON_ERROR)]);
 
         return ['sent' => true, 'reason' => 'sent', 'counts' => $counts];
+    }
+
+    /** Open reviews that offer a decision (actions), counted over the first pages only: "N+" when more were left unscanned. */
+    private function awaitingAction(ResolvesWithAction $source, int $open): string
+    {
+        $n = 0;
+        $scanned = 0;
+
+        for ($page = 1; $page <= self::ACTION_SCAN_PAGES; $page++) {
+            $items = $source->open($page);
+            $scanned += count($items);
+
+            foreach ($items as $item) {
+                $n += $item->actions === [] ? 0 : 1;
+            }
+
+            if (count($items) < ReviewSource::PAGE_SIZE) {
+                break;
+            }
+        }
+
+        return $open > $scanned ? $n . '+' : (string) $n;
     }
 
     private function label(ReviewSource $source, string $key): string
@@ -116,8 +147,9 @@ final class ReviewDigest
     /**
      * @param array<string, array{open: int, new: int, overdue: int}> $counts
      * @param array<string, string> $labels
+     * @param array<string, string> $deciding open reviews per source that wait for a decision (an action)
      */
-    private function body(array $counts, array $labels): string
+    private function body(array $counts, array $labels, array $deciding = []): string
     {
         $lines = [$this->t('review_digest_intro', 'These reviews wait for an operator.'), ''];
 
@@ -125,6 +157,12 @@ final class ReviewDigest
             $lines[] = $this->t('review_digest_line', ':source: :open open, :new new, :overdue overdue', [
                 'source' => $this->t($labels[$key], $labels[$key]), 'open' => $c['open'], 'new' => $c['new'], 'overdue' => $c['overdue'],
             ]);
+
+            if (isset($deciding[$key])) {
+                $lines[] = $this->t('review_digest_actions', ':source: :n of them wait for a decision in the Reviews tab', [
+                    'source' => $this->t($labels[$key], $labels[$key]), 'n' => $deciding[$key],
+                ]);
+            }
         }
 
         if ($this->tabUrl !== '') {
