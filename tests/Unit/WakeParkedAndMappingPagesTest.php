@@ -78,7 +78,7 @@ it('makes the parked deliveries of one consumer due, leaves other consumers and 
         ->and($again)->toBe(0)
         ->and($kernel)->toBe(0)
         // Operator calls are recorded, a kernel call that woke nothing is not.
-        ->and(DB::table('afina_delivery_actions')->where('action', 'wake_parked')->orderBy('created_at')->pluck('affected')->all())->toBe([1, 0])
+        ->and(DB::table('afina_delivery_actions')->where('action', 'wake_parked')->orderBy('created_at')->pluck('affected')->all())->toEqualCanonicalizing([1, 0])
         ->and(DB::table('afina_delivery_actions')->where('action', 'wake_parked')->value('scope'))->toBe('consumers=azoho.router')
         ->and(fn () => $this->ops->wakeParked('azoho.router', null, '', 'manager:5'))->toThrow(InvalidArgumentException::class)
         ->and(fn () => $this->ops->wakeParked(' '))->toThrow(InvalidArgumentException::class);

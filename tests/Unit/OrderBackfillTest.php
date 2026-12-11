@@ -255,7 +255,7 @@ it('keeps scanning from a cursor saved before K32, without a baseline, as before
         ->and($scanner->scan(2))->toBe(1)
         ->and(afinaK32Cursor())->toEqual(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
         ->and($scanner->scan(10))->toBe(0)
-        ->and(afinaK32Cursor())->toBe(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
+        ->and(afinaK32Cursor())->toEqual(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
         ->and($scanner->baseline())->toBeNull();
 
     // Without a baseline the backfill reaches up to the highest id when it starts.

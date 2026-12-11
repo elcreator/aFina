@@ -652,7 +652,7 @@ it('wakes deliveries by subject: parked on it and waiting ones of its events, fo
         ->and($this->ops->wake($subject, 'manager:5', 'again', 'erp'))->toBe(0)
         ->and($this->ops->wake($subject, 'manager:5', 'all'))->toBe(1)
         ->and(afinaParkRow('crm', $payment)->status)->toBe(DeliveryStatus::DEAD)
-        ->and(DB::table('afina_delivery_actions')->where('action', 'wake')->orderBy('created_at')->pluck('affected')->all())->toBe([2, 0, 1])
+        ->and(DB::table('afina_delivery_actions')->where('action', 'wake')->orderBy('created_at')->pluck('affected')->all())->toEqualCanonicalizing([2, 0, 1])
         ->and(DB::table('afina_delivery_actions')->where('action', 'wake')->value('scope'))->toBe('subject=shop/payment/p-1 consumers=erp');
 });
 

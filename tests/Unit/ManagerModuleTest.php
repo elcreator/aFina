@@ -159,7 +159,7 @@ it('returns the connector check details redacted and bounded, and shows them on 
 
     $many = [];
     for ($i = 0; $i < 30; $i++) {
-        $many['k' . $i] = $i;
+        $many['extra_check_' . $i] = $i;
     }
     $repository->recordCheck($id, ['status' => 'active', 'checked' => true, 'message' => 'ok', 'checks' => [
         'webhook_url' => 'https://shop.example.test/webhooks/kofi', 'intake' => 'missing', 'flag' => true, 'none' => null,
@@ -289,6 +289,7 @@ it('pauses and resumes the history lane and resumes live, audited as manager:<id
     expect($paused->getStatusCode())->toBe(303)
         ->and(DB::table('afina_consumer_pauses')->where('consumer_id', 'adolibarr.erp')->value('history_paused_at'))->not->toBeNull();
 
+    afinaAdvance(1);
     $resumed = afinaManagerPost('consumerResume', ['consumer' => 'adolibarr.erp', 'lane' => 'history', 'reason' => 'done']);
     $actions = DB::table('afina_delivery_actions')->orderBy('created_at')->get(['actor_id', 'reason'])->map(fn ($r) => (array) $r)->all();
     $html = (string) afinaManagerGet(['tab' => 'consumers'])->getContent();

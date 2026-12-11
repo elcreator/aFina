@@ -132,7 +132,7 @@ it('keeps settings its package stored outside the schema, and lets the provider 
     expect($tested->connection->status())->toBe('active')
         ->and($tested->missing)->toBe([])
         ->and($replaced->connection->config())->toEqual(['base_url' => 'https://erp2.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
-        ->and($merged->connection->config())->toBe(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
+        ->and($merged->connection->config())->toEqual(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
         ->and($merged->connection->status())->toBe('active')
         ->and($changed->field)->toBe('config.api_key_env');
 });

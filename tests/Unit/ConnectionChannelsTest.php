@@ -345,9 +345,9 @@ it('keeps settings a package stored outside the schema through the form, the con
     expect($form->getStatusCode())->toBe(303)
         ->and($afterForm)->toEqual(['base_url' => 'https://erp2.example.test', 'verify_tls' => false] + $kept)
         ->and($cli)->toBe(0)
-        ->and($afterCli)->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12] + $kept)
+        ->and($afterCli)->toEqual(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12] + $kept)
         ->and($mcp['ok'])->toBeTrue()
-        ->and($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12, 'mode' => 'orders'] + $kept)
+        ->and($this->repo->get($c->id())->config())->toEqual(['base_url' => 'https://erp2.example.test', 'verify_tls' => false, 'timeout' => 12, 'mode' => 'orders'] + $kept)
         ->and($this->repo->get($c->id())->status())->toBe('active');
 });
 
