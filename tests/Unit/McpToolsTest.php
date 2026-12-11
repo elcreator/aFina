@@ -543,8 +543,8 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool',
         'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool',
-        'RefundRequestApproveTool', 'RefundRequestRejectTool', 'PaymentCancelTool'];
-    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool',
+        'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool', 'PaymentCancelTool'];
+    $destructive = ['IgnoreTool', 'SubjectEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool',
         'PaymentCancelTool'];
     $refund = ['RefundRequestApproveTool', 'RefundRequestRejectTool'];
     $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ConnectionTestTool'];
@@ -583,7 +583,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(34)
+    expect(count(array_unique($names)))->toBe(35)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 
