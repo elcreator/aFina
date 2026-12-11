@@ -9,6 +9,7 @@ use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Delivery\CatchUpInterface;
 use Elcreator\aFina\Delivery\DeliveryAnswer;
 use Elcreator\aFina\Delivery\DeliveryLane;
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -427,8 +428,8 @@ final class RemoteBackfill implements CatchUpInterface
                     ->where('status', DeliveryStatus::CANCELLED)
                     ->whereIn('event_id', $requeue)
                     // A late answer of the cancelled lease no longer applies.
-                    ->update(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'next_at' => $now, 'completed_at' => null, 'last_error' => null,
-                        'remedy' => null, 'error_code' => null, 'lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
+                    ->update(DeliveryOperations::requeued($now) + ['last_error' => null, 'remedy' => null, 'error_code' => null,
+                        'lease_token' => null, 'lease_until' => null, 'updated_at' => $now]);
             }
 
             if (!$full && $rows->count() < self::PAGE) {
