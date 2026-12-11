@@ -498,6 +498,20 @@ it('records nothing from a capture answer about another payment and stops sweepi
         ->and(afinaApprovalReturned($uuid))->toBe(ApprovalCaptures::SKIPPED);
 });
 
+it('stops for an operator when a capture answer reuses the capture id of another payment', function () {
+    $other = afinaApprovalPayment('901');
+    afinaApprovalApply(afinaApprovalCaptureFact($other, (string) afinaFinancePayment($other)->remote_payment_id));
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    AfinaApprovalProvider::$answers = [afinaApprovalCaptured($uuid, (string) afinaFinancePayment($uuid)->remote_payment_id)];
+
+    expect(afinaApprovalSweep())->toBe(1)
+        ->and([afinaFinancePayment($uuid)->status, afinaFinancePayment($uuid)->capture_error, afinaFinancePayment($uuid)->capture_due_at])
+        ->toBe([PaymentStatus::PENDING, 'capture_fact_conflict', null])
+        ->and(DB::table('afina_transactions')->where('type', 'capture')->count())->toBe(1)
+        ->and(afinaFinancePayment($other)->status)->toBe(PaymentStatus::CAPTURED);
+});
+
 it('keeps the code of a capture answer the journal refuses, for an operator', function () {
     $uuid = afinaApprovalPayment();
     afinaApprovalApprove($uuid);
