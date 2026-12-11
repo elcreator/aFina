@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changed: erasure marks are keyed: HMAC-SHA256 of the identifier's SHA-256 digest under a new erasure pepper
+  (`AFINA_ERASURE_PEPPER`, else `core/custom/afina-erasure.pepper`), so an erased email or id cannot be confirmed by
+  guessing. A migration creates the pepper file when none is configured and converts existing marks in place (new
+  column `afina_erasure_marks.keyed`); it fails, leaving them unchanged, when old marks exist and no pepper is
+  available. The pepper must be backed up with the database and never rotated; without it, erasing and checking
+  marks fail closed. `Erasures::hash()` and `Erasures::scopedHash()` are now instance methods; `Erasures` takes an
+  optional `ErasurePepper`. See docs/privacy.md.
 - Changed: README shortened to a pitch, feature list and links; the scheduled tasks moved to docs/operations.md.
 - Changed: connector webhook receipts no longer keep a stored body (`webhooks.store_body`) after they are processed or
   quarantined; hashes and sizes stay. New config `webhooks.body_retention_hours` (default 24) and the hourly scheduled

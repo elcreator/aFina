@@ -44,6 +44,28 @@ with its exception class, never its message, and the other listeners still run. 
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
 deleted automatically without an approval recorded in config.
 
+## Erasure marks and the erasure pepper
+
+An erasure keeps one mark per erased identifier in `afina_erasure_marks`, so that a later import, replay or webhook
+naming the subject is refused. A mark is an HMAC-SHA256 of the identifier's SHA-256 digest under the erasure pepper,
+not a plain hash: without the pepper nobody can confirm whether a guessed email or id was erased. The pepper comes from
+the `AFINA_ERASURE_PEPPER` environment variable, or else from `core/custom/afina-erasure.pepper` (32 random bytes
+encoded as base64 or hex). It is separate from the encryption secret, which can be rotated.
+
+- **Created once.** The migration that keys the marks creates the pepper file when no pepper is configured and never
+  overwrites it. Marks written before that migration are converted in place; the `keyed` column records which rows are
+  done. If old marks exist and no pepper can be read or created, the migration fails and the marks stay unchanged.
+  When the environment variable is used, set it for both the web server and the console (migrations, workers), or
+  the two compute different marks.
+- **Never rotated.** Every mark depends on it; a different pepper silently stops matching the existing marks.
+- **Back it up with the database.** Keep the file out of version control and web-readable backups, but restore it
+  whenever the database is restored.
+- **If it is missing**, erasing a subject and every check against the marks (binding an external reference,
+  intake of webhooks with personal identifiers) fail instead of treating the subject as not erased. **If it is lost
+  or replaced**, existing marks no longer match: restore the original pepper. Without it, erased subjects can no
+  longer be recognised and their data could come back through a re-import, so the erasures would have to be repeated
+  for the subjects you can still identify.
+
 ## Payer contact for payment providers
 
 Some payment APIs need the payer's contact to open a payment (Przelewy24 an email; Comgate a name and an email or a
