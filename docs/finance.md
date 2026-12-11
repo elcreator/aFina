@@ -267,6 +267,11 @@ payment of such a provider would wait for ever, and the order could not be paid 
   the same journal as notifications, each under the payment's row lock, so a lookup and a notification of one state
   record it once (same `providerFactId`). A fact that names another payment, a refund or invoice fact, and one that
   cannot be applied safely are skipped; the provider still holds the state, so the next lookup reports it again.
+  `APPROVED` is taken only from a provider with `CapturesApproval` and queues the capture (see **Capture after
+  approval**); a lookup repeats it on every ask, so for a payment already queued it changes nothing (neither the
+  capture's backoff nor the lookup's). `CAPTURE_REVERSED` is taken only for a partially captured payment and only
+  when it names the capture (`captureRef`); deduplicated by `providerFactId` like the notification. A reversal of a
+  fully captured payment comes only from a notification, as captured payments are not asked about.
 - **When.** `afina:finance:recover` asks about pending payments at least `finance.pending_poll_after_minutes` (10)
   old, and about partially captured ones until the rest is captured (also after a failure; an expiry or
   cancel reported for one leaves it partially captured and changes nothing, so it is asked ever more rarely), no more than `--limit` per run, those never
@@ -322,7 +327,9 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
   minutes (`capture_attempts`). After 24 not-approved answers in a row
   (`capture_not_approved`) the entry is dropped; an unknown outcome or an `APPROVED` fact restarts that count, and a
   later `APPROVED` fact queues a dropped one again. An `APPROVED` fact recorded while a try is in flight
-  (`capture_approvals` counts them) keeps the capture due at once instead of taking that try's backoff.
+  (`capture_approvals` counts them) keeps the capture due at once instead of taking that try's backoff. This holds
+  for notifications (each verified receipt is a new approval); an `APPROVED` read by a status lookup leaves a queued
+  payment as it is and only queues one that is not queued, including one dropped after 24 not-approved answers.
 - **Errors.** An answer that names another payment, or that the journal refuses (such as `over_capture`), records
   nothing. The payment keeps the code in `afina_payments.capture_error` and is not queued again; no screen shows it
   yet. A capture or failure recorded otherwise (by a notification) takes the payment off the queue.
