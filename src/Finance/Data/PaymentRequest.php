@@ -8,10 +8,12 @@ use Elcreator\aFina\Events\Money;
 /**
  * What a provider gets to open a remote payment. Pass idempotencyKey on as the
  * provider's idempotency key, and paymentId as metadata so notifications link back.
+ * `payer` is set only for a Contracts\NeedsPayerContact provider, with only the fields it declared;
+ * it is personal data: send it to the provider, never log or store it.
  */
 final readonly class PaymentRequest
 {
-    /** @param array<string, scalar> $metadata bounded, no secrets or card data */
+    /** @param array<string, scalar> $metadata bounded, no secrets, card or personal data */
     public function __construct(
         public string $paymentId,
         public ConnectionInterface $connection,
@@ -26,10 +28,11 @@ final readonly class PaymentRequest
         public string $methodCode,
         public ScopedCredentials $credentials,
         public array $metadata = [],
+        public ?PayerContact $payer = null,
     ) {
     }
 
-    /** Serializable view; credentials are never part of it. */
+    /** Serializable view; credentials and the payer are never part of it. */
     public function toArray(): array
     {
         return [

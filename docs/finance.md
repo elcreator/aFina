@@ -28,6 +28,13 @@ operations come later.
   `TooManyAttemptsException` (`AFINA_TOO_MANY_ATTEMPTS`) before storing anything or calling the provider, so a
   checkout cannot be used to try card after card. Only outcomes `failure` and `rejected` count (kept in
   `afina_payments.failure_outcome`); an expired or canceled checkout never locks an order.
+- **Payer contact.** A provider that implements `Finance\Contracts\NeedsPayerContact` names the contact fields
+  (`email`, `name`, `phone`) a method needs. A caller passes the order's contact as `PaymentInitiation::$payer`
+  (`Finance\Data\PayerContact`); `PaymentInitiator` hands the provider `PaymentRequest::$payer` with only the
+  declared fields (an empty contact when the order has none), and null when the method declares no field or the
+  provider has no such interface. The contact is not part of the operation body, the payment row,
+  `PaymentRequest::toArray()` or any event, so a contact changed between retries keeps the same payment. A missing
+  field is the provider's to refuse; Finance never refuses or fills one in. See [privacy](privacy.md#payer-contact-for-payment-providers).
 ## Webhook receipts
 
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the
