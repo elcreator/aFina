@@ -6,6 +6,41 @@
   `CapturesApproval`, queueing one capture, so an approval whose notification was lost is still captured before the
   provider reverses it. A lookup repeating the approval leaves a queued capture and its backoff as they are. A lookup
   also applies `CAPTURE_REVERSED` naming its capture for a partially captured payment.
+- Added: operator cancel of a pending payment. Optional `Finance\Contracts\CancelsPayment` (`cancelPayment()`,
+  answers `PaymentCancelResult::canceled()`, `alreadyFinal()` or `unknown()`) lets a provider close a payment still
+  open; `Finance\Payments\PaymentCancels` calls it once per payment through the `OperationRunner` (financial write,
+  recovery through `ReportsPaymentStatus`), only on an operator's request (Payments tab or MCP `afina.payment.cancel`,
+  `afina_manage`, reason and confirm required, audited; columns `afina_payments.cancel_requested_at`,
+  `cancel_requested_by`, `cancel_reason`). Refused while an approval capture is queued or in flight; a queued
+  capture in turn waits until a sent cancel is settled (`PaymentCancels::settleSent()`): a status lookup proving the
+  payment open and `APPROVED` 15 minutes after the dispatch ends the cancel as not effective, and a provider without
+  a lookup flags the payment `capture_error = cancel_unresolved` for an operator. Kernel contract
+  `Payments\PaymentCancellations`. `MockPaymentProvider` implements it.
+- Fixed: a wake that finds a matching delivery running is no longer lost. `Parking::wake()`, `DeliveryOperations::wake()`
+  and `wakeParked()` mark it (column `afina_deliveries.wake_pending_at`, cleared at each claim and by any outcome), and a
+  park returned under that lease is due at once instead of at its safety recheck. Operator and kernel wakes record
+  the marked deliveries as a `wake_deferred` action.
+- Fixed: a `Parking::wake()` of a subject that a running delivery parks on only later in that run, such as a review
+  item it opened and an operator closed, is no longer left to the safety recheck; nor is a `DeliveryOperations::wake()`
+  by subject. Non-event wakes leave a signal
+  (table `afina_wake_signals`, counter `wake_signals` in `afina_sequences`), and a park under a lease claimed before
+  the signal is due at once. The worker deletes signals older than its lease plus a day. In a transaction that both
+  publishes and wakes, publish first.
+  the marked deliveries as a `wake_deferred` action. A first park on a subject the running delivery is not yet
+  indexed on still relies on the recheck or `$wakeAt`.
+- Added: review actions. Optional `Review\ResolvesWithAction` (`find`, `resolveWith`) and optional `ReviewItem`
+  arguments `actions` (`Review\ReviewAction`: key, label, confirm warning) and `closableBy` (`any` or
+  `actions_only`). The Reviews tab shows each action as a button (route `reviews/act`), MCP gets the destructive
+  `afina.review.act` (`afina_manage`), and the digest counts reviews waiting for a decision. aFina refuses an action
+  the review does not offer and Resolve or Dismiss of an `actions_only` review without calling the source. Sources
+  without the interface work as before.
+- Changed: `afina.review.act` takes `reason` as optional, so an agent can skip it when the owner says so instead of
+  inventing text; the source then gets an empty reason. `confirm=true` stays required, and the manager screen still
+  requires a reason.
+- Added: setting `reviews.confirm_all_actions` (default `true`, today's behaviour). Set to `false`, the manager asks
+  for a confirmation only on review actions the source flagged (a `confirm` warning, or `confirm: true`; new
+  `ReviewAction::$needsConfirm`, also in `toArray()` as `needs_confirm`) and the server refuses a flagged action posted
+  without it. The reason, Resolve, Dismiss and `afina.review.act` (explicit `confirm=true`) are unchanged.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

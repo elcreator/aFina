@@ -33,9 +33,14 @@ final class DeliveryOperations
     public const RETRY_CODE = 'retry_code';
     public const WAKE = 'wake';
     public const WAKE_PARKED = 'wake_parked';
+    /** Recorded beside a wake that found matching deliveries running: `affected` is how many were marked. */
+    public const WAKE_DEFERRED = 'wake_deferred';
 
     /** Most parked deliveries one wakeParked() call makes due; a repeat takes the next ones. */
     public const WAKE_PARKED_BATCH = 500;
+
+    /** Most batches wakeParkedFor() takes per consumer. */
+    public const WAKE_PARKED_FOR_BATCHES = 20;
 
     /** The actor recorded for the kernel's own wakeParked() calls. */
     public const KERNEL_ACTOR = 'afina';
@@ -193,12 +198,13 @@ final class DeliveryOperations
         $scope = self::scope(['code' => $code, 'consumers' => $consumers === null ? null : implode(',', $consumers), 'subject' => $subject?->key()]);
         $match = fn (Builder $q) => $q->where(static fn (Builder $q) => $q->where('error_code', $code)->orWhere('park_code', $code));
 
-        return $this->bulk(self::RETRY_CODE, $actorId, $reason, $scope, $consumers, $subject, $match, true);
+        return $this->bulk(self::RETRY_CODE, $actorId, $reason, $scope, $consumers, $subject, $match, true, false);
     }
 
     /**
      * Makes deliveries of a subject due now: parked ones waiting on it, and waiting (queued, retry,
-     * parked) ones of its own events. Dead ones are left to retryCode() or redeliver().
+     * parked) ones of its own events. Dead ones are left to retryCode() or redeliver(). Matching running
+     * ones are not interrupted: a park they return is due at once (recorded as WAKE_DEFERRED).
      *
      * @return int deliveries changed
      */
@@ -207,14 +213,16 @@ final class DeliveryOperations
         [$actorId, $reason] = self::operator($actorId, $reason);
         $scope = self::scope(['subject' => $subject->key(), 'consumers' => $consumerId]);
 
-        return $this->bulk(self::WAKE, $actorId, $reason, $scope, $consumerId === null ? null : [$consumerId], $subject, static fn (Builder $q) => $q, false);
+        return $this->bulk(self::WAKE, $actorId, $reason, $scope, $consumerId === null ? null : [$consumerId], $subject, static fn (Builder $q) => $q, false, true);
     }
 
     /**
      * Makes the consumer's parked deliveries due now, for a change their park may wait for that is
      * not an event: a mapping saved, a connection changed or enabled. Parked ones only: retries keep
-     * their backoff. At most WAKE_PARKED_BATCH per call, the earliest due first; a repeat takes the
-     * next ones and changes nothing once none is left, as woken ones are due.
+     * their backoff. Running ones are marked so that a park they return is due at once (recorded as
+     * WAKE_DEFERRED, not counted here). At most WAKE_PARKED_BATCH parked ones per call, the earliest due
+     * first, and as many running ones; a repeat takes the next ones and changes nothing once none is
+     * left, as woken ones are due and marked ones are left out.
      *
      * An operator call (with $actorId) needs a reason and is always recorded; the kernel's own calls
      * (no $actorId) are recorded as KERNEL_ACTOR only when they changed something.
@@ -233,30 +241,52 @@ final class DeliveryOperations
         $operator = $actorId !== null;
         [$actorId, $reason] = self::operator($actorId ?? self::KERNEL_ACTOR, $reason ?? ($operator ? '' : self::WAKE_PARKED));
         $connectionId = $connectionId === null || trim($connectionId) === '' ? null : trim($connectionId);
+
+        return $this->wakeParkedBatch($consumerId, $connectionId, $reason, $actorId, $operator)[0];
+    }
+
+    /**
+     * One wakeParked() batch.
+     *
+     * @return array{int, bool} deliveries changed, and whether a parked or running batch was full (more may be left)
+     */
+    private function wakeParkedBatch(string $consumerId, ?string $connectionId, string $reason, string $actorId, bool $operator): array
+    {
         $db = $this->db();
 
         return $db->transaction(function () use ($db, $consumerId, $connectionId, $reason, $actorId, $operator) {
             $now = Carbon::now();
-            $ids = $db->table('afina_deliveries')
+            $select = static fn (string $status) => $db->table('afina_deliveries')
+                ->select(['id', 'status'])
                 ->where('consumer_id', $consumerId)
-                ->where('status', DeliveryStatus::PARKED)
-                ->where('next_at', '>', $now)
+                ->where('status', $status)
                 ->when($connectionId !== null, static fn (Builder $q) => $q->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
-                    ->where(static fn (Builder $q) => $q->whereNull('connection_id')->orWhereIn('connection_id', ['', $connectionId]))))
-                ->orderBy('next_at')->orderBy('id')
-                ->limit(self::WAKE_PARKED_BATCH)
-                ->pluck('id')->map(static fn ($id) => (string) $id)->all();
+                    ->where(static fn (Builder $q) => $q->whereNull('connection_id')->orWhereIn('connection_id', ['', $connectionId]))));
+            // One statement, so one snapshot also under read committed: a delivery that parks meanwhile is seen
+            // running or parked, never in neither. Each kind has its own batch; marked running ones are left
+            // out before the limit, so that a repeat reaches the rest.
+            $rows = $select(DeliveryStatus::PARKED)->where('next_at', '>', $now)->orderBy('next_at')->orderBy('id')->limit(self::WAKE_PARKED_BATCH)
+                ->unionAll($select(DeliveryStatus::RUNNING)->whereNull('wake_pending_at')->orderBy('id')->limit(self::WAKE_PARKED_BATCH))
+                ->get();
+            $ids = $rows->map(static fn ($row) => (string) $row->id)->all();
+            $running = $rows->where('status', DeliveryStatus::RUNNING)->map(static fn ($row) => (string) $row->id)->values()->all();
+            // Running ones first, and the parked update takes them too: one that parks in between is then parked.
+            $deferred = Parking::markPending($db, $running, $now);
             // Checked again by id: one that ran or was woken meanwhile is left alone.
             $changed = $ids === [] ? 0 : $db->table('afina_deliveries')->whereIn('id', $ids)
                 ->where('status', DeliveryStatus::PARKED)->where('next_at', '>', $now)
                 ->update(['next_at' => $now, 'updated_at' => $now]);
+            $scope = self::scope(['consumers' => $consumerId, 'connection' => $connectionId]);
 
             if ($operator || $changed > 0) {
-                $this->record($db, '', $consumerId, self::WAKE_PARKED, DeliveryStatus::PARKED, $actorId, $reason, $now, $changed,
-                    self::scope(['consumers' => $consumerId, 'connection' => $connectionId]));
+                $this->record($db, '', $consumerId, self::WAKE_PARKED, DeliveryStatus::PARKED, $actorId, $reason, $now, $changed, $scope);
             }
 
-            return $changed;
+            if ($deferred > 0) {
+                $this->record($db, '', $consumerId, self::WAKE_DEFERRED, DeliveryStatus::RUNNING, $actorId, $reason, $now, $deferred, $scope);
+            }
+
+            return [$changed, count($running) === self::WAKE_PARKED_BATCH || count($ids) - count($running) === self::WAKE_PARKED_BATCH];
         });
     }
 
@@ -265,15 +295,24 @@ final class DeliveryOperations
      * id, of the default mapping scope of an environment) may concern: the consumers bound to it,
      * and the consumers bound to no connection in that environment, such as a package that routes
      * orders between its connections. The kernel's own call: not recorded unless something woke.
+     * Takes batch after batch while one is full, up to WAKE_PARKED_FOR_BATCHES per consumer; the
+     * safety recheck covers any left beyond that.
      *
      * @return int deliveries changed
      */
     public function wakeParkedFor(SubscriptionRegistry $subscriptions, string $connectionId, string $environment, string $reason): int
     {
         $woken = 0;
+        [$actorId, $why] = self::operator(self::KERNEL_ACTOR, $reason);
+        $scope = trim($connectionId) === '' ? null : trim($connectionId);
 
         foreach (self::consumersOfConnection($subscriptions, $connectionId, $environment) as $consumerId) {
-            $woken += $this->wakeParked($consumerId, $connectionId === '' ? null : $connectionId, $reason);
+            $batches = 0;
+
+            do {
+                [$changed, $full] = $this->wakeParkedBatch($consumerId, $scope, $why, $actorId, false);
+                $woken += $changed;
+            } while ($full && ++$batches < self::WAKE_PARKED_FOR_BATCHES);
         }
 
         return $woken;
@@ -314,15 +353,22 @@ final class DeliveryOperations
      * @param list<string>|null $consumers
      * @param \Closure(Builder): Builder $match
      * @param bool $requeueDead whether dead deliveries are queued again
+     * @param bool $deferRunning whether running ones are marked so that a park they return is due at once
      */
-    private function bulk(string $action, string $actorId, string $reason, string $scope, ?array $consumers, ?Subject $subject, \Closure $match, bool $requeueDead): int
+    private function bulk(string $action, string $actorId, string $reason, string $scope, ?array $consumers, ?Subject $subject, \Closure $match, bool $requeueDead,
+        bool $deferRunning): int
     {
         $db = $this->db();
 
-        return $db->transaction(function () use ($db, $action, $actorId, $reason, $scope, $consumers, $subject, $match, $requeueDead) {
+        return $db->transaction(function () use ($db, $action, $actorId, $reason, $scope, $consumers, $subject, $match, $requeueDead, $deferRunning) {
             $now = Carbon::now();
             $changed = 0;
-            // Plain reads pick the candidates and take no lock. The rows are then changed by id, conditions
+
+            // Before the candidate read, as in Parking::wakeKey(): a delivery that parks on the subject later in its run finds it.
+            if ($action === self::WAKE && $subject !== null) {
+                Parking::signal($db, $subject->key(), $now, $consumers[0] ?? null);
+            }
+            // A plain read picks the candidates and takes no lock. The rows are then changed by id, conditions
             // checked again, and the wake rows of dead ones are locked before them, in a publisher's order.
             $select = fn (array $statuses) => $match($db->table('afina_deliveries'))
                 ->whereIn('status', $statuses)
@@ -332,9 +378,20 @@ final class DeliveryOperations
                         ->where('source', $subject->source)->where('source_entity_type', $subject->entityType)->where('source_entity_id', $subject->entityId))
                     ->orWhereIn('id', static fn (Builder $q) => $q->select('delivery_id')->from('afina_delivery_wakes')->where('subject_key', $subject->key()))));
             $ids = static fn (Builder $q) => $q->pluck('id')->map(static fn ($id) => (string) $id)->all();
-            $dead = $requeueDead ? $ids($select([DeliveryStatus::DEAD])) : [];
-            $waiting = $ids($select(self::WAITING)->where('next_at', '>', $now));
+            // One statement for every status, so one snapshot also under read committed: a delivery that parks
+            // meanwhile is seen running or waiting, never in neither.
+            $statuses = array_merge($requeueDead ? [DeliveryStatus::DEAD] : [], self::WAITING, $deferRunning ? [DeliveryStatus::RUNNING] : []);
+            $rows = $select($statuses)
+                ->where(static fn (Builder $q) => $q->whereNotIn('status', self::WAITING)->orWhere('next_at', '>', $now))
+                ->get(['id', 'status']);
+            $of = static fn (array $statuses) => $rows->whereIn('status', $statuses)->map(static fn ($row) => (string) $row->id)->values()->all();
+            $dead = $of([DeliveryStatus::DEAD]);
+            $waiting = $of(self::WAITING);
+            $running = $of([DeliveryStatus::RUNNING]);
             Parking::lock($db, $dead);
+            // Running ones first, and the waiting update takes them too: one that parks in between is then parked.
+            $deferred = Parking::markPending($db, $running, $now);
+            $waiting = array_values(array_unique(array_merge($waiting, $running)));
 
             foreach (array_chunk($dead, 500) as $chunk) {
                 $locked = $ids($match($db->table('afina_deliveries'))->whereIn('id', $chunk)->where('status', DeliveryStatus::DEAD)->lockForUpdate());
@@ -351,7 +408,12 @@ final class DeliveryOperations
                     ->update(['next_at' => $now, 'updated_at' => $now]);
             }
 
-            $this->record($db, '', $consumers !== null && count($consumers) === 1 ? $consumers[0] : '', $action, '', $actorId, $reason, $now, $changed, $scope);
+            $consumer = $consumers !== null && count($consumers) === 1 ? $consumers[0] : '';
+            $this->record($db, '', $consumer, $action, '', $actorId, $reason, $now, $changed, $scope);
+
+            if ($deferred > 0) {
+                $this->record($db, '', $consumer, self::WAKE_DEFERRED, DeliveryStatus::RUNNING, $actorId, $reason, $now, $deferred, $scope);
+            }
 
             return $changed;
         });
