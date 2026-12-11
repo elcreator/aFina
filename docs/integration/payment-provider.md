@@ -253,8 +253,9 @@ waiting for the customer (see [Pending payments](../finance.md#pending-payments)
   its way), `EXPIRED` or `CANCELED` (it can no longer be paid, e.g. a checkout past its time limit or an order the
   provider no longer finds), `FAILURE` (declined). With `CapturesApproval`, also `APPROVED` (the payer approved and
   the order waits for its capture); aFina queues the capture and never captures from the lookup itself; without it
-  an `APPROVED` fact is ignored. For a partially captured payment, `CAPTURE_REVERSED` with `captureRef` set to the
-  capture's `providerFactId`; one without `captureRef`, or for a payment with no capture, is ignored. Each names
+  an `APPROVED` fact is ignored. `CAPTURE_REVERSED` with `captureRef` set to the capture's `providerFactId`,
+  in any order with the capture in the same answer; one without `captureRef`, or naming no capture recorded or
+  reported, is ignored. Each names
   the payment asked by its remote id or by `paymentRef` = `$request->payment->id`.
 - Give each fact the same `providerFactId` a notification of that state would carry. That is what keeps a capture
   reported by both a lookup and a notification to one journal row and one event.

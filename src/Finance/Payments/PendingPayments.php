@@ -191,8 +191,15 @@ final class PendingPayments
         // An approval is only queued for a capture the provider can make (as FactKind::APPROVED promises).
         $approves = $provider instanceof CapturesApproval;
 
-        foreach ($facts->facts as $fact) {
-            if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)) {
+        // Reversals go last, so a capture they reverse that the same answer reports is journaled before them.
+        $ordered = array_merge(
+            array_filter($facts->facts, static fn (ProviderFact $f) => $f->kind !== FactKind::CAPTURE_REVERSED),
+            array_filter($facts->facts, static fn (ProviderFact $f) => $f->kind === FactKind::CAPTURE_REVERSED),
+        );
+
+        foreach ($ordered as $fact) {
+            if (!self::belongs($fact, $row) || ($fact->kind === FactKind::APPROVED && !$approves)
+                || ($fact->kind === FactKind::CAPTURE_REVERSED && !self::captured($row, (string) $fact->captureRef))) {
                 continue; // a lookup speaks only for the payment it was asked about
             }
 
@@ -227,8 +234,8 @@ final class PendingPayments
             return false;
         }
 
-        // A reversal proves itself only against a recorded capture; a pending payment has none.
-        if ($fact->kind === FactKind::CAPTURE_REVERSED && ($fact->captureRef === null || $row->status !== PaymentStatus::PARTIALLY_CAPTURED)) {
+        // A reversal proves itself only against a recorded capture it names (checked when it is applied).
+        if ($fact->kind === FactKind::CAPTURE_REVERSED && $fact->captureRef === null) {
             return false;
         }
 
@@ -237,6 +244,13 @@ final class PendingPayments
         }
 
         return $row->remote_payment_id !== null && $fact->remotePaymentId === $row->remote_payment_id;
+    }
+
+    /** Whether the payment has the capture recorded now, including one journaled earlier in this lookup. */
+    private static function captured(object $row, string $captureRef): bool
+    {
+        return DB::table('afina_transactions')->where('payment_id', $row->id)->where('type', FactKind::CAPTURE->value)
+            ->where('provider_fact_id', $captureRef)->exists();
     }
 
     /** A change starts the backoff over; a lookup that changed nothing waits longer each time. */

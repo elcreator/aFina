@@ -388,6 +388,42 @@ it('records a capture reversal a lookup reports of a partially captured payment 
         ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1);
 });
 
+it('records a reversal a lookup lists before the final capture it reverses', function () {
+    $uuid = afinaLookupPay();
+    AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 2000, 'cap-1')];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    afinaLookupPoll();
+    AfinaLookupProvider::$answer = [
+        afinaLookupFact(FactKind::CAPTURE_REVERSED, 4000, 'rev-2', 'cap-2'),
+        afinaLookupFact(FactKind::CAPTURE, 2000, 'cap-1'),
+        afinaLookupFact(FactKind::CAPTURE, 4000, 'cap-2'),
+    ];
+    Carbon::setTestNow('2026-12-06 10:11:00');
+
+    expect(afinaLookupPoll())->toBe(1);
+
+    $payment = afinaFinancePayment($uuid);
+
+    expect([$payment->status, (int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([PaymentStatus::CAPTURED, 6000, 4000])
+        ->and(DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', 'refund')->count())->toBe(1);
+});
+
+it('records a reversal a lookup reports with the first partial capture of a pending payment', function () {
+    $uuid = afinaLookupPay();
+    AfinaLookupProvider::$answer = [
+        afinaLookupFact(FactKind::CAPTURE_REVERSED, 2000, 'rev-1', 'cap-part'),
+        afinaLookupFact(FactKind::CAPTURE, 2000, 'cap-part'),
+    ];
+    Carbon::setTestNow('2026-12-06 10:10:00');
+
+    expect(afinaLookupPoll())->toBe(1);
+
+    $payment = afinaFinancePayment($uuid);
+
+    expect([$payment->status, (int) $payment->captured_minor, (int) $payment->refunded_minor])->toBe([PaymentStatus::PARTIALLY_CAPTURED, 2000, 2000])
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentRefunded')->count())->toBe(1);
+});
+
 it('ignores a capture reversal a lookup cannot tie to a recorded capture', function () {
     $pending = afinaLookupPay();
     AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE_REVERSED, 1000, 'rev-1', 'cap-part')];

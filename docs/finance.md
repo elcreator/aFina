@@ -269,8 +269,9 @@ payment of such a provider would wait for ever, and the order could not be paid 
   cannot be applied safely are skipped; the provider still holds the state, so the next lookup reports it again.
   `APPROVED` is taken only from a provider with `CapturesApproval` and queues the capture (see **Capture after
   approval**); a lookup repeats it on every ask, so for a payment already queued it changes nothing (neither the
-  capture's backoff nor the lookup's). `CAPTURE_REVERSED` is taken only for a partially captured payment and only
-  when it names the capture (`captureRef`); deduplicated by `providerFactId` like the notification. A reversal of a
+  capture's backoff nor the lookup's). `CAPTURE_REVERSED` is taken only when it names a capture (`captureRef`) recorded
+  for the payment, including one the same answer reports: reversals are applied after the answer's captures.
+  Deduplicated by `providerFactId` like the notification. A reversal of a
   fully captured payment comes only from a notification, as captured payments are not asked about.
 - **When.** `afina:finance:recover` asks about pending payments at least `finance.pending_poll_after_minutes` (10)
   old, and about partially captured ones until the rest is captured (also after a failure; an expiry or
