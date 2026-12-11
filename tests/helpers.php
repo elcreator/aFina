@@ -20,8 +20,46 @@ function afinaPath(string $relative = ''): string
 }
 
 /**
+ * The connection settings of the opt-in server database (`AFINA_TEST_DB=pgsql|mysql`, with
+ * `AFINA_TEST_DB_HOST/PORT/NAME/USER/PASS`), or null for the default in-memory SQLite.
+ */
+function afinaServerConnection(): ?array
+{
+    $driver = getenv('AFINA_TEST_DB') ?: 'sqlite';
+
+    if ($driver === 'sqlite') {
+        return null;
+    }
+
+    if (!in_array($driver, ['pgsql', 'mysql'], true)) {
+        throw new InvalidArgumentException("AFINA_TEST_DB must be sqlite, pgsql or mysql, got {$driver}.");
+    }
+
+    $env = static fn (string $key, string $default): string => getenv('AFINA_TEST_DB_' . $key) ?: $default;
+    $config = [
+        'driver' => $driver,
+        'host' => $env('HOST', '127.0.0.1'),
+        'port' => $env('PORT', $driver === 'pgsql' ? '5432' : '3306'),
+        'database' => $env('NAME', 'afina'),
+        'username' => $env('USER', 'afina'),
+        'password' => $env('PASS', 'afina'),
+        'prefix' => '',
+    ];
+
+    return $driver === 'pgsql'
+        ? $config + ['charset' => 'utf8', 'schema' => 'public']
+        : $config + ['charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci'];
+}
+
+/** Whether the suite runs on a server database instead of in-memory SQLite. */
+function afinaOnServer(): bool
+{
+    return afinaServerConnection() !== null;
+}
+
+/**
  * A fresh container with an in-memory SQLite database whose schema is built by
- * the package's real migrations, plus an empty config repository.
+ * the package's real migrations (or a dropped-and-rebuilt server schema), plus an empty config repository.
  *
  * With a file path, a second connection `peer` opens the same file, for tests
  * that need two sessions. Lock waits fail at once instead of blocking.
@@ -35,10 +73,15 @@ function afinaBoot(?string $file = null): Container
 
     // Own container: the capsule keeps its connection settings in that container's config.
     $capsule = new Capsule();
-    $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
+    $server = afinaServerConnection();
 
-    if ($file !== null) {
-        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
+    if ($server !== null) {
+        $capsule->addConnection($server);
+        // The peer is a second session on the same database.
+        $file !== null && $capsule->addConnection($server, 'peer');
+    } else {
+        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
+        $file !== null && $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
     }
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
@@ -47,6 +90,9 @@ function afinaBoot(?string $file = null): Container
 
     $container->instance('db', $capsule->getDatabaseManager());
     $container->instance('db.schema', $capsule->schema());
+
+    // A server database keeps its tables between tests: start from an empty schema.
+    $server !== null && $capsule->schema()->dropAllTables();
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     // A real sCommerce on the autoload path would switch the bridge on in a bare container (no events bus, no engine).

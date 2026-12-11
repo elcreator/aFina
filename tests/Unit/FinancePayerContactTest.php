@@ -110,8 +110,8 @@ function afinaPayerAllRows(): string
 {
     $out = '';
 
-    foreach (DB::select("select name from sqlite_master where type = 'table'") as $table) {
-        $out .= json_encode(DB::table($table->name)->get()->all());
+    foreach (DB::connection()->getSchemaBuilder()->getTables() as $table) {
+        $out .= json_encode(DB::table($table['name'])->get()->all());
     }
 
     return $out;

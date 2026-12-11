@@ -17,6 +17,26 @@ EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 tests/smoke.php
 `AFINA_PATH_TEST`, the aFina checkout whose source they load, else a sibling `aFina/`. aFina's own suite does not
 need it.
 
-Tests use an isolated in-memory SQLite database, whose schema comes from the package's migrations as they are added. See
+Tests use an isolated in-memory SQLite database by default, whose schema comes from the package's migrations as they
+are added.
+
+## PostgreSQL and MySQL
+
+SQLite has no row locks and a different savepoint behaviour, so the suite can also run on a server database. Set
+`AFINA_TEST_DB` to `pgsql` or `mysql`; `AFINA_TEST_DB_HOST` (default `127.0.0.1`), `AFINA_TEST_DB_PORT` (5432 or 3306),
+`AFINA_TEST_DB_NAME`, `AFINA_TEST_DB_USER` and `AFINA_TEST_DB_PASS` (all three default to `afina`) pick the server. Every
+test drops all tables of that database and runs the migrations again, so point it at a database used for nothing else.
+The second `peer` session some tests open connects to the same database. Tests that only make sense on SQLite are
+skipped with a reason.
+
+```sh
+docker.exe run -d --name afina-qa-pg -p 127.0.0.1:55432:5432 -e POSTGRES_DB=afina -e POSTGRES_USER=afina -e POSTGRES_PASSWORD=afina postgres:16
+docker.exe run -d --name afina-qa-mysql -p 127.0.0.1:53306:3306 -e MYSQL_DATABASE=afina -e MYSQL_USER=afina -e MYSQL_PASSWORD=afina -e MYSQL_ROOT_PASSWORD=afina mysql:8.4
+
+AFINA_TEST_DB=pgsql AFINA_TEST_DB_PORT=55432 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
+AFINA_TEST_DB=mysql AFINA_TEST_DB_PORT=53306 EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 $EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest --no-coverage
+```
+
+PHP needs `pdo_pgsql` or `pdo_mysql` for the chosen server. See
 [CONTRIBUTING.md](../CONTRIBUTING.md) before you send a change, and [SECURITY.md](../SECURITY.md) to report a
 vulnerability.

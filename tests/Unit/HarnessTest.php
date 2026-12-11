@@ -15,6 +15,26 @@ it('runs against an isolated in-memory SQLite database', function () {
     expect(Capsule::connection()->getDriverName())->toBe('sqlite')
         ->and(Capsule::connection()->getDatabaseName())->toBe(':memory:')
         ->and(Capsule::table('afina_probe')->value('name'))->toBe('probe');
+})->skip(afinaOnServer(), 'AFINA_TEST_DB selects a server database');
+
+it('runs on the server database AFINA_TEST_DB selects, with a peer session on the same database', function () {
+    afinaBoot(AFINA_TEST_ROOT . '/unused.sqlite');
+
+    expect(Capsule::connection()->getDriverName())->toBe(getenv('AFINA_TEST_DB'))
+        ->and(Capsule::connection('peer')->getDriverName())->toBe(getenv('AFINA_TEST_DB'))
+        ->and(Capsule::connection('peer')->getDatabaseName())->toBe(Capsule::connection()->getDatabaseName())
+        ->and(Capsule::schema()->hasTable('afina_events'))->toBeTrue();
+})->skip(!afinaOnServer(), 'runs only with AFINA_TEST_DB=pgsql|mysql');
+
+it('rejects an unknown AFINA_TEST_DB driver', function () {
+    $original = getenv('AFINA_TEST_DB');
+    putenv('AFINA_TEST_DB=oracle');
+
+    try {
+        expect(fn () => afinaServerConnection())->toThrow(InvalidArgumentException::class, 'oracle');
+    } finally {
+        $original === false ? putenv('AFINA_TEST_DB') : putenv('AFINA_TEST_DB=' . $original);
+    }
 });
 
 it('starts every boot from an empty database', function () {
