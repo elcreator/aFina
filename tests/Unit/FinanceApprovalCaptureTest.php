@@ -31,6 +31,9 @@ use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationResult;
+use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Outbox\EventStore;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Container\Container;
@@ -84,6 +87,30 @@ final class AfinaApprovalProvider implements PaymentProviderInterface, CapturesA
 
         return array_shift(self::$found);
     }
+}
+
+/** The real runner with a hook that runs first, e.g. a notification recorded after claim() and before the dispatch. */
+final class AfinaApprovalHookRunner implements OperationRunner
+{
+    public function __construct(private OperationRunner $inner, private \Closure $before)
+    {
+    }
+
+    public function run(OperationRequest $request, callable $effect, ?callable $recover = null): OperationResult
+    {
+        ($this->before)();
+
+        return $this->inner->run($request, $effect, $recover);
+    }
+}
+
+/** ApprovalCaptures whose runner calls $before ahead of each operation. */
+function afinaApprovalCapturesHooked(\Closure $before): ApprovalCaptures
+{
+    $app = Container::getInstance();
+
+    return new ApprovalCaptures($app->make(ConnectionRepository::class), $app->make(ProviderRegistry::class),
+        new AfinaApprovalHookRunner($app->make(OperationRunner::class), $before), $app->make(PaymentJournal::class));
 }
 
 function afinaApprovalCaptureFact(string $uuid, string $remote, string $id = 'cap_A', int $amount = 6000): ProviderFact
@@ -499,6 +526,20 @@ it('never sends a new capture for a queued payment a notification captured in pa
         ->and(afinaFinancePayment($uuid)->capture_due_at)->toBeNull()
         ->and(afinaFinancePayment($uuid)->status)->toBe(PaymentStatus::PARTIALLY_CAPTURED);
 });
+
+it('sends no capture for a payment a notification captured or failed after it was claimed', function (string $kind) {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    $remote = (string) afinaFinancePayment($uuid)->remote_payment_id;
+    $captures = afinaApprovalCapturesHooked(fn () => afinaApprovalApply($kind === 'capture'
+        ? afinaApprovalCaptureFact($uuid, $remote, 'cap_A', 3000)
+        : new ProviderFact(FactKind::FAILURE, 'failed:' . $remote, $remote, $uuid, null, '2026-12-06T09:59:20.000Z', reason: 'payer_action_required')));
+
+    expect($captures->sweep())->toBe(0)
+        ->and(AfinaApprovalProvider::$captures)->toBe([])
+        ->and(afinaFinancePayment($uuid)->status)->toBe($kind === 'capture' ? PaymentStatus::PARTIALLY_CAPTURED : PaymentStatus::FAILED)
+        ->and(afinaFinancePayment($uuid)->capture_due_at)->toBeNull();
+})->with(['capture', 'failure']);
 
 it('runs a due capture behind queue entries that no longer owe one', function () {
     $stale = [afinaApprovalPayment('901'), afinaApprovalPayment('902')];

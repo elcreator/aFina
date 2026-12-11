@@ -127,7 +127,7 @@ final class ApprovalCaptures
 
         $operation = $this->runner->run(
             $this->operationRequest($payment, $connection),
-            fn (OperationContext $op) => self::answer($this->mayDispatch($payment) ? $provider->captureApproval($this->request($payment, $connection, $op))
+            fn (OperationContext $op) => self::answer($this->mayDispatch((int) $payment->id) ? $provider->captureApproval($this->request($payment, $connection, $op))
                 : ApprovalCaptureResult::notApproved()),
             fn (OperationContext $op) => self::recovered($provider->findApprovalCapture($this->request($payment, $connection, $op))),
         );
@@ -171,10 +171,15 @@ final class ApprovalCaptures
         });
     }
 
-    /** Only a pending payment sends a new capture; a partly captured one may only settle a capture already sent. */
-    private function mayDispatch(object $payment): bool
+    /**
+     * Only a payment pending right now sends a new capture; a partly captured one may only settle a capture already sent.
+     * Read fresh, not from claim(): a notification recorded since then may have captured or failed it.
+     */
+    private function mayDispatch(int $paymentId): bool
     {
-        return $payment->status === PaymentStatus::PENDING;
+        $row = DB::table('afina_payments')->where('id', $paymentId)->first(['status', 'capture_error']);
+
+        return $row !== null && $row->status === PaymentStatus::PENDING && $row->capture_error === null;
     }
 
     private function connection(object $payment): ?Connection
@@ -257,7 +262,7 @@ final class ApprovalCaptures
         return match ($operation->state) {
             OperationState::SUCCEEDED => $this->record($payment, $connection, ApprovalCaptureResult::fromArray((array) $operation->result)),
             OperationState::FAILED => $this->declined($payment, $connection, self::errorCode($operation->error)),
-            OperationState::PENDING => $this->mayDispatch($payment) ? $this->postpone($payment, true, self::NOT_APPROVED) : $this->dequeue($payment),
+            OperationState::PENDING => $this->mayDispatch((int) $payment->id) ? $this->postpone($payment, true, self::NOT_APPROVED) : $this->dequeue($payment),
             OperationState::UNKNOWN => $this->postpone($payment, false, self::UNKNOWN),
             default => self::BUSY,
         };
