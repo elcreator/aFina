@@ -73,7 +73,7 @@ normal-write operations need `afina_manage`; financial operations need `afina_re
 gets a `LocalAuthorization` with the manager and the reason.
 
 **Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
-`core/custom/config/cms/settings/aFina.php`; there is no settings screen) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on
+`core/custom/config/cms/settings/aFina.php`; there is no settings screen; see the [Configuration reference](configuration.md)) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on
 sends customers' personal data to the AI provider behind the agent; the shop owner decides whether that is lawful
 and is responsible for it (GDPR). While it is off the tools are not listed and a direct call is refused. Every
 call is logged (`aFina MCP subject tool`: tool, actor, a hash of the subject reference, reason, outcome), never the

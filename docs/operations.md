@@ -83,6 +83,8 @@ The lease length and batch size are in the `jobs` section of `config/aFina.php`.
 
 ## Scheduled tasks
 
+Lease and batch options of jobs and operations are in the [Configuration reference](configuration.md#delivery-and-jobs).
+
 aFina adds these commands to the CMS scheduler, each every minute without overlapping:
 
 | Command | Registered | What it does |
