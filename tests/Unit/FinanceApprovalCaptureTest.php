@@ -24,6 +24,7 @@ use Elcreator\aFina\Finance\Data\ProviderHealth;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
+use Elcreator\aFina\Finance\Payments\CaptureErrors;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
@@ -710,4 +711,41 @@ it('round-trips a provider fact without secrets and validates the new kinds', fu
         ->and(fn () => ApprovalCaptureResult::captured(new ProviderFact(FactKind::REFUND, 're_1', 'order_1', null, new Money(1, 'EUR'), '2026-12-06T09:59:30.000Z')))
         ->toThrow(FinanceException::class)
         ->and(fn () => ApprovalCaptureResult::rejected('Declined!'))->toThrow(FinanceException::class);
+});
+
+/** A payment the capture sweep stopped with capture_fact_mismatch: the answer named another payment. */
+function afinaApprovalStopped(string $order = '900'): string
+{
+    $uuid = afinaApprovalPayment($order);
+    $other = afinaApprovalPayment('8' . $order);
+    afinaApprovalApprove($uuid);
+    AfinaApprovalProvider::$answers = [afinaApprovalCaptured($other, (string) afinaFinancePayment($other)->remote_payment_id)];
+    afinaApprovalSweep();
+
+    return $uuid;
+}
+
+it('lists payments whose capture answer was not recorded for review, by code and since when', function () {
+    $reviews = new CaptureErrors();
+    $first = afinaApprovalStopped();
+    Carbon::setTestNow('2026-12-06 10:30:00');
+    $second = afinaApprovalPayment('901');
+    afinaApprovalApprove($second);
+    AfinaApprovalProvider::$answers = [ApprovalCaptureResult::captured(afinaApprovalCaptureFact($second, (string) afinaFinancePayment($second)->remote_payment_id, amount: 7000))];
+    afinaApprovalSweep();
+
+    $items = array_map(static fn ($i) => $i->toArray(), $reviews->open(1));
+
+    expect($reviews->openCount())->toBe(2)
+        ->and($reviews->openCount(Carbon::parse('2026-12-06 10:20:00')))->toBe(1)
+        ->and(array_column($items, 'id'))->toBe([$first . '@1', $second . '@1'])
+        ->and(array_column($items, 'code'))->toBe(['capture_fact_mismatch', 'over_capture'])
+        ->and($items[0])->toMatchArray(['subject' => 'order:900', 'created_at' => '2026-12-06T10:00:00Z'])
+        ->and($items[0]['title'])->toContain('60.00 EUR')->toContain('capture_fact_mismatch')
+        ->and($items[1]['details'])->toMatchArray(['payment' => $second, 'provider' => 'approve', 'capture_error' => 'over_capture',
+            'amount_minor' => '6000', 'remote_payment_id' => (string) afinaFinancePayment($second)->remote_payment_id,
+            'connection' => afinaApprovalConnection()->id()])
+        ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, ['code' => 'over_capture'])), 'id'))->toBe([$second . '@1'])
+        ->and($reviews->open(1, ['code' => 'other']))->toBe([])
+        ->and($reviews->open(2))->toBe([]);
 });

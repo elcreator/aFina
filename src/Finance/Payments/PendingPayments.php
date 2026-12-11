@@ -195,6 +195,7 @@ final class PendingPayments
                 // No receipt to quarantine: the provider still holds the state, asked again later. A capture id that
                 // names other money is kept for an operator, as ApprovalCaptures does.
                 if (in_array($e->reason, PaymentJournal::CAPTURE_CONFLICTS, true)) {
+                    CaptureErrors::opened($row->id, $e->reason);
                     DB::table('afina_payments')->where('id', $row->id)->update(['capture_due_at' => null, 'capture_error' => $e->reason, 'updated_at' => Carbon::now()]);
                 }
 
