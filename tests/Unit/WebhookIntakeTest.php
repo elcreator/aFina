@@ -143,10 +143,115 @@ it('keeps answering 2xx through a handoff that does not report its outcome', fun
         ->and($handoff->calls)->toBe(2);
 });
 
-it('stores the body only when enabled', function () {
-    ($this->make)(262144, true)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+/** A handoff that leaves the receipt `received`, as a queue would until its job runs. */
+function afinaIdleHandoff(): WebhookHandoff
+{
+    return new class implements WebhookHandoff {
+        public array $bodies = [];
 
-    expect(DB::table('afina_webhook_receipts')->value('body'))->not->toBeNull();
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->bodies[] = $rawBody;
+        }
+    };
+}
+
+/** Like AfinaHmacVerifier, but hands back the body without its `token` field for storage. */
+final class AfinaSanitisingVerifier implements ConnectorWebhookVerifierInterface
+{
+    public function verify(WebhookRequest $request, Connection $connection): VerifiedWebhook
+    {
+        $v = (new AfinaHmacVerifier())->verify($request, $connection);
+        $data = json_decode($request->rawBody, true);
+        unset($data['token']);
+
+        return new VerifiedWebhook($v->environment, $v->eventType, $v->eventId, $v->signedAt, $v->naturalKey, json_encode($data));
+    }
+}
+
+it('stores the body only when enabled', function () {
+    ($this->make)(262144, true, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e2', 'type' => 'x']));
+
+    expect(DB::table('afina_webhook_receipts')->orderBy('dedup_key')->pluck('body')->all())->toBe(['{"id":"e1","type":"x"}', null]);
+});
+
+it('drops a stored body once the receipt is processed or quarantined, keeping its hash and size', function () {
+    $intake = ($this->make)(262144, true);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e2', 'type' => 'unknown']));
+    $rows = DB::table('afina_webhook_receipts')->orderBy('dedup_key')->get();
+
+    expect($rows->pluck('state')->all())->toBe(['processed', 'quarantined'])
+        ->and($rows->pluck('body')->all())->toBe([null, null])
+        ->and($rows[0]->body_hash)->toBe('sha256:' . hash('sha256', '{"id":"e1","type":"payment","receipt":"r1","amount":500}'))
+        ->and((int) $rows[0]->body_size)->toBe(56);
+});
+
+it('keeps the body of a failed receipt for its retry', function () {
+    afinaFlakyProcessor($this, 1);
+    ($this->make)(262144, true)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'failed', 'body' => '{"id":"e1","type":"payment","receipt":"r1","amount":500}']);
+});
+
+it('purges unsettled bodies past body_retention_hours with afina:webhooks:purge-bodies', function () {
+    $this->app['config']->set('cms.settings.aFina.webhooks.body_retention_hours', 24);
+    $intake = ($this->make)(262144, true, afinaIdleHandoff());
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'old', 'type' => 'x']));
+    Carbon\Carbon::setTestNow('2026-12-07 09:00:00');
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'new', 'type' => 'x']));
+    DB::table('afina_webhook_receipts')->where('dedup_key', 'old')->update(['state' => 'failed']);
+    Carbon\Carbon::setTestNow('2026-12-07 10:30:00');
+
+    $command = new Elcreator\aFina\Console\WebhookBodiesPurgeCommand();
+    $command->setLaravel($this->app);
+    $command->setInput(new Symfony\Component\Console\Input\ArrayInput(['--limit' => 1], $command->getDefinition()));
+    $command->setOutput(new Illuminate\Console\OutputStyle(new Symfony\Component\Console\Input\ArrayInput([]), $out = new Symfony\Component\Console\Output\BufferedOutput()));
+    $code = $command->handle($this->receipts);
+    Carbon\Carbon::setTestNow();
+    $rows = DB::table('afina_webhook_receipts')->orderBy('dedup_key')->get()->keyBy('dedup_key');
+
+    expect($code)->toBe(0)->and($out->fetch())->toContain('cleared 1 bodies')
+        ->and($rows['old']->body)->toBeNull()->and($rows['old']->state)->toBe('failed')->and($rows['old']->body_hash)->toStartWith('sha256:')
+        ->and($rows['new']->body)->toBe('{"id":"new","type":"x"}');
+});
+
+it('schedules afina:webhooks:purge-bodies hourly', function () {
+    afinaSchedule($this->app);
+    $provider = new Elcreator\aFina\aFinaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+    Illuminate\Console\Application::forgetBootstrappers();
+    $events = afinaScheduled($this->app, 'afina:webhooks:purge-bodies');
+
+    expect($events)->toHaveCount(1)->and($events[0]->expression)->toBe('0 * * * *');
+});
+
+it('stores and processes the sanitised body a verifier hands back, deduplicating on the raw bytes', function () {
+    $this->registry->register('dolibarr', new AfinaSanitisingVerifier(), $this->processor);
+    $handoff = afinaIdleHandoff();
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'token' => 'kofi-verification-secret'];
+    $raw = json_encode($body);
+
+    ($this->make)(262144, true, $handoff)->handle($this->connection->publicId(), afinaSigned($body));
+    $conflict = ($this->make)(262144, true, $handoff)->handle($this->connection->publicId(), afinaSigned(['token' => 'other'] + $body));
+    $row = DB::table('afina_webhook_receipts')->first();
+
+    expect($row->body)->toBe('{"id":"e1","type":"payment","receipt":"r1","amount":500}')
+        ->and($row->body_hash)->toBe('sha256:' . hash('sha256', $raw))
+        ->and((int) $row->body_size)->toBe(strlen($raw))
+        ->and($row->stored_body_hash)->toBe('sha256:' . hash('sha256', $row->body))
+        ->and($handoff->bodies)->toBe([$row->body])
+        ->and($conflict->status)->toBe(409);
+});
+
+it('keeps the raw body and its hash without a sanitiser', function () {
+    ($this->make)(262144, true, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x', 'token' => 't']));
+    $row = DB::table('afina_webhook_receipts')->first();
+
+    expect($row->body)->toBe('{"id":"e1","type":"x","token":"t"}')->and($row->stored_body_hash)->toBe($row->body_hash);
 });
 
 it('answers 4xx and writes no receipt for a bad signature', function () {
@@ -459,15 +564,291 @@ it('folds a stale redelivery of a failed queued webhook into its job', function 
         ->and($this->processor->results)->toHaveCount(1);
 });
 
-it('quarantines a queued webhook whose receipt holds no body', function () {
+it('leaves a queued webhook whose receipt holds no body failed, not settled', function () {
     [$intake, $worker] = afinaQueuedIntake($this, false);
 
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
 
     expect($worker->run()->dead)->toBe(1)
-        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('quarantined')
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed')
         ->and(DB::table('afina_webhook_receipts')->value('reason'))->toBe('body_unavailable')
-        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('no intact body')
+        ->and(DB::table('afina_jobs')->value('last_error'))->toContain('no body')
         ->and(DB::table('afina_jobs')->value('remedy'))->toContain('store_body')
         ->and($this->processor->results)->toBe([]);
 });
+
+it('processes the sanitised body on the queue, checked against its own hash, and drops it after', function () {
+    $this->registry->register('dolibarr', new AfinaSanitisingVerifier(), $seen = new class ($this->processor) implements ConnectorWebhookProcessorInterface {
+        public array $bodies = [];
+
+        public function __construct(private AfinaFactProcessor $inner)
+        {
+        }
+
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->bodies[] = $rawBody;
+            $this->inner->process($connection, $webhook, $rawBody);
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'token' => 'secret']));
+    $report = $worker->run();
+
+    expect($report->succeeded)->toBe(1)
+        ->and($seen->bodies)->toBe(['{"id":"e1","type":"payment","receipt":"r1","amount":500}'])
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('checks a body stored before stored_body_hash existed against body_hash', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['stored_body_hash' => null]);
+
+    expect($worker->run()->succeeded)->toBe(1)->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed');
+});
+
+it('restores an expired body on a redelivery so the queued job can still run', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    afinaFlakyProcessor($this, 1);
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $worker->run();
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $purged = DB::table('afina_webhook_receipts')->value('body');
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    afinaAdvance(30);
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($purged)->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('does not restore a body erased for a data subject on a natural-key redelivery', function () {
+    $intake = ($this->make)(262144, true, afinaIdleHandoff());
+    $body = ['id' => 'e1', 'type' => 'x', 'natural' => true, 'email' => 'jana@example.com'];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $erased = (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect(json_encode($erased))->toContain('"webhook_receipts":1')
+        ->and($again->status)->toBe(200)->and(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
+});
+
+it('runs a queued webhook whose body expired before the worker once the sender redelivers it', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $stalled = $worker->run();
+    $state = DB::table('afina_webhook_receipts')->value('state');
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($stalled->dead)->toBe(1)->and($state)->toBe('failed')->and($again->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('runs a redelivery that restores the body while the worker fails the bodiless receipt', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $jobs = new Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $inner = new Elcreator\aFina\Webhooks\WebhookJobHandler($this->registry, $this->receipts, $this->repo);
+    $intake = null;
+    $redeliver = function () use (&$intake, $body) {
+        return $intake->handle($this->connection->publicId(), afinaSigned($body));
+    };
+    // The redelivery lands after the handler read no body, before the worker records its permanent failure.
+    $jobs->register(Elcreator\aFina\Webhooks\WebhookJobHandler::TYPE, new class ($inner, $redeliver) implements Elcreator\aFina\Jobs\JobHandlerInterface {
+        public ?object $answer = null;
+
+        public function __construct(private object $inner, private Closure $redeliver)
+        {
+        }
+
+        public function execute(Elcreator\aFina\Jobs\JobRequest $request, Elcreator\aFina\Jobs\JobRuntime $runtime): Elcreator\aFina\Jobs\JobOutcome
+        {
+            $outcome = $this->inner->execute($request, $runtime);
+            $this->answer ??= ($this->redeliver)();
+
+            return $outcome;
+        }
+    });
+    $intake = ($this->make)(262144, true, new Elcreator\aFina\Webhooks\QueuedWebhookHandoff(new Elcreator\aFina\Jobs\DatabaseTaskQueue($jobs), true));
+    $worker = new Elcreator\aFina\Jobs\JobWorker($jobs, new Elcreator\aFina\Delivery\Heartbeat());
+
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $raced = $worker->run();
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($raced->dead)->toBe(1)->and($raced->requeued)->toBe(1)
+        ->and(DB::table('afina_jobs')->count())->toBe(1)
+        ->and(DB::table('afina_jobs')->value('status'))->toBe('succeeded')
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('quarantines a queued webhook whose stored body no longer matches its hash', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['body' => '{"id":"e1","type":"payment","receipt":"r1","amount":9}']);
+
+    expect($worker->run()->dead)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'body_mismatch'])
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('does not process a redelivery naming a subject erased after its unsettled body was purged', function () {
+    afinaFlakyProcessor($this, 1);
+    $intake = ($this->make)(262144, true);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'customer' => ['email' => 'jana@example.com']];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $erased = (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    $again = $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $receipt = DB::table('afina_webhook_receipts')->first();
+
+    expect(json_encode($erased))->toContain('"webhook_receipts":0')
+        ->and($again->status)->toBe(200)->and($again->body)->toBe(['status' => 'duplicate'])
+        ->and($receipt)->toMatchObject(['state' => 'quarantined', 'reason' => 'erased', 'body' => null, 'body_hash' => WebhookReceipts::erasedHash($receipt->id)])
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('settles a queued receipt erased for a data subject without processing it', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => 'jana@example.com']));
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('still processes a redelivery of a purged receipt that names no erased identifier', function () {
+    afinaFlakyProcessor($this, 1);
+    $intake = ($this->make)(262144, true);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'note' => "say \"hi\" \\ bye"];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    expect($intake->handle($this->connection->publicId(), afinaSigned($body))->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('gives a body restored by a redelivery a fresh retention window', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    Carbon\Carbon::setTestNow('2026-12-07 11:00:00');
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->subHours(24));
+    $worker->run();
+    Carbon\Carbon::setTestNow('2026-12-07 11:30:00');
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    Carbon\Carbon::setTestNow('2026-12-07 12:00:00');
+    $cleared = $this->receipts->purgeBodies(Carbon\Carbon::now()->subHours(24));
+    $kept = DB::table('afina_webhook_receipts')->value('body');
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($cleared)->toBe(0)->and($kept)->not->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('counts a body stored before body_stored_at existed from received_at', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    ($this->make)(262144, true, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+    DB::table('afina_webhook_receipts')->update(['body_stored_at' => null]);
+    Carbon\Carbon::setTestNow();
+
+    expect($this->receipts->purgeBodies(Carbon\Carbon::parse('2026-12-06 10:00:01')))->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
+});
+
+/** Delivers $body once, purges its unsettled body, erases $subject and redelivers the same bytes. */
+function afinaRedeliverAfterErasure(object $t, array $body, Elcreator\aFina\Privacy\SubjectSelector $subject): object
+{
+    afinaFlakyProcessor($t, 1);
+    $intake = ($t->make)(262144, true);
+    $intake->handle($t->connection->publicId(), afinaSigned($body));
+    $t->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    (new Elcreator\aFina\Privacy\SubjectData())->erase($subject, 'dpo', 'request');
+    $intake->handle($t->connection->publicId(), afinaSigned($body));
+
+    return DB::table('afina_webhook_receipts')->first();
+}
+
+function afinaExternalRef(string $connectionId, string $externalId, string $localType = 'evo_user', string $localId = '7'): void
+{
+    DB::table('afina_external_refs')->insert([
+        'id' => (string) Illuminate\Support\Str::uuid(), 'provider' => 'dolibarr', 'connection_id' => $connectionId, 'entity_type' => 'customer',
+        'local_type' => $localType, 'local_id' => $localId, 'external_id' => $externalId, 'created_at' => Carbon\Carbon::now(), 'updated_at' => Carbon\Carbon::now(),
+    ]);
+}
+
+it('processes a redelivery whose short string equals an erased local id', function () {
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'order' => '42'],
+        new Elcreator\aFina\Privacy\SubjectSelector([['type' => 'evo_user', 'id' => '42']]));
+
+    expect($receipt->state)->toBe('processed')->and($this->processor->results)->toHaveCount(1);
+});
+
+it('refuses a redelivery naming an erased email in another case', function (string $inBody, string $erased) {
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => $inBody],
+        new Elcreator\aFina\Privacy\SubjectSelector([], [$erased]));
+
+    expect($receipt)->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])->and($this->processor->results)->toBe([]);
+})->with([
+    'body in mixed case' => ['Jana@Example.COM', 'jana@example.com'],
+    'erased in mixed case' => ['jana@example.com', ' Jana@Example.com '],
+]);
+
+it('still reads an email mark written before emails were normalized', function () {
+    afinaFlakyProcessor($this, 1);
+    $intake = ($this->make)(262144, true);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => 'Jana@Example.COM'];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => Elcreator\aFina\Privacy\Erasures::hash('Jana@Example.COM'), 'erasure_id' => (string) Illuminate\Support\Str::uuid()]);
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect(DB::table('afina_webhook_receipts')->value('reason'))->toBe('erased')->and($this->processor->results)->toBe([]);
+});
+
+it('matches an erased external id only within its own connection', function (bool $sameConnection, string $state) {
+    afinaExternalRef($sameConnection ? $this->connection->id() : (string) Illuminate\Support\Str::uuid(), 'cus_ABC123');
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'customer' => 'cus_ABC123'],
+        new Elcreator\aFina\Privacy\SubjectSelector([], ['cus_ABC123']));
+
+    expect($receipt->state)->toBe($state);
+})->with([
+    'same connection' => [true, 'quarantined'],
+    'other connection' => [false, 'processed'],
+]);
+
+it('marks the external ids bound to an erased local identity, not those of another entity with the same id', function (string $type, string $state) {
+    afinaExternalRef($this->connection->id(), 'REF-000042', $type, '42');
+    $receipt = afinaRedeliverAfterErasure($this, ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'ref' => 'REF-000042'],
+        new Elcreator\aFina\Privacy\SubjectSelector([['type' => 'evo_user', 'id' => '42']]));
+
+    expect($receipt->state)->toBe($state);
+})->with([
+    'bound to the subject' => ['evo_user', 'quarantined'],
+    'an order with the same id' => ['order', 'processed'],
+]);
