@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
+  became of a pending payment; `afina:finance:recover` asks it with a backoff (config
+  `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
+  checkout retry asks it about a payment still awaiting the customer, so an expired or canceled checkout is replaced
+  by the next attempt. `PaymentQueries::pending()` lists a connection's pending payments with remote ids and age. A
+  failure fact naming an `unknown` create by payment reference fails it. A capture of a failed or replaced payment
+  fires `afina.PaymentCapturedAfterFailure`.
 - Added: the connector's check details (`checks`, e.g. the webhook URL to enter at Ko-fi) are shown on the connection's
   Edit panel and returned by `afina.connections`, `afina.connection.save` and `afina.connection.test`.
 - Removed: the probe for the `s_orders.meta` column; the sCommerce 1.4.2 migration `add_meta_to_orders` is required.

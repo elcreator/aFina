@@ -21,7 +21,8 @@ operations come later.
   a create that timed out is looked up on the next attempt instead of staying `unknown`. Money is recorded only from
   verified provider facts. Once the intent's payment has `failed` (its create was refused, or the provider failed
   it), the same intent opens a new payment under the key `<intent key>:attempt-<n>`; an `unknown` or `pending` one is
-  never replaced. A refused create stores the provider's error code as the payment's `failure_code` and publishes
+  never replaced while it stands. A provider with `ReportsPaymentStatus` is asked first about a payment still
+  `awaiting_customer`, so a checkout it reports expired or canceled fails and is replaced (see **Pending payments**). A refused create stores the provider's error code as the payment's `failure_code` and publishes
   one `PaymentFailed` with `outcome` `rejected` (see **Failure facts**; `provider_ref` is null). After
   `finance.max_failed_attempts` declined or refused attempts (5 by default; 0: no limit) within the last
   `finance.failed_attempts_window_minutes` (1440) the intent opens no more: `initiate()` throws
@@ -73,9 +74,12 @@ operations come later.
   `CANCELED`. It gives a stable `providerFactId` (one per failure, e.g. `<event kind>:<session id>`), the remote
   payment id and/or the payment reference, the provider time and, as `reason`, a lowercase code of at most 64 bytes
   such as `insufficient_funds`, never message text (empty: `payment_failed`, `expired` or `canceled`). Money is not
-  needed. Only a `pending` payment fails: a captured one, or one whose create is still `unknown` or `created`, stays
-  as it is. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
-  revive it, and money that arrives after all is still captured. Each failure publishes one `PaymentFailed`
+  needed. Only a `pending` payment fails, and an `unknown` create when the fact names it by its payment reference
+  (the remote payment that create opened failed, e.g. a GoPay create that timed out and later reports `CANCELED`):
+  a captured one, one whose create was never sent (`created`), or an `unknown` one linked only by remote id stays as
+  it is. A create answer that arrives after such a failure never revives the payment. The payment keeps `failure_code`, `failure_outcome`, `failure_fact_id` and `failed_at`, a later `pending` notice does not
+  revive it, and money that arrives after all is still captured; it also fires `afina.PaymentCapturedAfterFailure`
+  (see [events](events.md)), since the order may now be paid twice. Each failure publishes one `PaymentFailed`
   through the outbox: `payment_id`, `status` (`failed`), `outcome` (the fact kind, or `rejected` for a refused
   create), `reason`, `provider`, `provider_ref` (the fact id; null for `rejected`), `amount_minor`, `currency`,
   `failed_at`, `ledger_kind`, `method_code`, `environment`, `allocations` (`commerce_source`, `order_local_id`) and
@@ -238,8 +242,35 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   `recover_next_at`). Refunds never looked at come first, then those due longest, so refunds that stay unclear for
   days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
   whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
-- **Payments.** `afina:finance:recover` handles refunds only. An `unknown` payment create is looked up on the
-  checkout's next attempt with the same intent (see **Payments** above).
+- **Payments.** An `unknown` payment create is looked up on the checkout's next attempt with the same intent (see
+  **Payments** above). `afina:finance:recover` also looks up pending payments (see **Pending payments** below).
+
+## Pending payments
+
+Some providers notify only on success (Przelewy24) or say nothing when an unpaid checkout expires (PayPal). A pending
+payment of such a provider would wait for ever, and the order could not be paid again with the same method and amount.
+
+- **Status lookups.** A provider that implements the optional `Finance\Contracts\ReportsPaymentStatus` reads the
+  remote state of one pending payment: `paymentStatus(PaymentStatusRequest): ProviderFacts`. The facts go through
+  the same journal as notifications, each under the payment's row lock, so a lookup and a notification of one state
+  record it once (same `providerFactId`). A fact that names another payment, a refund or invoice fact, and one that
+  cannot be applied safely are skipped; the provider still holds the state, so the next lookup reports it again.
+- **When.** `afina:finance:recover` asks about pending payments at least `finance.pending_poll_after_minutes` (10)
+  old, no more than `--limit` per run, those never asked first. A lookup that changed nothing waits 1 minute, then 2,
+  4 and so on up to `finance.recover_max_minutes` (360); a change starts over (`afina_payments.poll_attempts`,
+  `poll_next_at`). A provider that throws or a connection no longer active and bound as the payment was is asked
+  again after the pause.
+- **Replacing an abandoned checkout.** When a checkout retries an intent whose payment is still `awaiting_customer`
+  and old enough, `PaymentInitiator` asks the provider first (at most once a minute per payment). If it reports the
+  payment `EXPIRED`, `CANCELED` or failed, the payment fails and the retry opens the next attempt. A payment the
+  customer finished (`processing`) is never asked about or replaced there. Expired and canceled attempts do not count
+  towards `finance.max_failed_attempts`. aFina never decides alone that a checkout is abandoned.
+- **Late success.** Money for a replaced attempt that arrives after all is recorded like any capture, with its
+  `PaymentCaptured`, and fires `afina.PaymentCapturedAfterFailure` with `replaced: true`, so the order can be checked
+  and the second payment refunded.
+- **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
+  payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
+  package that sweeps its own; it never reads `afina_payments` itself.
 
 ## Internal payment sources
 
