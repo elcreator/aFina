@@ -461,3 +461,70 @@ it('does not take an order of another shop with the same local id', function () 
     expect(array_column($scoped, 'event_id'))->toBe([$own->event_id])
         ->and(array_column($any, 'event_id'))->toEqualCanonicalizing([$own->event_id, $other->event_id]);
 });
+
+it('lists a row naming the bare local id under an unknown key for review and does not erase it', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","note":"Jana Novakova"}');
+    afinaQa02Receipt('u2', '{"ref":{"who":42}}');
+    afinaQa02Receipt('u3', '{"buyer":"420","qty":4200}');
+    afinaQa02Receipt('t1', '{"customer_id":"42"}');
+
+    $found = $this->data->find($this->jana);
+    $review = $found['needs_review'];
+
+    expect(array_column($found['rows']['webhook_receipts'], 'id'))->toContain('t1')->not->toContain('u1')
+        ->and($review['webhook_receipts']['rows'])->toEqualCanonicalizing([['id' => 'u1', 'reason' => 'bare_local_id'], ['id' => 'u2', 'reason' => 'bare_local_id']])
+        ->and($review['webhook_receipts']['overflow'])->toBe(0);
+
+    $this->data->erase($this->jana, 'dpo', 'subject request');
+
+    expect(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBe('{"buyer":"42","note":"Jana Novakova"}')
+        ->and(DB::table('afina_webhook_receipts')->where('id', 't1')->value('body'))->toBeNull();
+});
+
+it('lists text that is not valid JSON and holds the quoted local id for review', function () {
+    afinaQa02Receipt('b1', '"customer_id":"42" broken');
+    afinaQa02Receipt('b3', 'order 420 broken');
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toContain(['id' => 'b1', 'reason' => 'not_json'])
+        ->and(array_column($review, 'id'))->not->toContain('b3');
+});
+
+it('lists a whole JSON value equal to a short external id of the subject for review', function () {
+    afinaQa02Receipt('x1', '{"payer":"cus_J"}');
+    afinaQa02Receipt('x2', '{"payer":"cus_JX"}');
+
+    $review = $this->data->find(new SubjectSelector([], ['cus_J']))['needs_review']['webhook_receipts']['rows'];
+
+    expect($review)->toBe([['id' => 'x1', 'reason' => 'short_external_id']]);
+});
+
+it('reads only the payload of an event for review, not its envelope', function () {
+    $this->publisher->publish(afinaQa02Event('product', '9', ['status' => 'active', 'quantity' => 1]));
+    $this->publisher->publish(afinaQa02Event('product', '8', ['status' => 'active', 'note' => 'none']));
+
+    $rows = $this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '1']]))['needs_review']['events']['rows'];
+
+    expect($rows)->toHaveCount(1)->and($rows[0]['reason'])->toBe('bare_local_id');
+});
+
+it('bounds the review list per location and counts the rest', function () {
+    for ($i = 0; $i < SubjectData::REVIEW_LIMIT + 3; $i++) {
+        afinaQa02Receipt('o' . $i, '{"buyer":"42"}');
+    }
+
+    $review = $this->data->find($this->jana)['needs_review']['webhook_receipts'];
+
+    expect($review['rows'])->toHaveCount(SubjectData::REVIEW_LIMIT)->and($review['overflow'])->toBe(3);
+});
+
+it('never puts row content into the review list', function () {
+    afinaQa02Receipt('u1', '{"buyer":"42","name":"Secret Person"}');
+
+    $review = $this->data->find($this->jana)['needs_review'];
+
+    expect(json_encode($review))->not->toContain('Secret Person')->not->toContain('buyer')
+        ->and(array_keys($review))->toBe(['events', 'webhook_receipts', 'facts', 'source_state', 'source_journal', 'documents'])
+        ->and(array_keys($review['webhook_receipts']['rows'][0]))->toBe(['id', 'reason']);
+});

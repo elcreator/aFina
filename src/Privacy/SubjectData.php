@@ -58,6 +58,19 @@ final class SubjectData
      */
     public const CONTRACTS = [PaymentContract::class, SubscriptionContract::class, DocumentContract::class];
 
+    /** Rows listed for review per location; the rest is only counted. */
+    public const REVIEW_LIMIT = 200;
+
+    /** Locations scanned for review: primary key and the JSON columns. */
+    private const REVIEWED = [
+        'events' => ['event_id', ['canonical_bytes']],
+        'webhook_receipts' => ['id', ['body']],
+        'facts' => ['fact_id', ['context']],
+        'source_state' => ['id', ['last_snapshot']],
+        'source_journal' => ['id', ['before', 'after']],
+        'documents' => ['id', ['recipient']],
+    ];
+
     public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
@@ -71,7 +84,10 @@ final class SubjectData
     }
 
     /**
-     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>}
+     * `needs_review` lists, per location, rows that hold an id of the subject without a typed match: never erased,
+     * only named by primary key and reason (bare_local_id, short_external_id, not_json) for an operator to check.
+     *
+     * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>}
      */
     public function find(SubjectSelector $subject): array
     {
@@ -121,10 +137,106 @@ final class SubjectData
             'documents' => $this->documents($db, $locals, $needles, $named),
         ];
 
-        return [
-            'identifiers' => $identifiers,
-            'rows' => array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows),
-        ];
+        $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
+
+        return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $this->review($db, $rows, $locals, $externals)];
+    }
+
+    /**
+     * Rows not found that still hold a local id of the subject as a JSON value (string or number) under any key,
+     * a short external id as a whole string value, or either id in text that is not valid JSON. An event is read
+     * by its payload only: its envelope holds a schema version and other entities' ids.
+     *
+     * @param array<string, list<array<string, mixed>>> $found
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals
+     * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int}>
+     */
+    private function review(DbConnection $db, array $found, array $locals, array $externals): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map(static fn (array $l) => $l[1], $locals), static fn (string $id) => $id !== '')));
+        $short = array_values(array_unique(array_filter(array_map(static fn (array $e) => $e[1], $externals),
+            static fn (string $id) => $id !== '' && mb_strlen($id) < self::NEEDLE_MIN && !str_contains($id, '@'))));
+        $probes = array_values(array_unique([...$ids, ...$short]));
+        $review = [];
+
+        foreach (self::REVIEWED as $location => [$key, $columns]) {
+            $review[$location] = ['rows' => [], 'overflow' => 0];
+            $table = 'afina_' . $location;
+
+            if ($probes === [] || ($location === 'documents' && !$db->getSchemaBuilder()->hasTable($table))) {
+                continue;
+            }
+
+            $known = array_flip(array_map('strval', array_column($found[$location], $key)));
+            $needles = [...$probes, ...array_map(static fn (string $p) => trim(json_encode($p, JSON_THROW_ON_ERROR), '"'), $probes)];
+
+            $db->table($table)->select([$key, ...$columns])
+                ->where(function (Builder $q) use ($columns, $needles) {
+                    foreach ($columns as $column) {
+                        $this->orContains($q, $column, $needles);
+                    }
+                })
+                ->chunkById(500, function ($chunk) use (&$review, $location, $key, $columns, $known, $ids, $short, $probes) {
+                    foreach ($chunk as $row) {
+                        $id = (string) $row->{$key};
+                        if (isset($known[$id])) {
+                            continue;
+                        }
+
+                        foreach ($columns as $column) {
+                            $reason = is_string($row->{$column}) ? self::uncertain($row->{$column}, $location === 'events', $ids, $short, $probes) : null;
+                            if ($reason !== null) {
+                                if (count($review[$location]['rows']) < self::REVIEW_LIMIT) {
+                                    $review[$location]['rows'][] = ['id' => $id, 'reason' => $reason];
+                                } else {
+                                    $review[$location]['overflow']++;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }, $key);
+        }
+
+        return $review;
+    }
+
+    /**
+     * @param list<string> $ids local ids
+     * @param list<string> $short short external ids
+     * @param list<string> $probes both
+     */
+    private static function uncertain(string $text, bool $payloadOnly, array $ids, array $short, array $probes): ?string
+    {
+        try {
+            $node = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            foreach ($probes as $probe) {
+                if (preg_match('/(?<![A-Za-z0-9_])' . preg_quote($probe, '/') . '(?![A-Za-z0-9_])/u', $text) === 1) {
+                    return 'not_json';
+                }
+            }
+
+            return null;
+        }
+
+        $node = $payloadOnly ? ($node['payload'] ?? null) : $node;
+        $reason = null;
+        $walk = static function (mixed $value) use (&$walk, &$reason, $ids, $short): void {
+            if (is_array($value)) {
+                foreach ($value as $v) {
+                    $walk($v);
+                }
+            } elseif ($reason === null && (is_string($value) || is_int($value)) && in_array((string) $value, $ids, true)) {
+                $reason = 'bare_local_id';
+            } elseif ($reason === null && is_string($value) && in_array($value, $short, true)) {
+                $reason = 'short_external_id';
+            }
+        };
+        $walk($node);
+
+        return $reason;
     }
 
     /** @return array<string, int> rows per location */
