@@ -319,3 +319,11 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   card, are refused. Known limit: sCommerce picks the
   order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
   button.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [Switch a payment method off](videos.md#switch-a-payment-method-off)
+- [Rename a payment method](videos.md#rename-a-payment-method)
+- [Site without sCommerce](videos.md#site-without-scommerce)

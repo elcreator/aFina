@@ -349,3 +349,11 @@ belong to a subscriptions package.
   for its consumer id to see every member.
 - **Orders of a period.** For the shop ledger and the Refund button, the order carries the invoice currency, the
   connection's environment in `meta.integration` and the connection's aFina payment method.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [The order's payments ledger](videos.md#the-orders-payments-ledger)
+- [Two payments, one order](videos.md#two-payments-one-order)
+- [Payments of an order](videos.md#payments-of-an-order)

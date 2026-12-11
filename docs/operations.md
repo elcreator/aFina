@@ -80,3 +80,9 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   jobs it buried with their remedy.
 
 The lease length and batch size are in the `jobs` section of `config/aFina.php`.
+
+## Video
+
+Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
+
+- [Overview](videos.md#overview)
