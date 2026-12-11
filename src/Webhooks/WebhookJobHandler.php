@@ -38,10 +38,12 @@ final class WebhookJobHandler implements JobHandlerInterface
             return JobOutcome::succeeded(['receipt' => $receipt->state]);
         }
 
-        if ($receipt->body === null || 'sha256:' . hash('sha256', $receipt->body) !== $receipt->body_hash) {
+        // The stored copy may be sanitised, so it is checked against its own hash; rows from before that column against body_hash.
+        if ($receipt->body === null || 'sha256:' . hash('sha256', $receipt->body) !== ($receipt->stored_body_hash ?? $receipt->body_hash)) {
             $this->receipts->mark($receiptId, 'quarantined', 'body_unavailable');
 
-            return JobOutcome::permanent('The receipt holds no intact body.', 'Enable webhooks.store_body before switching to the queued handoff.');
+            return JobOutcome::permanent('The receipt holds no intact body.',
+                'Enable webhooks.store_body before switching to the queued handoff, and keep webhooks.body_retention_hours longer than the queue can stall.');
         }
 
         try {

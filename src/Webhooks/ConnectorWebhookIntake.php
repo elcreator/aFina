@@ -87,9 +87,14 @@ final class ConnectorWebhookIntake
             }
 
             // A redelivery of something unprocessed or failed completes it; anything settled is just acknowledged.
-            if (in_array($receipt['state'], ['received', 'failed'], true)
-                && $this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
-                return self::retryLater();
+            if (in_array($receipt['state'], ['received', 'failed'], true)) {
+                if ($this->storeBody) {
+                    $this->receipts->restoreBody($receipt['id'], $verified, $request->rawBody);
+                }
+
+                if ($this->handOff($receipt['id'], $connection, $verified, $request->rawBody) === 'failed') {
+                    return self::retryLater();
+                }
             }
 
             return new WebhookResponse(200, ['status' => 'duplicate']);
@@ -118,6 +123,9 @@ final class ConnectorWebhookIntake
     /** The state the handoff left, or null when it does not report one (answered 2xx, as before). */
     private function handOff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): ?string
     {
+        // Inline and queued processors see the same bytes: the verifier's sanitised body when it gives one.
+        $rawBody = WebhookReceipts::storedBody($webhook, $rawBody);
+
         if ($this->handoff instanceof ReportingWebhookHandoff) {
             return $this->handoff->handoffReporting($receiptId, $connection, $webhook, $rawBody);
         }

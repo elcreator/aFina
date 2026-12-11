@@ -143,7 +143,7 @@ final class SubjectData
 
             foreach ($rows['webhook_receipts'] as $r) {
                 $summary['webhook_receipts'] += $db->table('afina_webhook_receipts')->where('id', $r['id'])->update([
-                    'body' => null, 'body_hash' => 'sha256:' . hash('sha256', 'erased:' . $r['id']), 'reason' => null, 'updated_at' => $now,
+                    'body' => null, 'body_hash' => 'sha256:' . hash('sha256', 'erased:' . $r['id']), 'stored_body_hash' => null, 'reason' => null, 'updated_at' => $now,
                 ]);
             }
 

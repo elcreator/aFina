@@ -143,10 +143,115 @@ it('keeps answering 2xx through a handoff that does not report its outcome', fun
         ->and($handoff->calls)->toBe(2);
 });
 
-it('stores the body only when enabled', function () {
-    ($this->make)(262144, true)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+/** A handoff that leaves the receipt `received`, as a queue would until its job runs. */
+function afinaIdleHandoff(): WebhookHandoff
+{
+    return new class implements WebhookHandoff {
+        public array $bodies = [];
 
-    expect(DB::table('afina_webhook_receipts')->value('body'))->not->toBeNull();
+        public function handoff(string $receiptId, Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->bodies[] = $rawBody;
+        }
+    };
+}
+
+/** Like AfinaHmacVerifier, but hands back the body without its `token` field for storage. */
+final class AfinaSanitisingVerifier implements ConnectorWebhookVerifierInterface
+{
+    public function verify(WebhookRequest $request, Connection $connection): VerifiedWebhook
+    {
+        $v = (new AfinaHmacVerifier())->verify($request, $connection);
+        $data = json_decode($request->rawBody, true);
+        unset($data['token']);
+
+        return new VerifiedWebhook($v->environment, $v->eventType, $v->eventId, $v->signedAt, $v->naturalKey, json_encode($data));
+    }
+}
+
+it('stores the body only when enabled', function () {
+    ($this->make)(262144, true, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x']));
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e2', 'type' => 'x']));
+
+    expect(DB::table('afina_webhook_receipts')->orderBy('dedup_key')->pluck('body')->all())->toBe(['{"id":"e1","type":"x"}', null]);
+});
+
+it('drops a stored body once the receipt is processed or quarantined, keeping its hash and size', function () {
+    $intake = ($this->make)(262144, true);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e2', 'type' => 'unknown']));
+    $rows = DB::table('afina_webhook_receipts')->orderBy('dedup_key')->get();
+
+    expect($rows->pluck('state')->all())->toBe(['processed', 'quarantined'])
+        ->and($rows->pluck('body')->all())->toBe([null, null])
+        ->and($rows[0]->body_hash)->toBe('sha256:' . hash('sha256', '{"id":"e1","type":"payment","receipt":"r1","amount":500}'))
+        ->and((int) $rows[0]->body_size)->toBe(56);
+});
+
+it('keeps the body of a failed receipt for its retry', function () {
+    afinaFlakyProcessor($this, 1);
+    ($this->make)(262144, true)->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'failed', 'body' => '{"id":"e1","type":"payment","receipt":"r1","amount":500}']);
+});
+
+it('purges unsettled bodies past body_retention_hours with afina:webhooks:purge-bodies', function () {
+    $this->app['config']->set('cms.settings.aFina.webhooks.body_retention_hours', 24);
+    $intake = ($this->make)(262144, true, afinaIdleHandoff());
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'old', 'type' => 'x']));
+    Carbon\Carbon::setTestNow('2026-12-07 09:00:00');
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'new', 'type' => 'x']));
+    DB::table('afina_webhook_receipts')->where('dedup_key', 'old')->update(['state' => 'failed']);
+    Carbon\Carbon::setTestNow('2026-12-07 10:30:00');
+
+    $command = new Elcreator\aFina\Console\WebhookBodiesPurgeCommand();
+    $command->setLaravel($this->app);
+    $command->setInput(new Symfony\Component\Console\Input\ArrayInput(['--limit' => 1], $command->getDefinition()));
+    $command->setOutput(new Illuminate\Console\OutputStyle(new Symfony\Component\Console\Input\ArrayInput([]), $out = new Symfony\Component\Console\Output\BufferedOutput()));
+    $code = $command->handle($this->receipts);
+    Carbon\Carbon::setTestNow();
+    $rows = DB::table('afina_webhook_receipts')->orderBy('dedup_key')->get()->keyBy('dedup_key');
+
+    expect($code)->toBe(0)->and($out->fetch())->toContain('cleared 1 bodies')
+        ->and($rows['old']->body)->toBeNull()->and($rows['old']->state)->toBe('failed')->and($rows['old']->body_hash)->toStartWith('sha256:')
+        ->and($rows['new']->body)->toBe('{"id":"new","type":"x"}');
+});
+
+it('schedules afina:webhooks:purge-bodies hourly', function () {
+    afinaSchedule($this->app);
+    $provider = new Elcreator\aFina\aFinaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+    Illuminate\Console\Application::forgetBootstrappers();
+    $events = afinaScheduled($this->app, 'afina:webhooks:purge-bodies');
+
+    expect($events)->toHaveCount(1)->and($events[0]->expression)->toBe('0 * * * *');
+});
+
+it('stores and processes the sanitised body a verifier hands back, deduplicating on the raw bytes', function () {
+    $this->registry->register('dolibarr', new AfinaSanitisingVerifier(), $this->processor);
+    $handoff = afinaIdleHandoff();
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'token' => 'kofi-verification-secret'];
+    $raw = json_encode($body);
+
+    ($this->make)(262144, true, $handoff)->handle($this->connection->publicId(), afinaSigned($body));
+    $conflict = ($this->make)(262144, true, $handoff)->handle($this->connection->publicId(), afinaSigned(['token' => 'other'] + $body));
+    $row = DB::table('afina_webhook_receipts')->first();
+
+    expect($row->body)->toBe('{"id":"e1","type":"payment","receipt":"r1","amount":500}')
+        ->and($row->body_hash)->toBe('sha256:' . hash('sha256', $raw))
+        ->and((int) $row->body_size)->toBe(strlen($raw))
+        ->and($row->stored_body_hash)->toBe('sha256:' . hash('sha256', $row->body))
+        ->and($handoff->bodies)->toBe([$row->body])
+        ->and($conflict->status)->toBe(409);
+});
+
+it('keeps the raw body and its hash without a sanitiser', function () {
+    ($this->make)(262144, true, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'x', 'token' => 't']));
+    $row = DB::table('afina_webhook_receipts')->first();
+
+    expect($row->body)->toBe('{"id":"e1","type":"x","token":"t"}')->and($row->stored_body_hash)->toBe($row->body_hash);
 });
 
 it('answers 4xx and writes no receipt for a bad signature', function () {
@@ -470,4 +575,57 @@ it('quarantines a queued webhook whose receipt holds no body', function () {
         ->and(DB::table('afina_jobs')->value('last_error'))->toContain('no intact body')
         ->and(DB::table('afina_jobs')->value('remedy'))->toContain('store_body')
         ->and($this->processor->results)->toBe([]);
+});
+
+it('processes the sanitised body on the queue, checked against its own hash, and drops it after', function () {
+    $this->registry->register('dolibarr', new AfinaSanitisingVerifier(), $seen = new class ($this->processor) implements ConnectorWebhookProcessorInterface {
+        public array $bodies = [];
+
+        public function __construct(private AfinaFactProcessor $inner)
+        {
+        }
+
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            $this->bodies[] = $rawBody;
+            $this->inner->process($connection, $webhook, $rawBody);
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'token' => 'secret']));
+    $report = $worker->run();
+
+    expect($report->succeeded)->toBe(1)
+        ->and($seen->bodies)->toBe(['{"id":"e1","type":"payment","receipt":"r1","amount":500}'])
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('checks a body stored before stored_body_hash existed against body_hash', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['stored_body_hash' => null]);
+
+    expect($worker->run()->succeeded)->toBe(1)->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed');
+});
+
+it('restores an expired body on a redelivery so the queued job can still run', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    afinaFlakyProcessor($this, 1);
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $worker->run();
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $purged = DB::table('afina_webhook_receipts')->value('body');
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    afinaAdvance(30);
+    $worker->run();
+    Carbon\Carbon::setTestNow();
+
+    expect($purged)->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'body' => null])
+        ->and($this->processor->results)->toHaveCount(1);
 });
