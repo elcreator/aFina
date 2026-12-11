@@ -202,6 +202,9 @@ final class WebhookReceiver
         // Only a receipt still waiting moves into quarantine, and only that move tells listeners.
         $moved = $table()->where('id', $existing->id)->whereNotIn('status', $settled)
             ->update($flag + ['status' => ReceiptProcessor::QUARANTINED, 'lease_token' => null, 'lease_until' => null, 'quarantined_at' => $now]);
+        // A receipt waiting for the account binding was never announced: this is its move into quarantine.
+        $moved = $moved ?: $table()->where('id', $existing->id)->where('status', ReceiptProcessor::QUARANTINED)
+            ->where('last_error_code', PrebindReceipts::AWAITING)->update($flag + ['quarantined_at' => $now]);
 
         if ($moved === 1) {
             ReceiptProcessor::quarantined($existing, 'body_hash_mismatch');

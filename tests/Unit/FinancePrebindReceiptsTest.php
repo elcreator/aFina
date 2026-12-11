@@ -165,3 +165,44 @@ it('times a waiting webhook out after the configured days, for the operator only
         ->and($quarantine->replay($id, 'ops')['status'])->toBe('done')
         ->and(afinaPrebindCaptured())->toBe([1, 1]);
 });
+
+it('does not release a webhook past the waiting limit when the binding comes before the receipts run', function () {
+    ($this->deliver)(afinaFinanceBody('evt_2', 'payment.captured', $this->payment));
+    Carbon::setTestNow('2026-12-13 10:00:01'); // 7 days by default
+    ($this->bind)();
+
+    expect(($this->receipt)()->last_error_code)->toBe(PrebindReceipts::AWAITING)
+        ->and($this->app->make(ReceiptProcessor::class)->processDue())->toBe(0)
+        ->and(PrebindReceipts::expire(PrebindReceipts::DEFAULT_DAYS))->toBe(1)
+        ->and($this->seen->getArrayCopy())->toBe([PrebindReceipts::TIMEOUT])
+        ->and(afinaPrebindCaptured())->toBe([0, 0]);
+});
+
+it('keeps the webhooks of a deleted connection until they time out, never replayable', function () {
+    ($this->deliver)(afinaFinanceBody('evt_2', 'payment.captured', $this->payment));
+    $this->repo->delete($this->connection->id(), $this->repo->get($this->connection->id())->configRevision());
+    $id = (int) ($this->receipt)()->id;
+
+    expect(($this->receipt)()->last_error_code)->toBe(PrebindReceipts::AWAITING);
+
+    Carbon::setTestNow('2026-12-14 10:00:00');
+
+    expect(PrebindReceipts::expire(PrebindReceipts::DEFAULT_DAYS))->toBe(1)
+        ->and(($this->receipt)()->last_error_code)->toBe(PrebindReceipts::TIMEOUT)
+        ->and($this->seen->getArrayCopy())->toBe([PrebindReceipts::TIMEOUT])
+        ->and(fn () => (new ReceiptQuarantine($this->app->make(ReceiptProcessor::class)))->replay($id, 'ops'))
+        ->toThrow(FinanceException::class, 'waits for its connection\'s account to be bound');
+});
+
+it('announces a waiting webhook redelivered with another body and never releases it', function () {
+    ($this->deliver)(afinaFinanceBody('evt_2', 'payment.captured', $this->payment));
+    $second = ($this->deliver)(afinaFinanceBody('evt_2', 'payment.captured', $this->payment, ['occurred_at' => '2026-12-06T09:59:30.000Z']));
+    ($this->bind)();
+
+    expect($second->outcome)->toBe('quarantined')
+        ->and(($this->receipt)()->last_error_code)->toBe('body_hash_mismatch')
+        ->and(($this->receipt)()->status)->toBe('quarantined')
+        ->and($this->seen->getArrayCopy())->toBe(['body_hash_mismatch'])
+        ->and($this->app->make(ReceiptProcessor::class)->processDue())->toBe(0)
+        ->and(afinaPrebindCaptured())->toBe([0, 0]);
+});
