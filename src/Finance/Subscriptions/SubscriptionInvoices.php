@@ -20,6 +20,7 @@ use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
+use Elcreator\aFina\Finance\Payments\TransactionJournal;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -203,14 +204,8 @@ final class SubscriptionInvoices
 
         $this->lockRemote($connection->id(), $fact->remotePaymentId);
 
-        // Same query as the journal's duplicate check, so no payment is opened for a capture it would skip.
-        $journaled = DB::table('afina_transactions')
-            ->where('provider', $connection->provider())
-            ->where('account_key', $connection->accountKey())
-            ->where('environment', $connection->environment())
-            ->where('provider_fact_id', $fact->providerFactId)
-            ->where('type', FactKind::CAPTURE->value)
-            ->first();
+        // The journal's own lookup, so a capture journaled already links the payment holding it instead of opening one.
+        $journaled = TransactionJournal::find($connection->provider(), $connection->accountKey(), $connection->environment(), $fact->providerFactId, FactKind::CAPTURE);
 
         $existing = $journaled !== null
             ? DB::table('afina_payments')->where('id', $journaled->payment_id)->lockForUpdate()->first()

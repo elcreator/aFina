@@ -13,6 +13,7 @@ use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
+use Elcreator\aFina\Finance\Payments\TransactionJournal;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -57,10 +58,10 @@ final class InternalPayments
         }
 
         $key = self::key($capture);
-        $existing = DB::table('afina_payments')->where('create_operation_key', $key)->lockForUpdate()->first();
 
-        if ($existing !== null) {
-            return $this->existing($existing, $capture);
+        // A plain read first: a locking read of a row not there yet takes a gap lock that deadlocks two first inserts on InnoDB.
+        if (DB::table('afina_payments')->where('create_operation_key', $key)->exists()) {
+            return $this->existing(DB::table('afina_payments')->where('create_operation_key', $key)->lockForUpdate()->first(), $capture);
         }
 
         try {
@@ -142,15 +143,9 @@ final class InternalPayments
             throw new FinanceException('The internal capture does not make a valid event, e.g. its time is far ahead: ' . $e->getMessage());
         }
 
-        DB::table('afina_transactions')->insert([
+        TransactionJournal::insert($payment, '', FactKind::CAPTURE, [
             'uuid' => $transaction->uuid,
             'fact_id' => $transaction->fact_id,
-            'payment_id' => $payment->id,
-            'connection_id' => '',
-            'provider' => $capture->source,
-            'account_key' => '',
-            'environment' => $capture->environment,
-            'type' => FactKind::CAPTURE->value,
             'amount_minor' => $money->amount_minor,
             'currency' => $money->currency,
             'provider_fact_id' => $capture->reference,
@@ -179,7 +174,8 @@ final class InternalPayments
             throw new FinanceException("Internal capture {$capture->source}/{$capture->reference} was already recorded with different arguments.");
         }
 
-        $transaction = DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', FactKind::CAPTURE->value)->first();
+        // A locking read: after a lost race a plain read of the caller's older snapshot misses the winner's row.
+        $transaction = TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE, true);
 
         return new InternalCaptureResult(self::DUPLICATE, $payment->uuid, $transaction->uuid, $transaction->fact_id, (string) $transaction->event_id);
     }

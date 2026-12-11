@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.subject.erase')]
-#[Description('DESTRUCTIVE, personal data, opt-in: erase one person\'s data in aFina (replaced by tombstones, audited). Cannot be undone. Off unless the owner enabled mcp.subject_tools. Only on the owner\'s explicit request; confirm=true after they agreed.')]
+#[Description('DESTRUCTIVE, personal data, opt-in: erase one person\'s data in aFina (replaced by tombstones, audited). Cannot be undone. Rows in needs_review are not erased; tell the owner to check them. Off unless the owner enabled mcp.subject_tools. Only on the owner\'s explicit request; confirm=true after they agreed.')]
 class SubjectEraseTool extends AfinaTool implements DestructiveSite, WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
