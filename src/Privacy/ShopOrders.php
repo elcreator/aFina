@@ -31,7 +31,7 @@ final class ShopOrders
         }
 
         // user_id 0 is every guest, and a non-numeric id fails against a numeric column on PostgreSQL.
-        $userIds = array_values(array_unique(array_map('intval', preg_grep('/^[1-9][0-9]{0,18}$/D', $userIds))));
+        $userIds = array_values(array_unique(array_map('intval', preg_grep('/^[1-9][0-9]{0,18}$/D', $userIds) ?: [])));
         $emails = array_values(array_unique(array_filter(array_map(static fn (string $e) => mb_strtolower(trim($e)), $emails), Erasures::isEmail(...))));
 
         if ($userIds === [] && $emails === []) {
@@ -46,9 +46,12 @@ final class ShopOrders
             $column = $q->getGrammar()->wrap('user_info');
             $text = $q->getConnection()->getDriverName() === 'pgsql' ? "cast({$column} as text)" : $column;
 
-            // A prefilter only: the email is confirmed in the decoded snapshot below.
+            // A prefilter only: the email is confirmed in the decoded snapshot below. Non-ASCII may be stored \u-escaped
+            // and SQLite lowers ASCII only, so such an address is prefiltered by its longest ASCII run.
             foreach ($emails as $email) {
-                $q->orWhereRaw("LOWER({$text}) LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $email) . '%']);
+                $runs = preg_split('/[^\x00-\x7F]+/', $email);
+                usort($runs, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
+                $q->orWhereRaw("LOWER({$text}) LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $runs[0]) . '%']);
             }
         });
 

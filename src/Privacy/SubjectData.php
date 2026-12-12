@@ -93,6 +93,7 @@ final class SubjectData
      * `needs_review` lists, per location, rows that hold an id of the subject without a typed match: never erased,
      * only named by primary key and reason (bare_local_id, short_external_id, not_json) for an operator to check.
      * The first page is listed in key order; `next` pages on through {@see review()}, null when nothing is left.
+     * With sCommerce, `scommerce.orders` lists the subject's orders, each also in needs_review as kept_by_scommerce.
      *
      * @return array{identifiers: list<string>, rows: array<string, list<array<string, mixed>>>, needs_review: array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>}
      */

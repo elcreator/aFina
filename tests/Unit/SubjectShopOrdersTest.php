@@ -96,6 +96,19 @@ it('finds the sCommerce orders of the subject by user id and by the email in the
         ->and($this->data->find(new SubjectSelector([['type' => 'customer', 'id' => '42']]))['rows'][ShopOrders::LOCATION])->toBe([]);
 });
 
+it('finds an order whose snapshot email has non-ASCII characters, escaped or not', function () {
+    afinaK67Tables();
+    DB::table('s_orders')->insert([
+        afinaK67Order(1, 0, 'jána@example.com'),
+        ['user_info' => json_encode(['email' => 'JÁNA@example.com'], JSON_UNESCAPED_UNICODE)] + afinaK67Order(2, 0, ''),
+        afinaK67Order(3, 0, 'jano@example.com'),
+    ]);
+
+    $orders = $this->data->find(new SubjectSelector([], ['jána@example.com']))['rows'][ShopOrders::LOCATION];
+
+    expect(array_column($orders, 'id'))->toBe(['1', '2']);
+});
+
 it('never writes to the sCommerce orders on erase and lists each for review', function () {
     afinaK67Tables();
     DB::table('s_orders')->insert([afinaK67Order(1, 42, 'jana@example.com'), afinaK67Order(2, 0, 'JANA@example.com'), afinaK67Order(3, 7, 'petr@example.com')]);
