@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: a data subject request by email alone reaches the Evolution CMS user. `afina:subject:find|export|erase
+  --email` without `--user`, and the admin and MCP subject tools with the new `email` argument, look the email up in
+  `user_attributes` (any case) and add each match as `evo_user:<id>`. One match is the `user_id` sent in
+  `evo.SubjectData`; several are refused while other packages would be asked, as two `--user` are. The matched users
+  are printed, or returned as `evo_users_by_email`.
 - Added: an `evo.SubjectData` erase answer may carry `needs_review` rows (location, id, reason); the core keeps them in
   `afina_erasures.needs_review` as `<package>:<location>` and prints them with its own list.
 - Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
