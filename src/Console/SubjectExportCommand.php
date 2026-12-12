@@ -27,6 +27,10 @@ class SubjectExportCommand extends SubjectCommand
 
         $export = $data->export($subject);
 
+        if ($this->emailUsers() !== []) {
+            $export['evo_users_by_email'] = $this->emailUsers();
+        }
+
         if (SharedSubject::shares('export')) {
             $export['packages'] = $shared->ask('export', $this->sharedSubject(), false);
         } elseif (SharedSubject::hasListeners()) {

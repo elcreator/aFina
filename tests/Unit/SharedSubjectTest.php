@@ -291,3 +291,91 @@ it('keeps the needs_review rows of a package answer in the erasure record and th
         ->and($stored['aVoucher:avoucher_notes'])->toBe(['rows' => [['id' => '17', 'reason' => 'bare_local_id']], 'overflow' => 0, 'next' => null])
         ->and($out)->toContain('avoucher_notes');
 });
+
+/** Evolution CMS user profiles; row ids differ from the user ids (internalKey) on purpose. */
+function afinaK66Users(array $users): void
+{
+    Illuminate\Support\Facades\Schema::create('user_attributes', function (Illuminate\Database\Schema\Blueprint $t) {
+        $t->increments('id');
+        $t->unsignedInteger('internalKey')->default(0);
+        $t->string('email')->default('');
+    });
+    DB::table('user_attributes')->insert(array_map(static fn (string $email, int $key) => ['internalKey' => $key, 'email' => $email], $users, array_keys($users)));
+}
+
+it('names the Evolution CMS user an email belongs to, in any case, to other packages and to aFina', function () {
+    afinaK66Users([7 => 'jana_x@example.com', 42 => 'Jana@Example.COM', 0 => 'jana@example.com']);
+
+    [$code, $out] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'JANA@example.com']);
+
+    expect($code)->toBe(0)
+        ->and($this->package->asked[0]['subject'])->toBe(['email' => 'JANA@example.com', 'user_id' => '42', 'external_ids' => []])
+        ->and($out)->toContain('Evolution CMS user 42 matched by --email.')
+        ->and($out)->toContain('external_refs     1')->toContain('events            1');
+
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    [$exportCode, $exportOut] = afinaK30Subject(new SubjectExportCommand(), ['--email' => 'jana@example.com']);
+    $export = json_decode($exportOut, true);
+
+    expect($exportCode)->toBe(0)
+        ->and($export['evo_users_by_email'])->toBe(['42'])
+        ->and($export['locations']['external_refs'])->toHaveCount(1)
+        ->and($this->package->asked[1]['subject']['user_id'])->toBe('42');
+});
+
+it('asks no user when no Evolution CMS user has the email, and looks none up when a user is named', function () {
+    afinaK66Users([43 => 'jana@example.com']);
+
+    [, $none] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'nobody@example.com']);
+    [$code, $named] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'jana@example.com', '--user' => '42']);
+
+    expect($code)->toBe(0)
+        ->and(array_column($this->package->asked, 'subject'))->toBe([
+            ['email' => 'nobody@example.com', 'user_id' => null, 'external_ids' => []],
+            ['email' => 'jana@example.com', 'user_id' => '42', 'external_ids' => []],
+        ])
+        ->and($none)->not->toContain('matched by --email')
+        ->and($named)->not->toContain('matched by --email');
+});
+
+it('runs the erase dry run for the user an email matched and changes nothing', function () {
+    afinaK66Users([42 => 'jana@example.com']);
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [$code, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com']);
+
+    expect($code)->toBe(1)
+        ->and($this->package->asked[0])->toBe([
+            'action' => 'erase',
+            'subject' => ['email' => 'jana@example.com', 'user_id' => '42', 'external_ids' => []],
+            'dry_run' => true,
+        ])
+        ->and($out)->toContain('Evolution CMS user 42 matched by --email.')->toContain('external_refs     1')->toContain('Nothing erased')
+        ->and($this->package->held)->toBe(2)
+        ->and(DB::table('afina_erasures')->count())->toBe(0)
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+});
+
+it('refuses an email two Evolution CMS users share while other packages would be asked, as for two users', function () {
+    afinaK66Users([43 => 'jana@example.com', 42 => 'JANA@example.com']);
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $erase = ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request'];
+
+    [$findCode, $findOut] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'jana@example.com']);
+    [$code] = afinaK30Subject(new SubjectEraseCommand(), $erase);
+
+    expect($findCode)->toBe(1)->and($code)->toBe(1)
+        ->and($findOut)->toContain('--email matches Evolution CMS users 42, 43')->toContain('name one with --user')
+        ->and($findOut)->not->toContain('jana@')
+        ->and($this->package->asked)->toBe([])
+        ->and(DB::table('afina_erasures')->count())->toBe(0);
+
+    // Not shared while sharing is off: aFina erases for both users as for two --user.
+    $this->app['config']->set(SharedSubject::SETTING, false);
+    [$offCode, $offOut] = afinaK30Subject(new SubjectEraseCommand(), $erase);
+
+    expect($offCode)->toBe(0)
+        ->and($offOut)->toContain('Evolution CMS users 42, 43 matched by --email.')
+        ->and(DB::table('afina_erasures')->count())->toBe(1)
+        ->and(DB::table('afina_external_refs')->count())->toBe(0);
+});

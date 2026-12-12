@@ -29,6 +29,8 @@ class SubjectEraseCommand extends SubjectCommand
             return self::FAILURE;
         }
 
+        $this->emailUsersLine();
+
         if (!$this->option('force')) {
             $found = $data->find($subject);
             foreach ($found['rows'] as $location => $rows) {

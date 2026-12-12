@@ -20,6 +20,7 @@ class SubjectFindCommand extends SubjectCommand
             return self::FAILURE;
         }
 
+        $this->emailUsersLine();
         $found = $data->find($subject);
         foreach ($found['rows'] as $location => $rows) {
             $this->line(sprintf('%-17s %d', $location, count($rows)));

@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Console;
 
+use Elcreator\aFina\Privacy\CmsUsers;
 use Elcreator\aFina\Privacy\SharedSubject;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Illuminate\Console\Command;
@@ -9,7 +10,8 @@ use Illuminate\Console\Command;
 /**
  * Shared subject options of afina:subject:find|export|erase. `--email` and `--user` (or
  * `--local=evo_user:<id>`) also name the subject to other packages (evo.SubjectData); here the email
- * is matched like an external id and the user as the local identity `evo_user:<id>`.
+ * is matched like an external id and the user as the local identity `evo_user:<id>`. Without a user named, the
+ * Evolution CMS users holding that email stand for it ({@see CmsUsers}).
  */
 abstract class SubjectCommand extends Command
 {
@@ -23,6 +25,9 @@ abstract class SubjectCommand extends Command
         {--user= : Evolution CMS user id, also asked of other packages}
         {--provider= : Limit refs to a provider}';
 
+    /** @var list<string>|null users matched by --email, looked up once per run */
+    private ?array $emailUsers = null;
+
     protected function subject(): ?SubjectSelector
     {
         $email = $this->email();
@@ -35,14 +40,17 @@ abstract class SubjectCommand extends Command
         }
 
         if (count($this->userIds()) > 1 && SharedSubject::hasListeners() && SharedSubject::shares(static::SHARED_ACTION)) {
-            $this->error('Other packages are asked about one Evolution CMS user at a time: name one user per run.');
+            $this->error($this->emailUsers() === []
+                ? 'Other packages are asked about one Evolution CMS user at a time: name one user per run.'
+                : sprintf('--email matches Evolution CMS users %s, and other packages are asked about one user at a time: name one with --user.', implode(', ', $this->emailUsers())));
 
             return null;
         }
 
         try {
             return SubjectSelector::parse(
-                [...array_map('strval', (array) $this->option('local')), ...($user === null ? [] : ['evo_user:' . $user])],
+                [...array_map('strval', (array) $this->option('local')), ...($user === null ? [] : ['evo_user:' . $user]),
+                    ...array_map(static fn (string $id) => 'evo_user:' . $id, $this->emailUsers())],
                 [...array_map('strval', (array) $this->option('external')), ...($email === null ? [] : [$email])],
                 (string) $this->option('provider'),
             );
@@ -60,11 +68,42 @@ abstract class SubjectCommand extends Command
     }
 
     /**
-     * The Evolution CMS user ids the subject is named by: --user and any --local=evo_user:<id>.
+     * The Evolution CMS user ids the subject is named by: --user and any --local=evo_user:<id>, else the users --email matches.
      *
      * @return list<string>
      */
     private function userIds(): array
+    {
+        return $this->namedUsers() ?: $this->emailUsers();
+    }
+
+    /**
+     * Users matched by --email when no user is named; empty otherwise.
+     *
+     * @return list<string>
+     */
+    protected function emailUsers(): array
+    {
+        if ($this->emailUsers === null) {
+            $email = $this->email();
+            $this->emailUsers = is_string($email) && $this->namedUsers() === [] ? CmsUsers::idsByEmail($email) : [];
+        }
+
+        return $this->emailUsers;
+    }
+
+    /** Which users --email matched; nothing when none did or a user was named. */
+    protected function emailUsersLine(): void
+    {
+        $ids = $this->emailUsers();
+
+        if ($ids !== []) {
+            $this->line(sprintf('Evolution CMS user%s %s matched by --email.', count($ids) > 1 ? 's' : '', implode(', ', $ids)));
+        }
+    }
+
+    /** @return list<string> */
+    private function namedUsers(): array
     {
         $ids = $this->user() ? [$this->user()] : [];
 
