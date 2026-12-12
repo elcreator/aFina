@@ -2,6 +2,7 @@
 
 use Elcreator\aFina\Console\SubjectEraseCommand;
 use Elcreator\aFina\Console\SubjectFindCommand;
+use Elcreator\aFina\Privacy\CmsUsers;
 use Elcreator\aFina\Privacy\ShopOrders;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
@@ -195,4 +196,39 @@ it('finds guest orders by the profile email of a user named only by id', functio
     $orders = $this->data->find(new SubjectSelector([['type' => 'evo_user', 'id' => '42']]))['rows'][ShopOrders::LOCATION];
 
     expect(array_column($orders, 'id'))->toBe(['1'])->and($orders[0]['matched_by'])->toBe(['email']);
+});
+
+it('reads the profile email and the orders from the selected connection, not the default one', function () {
+    afinaK67Tables();
+    DB::table('s_orders')->insert([afinaK67Order(1, 0, 'default@example.com')]);
+    DB::table('user_attributes')->insert(['internalKey' => 42, 'email' => 'default@example.com']);
+
+    DB::connectUsing('other', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+    $other = Schema::connection('other');
+    $other->create('s_orders', function (Blueprint $t) {
+        $t->id();
+        $t->string('uuid')->nullable();
+        $t->unsignedBigInteger('user_id')->default(0);
+        $t->text('user_info')->nullable();
+        $t->decimal('cost', 12, 5)->default(0);
+        $t->timestamps();
+        $t->softDeletes();
+    });
+    $other->create('user_attributes', function (Blueprint $t) {
+        $t->increments('id');
+        $t->unsignedInteger('internalKey')->default(0);
+        $t->string('email')->default('');
+    });
+    DB::connection('other')->table('s_orders')->insert([afinaK67Order(7, 0, 'other@example.com')]);
+    DB::connection('other')->table('user_attributes')->insert(['internalKey' => 42, 'email' => 'other@example.com']);
+
+    $shopOrders = new ReflectionMethod(SubjectData::class, 'shopOrders');
+    $locals = [['evo_user', '42', 'x']];
+    $viaOther = $shopOrders->invoke(null, $locals, [], 'other');
+    $viaDefault = $shopOrders->invoke(null, $locals, [], null);
+
+    expect(array_column($viaOther, 'id'))->toBe(['7'])
+        ->and(array_column($viaDefault, 'id'))->toBe(['1'])
+        ->and(CmsUsers::idsByEmail('other@example.com', 'other'))->toBe(['42'])
+        ->and(CmsUsers::idsByEmail('other@example.com'))->toBe([]);
 });

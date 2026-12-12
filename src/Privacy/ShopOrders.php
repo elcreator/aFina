@@ -24,9 +24,9 @@ final class ShopOrders
      * @return ?list<array{id: string, uuid: ?string, user_id: string, created_at: ?string, deleted_at: ?string, matched_by: list<string>}>
      *         null when sCommerce's order table is not there
      */
-    public static function find(array $userIds, array $emails): ?array
+    public static function find(array $userIds, array $emails, ?string $connection = null): ?array
     {
-        if (!Schema::hasTable('s_orders')) {
+        if (!Schema::connection($connection)->hasTable('s_orders')) {
             return null;
         }
 
@@ -38,7 +38,7 @@ final class ShopOrders
             return [];
         }
 
-        $query = DB::table('s_orders')->where(function (Builder $q) use ($userIds, $emails) {
+        $query = DB::connection($connection)->table('s_orders')->where(function (Builder $q) use ($userIds, $emails) {
             if ($userIds !== []) {
                 $q->orWhereIn('user_id', $userIds);
             }

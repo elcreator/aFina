@@ -21,19 +21,19 @@ final class CmsUsers
      *
      * @throws \OverflowException when more than LIMIT users share the email, so none is left out unnoticed
      */
-    public static function idsByEmail(string $email): array
+    public static function idsByEmail(string $email, ?string $connection = null): array
     {
         $email = mb_strtolower(trim($email));
 
         // An empty needle would match every user saved without an email.
-        if ($email === '' || !Schema::hasTable('user_attributes')) {
+        if ($email === '' || !Schema::connection($connection)->hasTable('user_attributes')) {
             return [];
         }
 
         // Equality, not LIKE: an underscore in an address must not match any character. The SQL only narrows the
         // rows: an accent-insensitive collation also matches é for e, so each email is compared again here.
         $ids = [];
-        $rows = DB::table('user_attributes')
+        $rows = DB::connection($connection)->table('user_attributes')
             ->select(['id', 'internalKey', 'email'])
             ->whereRaw('LOWER(email) = ?', [$email])
             ->where('internalKey', '>', 0)
@@ -54,5 +54,22 @@ final class CmsUsers
         }
 
         return $ids;
+    }
+
+    /**
+     * Profile emails of the users with these ids (`user_attributes.internalKey`), empty without the table.
+     *
+     * @param list<string> $userIds
+     * @return list<string>
+     */
+    public static function emailsByIds(array $userIds, ?string $connection = null): array
+    {
+        $ids = array_map('intval', preg_grep('/^[1-9][0-9]{0,18}$/D', $userIds) ?: []);
+
+        if ($ids === [] || !Schema::connection($connection)->hasTable('user_attributes')) {
+            return [];
+        }
+
+        return array_map('strval', DB::connection($connection)->table('user_attributes')->whereIn('internalKey', $ids)->pluck('email')->all());
     }
 }

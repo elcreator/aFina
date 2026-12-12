@@ -109,7 +109,7 @@ final class SubjectData
             $review[$location] = $this->scan($db, $location, $rows[$location], $match, null, self::REVIEW_LIMIT, true);
         }
 
-        $orders = self::shopOrders($locals, $externals);
+        $orders = self::shopOrders($locals, $externals, $this->connection);
         if ($orders !== null) {
             $rows[ShopOrders::LOCATION] = $orders;
             $review += self::orderReview($orders);
@@ -145,16 +145,14 @@ final class SubjectData
      * @param list<array{0: string, 1: string, 2: string}> $locals
      * @param list<array{0: ?string, 1: string}> $externals
      */
-    private static function shopOrders(array $locals, array $externals): ?array
+    private static function shopOrders(array $locals, array $externals, ?string $connection): ?array
     {
         $users = array_map(static fn (array $l) => $l[1], array_filter($locals, static fn (array $l) => $l[0] === 'evo_user'));
 
         // A user named only by id still has guest orders under the email of their profile.
-        $profile = $users !== [] && Schema::hasTable('user_attributes')
-            ? DB::table('user_attributes')->whereIn('internalKey', array_map('intval', preg_grep('/^[1-9][0-9]{0,18}$/D', array_values($users)) ?: []))->pluck('email')->all()
-            : [];
+        $profile = CmsUsers::emailsByIds(array_values($users), $connection);
 
-        return ShopOrders::find(array_values($users), [...array_column($externals, 1), ...array_map('strval', $profile)]);
+        return ShopOrders::find(array_values($users), [...array_column($externals, 1), ...$profile], $connection);
     }
 
     /**
@@ -618,7 +616,7 @@ final class SubjectData
                 $review[$location] = ['rows' => $first, 'overflow' => $overflow, 'next' => $overflow > 0 ? $first[self::REVIEW_LIMIT - 1]['id'] : null];
             }
 
-            $orders = self::shopOrders($locals, $externals) ?? [];
+            $orders = self::shopOrders($locals, $externals, $this->connection) ?? [];
             $review += self::orderReview($orders);
 
             $now = Carbon::now();
