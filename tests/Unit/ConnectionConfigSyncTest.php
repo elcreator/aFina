@@ -37,7 +37,7 @@ it('creates a config-managed connection with its secret from the environment and
         ->and($c->managedBy())->toBe('config')
         ->and($c->type())->toBe('erp')
         ->and($c->status())->toBe('active')
-        ->and($c->config())->toBe(['base_url' => 'https://erp.example.test', 'timeout' => 10])
+        ->and(afinaCanon($c->config()))->toBe(afinaCanon(['base_url' => 'https://erp.example.test', 'timeout' => 10]))
         ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER])
         ->and(FakeConnector::$calls)->toBe(1)
         ->and(json_encode($report))->not->toContain(AFINA_MCP_MARKER);
@@ -87,7 +87,7 @@ it('never writes back a status read before a settings change, and takes a connec
     $moved = false;
     // A connector pauses the connection after the sync read it and before the sync writes.
     DB::listen(function ($query) use (&$moved, $c) {
-        if (!$moved && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"config_key" = ?')) {
+        if (!$moved && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select') && str_contains(afinaPlainSql($query->sql), 'config_key = ?')) {
             $moved = true;
             $this->repo->transitionStatus($c->id(), 'paused', 'rate_limited');
         }

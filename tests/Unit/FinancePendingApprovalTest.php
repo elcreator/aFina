@@ -431,13 +431,18 @@ it('keeps a final capture unapplied when the reversal reported with it cannot be
     afinaLookupPoll();
     AfinaLookupProvider::$answer = [afinaLookupFact(FactKind::CAPTURE, 4000, 'cap-2'), afinaLookupFact(FactKind::CAPTURE_REVERSED, 4000, 'rev-2', 'cap-2')];
     // The worker fails between the capture and its reversal.
-    DB::statement("CREATE TRIGGER afina_test_no_refund BEFORE INSERT ON afina_transactions WHEN NEW.type = 'refund' BEGIN SELECT RAISE(ABORT, 'down'); END");
+    $allow = afinaRefuseInserts('afina_transactions', 'type', 'refund');
     Carbon::setTestNow('2026-12-06 10:11:00');
 
-    expect(afinaLookupPoll())->toBe(0)
+    try {
+        $polled = afinaLookupPoll();
+    } finally {
+        $allow();
+    }
+
+    expect($polled)->toBe(0)
         ->and([afinaFinancePayment($uuid)->status, (int) afinaFinancePayment($uuid)->captured_minor])->toBe([PaymentStatus::PARTIALLY_CAPTURED, 2000]);
 
-    DB::statement('DROP TRIGGER afina_test_no_refund');
     Carbon::setTestNow('2026-12-06 10:20:00');
 
     expect(afinaLookupPoll())->toBe(1);
@@ -523,7 +528,7 @@ it('records a reversal of a capture a notification commits while the lookup wait
     // The notification holds the payment lock: the lookup's first read of the payment or its captures returns only
     // once it has committed the final capture. Fired after that read, as a lock wait ends after the commit.
     DB::listen(function ($query) use (&$armed, &$fired, $uuid) {
-        if (!$armed || $fired || !preg_match('/from "afina_(payments|transactions)"/', $query->sql)) {
+        if (!$armed || $fired || !preg_match('/from afina_(payments|transactions)\b/', afinaPlainSql($query->sql))) {
             return;
         }
 

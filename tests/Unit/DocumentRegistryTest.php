@@ -158,8 +158,8 @@ it('keeps a provider identifier once set and refuses another value', function ()
     $id = afinaDocRegistry()->record(afinaDocInvoice(identifiers: ['peppol_message_id' => 'msg-1']))->document->id;
 
     expect(fn () => afinaDocRegistry()->amend($id, identifiers: ['peppol_message_id' => 'msg-2']))->toThrow(DocumentConflictException::class)
-        ->and(afinaDocRegistry()->amend($id, identifiers: ['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001'])->identifiers)
-        ->toBe(['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001']);
+        ->and(afinaCanon(afinaDocRegistry()->amend($id, identifiers: ['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001'])->identifiers))
+        ->toBe(afinaCanon(['peppol_message_id' => 'msg-1', 'payment_reference' => 'VS20270001']));
 });
 
 it('keeps the legal number unique per issuer and series, apart from the order number and the external id', function () {
@@ -257,7 +257,7 @@ it('publishes thin events that keep the contract, wake parked deliveries of the 
     expect($event->event_type)->toBe(DocumentContract::ISSUED)
         ->and($event->source . '/' . $event->source_entity_type)->toBe('afina/legal_document')
         ->and(array_keys($event->payload))->toEqualCanonicalizing(DocumentContract::MEMBERS[DocumentContract::ISSUED])
-        ->and($event->payload['orders'])->toEqual([['commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => '42']])
+        ->and(afinaCanon($event->payload['orders']))->toBe(afinaCanon([['commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => '42']]))
         ->and($event->payload['issue_date'])->toBe('2027-01-15')
         ->and(json_encode($event->payload))->not->toContain('FA-2027-0001')
         ->and(json_encode($event->payload))->not->toContain('2021234567')
@@ -414,7 +414,7 @@ it('refuses an issued report for a draft that was cancelled without being issued
 it('takes the stream counter before the wake signal counter when it records a document linked to an order', function () {
     $counters = [];
     DB::listen(function ($query) use (&$counters) {
-        if (str_starts_with(strtolower($query->sql), 'update "afina_sequences"') && !in_array($query->bindings[0] ?? null, $counters, true)) {
+        if (str_starts_with(afinaPlainSql(strtolower($query->sql)), 'update afina_sequences') && !in_array($query->bindings[0] ?? null, $counters, true)) {
             $counters[] = $query->bindings[0] ?? null;
         }
     });

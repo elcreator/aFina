@@ -926,7 +926,7 @@ it('does not requeue a resolved capture that a newer error stopped again during 
     $uuid = afinaApprovalStopped();
     $stopped = false;
     DB::listen(static function ($query) use ($uuid, &$stopped): void {
-        if (!$stopped && str_contains($query->sql, 'capture_error_review"')) {
+        if (!$stopped && preg_match('/capture_error_review[`"]/', $query->sql)) {
             $stopped = true;
             CaptureErrors::store(DB::table('afina_payments')->where('uuid', $uuid), 'capture_mismatch');
         }

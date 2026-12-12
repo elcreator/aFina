@@ -63,6 +63,8 @@ function afinaK32Orders(array $orders): void
     foreach (array_chunk($rows, 100) as $chunk) {
         DB::table('s_orders')->insert($chunk);
     }
+
+    afinaSyncSequence('s_orders');
 }
 
 /** $n orders 1..$n, created over the year before, all touched two minutes before AFINA_K32_NOW. */
@@ -120,7 +122,7 @@ beforeEach(function () {
         $t->char('currency', 3)->default('EUR');
         $t->integer('payment_status')->default(0);
         $t->integer('status')->default(1);
-        $t->text('meta')->nullable();
+        $t->json('meta')->nullable();
         $t->timestamps();
         $t->softDeletes();
     });
@@ -165,10 +167,10 @@ it('publishes nothing on the first scan of a shop with 500 orders and records th
 
     expect($scanner->scan())->toBe(0)
         ->and(afinaK32Events())->toBe([])
-        ->and(afinaK32Cursor())->toBe([
+        ->and(afinaCanon(afinaK32Cursor()))->toBe(afinaCanon([
             'updated_at' => '2026-12-06 09:58:00', 'id' => 499, 'baseline_at' => AFINA_K32_NOW, 'baseline_id' => 500,
             'baseline_updated_at' => '2026-12-06 09:58:00', 'baseline_cursor_id' => 499,
-        ])
+        ]))
         ->and($scanner->baseline())->toBe(['at' => AFINA_K32_NOW, 'id' => 500]);
 
     // The overlap re-read reaches back five minutes, past the baseline: it must stay at the baseline.
@@ -251,9 +253,9 @@ it('keeps scanning from a cursor saved before K32, without a baseline, as before
 
     expect($scanner->scan(2))->toBe(2)
         ->and($scanner->scan(2))->toBe(1)
-        ->and(afinaK32Cursor())->toBe(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
+        ->and(afinaCanon(afinaK32Cursor()))->toBe(afinaCanon(['updated_at' => '2026-12-06 09:55:00', 'id' => 0]))
         ->and($scanner->scan(10))->toBe(0)
-        ->and(afinaK32Cursor())->toBe(['updated_at' => '2026-12-06 09:55:00', 'id' => 0])
+        ->and(afinaCanon(afinaK32Cursor()))->toBe(afinaCanon(['updated_at' => '2026-12-06 09:55:00', 'id' => 0]))
         ->and($scanner->baseline())->toBeNull();
 
     // Without a baseline the backfill reaches up to the highest id when it starts.

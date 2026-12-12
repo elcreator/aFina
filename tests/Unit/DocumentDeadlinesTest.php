@@ -262,7 +262,7 @@ function afinaAfterWatcherRead(Closure $then): void
     $done = false;
 
     DB::listen(function ($query) use (&$done, $then) {
-        if (!$done && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'from "afina_documents" where "id"')) {
+        if (!$done && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select') && str_contains(afinaPlainSql($query->sql), 'from afina_documents where id')) {
             $done = true;
             $then();
         }

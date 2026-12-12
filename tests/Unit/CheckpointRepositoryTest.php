@@ -56,7 +56,7 @@ it('reads and moves a row a package wrote directly, keeping its other cursor key
 
     expect($moved->cursor)->toBe(['to_seq' => 6, 'digest' => 'x'])
         ->and($moved->revision)->toBe(2)
-        ->and(DB::table('afina_checkpoints')->value('id'))->toBe('cp-1');
+        ->and(rtrim(DB::table('afina_checkpoints')->value('id')))->toBe('cp-1');
 });
 
 it('keeps scopes apart and runs a locked change that may decline to save', function () {

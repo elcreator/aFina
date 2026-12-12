@@ -297,13 +297,13 @@ it('issues a state under the connection row lock, so a start cannot slip between
         $log[] = 'commit';
     });
     DB::listen(static function ($query) use (&$log) {
-        $log[] = $query->sql;
+        $log[] = afinaPlainSql($query->sql);
     });
 
     afinaOAuthConnect()->start($connection->id(), AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK);
 
     // The outermost transaction still open at the insert of the state must start by reading the connection row.
-    $insert = array_key_last(array_filter($log, static fn (string $e) => str_starts_with($e, 'insert into "' . OAuthStates::TABLE . '"')));
+    $insert = array_key_last(array_filter($log, static fn (string $e) => str_starts_with($e, 'insert into ' . OAuthStates::TABLE)));
     $open = [];
     foreach (array_slice($log, 0, $insert, true) as $i => $entry) {
         match ($entry) {
@@ -316,5 +316,5 @@ it('issues a state under the connection row lock, so a start cannot slip between
 
     expect($insert)->not->toBeNull()
         ->and($open)->not->toBe([])
-        ->and($first)->toContain('from "afina_connections" where "id" = ?');
+        ->and($first)->toContain('from afina_connections where id = ?');
 });

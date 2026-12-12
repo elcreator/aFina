@@ -227,8 +227,8 @@ it('fills fees from the provider fact into the PaymentCaptured and the journal m
     ])
         ->and($fact->feesIn('EUR'))->toBe(390)
         ->and($fact->fees[1]->kind)->toBe('platform')
-        ->and(json_decode(DB::table('afina_transactions')->value('metadata'), true)['fees'][0])
-        ->toBe(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']);
+        ->and(afinaCanon(json_decode(DB::table('afina_transactions')->value('metadata'), true)['fees'][0]))
+        ->toBe(afinaCanon(['amount_minor' => 390, 'currency' => 'EUR', 'kind' => 'processing']));
 });
 
 it('keeps a test-mode payment away from live consumers', function () {
@@ -580,7 +580,7 @@ it('fails a pending payment once with one minimised PaymentFailed, whatever repe
 
     expect(array_column($responses, 'outcome'))->toBe(['accepted', 'duplicate', 'accepted', 'accepted'])
         ->and(DB::table('afina_finance_webhook_receipts')->pluck('status')->unique()->values()->all())->toBe(['done'])
-        ->and([$row->status, $row->failure_code, $row->failure_fact_id, $row->failed_at])
+        ->and([$row->status, $row->failure_code, $row->failure_fact_id, Carbon::parse($row->failed_at)->format('Y-m-d H:i:s.v')])
         ->toBe(['failed', 'insufficient_funds', 'failure:' . $row->remote_payment_id, '2026-12-06 09:59:00.000'])
         ->and(afinaFinanceFailures())->toHaveCount(1)
         ->and(DB::table('afina_transactions')->count())->toBe(0)
@@ -590,12 +590,12 @@ it('fails a pending payment once with one minimised PaymentFailed, whatever repe
         ->and($event->correlation_id)->toBe(AFINA_FINANCE_CORRELATION)
         ->and($event->causation_id)->toStartWith('finance-receipt:')
         // Stored canonical (JCS), so the keys come back sorted.
-        ->and($event->payload)->toEqual([
+        ->and(afinaCanon($event->payload))->toBe(afinaCanon([
             'payment_id' => $payment, 'status' => 'failed', 'outcome' => 'failure', 'reason' => 'insufficient_funds', 'provider' => 'mock',
             'provider_ref' => 'failure:' . $row->remote_payment_id, 'amount_minor' => 12500, 'currency' => 'EUR', 'failed_at' => '2026-12-06T09:59:00.000Z',
             'ledger_kind' => 'final', 'method_code' => 'card', 'environment' => 'test',
             'allocations' => [['commerce_source' => 'scommerce', 'order_local_id' => '813']], 'fees' => [],
-        ]);
+        ]));
 });
 
 it('fails with the kind as reason when the provider names none', function (string $type, string $reason) {
@@ -730,7 +730,7 @@ it('logs the exception class when a verified notification cannot be stored and a
         logger: $log,
     );
     DB::listen(function ($query) {
-        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, '"afina_finance_webhook_receipts"')) {
+        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains(afinaPlainSql($query->sql), 'afina_finance_webhook_receipts ')) {
             throw new Illuminate\Database\QueryException('sqlite', $query->sql, [], new PDOException('SQLSTATE[HY000]: General error: disk I/O error'));
         }
     });
@@ -776,7 +776,7 @@ it('keeps retrying a receipt and answering 503 when the logger itself throws', f
         logger: $log,
     );
     DB::listen(function ($query) {
-        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, '"afina_finance_webhook_receipts"')) {
+        if (str_starts_with(strtolower($query->sql), 'insert') && str_contains(afinaPlainSql($query->sql), 'afina_finance_webhook_receipts ')) {
             throw new Illuminate\Database\QueryException('sqlite', $query->sql, [], new PDOException('disk I/O error'));
         }
     });

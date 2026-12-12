@@ -123,9 +123,9 @@ it('refuses an empty or malformed subject', function () {
 
 it('returns the rows to review from find, export and erase', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    DB::table('afina_webhook_receipts')->insert(['id' => 'u1', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_u1', 'body_hash' => 'sha256:aa',
+    DB::table('afina_webhook_receipts')->insert(['id' => afinaRowId('u1'), 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_u1', 'body_hash' => 'sha256:aa',
         'body_size' => 30, 'body' => '{"buyer":"42","name":"Secret Person"}', 'state' => 'processed', 'received_at' => Carbon::now()]);
-    $row = [['id' => 'u1', 'reason' => 'bare_local_id']];
+    $row = [['id' => afinaRowId('u1'), 'reason' => 'bare_local_id']];
 
     $found = afinaMcpCall(Tools\SubjectFindTool::class, $this->subject)['data'];
     $exported = afinaMcpCall(Tools\SubjectExportTool::class, $this->subject + ['reason' => 'request'])['data'];
@@ -145,7 +145,7 @@ function afinaQa23McpReceipt(string $id, string $body): void
 
 it('pages through the rows to review of one location, audited with the location', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    foreach (['u1', 'u2', 'u3'] as $id) {
+    foreach ([afinaRowId('u1'), afinaRowId('u2'), afinaRowId('u3')] as $id) {
         afinaQa23McpReceipt($id, '{"buyer":"42","name":"Secret Person"}');
     }
 
@@ -154,9 +154,9 @@ it('pages through the rows to review of one location, audited with the location'
     $bad = afinaMcpCall(Tools\SubjectReviewTool::class, $this->subject + ['location' => 'external_refs'])['data'];
     $found = afinaMcpCall(Tools\SubjectFindTool::class, $this->subject)['data'];
 
-    expect($first['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id'], ['id' => 'u2', 'reason' => 'bare_local_id']])
-        ->and($first['next'])->toBe('u2')
-        ->and($second['rows'])->toBe([['id' => 'u3', 'reason' => 'bare_local_id']])
+    expect($first['rows'])->toBe([['id' => afinaRowId('u1'), 'reason' => 'bare_local_id'], ['id' => afinaRowId('u2'), 'reason' => 'bare_local_id']])
+        ->and($first['next'])->toBe(afinaRowId('u2'))
+        ->and($second['rows'])->toBe([['id' => afinaRowId('u3'), 'reason' => 'bare_local_id']])
         ->and($second['next'])->toBeNull()
         ->and(json_encode([$first, $second]))->not->toContain('Secret Person')
         ->and($bad['error'])->toBe('invalid')
@@ -166,64 +166,64 @@ it('pages through the rows to review of one location, audited with the location'
 
 it('reads the stored content of a row on the subject\'s review list for an assistant to decide, audited without the data', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
-    afinaQa23McpReceipt('t1', '{"customer_id":"42","name":"Typed Person"}');
-    afinaQa23McpReceipt('n1', '{"buyer":"7","name":"Other Person"}');
+    afinaQa23McpReceipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23McpReceipt(afinaRowId('t1'), '{"customer_id":"42","name":"Typed Person"}');
+    afinaQa23McpReceipt(afinaRowId('n1'), '{"buyer":"7","name":"Other Person"}');
     $read = fn (string $id, array $extra = ['reason' => 'erasure request #12']) => afinaMcpCall(Tools\SubjectReviewRowTool::class,
         $this->subject + ['location' => 'webhook_receipts', 'id' => $id] + $extra)['data'];
 
-    $listed = $read('u1');
-    $typed = $read('t1');
-    $other = $read('n1');
-    $noReason = $read('u1', []);
+    $listed = $read(afinaRowId('u1'));
+    $typed = $read(afinaRowId('t1'));
+    $other = $read(afinaRowId('n1'));
+    $noReason = $read(afinaRowId('u1'), []);
     $log = afinaMcpLog()->records;
 
-    expect($listed['row'])->toMatchArray(['id' => 'u1', 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
+    expect($listed['row'])->toMatchArray(['id' => afinaRowId('u1'), 'reason' => 'bare_local_id', 'content' => ['body' => ['buyer' => '42', 'name' => 'Secret Person']]])
         ->and($listed['row']['version'])->toMatch('/^[0-9a-f]{64}$/')
         ->and($typed['error'])->toBe('refused')
         ->and($other['error'])->toBe('refused')
         ->and(json_encode([$typed, $other]))->not->toContain('Person')
         ->and($noReason['error'])->toBe('invalid')
         ->and($log[0]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'actor_id' => 'mcp:5', 'subject' => $listed['subject'],
-            'location' => 'webhook_receipts', 'id' => 'u1', 'outcome' => 'ok'])
-        ->and($log[1]['context'])->toMatchArray(['id' => 't1', 'outcome' => 'refused'])
+            'location' => 'webhook_receipts', 'id' => afinaRowId('u1'), 'outcome' => 'ok'])
+        ->and($log[1]['context'])->toMatchArray(['id' => afinaRowId('t1'), 'outcome' => 'refused'])
         ->and(json_encode($log))->not->toContain('Secret Person')
         ->and((new Tools\SubjectReviewRowTool())->shouldRegister())->toBeTrue();
 });
 
 it('lists and reads the review rows of an erasure by its id, audited with the erasure', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23McpReceipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
     $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
 
     $listed = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts'])['data'];
-    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'request'])['data'];
+    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => afinaRowId('u1'), 'reason' => 'request'])['data'];
     $unknown = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => 'nope', 'location' => 'webhook_receipts'])['data'];
     $findByErasure = afinaMcpCall(Tools\SubjectFindTool::class, ['erasure' => $erasure])['data'];
 
-    expect($listed['rows'])->toBe([['id' => 'u1', 'reason' => 'bare_local_id']])
+    expect($listed['rows'])->toBe([['id' => afinaRowId('u1'), 'reason' => 'bare_local_id']])
         ->and($listed['erasure'])->toBe($erasure)
         ->and($read['row']['content']['body']['name'])->toBe('Secret Person')
         ->and($unknown['error'])->toBe('invalid')
         ->and($findByErasure['error'])->toBe('invalid')
-        ->and(afinaMcpLog()->records[2]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'subject' => null, 'erasure' => $erasure, 'id' => 'u1', 'outcome' => 'ok']);
+        ->and(afinaMcpLog()->records[2]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'subject' => null, 'erasure' => $erasure, 'id' => afinaRowId('u1'), 'outcome' => 'ok']);
 });
 
 it('records review decisions via MCP: keep with a reason, erase only confirmed behind the destructive gate', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
-    afinaQa23McpReceipt('u2', '{"buyer":"42","name":"Other Person"}');
+    afinaQa23McpReceipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23McpReceipt(afinaRowId('u2'), '{"buyer":"42","name":"Other Person"}');
     $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
     $row = fn (string $id) => ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => $id];
 
-    $unconfirmed = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['reason' => 'the buyer is the subject'])['data'];
-    $bySubject = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $this->subject + ['location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'x', 'confirm' => true])['data'];
-    $keepNoReason = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row('u2'))['data'];
-    $kept = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row('u2') + ['reason' => '42 is a quantity'])['data'];
-    $noVersion = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['reason' => 'the buyer is the subject', 'confirm' => true])['data'];
-    $version = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u1') + ['reason' => 'request'])['data']['row']['version'];
-    $stale = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['version' => str_repeat('0', 64), 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
-    $erased = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row('u1') + ['version' => $version, 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $unconfirmed = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row(afinaRowId('u1')) + ['reason' => 'the buyer is the subject'])['data'];
+    $bySubject = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $this->subject + ['location' => 'webhook_receipts', 'id' => afinaRowId('u1'), 'reason' => 'x', 'confirm' => true])['data'];
+    $keepNoReason = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row(afinaRowId('u2')))['data'];
+    $kept = afinaMcpCall(Tools\SubjectReviewKeepTool::class, $row(afinaRowId('u2')) + ['reason' => '42 is a quantity'])['data'];
+    $noVersion = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row(afinaRowId('u1')) + ['reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $version = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row(afinaRowId('u1')) + ['reason' => 'request'])['data']['row']['version'];
+    $stale = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row(afinaRowId('u1')) + ['version' => str_repeat('0', 64), 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
+    $erased = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row(afinaRowId('u1')) + ['version' => $version, 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
     $left = afinaMcpCall(Tools\SubjectReviewTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts'])['data'];
 
     expect($unconfirmed['error'])->toBe('invalid')
@@ -231,14 +231,14 @@ it('records review decisions via MCP: keep with a reason, erase only confirmed b
         ->and($keepNoReason['error'])->toBe('invalid')
         ->and($noVersion['error'])->toBe('invalid')
         ->and($stale['error'])->toBe('invalid')
-        ->and($kept['decision'])->toMatchArray(['id' => 'u2', 'decision' => 'keep'])
-        ->and($erased['decision'])->toMatchArray(['id' => 'u1', 'decision' => 'erase'])
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull()
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u2')->value('body'))->toContain('Other Person')
-        ->and(DB::table('afina_erasure_review')->where('row_id', 'u1')->value('decided_by'))->toBe('mcp:5')
+        ->and($kept['decision'])->toMatchArray(['id' => afinaRowId('u2'), 'decision' => 'keep'])
+        ->and($erased['decision'])->toMatchArray(['id' => afinaRowId('u1'), 'decision' => 'erase'])
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u2'))->value('body'))->toContain('Other Person')
+        ->and(DB::table('afina_erasure_review')->where('row_id', afinaRowId('u1'))->value('decided_by'))->toBe('mcp:5')
         ->and($left['rows'])->toBe([])
         ->and(collect(afinaMcpLog()->records)->last()['context'])->toMatchArray(['tool' => 'afina.subject.review', 'erasure' => $erasure])
-        ->and(collect(afinaMcpLog()->records)->firstWhere('context.tool', 'afina.subject.review.erase')['context'])->toMatchArray(['decision' => 'erase', 'id' => 'u1'])
+        ->and(collect(afinaMcpLog()->records)->firstWhere('context.tool', 'afina.subject.review.erase')['context'])->toMatchArray(['decision' => 'erase', 'id' => afinaRowId('u1')])
         ->and(Tools\SubjectReviewEraseTool::reversible())->toBeFalse()
         ->and(new Tools\SubjectReviewEraseTool())->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class)
         ->and(new Tools\SubjectReviewKeepTool())->not->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class);
@@ -247,23 +247,23 @@ it('records review decisions via MCP: keep with a reason, erase only confirmed b
 it('gives no version for a review row cut over MCP and refuses its erase there; the console shows it whole and decides it', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
     $note = str_repeat('word ', 5000) . 'Hidden Tail Person';
-    afinaQa23McpReceipt('u1', json_encode(['buyer' => '42', 'note' => $note]));
+    afinaQa23McpReceipt(afinaRowId('u1'), json_encode(['buyer' => '42', 'note' => $note]));
     $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
-    $row = ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => 'u1'];
+    $row = ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => afinaRowId('u1')];
 
     $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row + ['reason' => 'request'])['data'];
     $data = new \Elcreator\aFina\Privacy\SubjectData();
-    $version = $data->reviewRow($erasure, 'webhook_receipts', 'u1')['version'];
+    $version = $data->reviewRow($erasure, 'webhook_receipts', afinaRowId('u1'))['version'];
     $erase = afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row + ['version' => $version, 'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
 
     $output = new \Symfony\Component\Console\Output\BufferedOutput();
     $command = new \Elcreator\aFina\Console\SubjectReviewCommand();
-    $input = new \Symfony\Component\Console\Input\ArrayInput(['--erasure' => $erasure, '--location' => 'webhook_receipts', '--show' => 'u1'], $command->getDefinition());
+    $input = new \Symfony\Component\Console\Input\ArrayInput(['--erasure' => $erasure, '--location' => 'webhook_receipts', '--show' => afinaRowId('u1')], $command->getDefinition());
     $command->setInput($input);
     $command->setOutput(new \Illuminate\Console\OutputStyle($input, $output));
     $command->handle($data);
     $shown = json_decode($output->fetch(), true);
-    $data->decide($erasure, 'webhook_receipts', 'u1', 'erase', 'dpo', 'the buyer is the subject', $shown['version']);
+    $data->decide($erasure, 'webhook_receipts', afinaRowId('u1'), 'erase', 'dpo', 'the buyer is the subject', $shown['version']);
 
     expect($read['row']['truncated'])->toBeTrue()
         ->and($read['row'])->not->toHaveKey('version')
@@ -272,15 +272,15 @@ it('gives no version for a review row cut over MCP and refuses its erase there; 
         ->and($erase['error'])->toBe('refused')
         ->and($erase['message'] ?? json_encode($erase))->toContain('afina:subject:review --show')
         ->and($shown['content']['body']['note'])->toBe($note)
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toBeNull();
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toBeNull();
 });
 
 it('marks a review row shown whole over MCP as not truncated, with its version', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    afinaQa23McpReceipt('u1', '{"buyer":"42","name":"Secret Person"}');
+    afinaQa23McpReceipt(afinaRowId('u1'), '{"buyer":"42","name":"Secret Person"}');
     $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
 
-    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => 'u1', 'reason' => 'request'])['data'];
+    $read = afinaMcpCall(Tools\SubjectReviewRowTool::class, ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => afinaRowId('u1'), 'reason' => 'request'])['data'];
 
     expect($read['row']['truncated'])->toBeFalse()
         ->and($read['row']['version'])->toMatch('/^[0-9a-f]{64}$/');
@@ -288,21 +288,21 @@ it('marks a review row shown whole over MCP as not truncated, with its version',
 
 it('gives no version for a review row with masked values over MCP and refuses its erase there; a plain row keeps its version', function () {
     $this->app['config']->set(Operations::SUBJECT_SETTING, true);
-    afinaQa23McpReceipt('u1', json_encode(['buyer' => '42', 'author' => 'Hidden Author Person']));
-    afinaQa23McpReceipt('u2', json_encode(['buyer' => '42', 'ref' => str_repeat('Ab3', 15)]));
-    afinaQa23McpReceipt('u3', json_encode(['buyer' => '42', 'name' => "Plain\n  Person"]));
+    afinaQa23McpReceipt(afinaRowId('u1'), json_encode(['buyer' => '42', 'author' => 'Hidden Author Person']));
+    afinaQa23McpReceipt(afinaRowId('u2'), json_encode(['buyer' => '42', 'ref' => str_repeat('Ab3', 15)]));
+    afinaQa23McpReceipt(afinaRowId('u3'), json_encode(['buyer' => '42', 'name' => "Plain\n  Person"]));
     $erasure = afinaMcpCall(Tools\SubjectEraseTool::class, $this->subject + ['reason' => 'request', 'confirm' => true])['data']['erasure']['erasure_id'];
     $row = fn (string $id) => ['erasure' => $erasure, 'location' => 'webhook_receipts', 'id' => $id];
     $data = new \Elcreator\aFina\Privacy\SubjectData();
     $erase = fn (string $id) => afinaMcpCall(Tools\SubjectReviewEraseTool::class, $row($id) + ['version' => $data->reviewRow($erasure, 'webhook_receipts', $id)['version'],
         'reason' => 'the buyer is the subject', 'confirm' => true])['data'];
 
-    $author = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u1') + ['reason' => 'request'])['data'];
-    $token = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u2') + ['reason' => 'request'])['data'];
-    $plain = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row('u3') + ['reason' => 'request'])['data'];
-    $erasedAuthor = $erase('u1');
-    $erasedToken = $erase('u2');
-    $erasedPlain = $erase('u3');
+    $author = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row(afinaRowId('u1')) + ['reason' => 'request'])['data'];
+    $token = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row(afinaRowId('u2')) + ['reason' => 'request'])['data'];
+    $plain = afinaMcpCall(Tools\SubjectReviewRowTool::class, $row(afinaRowId('u3')) + ['reason' => 'request'])['data'];
+    $erasedAuthor = $erase(afinaRowId('u1'));
+    $erasedToken = $erase(afinaRowId('u2'));
+    $erasedPlain = $erase(afinaRowId('u3'));
 
     expect($author['row'])->toMatchArray(['truncated' => false, 'masked' => true])->not->toHaveKey('version')
         ->and($author['hint'])->toContain('afina:subject:review --show')
@@ -312,8 +312,8 @@ it('gives no version for a review row with masked values over MCP and refuses it
         ->and($plain['row']['version'])->toMatch('/^[0-9a-f]{64}$/')
         ->and($erasedAuthor['error'])->toBe('refused')
         ->and($erasedToken['error'])->toBe('refused')
-        ->and($erasedPlain['decision'])->toMatchArray(['id' => 'u3', 'decision' => 'erase'])
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u1')->value('body'))->toContain('Hidden Author Person')
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u2')->value('body'))->not->toBeNull()
-        ->and(DB::table('afina_webhook_receipts')->where('id', 'u3')->value('body'))->toBeNull();
+        ->and($erasedPlain['decision'])->toMatchArray(['id' => afinaRowId('u3'), 'decision' => 'erase'])
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u1'))->value('body'))->toContain('Hidden Author Person')
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u2'))->value('body'))->not->toBeNull()
+        ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u3'))->value('body'))->toBeNull();
 });

@@ -200,7 +200,7 @@ function afinaBridgeTables(): void
         $t->char('currency', 3)->default('EUR');
         $t->integer('payment_status')->default(0);
         $t->integer('status')->default(1);
-        $t->text('meta')->nullable();
+        $t->json('meta')->nullable();
         $t->timestamps();
         $t->softDeletes();
     });
@@ -228,10 +228,10 @@ function afinaBridgeTables(): void
         $t->boolean('active')->default(false);
         $t->unsignedInteger('position')->default(0);
         // JSON columns default to an empty array, as in sCommerce.
-        $t->text('title')->default('[]');
-        $t->text('description')->default('[]');
-        $t->text('settings')->default('[]');
-        $t->text('credentials')->default('[]');
+        $t->text('title')->nullable();
+        $t->text('description')->nullable();
+        $t->text('settings')->nullable();
+        $t->text('credentials')->nullable();
         $t->string('mode')->default('');
         $t->timestamps();
     });

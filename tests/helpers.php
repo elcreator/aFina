@@ -163,6 +163,38 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
     $connection->statement('set foreign_key_checks = 1');
 }
 
+/** After explicit-id inserts, move a PostgreSQL serial past the largest id so the next generated id is free. */
+function afinaSyncSequence(string $table, string $column = 'id'): void
+{
+    $connection = \Illuminate\Support\Facades\DB::connection();
+
+    if ($connection->getDriverName() === 'pgsql') {
+        $connection->statement("select setval(pg_get_serial_sequence('{$table}', '{$column}'), coalesce(max({$column}), 1)) from {$table}");
+    }
+}
+
+/** A value with associative keys sorted recursively (lists keep their order), to compare JSON that a server may reorder strictly by value. */
+function afinaCanon(mixed $value): mixed
+{
+    if (! is_array($value)) {
+        return $value;
+    }
+
+    $value = array_map('afinaCanon', $value);
+
+    if (! array_is_list($value)) {
+        ksort($value);
+    }
+
+    return $value;
+}
+
+/** A SQL text without identifier quotes (double quotes or backticks), to match a query on any driver. */
+function afinaPlainSql(string $sql): string
+{
+    return str_replace(['"', '`'], '', $sql);
+}
+
 /** Whether the suite runs on a server database instead of in-memory SQLite. */
 function afinaOnServer(): bool
 {
@@ -330,23 +362,72 @@ function afinaRunCommand(Illuminate\Console\Command $command, array $options, mi
 
 /**
  * Records the statements run from now on, with locking reads marked `/* for update *\/` (SQLite drops the lock
- * clause), so a test can tell a locking read from a plain one.
+ * clause) and identifier quotes dropped, so a test can tell a locking read from a plain one on any driver.
  *
  * @return ArrayObject<int, string>
  */
 function afinaLockedStatements(): ArrayObject
 {
     $db = Illuminate\Support\Facades\DB::connection();
-    $db->setQueryGrammar(new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
-        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
-        {
-            return $value === true ? '/* for update */' : '';
-        }
-    });
+
+    // A server grammar writes `for update` itself; keep its own grammar there.
+    if ($db->getDriverName() === 'sqlite') {
+        $db->setQueryGrammar(new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+            protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+            {
+                return $value === true ? '/* for update */' : '';
+            }
+        });
+    }
     $seen = new ArrayObject();
     $db->listen(static function ($query) use ($seen): void {
-        $seen[] = strtolower($query->sql);
+        $seen[] = afinaPlainSql(strtolower($query->sql));
     });
 
     return $seen;
+}
+
+/**
+ * Makes every insert into $table whose $column is $value fail: a real trigger on SQLite and PostgreSQL, a thrown
+ * QueryException before the statement on MySQL (a trigger there needs privileges a test user may lack). Call the
+ * returned closure to stop.
+ */
+function afinaRefuseInserts(string $table, string $column, string $value): Closure
+{
+    $db = Illuminate\Support\Facades\DB::connection();
+    $name = 'afina_test_refuse_' . $column;
+    $quoted = $db->getPdo()->quote($value);
+
+    if ($db->getDriverName() === 'sqlite') {
+        $db->unprepared("CREATE TRIGGER {$name} BEFORE INSERT ON {$table} WHEN NEW.{$column} = {$quoted} BEGIN SELECT RAISE(ABORT, 'down'); END");
+
+        return static fn () => $db->unprepared("DROP TRIGGER {$name}");
+    }
+
+    if ($db->getDriverName() === 'pgsql') {
+        $db->unprepared("CREATE FUNCTION {$name}() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN IF NEW.{$column} = {$quoted} THEN RAISE EXCEPTION 'down'; END IF; RETURN NEW; END \$\$;"
+            . " CREATE TRIGGER {$name} BEFORE INSERT ON {$table} FOR EACH ROW EXECUTE FUNCTION {$name}()");
+
+        return static fn () => $db->unprepared("DROP TRIGGER {$name} ON {$table}; DROP FUNCTION {$name}()");
+    }
+
+    $on = true;
+    $db->beforeExecuting(static function (string $sql, array $bindings, $connection) use (&$on, $table, $value): void {
+        if ($on && str_starts_with(afinaPlainSql(strtolower($sql)), "insert into {$table} ") && in_array($value, $bindings, true)) {
+            throw new Illuminate\Database\QueryException($connection->getName(), $sql, $bindings, new PDOException('down'));
+        }
+    });
+
+    return static function () use (&$on): void {
+        $on = false;
+    };
+}
+
+/**
+ * A readable 36-character row id for a fixture label: a shorter value in a char(36) id column comes back padded
+ * with spaces on PostgreSQL, and real ids are uuids. Labels keep their order; `-` pads, so `u1` stays before `u10`.
+ */
+function afinaRowId(string $label): string
+{
+    return str_pad($label, 36, '-');
 }
