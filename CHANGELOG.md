@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: with `webhooks.store_body`, a verified webhook whose body is not valid UTF-8 no longer fails the receipt insert
+  on PostgreSQL and MySQL (and so the provider's endless retries). The receipt is recorded without a stored body
+  (hash and size as usual) and the event is accepted; the inline processor still gets the raw bytes, while a queued
+  job finds no body and ends `failed` (`body_unavailable`). The body is not base64-encoded: no new column, lower risk.
 - Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
   `docs/architecture.md`.
 - Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with
