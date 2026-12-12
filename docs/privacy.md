@@ -28,7 +28,7 @@ Where the subject's data stays after an erasure:
 | Location | Found by | On erase |
 | --- | --- | --- |
 | aFina tables (`external_refs` … `documents`) | typed ids and emails, as above | erased or tombstoned; rows without a typed match go to `needs_review` |
-| `scommerce.orders` (sCommerce `s_orders`, only when the table exists) | `s_orders.user_id` equal to an `evo_user` id, or the `email` in the order's `user_info` snapshot (any case, trimmed); soft-deleted orders too | never changed: orders are usually kept for the tax retention period and belong to sCommerce. Each goes to `needs_review` with the reason `kept_by_scommerce`: anonymise it in sCommerce when its retention period ends |
+| `scommerce.orders` (sCommerce `s_orders`, only when the table exists) | `s_orders.user_id` equal to an `evo_user` id, or the `email` in the order's `user_info` snapshot (any case, trimmed; for an `evo_user` also the email of the user's profile; an ASCII character escaped as `\uXXXX` is not matched, as sCommerce's `json_encode` never writes one); soft-deleted orders too | never changed: orders are usually kept for the tax retention period and belong to sCommerce. Each goes to `needs_review` with the reason `kept_by_scommerce`: anonymise it in sCommerce when its retention period ends |
 
 `find` and `export` list each order (id, uuid, user id, creation and deletion time, `matched_by`), not the snapshot.
 The orders are only listed in `afina_erasures.needs_review` (first 200 as `rows`, the rest counted; every order id is also

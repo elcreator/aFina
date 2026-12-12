@@ -186,3 +186,13 @@ it('reaches the orders of the Evolution CMS user an email names from the console
         ->and($out)->toContain('scommerce.orders  1 kept_by_scommerce')
         ->and($out)->not->toContain('+421900');
 });
+
+it('finds guest orders by the profile email of a user named only by id', function () {
+    afinaK67Tables();
+    DB::table('user_attributes')->insert(['internalKey' => 42, 'email' => 'Jana@Example.com']);
+    DB::table('s_orders')->insert([afinaK67Order(1, 0, 'jana@example.com'), afinaK67Order(2, 0, 'other@example.com')]);
+
+    $orders = $this->data->find(new SubjectSelector([['type' => 'evo_user', 'id' => '42']]))['rows'][ShopOrders::LOCATION];
+
+    expect(array_column($orders, 'id'))->toBe(['1'])->and($orders[0]['matched_by'])->toBe(['email']);
+});

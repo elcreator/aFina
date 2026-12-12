@@ -48,7 +48,8 @@ final class ShopOrders
 
             // A prefilter only: the email is confirmed in the decoded snapshot below. JSON may store a character escaped
             // (\/ , \u00e1, \u0027) and SQLite lowers ASCII only, so the prefilter is the longest run of characters
-            // that no encoder escapes.
+            // that no encoder escapes. ASCII letters and digits are never written as \uXXXX: sCommerce stores user_info
+            // with PHP json_encode, which escapes only non-ASCII and `/`, so that form is not searched for.
             foreach ($emails as $email) {
                 $runs = preg_split('/[^a-z0-9@.+_-]+/', $email);
                 usort($runs, static fn (string $a, string $b) => strlen($b) <=> strlen($a));

@@ -17,6 +17,7 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
@@ -148,7 +149,12 @@ final class SubjectData
     {
         $users = array_map(static fn (array $l) => $l[1], array_filter($locals, static fn (array $l) => $l[0] === 'evo_user'));
 
-        return ShopOrders::find(array_values($users), array_column($externals, 1));
+        // A user named only by id still has guest orders under the email of their profile.
+        $profile = $users !== [] && Schema::hasTable('user_attributes')
+            ? DB::table('user_attributes')->whereIn('internalKey', array_map('intval', preg_grep('/^[1-9][0-9]{0,18}$/D', array_values($users)) ?: []))->pluck('email')->all()
+            : [];
+
+        return ShopOrders::find(array_values($users), [...array_column($externals, 1), ...array_map('strval', $profile)]);
     }
 
     /**
