@@ -8,6 +8,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\Privacy\CmsUsers;
 use Elcreator\aFina\Privacy\SharedSubject;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -422,4 +423,50 @@ it('substitutes invalid UTF-8 in needs_review fields instead of failing after th
 
     $rows = (new SubjectData())->addPackageReview((string) DB::table('afina_erasures')->value('id'), 'aVoucher', [['location' => "n\xB1", 'id' => "8\xB1", 'reason' => 'x']]);
     expect($rows)->toHaveCount(1);
+});
+
+it('looks the email up again on each run of the same command', function () {
+    afinaK66Users([42 => 'jana@example.com', 43 => 'petr@example.com']);
+    $command = new SubjectFindCommand();
+
+    [, $first] = afinaK30Subject($command, ['--email' => 'jana@example.com']);
+    [, $second] = afinaK30Subject($command, ['--email' => 'petr@example.com']);
+
+    expect($first)->toContain('Evolution CMS user 42 matched by --email.')
+        ->and($second)->toContain('Evolution CMS user 43 matched by --email.')
+        ->and(array_column(array_column($this->package->asked, 'subject'), 'user_id'))->toBe(['42', '43']);
+});
+
+it('refuses an email more Evolution CMS users share than are looked up, even with sharing off', function () {
+    afinaK66Users(array_fill_keys(range(1, CmsUsers::LIMIT), 'jana@example.com'));
+    $all = CmsUsers::idsByEmail('jana@example.com');
+    DB::table('user_attributes')->insert(['internalKey' => CmsUsers::LIMIT + 1, 'email' => 'JANA@example.com']);
+    $this->app['config']->set(SharedSubject::SETTING, false);
+
+    [$findCode, $findOut] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'jana@example.com']);
+    [$code, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+
+    expect($all)->toHaveCount(CmsUsers::LIMIT)
+        ->and($findCode)->toBe(1)->and($code)->toBe(1)
+        ->and($findOut)->toContain('More than ' . CmsUsers::LIMIT . ' Evolution CMS users have this email')->toContain('--user')
+        ->and($out)->toContain('More than ' . CmsUsers::LIMIT . ' Evolution CMS users have this email')
+        ->and($this->package->asked)->toBe([])
+        ->and(DB::table('afina_erasures')->count())->toBe(0);
+});
+
+it('says when no Evolution CMS user has the email', function () {
+    afinaK66Users([42 => 'jana@example.com']);
+    $this->app['config']->set(SharedSubject::SETTING, true);
+
+    [, $find] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'nobody@example.com']);
+    [, $erase] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'nobody@example.com']);
+    [, $export] = afinaK30Subject(new SubjectExportCommand(), ['--email' => 'nobody@example.com']);
+    [, $named] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'nobody@example.com', '--user' => '42']);
+    [, $matched] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'jana@example.com']);
+
+    expect($find)->toContain('No Evolution CMS user has this email.')
+        ->and($erase)->toContain('No Evolution CMS user has this email.')
+        ->and(json_decode($export, true)['evo_users_by_email'])->toBe([])
+        ->and($named)->not->toContain('No Evolution CMS user')
+        ->and($matched)->not->toContain('No Evolution CMS user');
 });
