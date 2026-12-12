@@ -116,9 +116,11 @@ exception: it stays closed instead (paid content is not served, see the table).
 To stop a package for a while without losing anything, do not use the flag. The Manager pause of a consumer
 (Deliveries) stops only its history lane (older events created by a catch-up); live deliveries keep going. Live
 deliveries pause by themselves while the consumer's service is down and resume after a probe gets an answer (see
-[Delivery](delivery.md)); an operator cannot pause them. The one lossless stop is to stop the `afina:deliver` worker
-(and whatever restarts it): the consumers stay registered in the web process, so new events keep being queued and
-wait until the worker runs again. This stops every consumer, not one. A package without a consumer of its own
+[Delivery](delivery.md)); an operator cannot pause them. The one lossless stop is to stop both workers, `afina:deliver`
+and `afina:jobs:drain` (and whatever restarts them), plus the scheduler entries: the consumers stay registered in the
+web process, so new events keep being queued and wait until the workers run again. Stopping `afina:deliver` alone
+leaves package jobs queued for `afina:jobs:drain` and scheduled work (for example Fakturoid tax-document jobs) running.
+The full stop affects every package and every consumer, not one. A package without a consumer of its own
 (Stripe, Ko-fi, Buy Me a Coffee) has no lossless stop.
 
 ### What is lost between off and on

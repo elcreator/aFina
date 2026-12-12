@@ -133,8 +133,11 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
 Whether a package is switched on (see [Switching a package off](operations.md#switching-a-package-off)) does not
 change what an erasure reaches. To reach the packages' own tables, set `privacy.shared_subject` to `true` first;
 otherwise `afina:subject:erase` touches kernel data only and prints that other packages were not asked. To verify a
-`--force` run, look for the `Other packages:` block of the output: one line per asked package with its erased count,
-and a `listener_failed` entry for one that threw.
+`--force` run, look for the `Other packages:` block of the output: one line per package that answered, with its
+erased count, and a `listener_failed` entry for one that threw. A listener may return `null` when it holds nothing for
+the subject, and `SharedSubject::ask()` leaves it out; if every listener does, there is no `Other packages:` block at
+all. So a missing line is not proof that a package was not asked, or that its data was not erased: check the
+per-package output or run a find for the subject.
 
 | Where the data is | Erased when the package is off? |
 | --- | --- |
