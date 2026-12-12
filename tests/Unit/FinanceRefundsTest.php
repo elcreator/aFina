@@ -935,3 +935,76 @@ it('reads the caller key of an aFina refund and none for a provider refund', fun
         ['afina', 'refund/813/1/nonce-k', null],
     ]);
 });
+
+it('returns the refund of a replayed key after the payment gained a second capture', function () {
+    $payment = afinaRefundsCaptured();
+    $first = afinaRefund($payment, 5000, 'refund/813/1/nonce-a');
+    $capture = (array) DB::table('afina_transactions')->where('type', 'capture')->first();
+    unset($capture['id']);
+    DB::table('afina_transactions')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'fact_id' => (string) Illuminate\Support\Str::uuid(), 'provider_fact_id' => 'cap_2'] + $capture);
+
+    expect(afinaRefund($payment, 5000, 'refund/813/1/nonce-a'))->toEqual($first)
+        ->and(afinaRefund($payment, 5000, 'refund/813/1/nonce-a', ['capture' => 'cap_1']))->toEqual($first)
+        ->and(afinaRefundRefusal(fn () => afinaRefund($payment, 5000, 'refund/813/1/nonce-a', ['capture' => 'cap_2'])))->toBe(RefundRefusedException::CONFLICT)
+        ->and(afinaRefundRefusal(fn () => afinaRefund($payment, 5000, 'refund/813/1/nonce-b')))->toBe(RefundRefusedException::CAPTURE_REQUIRED)
+        ->and($this->mock->refunds)->toHaveCount(1);
+});
+
+it('retries marking a refund unknown after a deadlock instead of surfacing the database error', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $thrown = false;
+    DB::listen(function ($query) use (&$thrown) {
+        if (!$thrown && str_starts_with(afinaPlainSql(strtolower($query->sql)), 'update afina_refunds set status')) {
+            $thrown = true;
+
+            throw new Illuminate\Database\QueryException('sqlite', $query->sql, $query->bindings,
+                new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'));
+        }
+    });
+
+    $outcome = afinaRefund($payment, 12500);
+
+    expect($thrown)->toBeTrue()
+        ->and($outcome->status)->toBe(RefundStatus::UNKNOWN)
+        ->and(DB::table('afina_refunds')->value('status'))->toBe(RefundStatus::UNKNOWN)
+        ->and($this->mock->refunds)->toHaveCount(1);
+});
+
+it('logs the exception class of a refund that failed to recover', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    $unknown = afinaRefund($payment, 12500);
+    DB::table('afina_payments')->where('uuid', $payment)->update(['connection_id' => 'missing']);
+    $log = new AfinaFinanceLog();
+    $refunder = new PaymentRefunder(
+        $this->app->make(ConnectionRepository::class),
+        $this->app->make(ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Operations\OperationRunner::class),
+        $this->app->make(PaymentJournal::class),
+        logger: $log,
+    );
+
+    expect($refunder->recover())->toBe(0)
+        ->and($log->records)->toHaveCount(1)
+        ->and($log->records[0][0])->toBe('warning')
+        ->and($log->records[0][2]['refund_id'])->toBe($unknown->refundId)
+        ->and(is_a($log->records[0][2]['exception'], Throwable::class, true))->toBeTrue();
+});
+
+it('postpones a refund that failed to recover even when the logger throws', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaRefund($payment, 12500);
+    DB::table('afina_payments')->where('uuid', $payment)->update(['connection_id' => 'missing']);
+    $refunder = new PaymentRefunder(
+        $this->app->make(ConnectionRepository::class),
+        $this->app->make(ProviderRegistry::class),
+        $this->app->make(\Elcreator\aFina\Operations\OperationRunner::class),
+        $this->app->make(PaymentJournal::class),
+        logger: new AfinaFinanceThrowingLog(),
+    );
+
+    expect($refunder->recover())->toBe(0)
+        ->and((int) DB::table('afina_refunds')->value('recover_attempts'))->toBe(1);
+});

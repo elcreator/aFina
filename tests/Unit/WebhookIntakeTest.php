@@ -701,6 +701,44 @@ it('runs a redelivery that restores the body while the worker fails the bodiless
         ->and($this->processor->results)->toHaveCount(1);
 });
 
+it('processes a queued webhook whose body a redelivery restored between its first read and its claim', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $stored = DB::table('afina_webhook_receipts')->first(['body', 'stored_body_hash']);
+    $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    $restored = false;
+    // The handler has already read the bodiless row; the body comes back right as it claims.
+    DB::listen(function ($query) use (&$restored, $stored) {
+        if (!$restored && str_contains($query->sql, 'update') && str_contains($query->sql, 'claim_token')) {
+            $restored = true;
+            DB::table('afina_webhook_receipts')->update(['body' => $stored->body, 'stored_body_hash' => $stored->stored_body_hash]);
+        }
+    });
+
+    $report = $worker->run();
+
+    expect($restored)->toBeTrue()
+        ->and($report->succeeded)->toBe(1)->and($report->dead)->toBe(0)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('does not extend the claim lease of a processing receipt when purging its body', function () {
+    Carbon\Carbon::setTestNow('2026-12-06 10:00:00');
+    [$intake] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $this->receipts->claim(DB::table('afina_webhook_receipts')->value('id'));
+    afinaAdvance(Elcreator\aFina\Webhooks\WebhookReceipts::CLAIM_LEASE_SECONDS - 10);
+
+    $purged = $this->receipts->purgeBodies(Carbon\Carbon::now()->addSecond());
+    afinaAdvance(20);
+    $taken = $this->receipts->claim(DB::table('afina_webhook_receipts')->value('id'));
+    Carbon\Carbon::setTestNow();
+
+    expect($purged)->toBe(1)
+        ->and($taken)->not->toBeNull();
+});
+
 it('quarantines a queued webhook whose stored body no longer matches its hash', function () {
     [$intake, $worker] = afinaQueuedIntake($this);
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
@@ -749,6 +787,41 @@ it('still processes a redelivery of a purged receipt that names no erased identi
     expect($intake->handle($this->connection->publicId(), afinaSigned($body))->status)->toBe(200)
         ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
         ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('restores a purged body of a processing receipt without touching its claim', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $claimedAt = Carbon\Carbon::now()->subSeconds(10)->startOfSecond();
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'body' => null, 'updated_at' => $claimedAt]);
+
+    $status = $intake->handle($this->connection->publicId(), afinaSigned($body))->status;
+    $receipt = DB::table('afina_webhook_receipts')->first();
+
+    expect($status)->toBe(200)
+        ->and($receipt->body)->not->toBeNull()
+        ->and($receipt->claim_token)->toBe('other')
+        ->and(Carbon\Carbon::parse($receipt->updated_at)->equalTo($claimedAt))->toBeTrue();
+
+    // Once the claim is abandoned, the job reclaims the receipt and finds its body.
+    DB::table('afina_webhook_receipts')->update(['updated_at' => Carbon\Carbon::now()->subHour()]);
+    $worker->run();
+
+    expect(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('never restores the body of an erased processing receipt', function () {
+    [$intake] = afinaQueuedIntake($this);
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $intake->handle($this->connection->publicId(), afinaSigned($body));
+    $id = DB::table('afina_webhook_receipts')->value('id');
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'body' => null, 'body_hash' => WebhookReceipts::erasedHash($id)]);
+
+    $this->receipts->restoreBody($id, new VerifiedWebhook('live', 'payment', 'e1'), json_encode($body));
+
+    expect(DB::table('afina_webhook_receipts')->value('body'))->toBeNull();
 });
 
 it('gives a body restored by a redelivery a fresh retention window', function () {
@@ -825,7 +898,7 @@ it('still reads an email mark written before emails were normalized', function (
     $intake = ($this->make)(262144, true);
     $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'email' => 'Jana@Example.COM'];
     $intake->handle($this->connection->publicId(), afinaSigned($body));
-    DB::table('afina_erasure_marks')->insert(['identifier_hash' => Elcreator\aFina\Privacy\Erasures::hash('Jana@Example.COM'), 'erasure_id' => (string) Illuminate\Support\Str::uuid()]);
+    DB::table('afina_erasure_marks')->insert(['identifier_hash' => (new Elcreator\aFina\Privacy\Erasures())->hash('Jana@Example.COM'), 'keyed' => true, 'erasure_id' => (string) Illuminate\Support\Str::uuid()]);
     $intake->handle($this->connection->publicId(), afinaSigned($body));
 
     expect(DB::table('afina_webhook_receipts')->value('reason'))->toBe('erased')->and($this->processor->results)->toBe([]);
@@ -852,3 +925,251 @@ it('marks the external ids bound to an erased local identity, not those of anoth
     'bound to the subject' => ['evo_user', 'quarantined'],
     'an order with the same id' => ['order', 'processed'],
 ]);
+
+/** A verifier that throws $e, after a valid signature. */
+function afinaThrowingVerifier(Throwable $e): ConnectorWebhookVerifierInterface
+{
+    return new class ($e) implements ConnectorWebhookVerifierInterface {
+        public function __construct(private Throwable $e)
+        {
+        }
+
+        public function verify(WebhookRequest $request, Connection $connection): VerifiedWebhook
+        {
+            throw $this->e;
+        }
+    };
+}
+
+final class AfinaMemoryLogger extends Psr\Log\AbstractLogger
+{
+    public array $records = [];
+
+    public function log($level, string|Stringable $message, array $context = []): void
+    {
+        $this->records[] = [$level, (string) $message, $context];
+    }
+}
+
+it('answers 400 to a body the verifier reports as malformed', function () {
+    $this->registry->register('dolibarr', afinaThrowingVerifier(new Elcreator\aFina\Webhooks\MalformedWebhookException('not json')), $this->processor);
+    $logger = new AfinaMemoryLogger();
+    $intake = new ConnectorWebhookIntake($this->repo, $this->registry, $this->receipts, new SynchronousWebhookHandoff($this->registry, $this->receipts), 262144, 300, false, $logger);
+
+    $response = $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1']));
+
+    expect($response->status)->toBe(400)->and($response->body)->toBe(['error' => 'bad_request'])
+        ->and($logger->records)->toBe([])
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});
+
+it('logs a verifier crash without the payload and answers 503 so the sender retries', function () {
+    $this->registry->register('dolibarr', afinaThrowingVerifier(new RuntimeException('SQLSTATE: gone, body {"card":"4111"}')), $this->processor);
+    $logger = new AfinaMemoryLogger();
+    $intake = new ConnectorWebhookIntake($this->repo, $this->registry, $this->receipts, new SynchronousWebhookHandoff($this->registry, $this->receipts), 262144, 300, false, $logger);
+
+    $response = $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'card' => '4111']));
+
+    expect($response->status)->toBe(503)->and($response->body)->toBe(['error' => 'verification_failed'])
+        ->and($logger->records)->toHaveCount(1)
+        ->and($logger->records[0][0])->toBe('error')
+        ->and($logger->records[0][2])->toBe(['provider' => 'dolibarr', 'exception' => RuntimeException::class])
+        ->and(json_encode($logger->records))->not->toContain('4111')
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(0);
+});
+
+it('does not run the processor for a concurrent delivery of a receipt being processed', function () {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    $concurrent = null;
+    $calls = 0;
+    // The second delivery arrives while the first is still inside its processor.
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class ($this->processor, function () use (&$concurrent, $body) {
+        $concurrent ??= $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+    }, $calls) implements ConnectorWebhookProcessorInterface {
+        public function __construct(private AfinaFactProcessor $inner, private Closure $during, private int &$calls)
+        {
+        }
+
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            if (++$this->calls === 1) {
+                ($this->during)();
+            }
+
+            $this->inner->process($connection, $webhook, $rawBody);
+        }
+    });
+
+    $first = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($calls)->toBe(1)
+        ->and($concurrent->status)->toBe(503)
+        ->and($first->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('does not let a late failed mark overwrite a processed receipt', function () {
+    $this->intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $id = DB::table('afina_webhook_receipts')->value('id');
+
+    $this->receipts->mark($id, 'failed', RuntimeException::class);
+
+    expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'reason' => null]);
+});
+
+it('reclaims a receipt left processing past the claim lease by a redelivery', function (int $age, int $status, string $state, int $facts) {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500];
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned($body));
+    // A process that died mid-processing leaves the claim behind.
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'updated_at' => Carbon\Carbon::now()->subSeconds($age)]);
+
+    $response = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($response->status)->toBe($status)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe($state)
+        ->and($this->processor->results)->toHaveCount($facts);
+})->with([
+    'in flight' => [10, 503, 'processing', 0],
+    'abandoned' => [3600, 200, 'processed', 1],
+]);
+
+it('leaves a queued webhook claimed by another worker to it, and reclaims an abandoned claim', function (int $age, int $retried, string $state, int $facts) {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'updated_at' => Carbon\Carbon::now()->subSeconds($age)]);
+
+    $report = $worker->run();
+
+    expect($report->retried)->toBe($retried)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe($state)
+        ->and($this->processor->results)->toHaveCount($facts);
+})->with([
+    'in flight' => [10, 1, 'processing', 0],
+    'abandoned' => [3600, 0, 'processed', 1],
+]);
+
+it('does not let a queued crash overwrite a receipt settled meanwhile', function () {
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class () implements ConnectorWebhookProcessorInterface {
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            // Another party settles the receipt while this run is still going, then this run crashes.
+            DB::table('afina_webhook_receipts')->update(['state' => 'processed']);
+
+            throw new RuntimeException('late crash');
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    $worker->run();
+
+    expect(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'reason' => null]);
+});
+
+it('does not process an abandoned claim whose redelivery names an erased subject', function () {
+    $body = ['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500, 'customer' => ['email' => 'jana@example.com']];
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned($body));
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'updated_at' => Carbon\Carbon::now()->subHour()]);
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([], ['jana@example.com']), 'dpo', 'request');
+
+    $again = $this->intake->handle($this->connection->publicId(), afinaSigned($body));
+
+    expect($again->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'quarantined', 'reason' => 'erased'])
+        ->and($this->processor->results)->toBe([]);
+});
+
+it('lets only the claim that holds a receipt settle it after a takeover', function () {
+    ($this->make)(262144, false, afinaIdleHandoff())->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    $id = DB::table('afina_webhook_receipts')->value('id');
+    $old = $this->receipts->claim($id);
+    // The first owner outlives the lease; a redelivery takes the receipt over.
+    Carbon\Carbon::setTestNow(Carbon\Carbon::now()->addSeconds(WebhookReceipts::CLAIM_LEASE_SECONDS + 1));
+    $new = $this->receipts->claim($id);
+
+    try {
+        $staleFailed = $this->receipts->mark($id, 'failed', RuntimeException::class, $old);
+        $thirdClaim = $this->receipts->claim($id);
+        $staleProcessed = $this->receipts->processClaimed($id, $old, null, $this->connection, new VerifiedWebhook('live', 'payment', 'e1'), '{}');
+        $state = DB::table('afina_webhook_receipts')->value('state');
+        $owned = $this->receipts->mark($id, 'processed', null, $new);
+    } finally {
+        Carbon\Carbon::setTestNow();
+    }
+
+    expect($old)->toBeString()->and($new)->toBeString()->not->toBe($old)
+        ->and($staleFailed)->toBeFalse()
+        ->and($thirdClaim)->toBeNull()
+        ->and($staleProcessed)->toBe(['processing', null])
+        ->and($state)->toBe('processing')
+        ->and($owned)->toBeTrue()
+        ->and(DB::table('afina_webhook_receipts')->first())->toMatchObject(['state' => 'processed', 'claim_token' => null]);
+});
+
+it('waits out another claim on the last attempt of a queued webhook instead of dying', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    // The previous attempt lost its job lease while a claim taken 10 s ago is still live; this run is the last one.
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'updated_at' => Carbon\Carbon::now()->subSeconds(10)]);
+    DB::table('afina_jobs')->update(['attempts' => DB::table('afina_jobs')->value('max_attempts') - 1]);
+    $start = Carbon\Carbon::now();
+
+    try {
+        $waiting = $worker->run();
+        $job = DB::table('afina_jobs')->first();
+        Carbon\Carbon::setTestNow($start->copy()->addSeconds(WebhookReceipts::CLAIM_LEASE_SECONDS));
+        $resumed = $worker->run();
+    } finally {
+        Carbon\Carbon::setTestNow();
+    }
+
+    expect($waiting->retried)->toBe(1)->and($waiting->dead)->toBe(0)
+        ->and($job->status)->toBe('retry')
+        ->and((int) $job->attempts)->toBe((int) $job->max_attempts - 1)
+        ->and(Carbon\Carbon::parse($job->available_at)->diffInSeconds($start, true))->toBeGreaterThanOrEqual(WebhookReceipts::CLAIM_LEASE_SECONDS - 10)
+        ->and($resumed->succeeded)->toBe(1)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->processor->results)->toHaveCount(1);
+});
+
+it('retries a queued webhook whose receipt the holder marks failed right after this run lost the claim', function () {
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+    DB::table('afina_webhook_receipts')->update(['state' => 'processing', 'claim_token' => 'other', 'updated_at' => Carbon\Carbon::now()->subSeconds(10)]);
+    $flipped = false;
+    // The holder crashes and records `failed` between the refused claim and the state lookup.
+    DB::listen(function ($query) use (&$flipped) {
+        if (!$flipped && str_contains($query->sql, 'update') && str_contains($query->sql, 'claim_token')) {
+            $flipped = true;
+            DB::table('afina_webhook_receipts')->update(['state' => 'failed', 'claim_token' => null]);
+        }
+    });
+
+    $report = $worker->run();
+    $job = DB::table('afina_jobs')->first();
+
+    expect($flipped)->toBeTrue()
+        ->and($report->succeeded)->toBe(0)->and($report->retried)->toBe(1)
+        ->and($job->status)->toBe('retry')
+        ->and((int) $job->attempts)->toBe(0)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed');
+});
+
+it('retries a queued webhook whose claim was taken over and then failed while it ran', function () {
+    $this->registry->register('dolibarr', new AfinaHmacVerifier(), new class () implements ConnectorWebhookProcessorInterface {
+        public function process(Connection $connection, VerifiedWebhook $webhook, string $rawBody): void
+        {
+            // Another owner takes the claim over and fails while this run is still going.
+            DB::table('afina_webhook_receipts')->update(['state' => 'failed', 'claim_token' => null]);
+        }
+    });
+    [$intake, $worker] = afinaQueuedIntake($this);
+    $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
+
+    $report = $worker->run();
+
+    expect($report->succeeded)->toBe(0)->and($report->retried)->toBe(1)
+        ->and(DB::table('afina_jobs')->value('status'))->toBe('retry')
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('failed');
+});

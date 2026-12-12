@@ -16,6 +16,8 @@ use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Sends orders that existed before aFina, on request only: the scan starts at its baseline and
@@ -38,10 +40,15 @@ final class OrderBackfill
     public const DONE = 'done';
     public const CANCELLED = 'cancelled';
     public const FAILED = 'failed';
+    /** Over, but some orders still could not be sent after the automatic retry; they are listed in `failed`. */
+    public const DONE_WITH_ERRORS = 'completed_with_errors';
     public const ACTIVE = [self::QUEUED, self::RUNNING, self::CANCELLING];
 
     /** Ids read per query while counting. */
     private const COUNT_CHUNK = 1000;
+
+    /** Most failed order ids a run keeps; more are only counted (`failed_overflow`). */
+    public const MAX_FAILED = OrderBackfillFilter::MAX_IDS;
 
     private const DEDUPLICATION_KEY = 'scommerce-order-backfill';
 
@@ -53,6 +60,7 @@ final class OrderBackfill
         private TaskQueue $queue,
         private SubscriptionRegistry $subscriptions,
         private ?string $connection = null,
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -91,13 +99,13 @@ final class OrderBackfill
      * @return array<string, mixed> the state, as status()
      * @throws OrderBackfillException another run is active, or nothing matches
      */
-    public function start(OrderBackfillFilter $filter, string $actor, string $reason = ''): array
+    public function start(OrderBackfillFilter $filter, string $actor, string $reason = '', bool $retry = false, int $overflow = 0, array $outstanding = []): array
     {
         $upper = $this->upperId();
         [$total, $environments] = $this->count($filter, $upper);
         $consumers = array_column($this->consumers($environments), 'consumer');
 
-        $checkpoint = $this->checkpoints->locked($this->scope(), function (Checkpoint $current) use ($filter, $actor, $reason, $upper, $total, $consumers) {
+        $checkpoint = $this->checkpoints->locked($this->scope(), function (Checkpoint $current) use ($filter, $actor, $reason, $upper, $total, $consumers, $retry, $overflow, $outstanding) {
             $state = $this->reconcile($current->cursor) ?? $current->cursor;
 
             if (in_array($state['status'] ?? null, self::ACTIVE, true)) {
@@ -117,11 +125,60 @@ final class OrderBackfill
                 'status' => self::QUEUED, 'job_id' => $job->value, 'filter' => $filter->toArray(), 'upper_id' => $upper,
                 'after_id' => 0, 'total' => $total, 'done' => 0, 'published' => 0, 'errors' => 0, 'consumers' => $consumers,
                 'started_at' => self::now(), 'started_by' => $actor, 'reason' => $reason, 'finished_at' => null, 'cancelled_by' => null,
-                'cancel_reason' => '', 'error' => null,
+                'cancel_reason' => '', 'error' => null, 'failed' => $retry ? $outstanding : [], 'failed_overflow' => $overflow, 'retry_of_failed' => $retry,
             ];
         });
 
         return self::view($checkpoint->cursor);
+    }
+
+    /**
+     * Queues a run of only the orders the last run could not send (its `failed` list). Orders that
+     * got a revision meanwhile are skipped, so repeating it sends nothing twice.
+     *
+     * @return array<string, mixed> the state, as status()
+     * @throws OrderBackfillException another run is active, or no failed order is recorded
+     */
+    public function retryFailed(string $actor, string $reason = ''): array
+    {
+        [$filter, $overflow, $outstanding] = $this->retryPlan();
+
+        // The failures that did not fit in the list stay outstanding: only a full backfill reaches them.
+        // The selected ids stay recorded until each is handled, so a cancelled or failed retry loses none.
+        return $this->start($filter, $actor, $reason, true, $overflow, $outstanding);
+    }
+
+    /**
+     * What retryFailed() would send now, without queuing anything.
+     *
+     * @return array{orders: int, upper_id: int, baseline: array{at: string, id: int}|null, consumers: list<array{consumer: string, environment: string}>, ids: list<int>, failed_overflow: int}
+     * @throws OrderBackfillException no failed order is recorded
+     */
+    public function previewRetry(): array
+    {
+        [$filter, $overflow] = $this->retryPlan();
+
+        return $this->preview($filter) + ['ids' => $filter->ids, 'failed_overflow' => $overflow];
+    }
+
+    /** @return array{0: OrderBackfillFilter, 1: int, 2: array<int, string>} the filter of the recorded failed orders, the unlisted failures, the recorded failures */
+    private function retryPlan(): array
+    {
+        $status = $this->status() ?? [];
+        $ids = array_keys((array) ($status['failed'] ?? []));
+
+        if ($ids === []) {
+            throw new OrderBackfillException(OrderBackfillException::NOTHING, 'The last backfill has no failed orders recorded.'
+                . ((int) ($status['failed_overflow'] ?? 0) > 0 ? ' Its other failed orders were not listed; a full backfill sends them.' : ''));
+        }
+
+        $outstanding = [];
+
+        foreach ((array) $status['failed'] as $id => $class) {
+            $outstanding[(int) $id] = (string) $class;
+        }
+
+        return [new OrderBackfillFilter(ids: array_map('intval', $ids)), (int) ($status['failed_overflow'] ?? 0), $outstanding];
     }
 
     /**
@@ -197,10 +254,16 @@ final class OrderBackfill
             return true;
         }
 
+        if (($state['phase'] ?? null) === 'retry') {
+            return $this->retryStep($state, $job, $limit);
+        }
+
         $rows = $this->orders(OrderBackfillFilter::fromArray((array) $state['filter']), (int) $state['upper_id'])
             ->where('id', '>', (int) $state['after_id'])->orderBy('id')->limit(max(1, $limit))->get();
         $known = $this->known($rows->map(static fn ($order) => (int) $order->getKey())->all());
         $done = $published = $errors = 0;
+        $lastError = null;
+        $failed = [];
 
         foreach ($rows as $order) {
             if (isset($known[(string) $order->getKey()])) {
@@ -211,18 +274,49 @@ final class OrderBackfill
 
             try {
                 $published += $this->ingest->ingest($order->getAttributes(), true) === null ? 0 : 1;
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
                 // Left without a revision, so the next run picks it up again.
                 $errors++;
+                $lastError = $e::class;
+                $failed[(int) $order->getKey()] = $e::class;
+                try {
+                    ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order.', ['order' => (string) $order->getKey(), 'exception' => $e::class]);
+                } catch (\Throwable) {
+                    // The warning is best-effort: a failing logger must not stop the batch before its checkpoint.
+                }
             }
         }
 
         $over = $rows->count() < max(1, $limit);
         $lastId = $rows->isEmpty() ? (int) $state['after_id'] : (int) $rows->last()->getKey();
+        $prior = (array) ($state['failed'] ?? []);
+
+        // A retry run starts with its selected ids recorded: one leaves the list once handled (sent, already known, deleted).
+        if (!empty($state['retry_of_failed'])) {
+            foreach (array_keys($prior) as $id) {
+                if (!isset($failed[(int) $id]) && ($over || (int) $id <= $lastId)) {
+                    unset($prior[$id]);
+                }
+            }
+        }
+
+        $recorded = $failed + $prior;
+        $overflow = (int) ($state['failed_overflow'] ?? 0);
+
+        // Re-read: a cancel that arrived during the batch must stop the automatic retry too.
+        $now = $this->checkpoints->get($this->scope())?->cursor ?? [];
+
+        // One automatic retry at the end of the run, in checkpointed batches of its own.
+        $retry = $over && $recorded !== [] && ($now['status'] ?? null) !== self::CANCELLING && in_array($now['status'] ?? null, self::ACTIVE, true) && (string) ($now['job_id'] ?? '') === $job;
+
+        if (count($recorded) > self::MAX_FAILED) {
+            $overflow += count($recorded) - self::MAX_FAILED;
+            $recorded = array_slice($recorded, 0, self::MAX_FAILED, true);
+        }
 
         $superseded = false;
 
-        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $over, $lastId, $job, &$superseded) {
+        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($done, $published, $errors, $lastError, $over, $lastId, $job, $recorded, $overflow, $retry, &$superseded) {
             $state = $current->cursor;
 
             // Closed meanwhile (reconciled after a dead or cancelled job), or replaced by a newer run: never reopen or touch it.
@@ -232,13 +326,107 @@ final class OrderBackfill
                 return null;
             }
 
-            $status = $state['status'] === self::CANCELLING ? self::CANCELLING : ($over ? self::DONE : self::RUNNING);
+            $over = $over && !$retry;
+            $status = $state['status'] === self::CANCELLING ? self::CANCELLING : ($over ? ($recorded !== [] || $overflow > 0 ? self::DONE_WITH_ERRORS : self::DONE) : self::RUNNING);
 
-            return ['status' => $status, 'after_id' => $lastId, 'done' => (int) $state['done'] + $done, 'published' => (int) $state['published'] + $published,
-                'errors' => (int) $state['errors'] + $errors, 'finished_at' => $status === self::DONE ? self::now() : null] + $state;
+            return ['status' => $status, 'after_id' => $lastId, 'failed' => $recorded, 'failed_overflow' => $overflow, 'done' => (int) $state['done'] + $done, 'published' => (int) $state['published'] + $published,
+                'errors' => (int) $state['errors'] + $errors, 'last_error' => $lastError ?? ($state['last_error'] ?? null),
+                'finished_at' => in_array($status, [self::DONE, self::DONE_WITH_ERRORS], true) ? self::now() : null]
+                + ($retry && $status === self::RUNNING ? ['phase' => 'retry', 'retry_ids' => array_map('intval', array_keys($recorded)), 'retry_pos' => 0] : []) + $state;
+        });
+
+        return ($over && !$retry) || $superseded;
+    }
+
+    /**
+     * One batch of the automatic retry over the failed ids recorded when the scan ended.
+     *
+     * @param array<string, mixed> $state
+     */
+    private function retryStep(array $state, string $job, int $limit): bool
+    {
+        $ids = array_map('intval', (array) ($state['retry_ids'] ?? []));
+        $pos = (int) ($state['retry_pos'] ?? 0);
+        $batch = array_slice($ids, $pos, max(1, $limit));
+        $failed = (array) ($state['failed'] ?? []);
+        $subset = array_intersect_key($failed, array_flip($batch));
+        [$still, $recovered, $lastError] = $this->retryRecorded($subset, (int) $state['upper_id'], null);
+        // Every failure that left the list (sent, sent elsewhere, deleted) is no longer an error.
+        $cleared = count($subset) - count($still);
+        $next = $pos + count($batch);
+        $over = $next >= count($ids);
+        $superseded = false;
+
+        $this->checkpoints->locked($this->scope(), static function (Checkpoint $current) use ($subset, $still, $recovered, $lastError, $cleared, $next, $over, $job, &$superseded) {
+            $state = $current->cursor;
+
+            if (!in_array($state['status'] ?? null, self::ACTIVE, true) || (string) ($state['job_id'] ?? '') !== $job) {
+                $superseded = true;
+
+                return null;
+            }
+
+            $recorded = [];
+
+            foreach ($state['failed'] as $id => $class) {
+                if (!isset($subset[$id])) {
+                    $recorded[$id] = $class;
+                } elseif (isset($still[$id])) {
+                    $recorded[$id] = $still[$id];
+                }
+            }
+
+            $closed = $over && $state['status'] !== self::CANCELLING;
+            $status = $state['status'] === self::CANCELLING ? self::CANCELLING : ($over ? ($recorded !== [] || (int) ($state['failed_overflow'] ?? 0) > 0 ? self::DONE_WITH_ERRORS : self::DONE) : self::RUNNING);
+
+            return ['status' => $status, 'failed' => $recorded, 'published' => (int) $state['published'] + $recovered, 'errors' => (int) $state['errors'] - $cleared,
+                'last_error' => $lastError ?? ($state['last_error'] ?? null), 'retry_pos' => $next,
+                'finished_at' => $closed ? self::now() : null] + ($closed ? ['phase' => null, 'retry_ids' => []] : []) + $state;
         });
 
         return $over || $superseded;
+    }
+
+    /**
+     * Ingests the recorded failed orders once more.
+     *
+     * @param array<int, string> $failed order id => class of the last error
+     * @return array{0: array<int, string>, 1: int, 2: ?string} what still fails, how many were sent now, the last error class
+     */
+    private function retryRecorded(array $failed, int $upper, ?string $lastError): array
+    {
+        $ids = array_map('intval', array_keys($failed));
+        $known = $this->known($ids);
+        $recovered = 0;
+        $present = [];
+
+        foreach ($this->orders(new OrderBackfillFilter(), $upper)->whereIn('id', $ids)->orderBy('id')->get() as $order) {
+            $id = (int) $order->getKey();
+            $present[$id] = true;
+
+            if (isset($known[(string) $id])) {
+                unset($failed[$id]);
+
+                continue;
+            }
+
+            try {
+                $sent = $this->ingest->ingest($order->getAttributes(), true) !== null;
+                unset($failed[$id]);
+                $recovered += $sent ? 1 : 0;
+            } catch (\Throwable $e) {
+                $failed[$id] = $e::class;
+                $lastError = $e::class;
+                try {
+                    ($this->logger ?? new NullLogger())->warning('aFina backfill could not ingest an order on retry.', ['order' => (string) $id, 'exception' => $e::class]);
+                } catch (\Throwable) {
+                    // Best-effort, like the warning in the main batch.
+                }
+            }
+        }
+
+        // An order deleted since has nothing left to send.
+        return [array_intersect_key($failed, $present), $recovered, $lastError];
     }
 
     /** Closes the active run as cancelled or failed (the job's own stop); with $jobId, only while that job's run is the active one. */
@@ -421,7 +609,7 @@ final class OrderBackfill
             'done' => $done,
             'published' => (int) ($state['published'] ?? 0),
             'errors' => (int) ($state['errors'] ?? 0),
-            'percent' => $status === self::DONE ? 100 : ($total > 0 ? min(100, intdiv(100 * $done, $total)) : 0),
+            'percent' => in_array($status, [self::DONE, self::DONE_WITH_ERRORS], true) ? 100 : ($total > 0 ? min(100, intdiv(100 * $done, $total)) : 0),
             'consumers' => array_values(array_map('strval', (array) ($state['consumers'] ?? []))),
             'started_at' => $state['started_at'] ?? null,
             'started_by' => $state['started_by'] ?? null,
@@ -430,6 +618,10 @@ final class OrderBackfill
             'cancelled_by' => $state['cancelled_by'] ?? null,
             'cancel_reason' => (string) ($state['cancel_reason'] ?? ''),
             'error' => $state['error'] ?? null,
+            'last_error' => $state['last_error'] ?? null,
+            'failed' => array_map('strval', (array) ($state['failed'] ?? [])),
+            'failed_overflow' => (int) ($state['failed_overflow'] ?? 0),
+            'retry_of_failed' => (bool) ($state['retry_of_failed'] ?? false),
         ];
     }
 

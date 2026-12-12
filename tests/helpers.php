@@ -20,8 +20,190 @@ function afinaPath(string $relative = ''): string
 }
 
 /**
+ * The connection settings of the opt-in server database (`AFINA_TEST_DB=pgsql|mysql`, with
+ * `AFINA_TEST_DB_HOST/PORT/NAME/USER/PASS`), or null for the default in-memory SQLite.
+ */
+function afinaServerConnection(): ?array
+{
+    $driver = getenv('AFINA_TEST_DB') ?: 'sqlite';
+
+    if ($driver === 'sqlite') {
+        return null;
+    }
+
+    if (!in_array($driver, ['pgsql', 'mysql'], true)) {
+        throw new InvalidArgumentException("AFINA_TEST_DB must be sqlite, pgsql or mysql, got {$driver}.");
+    }
+
+    $env = static fn (string $key, string $default): string => getenv('AFINA_TEST_DB_' . $key) ?: $default;
+    $config = [
+        'driver' => $driver,
+        'host' => $env('HOST', '127.0.0.1'),
+        'port' => $env('PORT', $driver === 'pgsql' ? '5432' : '3306'),
+        'database' => $env('NAME', 'afina'),
+        'username' => $env('USER', 'afina'),
+        'password' => $env('PASS', 'afina'),
+        'prefix' => '',
+    ];
+
+    return $driver === 'pgsql'
+        ? $config + ['charset' => 'utf8', 'schema' => 'public']
+        : $config + ['charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci'];
+}
+
+/** Settings that make a lock wait fail at once, as busy_timeout 0 does on SQLite. */
+function afinaLockTimeoutSql(string $driver): string
+{
+    return $driver === 'pgsql' ? "set lock_timeout = '500ms'" : 'set session innodb_lock_wait_timeout = 1';
+}
+
+/** Whether the exception is a lock wait that gave up: SQLite "locked", PostgreSQL 55P03, MySQL 1205. */
+function afinaIsLockTimeout(Throwable $e): bool
+{
+    $code = $e instanceof Illuminate\Database\QueryException ? (string) $e->getPrevious()?->getCode() : '';
+    $driver = Illuminate\Support\Facades\DB::connection()->getDriverName();
+
+    return match ($driver) {
+        'pgsql' => $code === '55P03' || str_contains($e->getMessage(), '55P03'),
+        'mysql', 'mariadb' => str_contains($e->getMessage(), '1205') || str_contains($e->getMessage(), 'Lock wait timeout'),
+        default => str_contains($e->getMessage(), 'locked'),
+    };
+}
+
+/**
+ * Columns of every table: equal to the freshly migrated schema's means a test left the schema as it was.
+ * With $remember, stores the current one as that baseline; returns whether it matches the baseline.
+ */
+function afinaServerSchemaFingerprint(bool $remember, Capsule $capsule): bool
+{
+    static $baseline = null;
+
+    $connection = $capsule->getConnection();
+    $rows = $connection->getDriverName() === 'pgsql'
+        ? $connection->select("select table_name, column_name, data_type, is_nullable from information_schema.columns where table_schema = current_schema() order by 1, 2")
+        : $connection->select('select table_name, column_name, column_type, is_nullable from information_schema.columns where table_schema = database() order by 1, 2');
+    $current = md5(json_encode($rows));
+
+    if ($remember) {
+        $baseline = $current;
+    }
+
+    return $baseline === $current;
+}
+
+/**
+ * Empties a server database for the next test: when no test changed the migrated schema its tables are only
+ * emptied (fast), otherwise everything is dropped. The migrations run afterwards either way.
+ */
+function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): void
+{
+    static $previous = null;
+    static $migrated = false;
+
+    // Closing the last test's sessions rolls back what it left open and frees the server's connection slots.
+    foreach ($previous === null ? [] : array_keys($previous->getDatabaseManager()->getConnections()) as $name) {
+        $previous->getDatabaseManager()->disconnect($name);
+    }
+
+    $previous = $capsule;
+    $manager = $capsule->getDatabaseManager();
+    $sql = afinaLockTimeoutSql($server['driver']);
+
+    foreach ($peer ? ['default', 'peer'] : ['default'] as $name) {
+        $manager->connection($name)->getPdo()->exec($sql);
+        // A reconnected session gets the short lock wait again.
+        $manager->connection($name)->setReconnector(static function ($connection) use ($manager, $name, $sql): void {
+            $manager->reconnect($name);
+            $manager->connection($name)->getPdo()->exec($sql);
+        });
+    }
+
+    $connection = $capsule->getConnection();
+
+    if (!$migrated || !afinaServerSchemaFingerprint(false, $capsule)) {
+        $capsule->schema()->dropAllTables();
+        $migrated = true;
+
+        return;
+    }
+
+    $pgsql = $server['driver'] === 'pgsql';
+    $grammar = $connection->getQueryGrammar();
+    $tables = array_column($capsule->schema()->getTables(), 'name');
+
+    if ($tables === []) {
+        return;
+    }
+
+    if ($pgsql) {
+        // Every table: a test may have emptied one whose sequence has moved on.
+        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrapTable'], $tables)) . ' restart identity cascade');
+
+        return;
+    }
+
+    // Tables with rows, plus emptied ones whose AUTO_INCREMENT has moved on.
+    try {
+        // MySQL 8 caches the counters for a day; MariaDB has no such setting and always reads them fresh.
+        $connection->statement('set session information_schema_stats_expiry = 0');
+    } catch (PDOException|Illuminate\Database\QueryException) {
+    }
+
+    $advanced = array_column($connection->select(
+        'select table_name as name from information_schema.tables where table_schema = database() and auto_increment > 1'
+    ), 'name');
+    $filled = array_values(array_filter($tables, static fn (string $t) => in_array($t, $advanced, true) || $connection->table($t)->exists()));
+
+    $connection->statement('set foreign_key_checks = 0');
+
+    foreach ($filled as $table) {
+        $connection->statement('truncate ' . $grammar->wrapTable($table));
+    }
+
+    $connection->statement('set foreign_key_checks = 1');
+}
+
+/** After explicit-id inserts, move a PostgreSQL serial past the largest id so the next generated id is free. */
+function afinaSyncSequence(string $table, string $column = 'id'): void
+{
+    $connection = \Illuminate\Support\Facades\DB::connection();
+
+    if ($connection->getDriverName() === 'pgsql') {
+        $connection->statement("select setval(pg_get_serial_sequence('{$table}', '{$column}'), coalesce(max({$column}), 1)) from {$table}");
+    }
+}
+
+/** A value with associative keys sorted recursively (lists keep their order), to compare JSON that a server may reorder strictly by value. */
+function afinaCanon(mixed $value): mixed
+{
+    if (! is_array($value)) {
+        return $value;
+    }
+
+    $value = array_map('afinaCanon', $value);
+
+    if (! array_is_list($value)) {
+        ksort($value);
+    }
+
+    return $value;
+}
+
+/** A SQL text without identifier quotes (double quotes or backticks), to match a query on any driver. */
+function afinaPlainSql(string $sql): string
+{
+    return str_replace(['"', '`'], '', $sql);
+}
+
+/** Whether the suite runs on a server database instead of in-memory SQLite. */
+function afinaOnServer(): bool
+{
+    return afinaServerConnection() !== null;
+}
+
+/**
  * A fresh container with an in-memory SQLite database whose schema is built by
- * the package's real migrations, plus an empty config repository.
+ * the package's real migrations , plus an empty config repository.
  *
  * With a file path, a second connection `peer` opens the same file, for tests
  * that need two sessions. Lock waits fail at once instead of blocking.
@@ -35,10 +217,15 @@ function afinaBoot(?string $file = null): Container
 
     // Own container: the capsule keeps its connection settings in that container's config.
     $capsule = new Capsule();
-    $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
+    $server = afinaServerConnection();
 
-    if ($file !== null) {
-        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
+    if ($server !== null) {
+        $capsule->addConnection($server);
+        // The peer is a second session on the same database.
+        $file !== null && $capsule->addConnection($server, 'peer');
+    } else {
+        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
+        $file !== null && $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
     }
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
@@ -47,6 +234,8 @@ function afinaBoot(?string $file = null): Container
 
     $container->instance('db', $capsule->getDatabaseManager());
     $container->instance('db.schema', $capsule->schema());
+
+    $server === null || afinaResetServerSchema($capsule, $server, $file !== null);
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     // A real sCommerce on the autoload path would switch the bridge on in a bare container (no events bus, no engine).
@@ -66,6 +255,10 @@ function afinaBoot(?string $file = null): Container
 
     foreach ($files as $file) {
         ($migrations[$file] ??= require $file)->up();
+    }
+
+    if ($server !== null) {
+        afinaServerSchemaFingerprint(true, $capsule);
     }
 
     return $container;
@@ -165,4 +358,76 @@ function afinaRunCommand(Illuminate\Console\Command $command, array $options, mi
     $command->setOutput(new Illuminate\Console\OutputStyle($input, $output));
 
     return [$command->handle(...$dependencies), trim($output->fetch())];
+}
+
+/**
+ * Records the statements run from now on, with locking reads marked `/* for update *\/` (SQLite drops the lock
+ * clause) and identifier quotes dropped, so a test can tell a locking read from a plain one on any driver.
+ *
+ * @return ArrayObject<int, string>
+ */
+function afinaLockedStatements(): ArrayObject
+{
+    $db = Illuminate\Support\Facades\DB::connection();
+
+    // A server grammar writes `for update` itself; keep its own grammar there.
+    if ($db->getDriverName() === 'sqlite') {
+        $db->setQueryGrammar(new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+            protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+            {
+                return $value === true ? '/* for update */' : '';
+            }
+        });
+    }
+    $seen = new ArrayObject();
+    $db->listen(static function ($query) use ($seen): void {
+        $seen[] = afinaPlainSql(strtolower($query->sql));
+    });
+
+    return $seen;
+}
+
+/**
+ * Makes every insert into $table whose $column is $value fail: a real trigger on SQLite and PostgreSQL, a thrown
+ * QueryException before the statement on MySQL (a trigger there needs privileges a test user may lack). Call the
+ * returned closure to stop.
+ */
+function afinaRefuseInserts(string $table, string $column, string $value): Closure
+{
+    $db = Illuminate\Support\Facades\DB::connection();
+    $name = 'afina_test_refuse_' . $column;
+    $quoted = $db->getPdo()->quote($value);
+
+    if ($db->getDriverName() === 'sqlite') {
+        $db->unprepared("CREATE TRIGGER {$name} BEFORE INSERT ON {$table} WHEN NEW.{$column} = {$quoted} BEGIN SELECT RAISE(ABORT, 'down'); END");
+
+        return static fn () => $db->unprepared("DROP TRIGGER {$name}");
+    }
+
+    if ($db->getDriverName() === 'pgsql') {
+        $db->unprepared("CREATE FUNCTION {$name}() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN IF NEW.{$column} = {$quoted} THEN RAISE EXCEPTION 'down'; END IF; RETURN NEW; END \$\$;"
+            . " CREATE TRIGGER {$name} BEFORE INSERT ON {$table} FOR EACH ROW EXECUTE FUNCTION {$name}()");
+
+        return static fn () => $db->unprepared("DROP TRIGGER {$name} ON {$table}; DROP FUNCTION {$name}()");
+    }
+
+    $on = true;
+    $db->beforeExecuting(static function (string $sql, array $bindings, $connection) use (&$on, $table, $value): void {
+        if ($on && str_starts_with(afinaPlainSql(strtolower($sql)), "insert into {$table} ") && in_array($value, $bindings, true)) {
+            throw new Illuminate\Database\QueryException($connection->getName(), $sql, $bindings, new PDOException('down'));
+        }
+    });
+
+    return static function () use (&$on): void {
+        $on = false;
+    };
+}
+
+/**
+ * A readable 36-character row id for a fixture label: a shorter value in a char(36) id column comes back padded
+ * with spaces on PostgreSQL, and real ids are uuids. Labels keep their order; `-` pads, so `u1` stays before `u10`.
+ */
+function afinaRowId(string $label): string
+{
+    return str_pad($label, 36, '-');
 }

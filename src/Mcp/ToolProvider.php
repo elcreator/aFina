@@ -22,7 +22,7 @@ final class ToolProvider implements Contract
         Tools\OperationRunTool::class, Tools\IgnoreTool::class, Tools\MappingDeleteTool::class,
         Tools\RetryNowTool::class, Tools\RetryCodeTool::class, Tools\WakeTool::class, Tools\WakeParkedTool::class,
         Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class,
-        Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class,
+        Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\PaymentCancelTool::class,
     ];
 
     public const SCOMMERCE = [Tools\PaymentMethodsTool::class, Tools\PaymentMethodAddTool::class];
@@ -30,7 +30,7 @@ final class ToolProvider implements Contract
     /** Listed while the sCommerce order adapter is active, payment bridge or not. */
     public const SCOMMERCE_ORDERS = [Tools\ScommerceBackfillStatusTool::class, Tools\ScommerceBackfillTool::class];
 
-    public const SUBJECT = [Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class];
+    public const SUBJECT = [Tools\SubjectFindTool::class, Tools\SubjectExportTool::class, Tools\SubjectEraseTool::class, Tools\SubjectReviewTool::class, Tools\SubjectReviewRowTool::class, Tools\SubjectReviewKeepTool::class, Tools\SubjectReviewEraseTool::class];
 
     public function server(): string
     {

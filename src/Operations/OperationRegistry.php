@@ -49,7 +49,7 @@ final class OperationRegistry implements OperationSourceInterface
                 $class = $operation['class'] instanceof OperationClass ? $operation['class']->value : (string) $operation['class'];
 
                 foreach (array_values(array_unique($operation['scopes'])) as $scope) {
-                    $descriptor = new OperationDescriptor((string) $name, $class, (string) $scope, 1, $manifest->id);
+                    $descriptor = new OperationDescriptor((string) $name, $class, (string) $scope, 1, $manifest->id, $operation['money'] ?? null);
                     $key = self::key($descriptor);
 
                     if (isset($all[$key])) {

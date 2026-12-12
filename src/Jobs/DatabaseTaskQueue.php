@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Jobs;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Delivery\Remedy;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -124,27 +124,31 @@ final class DatabaseTaskQueue implements TaskQueue
         $id = (string) Str::uuid();
         $now = Carbon::now();
 
+        $row = [
+            'id' => $id,
+            'job_type' => $request->type,
+            'schema_version' => $request->schemaVersion,
+            'payload' => JobRequest::encodePayload($request->payload),
+            'context' => json_encode($request->context->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            'principal' => (string) $request->principal,
+            'retry_policy' => json_encode($request->retryPolicy->toArray(), JSON_THROW_ON_ERROR),
+            'deduplication_key' => $request->deduplicationKey,
+            'active_key' => $activeKey,
+            'generation' => 1,
+            'pending_generation' => 0,
+            'backend' => JobTable::BACKEND,
+            'status' => JobStatus::QUEUED,
+            'attempts' => 0,
+            'max_attempts' => $request->retryPolicy->maxAttempts,
+            'available_at' => $request->availableAt(),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        // A savepoint keeps a lost race from aborting the caller's transaction on PostgreSQL;
+        // not insertOrIgnore, which on MySQL also hides data errors such as out-of-range values.
         try {
-            $db->table(JobTable::TABLE)->insert([
-                'id' => $id,
-                'job_type' => $request->type,
-                'schema_version' => $request->schemaVersion,
-                'payload' => JobRequest::encodePayload($request->payload),
-                'context' => json_encode($request->context->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
-                'principal' => (string) $request->principal,
-                'retry_policy' => json_encode($request->retryPolicy->toArray(), JSON_THROW_ON_ERROR),
-                'deduplication_key' => $request->deduplicationKey,
-                'active_key' => $activeKey,
-                'generation' => 1,
-                'pending_generation' => 0,
-                'backend' => JobTable::BACKEND,
-                'status' => JobStatus::QUEUED,
-                'attempts' => 0,
-                'max_attempts' => $request->retryPolicy->maxAttempts,
-                'available_at' => $request->availableAt(),
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            $db->transaction(static fn () => $db->table(JobTable::TABLE)->insert($row));
         } catch (UniqueConstraintViolationException) {
             return null;
         }

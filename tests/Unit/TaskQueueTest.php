@@ -14,11 +14,13 @@ use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\JobStatus;
+use Elcreator\aFina\Jobs\JobTable;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Jobs\MergesPendingPayload;
 use Elcreator\aFina\Jobs\PrincipalReference;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Illuminate\Console\OutputStyle;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Translation\ArrayLoader;
 use Illuminate\Translation\Translator;
@@ -227,6 +229,42 @@ it('re-runs a job once after its worker was killed, never alongside a live lease
         ->and($this->queue->status($id)->state)->toBe(JobStatus::SUCCEEDED);
 });
 
+it('keeps a lease whose heartbeat repeats within the same second', function () {
+    $this->queue->enqueue(afinaJob());
+    $lease = ($this->worker)()->claimNext();
+    $runtime = new Elcreator\aFina\Jobs\FencedJobRuntime($lease, 60);
+
+    // The clock stands still, so the second renewal writes the values already stored: MySQL reports 0 changed rows.
+    expect($runtime->heartbeat())->toBeTrue()
+        ->and($runtime->heartbeat())->toBeTrue()
+        ->and($runtime->progress('half', 50))->toBeTrue();
+});
+
+it('reports a lease lost to a takeover committed after the worker transaction took its snapshot', function () {
+    $file = tempnam(sys_get_temp_dir(), 'afina-jobs');
+    $this->app = afinaBoot($file);
+    $id = (new DatabaseTaskQueue($this->registry))->enqueue(afinaJob());
+    $stale = ($this->worker)()->claimNext();
+    $runtime = new Elcreator\aFina\Jobs\FencedJobRuntime($stale, 60);
+
+    try {
+        DB::beginTransaction();
+        // The first read fixes the REPEATABLE READ snapshot while the old lease is still current.
+        $before = afinaJobRow($id)->lease_token;
+        afinaAdvance(61);
+        $current = (new JobWorker($this->registry, new Heartbeat('peer'), 60, connection: 'peer'))->claimNext();
+
+        expect($before)->toBe($stale->token)
+            ->and($current)->not->toBeNull()
+            ->and($runtime->heartbeat())->toBeFalse();
+    } finally {
+        DB::rollBack();
+        DB::disconnect('peer');
+        DB::disconnect();
+        @unlink($file);
+    }
+})->skip((afinaServerConnection()['driver'] ?? null) !== 'mysql', 'needs the MySQL REPEATABLE READ snapshot');
+
 it('rejects completion, heartbeat and progress through a lease that was taken over', function () {
     $id = $this->queue->enqueue(afinaJob());
     $stale = ($this->worker)()->claimNext();
@@ -393,6 +431,28 @@ it('retries with backoff and goes dead when the attempts run out', function () {
         ->and($this->handler->runs)->toHaveCount(3);
 });
 
+it('defers a job without spending an attempt, also on its last one', function () {
+    $this->handler = new AfinaTestJobHandler(fn (JobRequest $r, JobRuntime $rt, int $n) => $n === 1 ? JobOutcome::deferred('held elsewhere', 500) : JobOutcome::succeeded());
+    $this->registry->register('test.sync', $this->handler);
+    $id = $this->queue->enqueue(afinaJob(maxAttempts: 1));
+
+    $first = ($this->worker)()->run();
+    $deferred = $this->queue->status($id);
+    afinaAdvance(499);
+    $tooEarly = ($this->worker)()->run()->claimed;
+    afinaAdvance(1);
+    $second = ($this->worker)()->run();
+
+    expect($first->retried)->toBe(1)->and($first->dead)->toBe(0)
+        ->and($deferred->state)->toBe(JobStatus::RETRY)
+        ->and($deferred->attempts)->toBe(0)
+        ->and($deferred->availableAt->toDateTimeString())->toBe('2026-12-06 10:08:20')
+        ->and($deferred->lastError)->toContain('held elsewhere')
+        ->and($tooEarly)->toBe(0)
+        ->and($second->succeeded)->toBe(1)
+        ->and($this->queue->status($id)->attempts)->toBe(1);
+});
+
 it('buries a permanent failure at once with its remedy', function (Closure $body) {
     $this->registry->register('test.sync', new AfinaTestJobHandler($body));
     $id = $this->queue->enqueue(afinaJob());
@@ -542,3 +602,27 @@ it('refuses to fold a request of another schema version into an unfinished job',
 
     expect($this->handler->runs)->toBe([['v' => 1]])->and($this->queue->status($id)->generation)->toBe(1);
 });
+
+it('loses an enqueue race inside a caller transaction without aborting that transaction', function () {
+    $queue = $this->queue;
+    $request = afinaJob();
+    $first = $queue->enqueue($request);
+
+    // The insert a racing enqueue makes after its read missed the active row the other one took.
+    [$lost, $count] = DB::transaction(fn () => [
+        (fn () => $this->insert(DB::connection(), $request, JobTable::activeKey($request)))->call($queue),
+        DB::table('afina_jobs')->count(),
+    ]);
+
+    expect($lost)->toBeNull()
+        ->and($count)->toBe(1)
+        ->and(afinaJobRow($first)->status)->toBe(JobStatus::QUEUED);
+});
+
+it('raises on an out-of-range value instead of reporting the insert as done', function () {
+    $request = new JobRequest('test.sync', 5_000_000_000, ['v' => 1], new ExecutionContext('shop', '', 'live'), 'sync', '', new RetryPolicy(3, 10, 100));
+
+    expect(fn () => (fn () => $this->insert(DB::connection(), $request, JobTable::activeKey($request)))->call($this->queue))
+        ->toThrow(QueryException::class)
+        ->and(DB::table('afina_jobs')->count())->toBe(0);
+})->skip(fn () => !afinaOnServer(), 'SQLite integers have no column range');

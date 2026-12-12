@@ -16,7 +16,7 @@ use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Minimisation\ForbiddenDataException;
 use Elcreator\aFina\Minimisation\PanScanner;
-use Illuminate\Database\ConnectionInterface as DbConnection;
+use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -111,8 +111,9 @@ final class OutboxPublisher implements EventPublisher
             ->where('source', $event->source)
             ->where('source_entity_type', $event->source_entity_type)
             ->where('source_entity_id', $event->source_entity_id)
-            ->lockForUpdate()
-            ->max('aggregate_seq');
+            ->orderByDesc('aggregate_seq')
+            ->lockForUpdate() // PostgreSQL refuses FOR UPDATE on an aggregate, so lock the newest row instead
+            ->value('aggregate_seq');
 
         $record = EventRecord::forEvent($event, $streamSeq, $this->residency, $aggregateSeq);
         $now = Carbon::now();
@@ -156,7 +157,7 @@ final class OutboxPublisher implements EventPublisher
             ], $consumers));
         }
 
-        Parking::wakeKey($db, $record->aggregate_key, $now);
+        Parking::wakeKey($db, $record->aggregate_key, $now, null, false);
 
         return new PublishResult($record, $consumers, false, $joined);
     }

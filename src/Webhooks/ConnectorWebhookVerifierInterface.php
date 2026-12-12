@@ -11,6 +11,7 @@ interface ConnectorWebhookVerifierInterface
      * binds the result to its provider and environment.
      *
      * @throws WebhookRejectedException when the signature or binding does not hold
+     * @throws MalformedWebhookException when the body cannot be read (answered 400; anything else thrown answers 503)
      */
     public function verify(WebhookRequest $request, Connection $connection): VerifiedWebhook;
 }

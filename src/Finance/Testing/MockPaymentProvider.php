@@ -7,6 +7,7 @@ use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Payments\PaymentFee;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\Contracts\CancelsPayment;
 use Elcreator\aFina\Finance\Contracts\ChangesPriceWhenPaid;
 use Elcreator\aFina\Finance\Contracts\ExpiresCheckout;
 use Elcreator\aFina\Finance\Contracts\PaymentProviderInterface;
@@ -16,6 +17,8 @@ use Elcreator\aFina\Finance\Contracts\Refundable;
 use Elcreator\aFina\Finance\Contracts\WebhookPaymentProvider;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Data\PaymentCancelResult;
+use Elcreator\aFina\Finance\Data\PaymentStatusRequest;
 use Elcreator\aFina\Finance\Data\PaymentRequest;
 use Elcreator\aFina\Finance\Data\PaymentResult;
 use Elcreator\aFina\Finance\Data\PendingChange;
@@ -68,7 +71,8 @@ use Elcreator\aFina\Operations\Recovery;
  * period_end, plan, price, local_ref) and `invoice.payment_failed` (payment_id, invoice_id, subscription_id,
  * attempt, next_attempt_at, failure_code, occurred_at) report subscription state and invoices.
  */
-final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable, ExpiresCheckout, ChangesPriceWhenPaid
+final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable, ExpiresCheckout, ChangesPriceWhenPaid,
+    CancelsPayment
 {
     public const ID = 'mock';
     public const SIGNATURE_HEADER = 'x-mock-signature';
@@ -140,6 +144,17 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
     /** @var list<array{method: string, request: array<string, mixed>}> subscription calls received */
     public array $subscriptionCalls = [];
 
+    /** @var list<array{payment_id: string, remote_payment_id: ?string, idempotency_key: string}> cancelPayment() calls */
+    public array $cancels = [];
+
+    /**
+     * What the next cancelPayment() calls answer, in order: a result, or a closure given the request (e.g. one that delivers a
+     * capture first). Empty: canceled, with the fact a payment.canceled notification of it would carry.
+     *
+     * @var list<PaymentCancelResult|\Closure(PaymentStatusRequest): PaymentCancelResult>
+     */
+    public array $cancelAnswers = [];
+
     public static function manifestDefinition(): ProviderManifest
     {
         return new ProviderManifest(
@@ -206,6 +221,21 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
 
             return $found === null ? Recovery::absent() : Recovery::found($found);
         };
+    }
+
+    public function cancelPayment(PaymentStatusRequest $request, string $idempotencyKey): PaymentCancelResult
+    {
+        $this->cancels[] = ['payment_id' => $request->payment->id, 'remote_payment_id' => $request->payment->remotePaymentId, 'idempotency_key' => $idempotencyKey];
+        $answer = array_shift($this->cancelAnswers);
+
+        if ($answer instanceof \Closure) {
+            return $answer($request);
+        }
+
+        $remote = (string) $request->payment->remotePaymentId;
+
+        return $answer ?? PaymentCancelResult::canceled(new ProviderFact(FactKind::CANCELED, FactKind::CANCELED->value . ':' . $remote, $remote,
+            $request->payment->id, null, Timestamp::format(Carbon::now()), $request->payment->methodCode));
     }
 
     public function refund(RefundRequest $request): RefundResult

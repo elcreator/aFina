@@ -13,6 +13,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
+use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\HistoryLane;
 use Elcreator\aFina\Events\EventRecord;
@@ -116,6 +117,8 @@ function afinaLaneCounts(): array
     foreach (DB::table('afina_deliveries')->where('consumer_id', 'remote')->get(['lane', 'status']) as $row) {
         $counts[$row->lane][$row->status] = ($counts[$row->lane][$row->status] ?? 0) + 1;
     }
+
+    ksort($counts);
 
     return $counts;
 }
@@ -296,6 +299,48 @@ it('pushes 250 ready live events as 100, 100 and 50', function () {
 
     expect($this->transport->sizes('live'))->toBe([100, 100, 50])
         ->and($report->succeeded)->toBe(250);
+});
+
+it('claims a batch only when it is sent, so a slow single delivery of another consumer cannot run its lease out', function () {
+    $slow = new class () implements EventSubscriberInterface {
+        /** @var list<int> remote rows running past their lease, seen at the end of each call */
+        public array $expired = [];
+
+        public function id(): string
+        {
+            return 'slow';
+        }
+
+        public function eventTypes(): array
+        {
+            return [SubscriptionRegistry::ALL];
+        }
+
+        public function handle(IntegrationEvent $event): DeliveryOutcome
+        {
+            // Longer than the worker's 60 s lease.
+            afinaAdvance(120);
+            $this->expired[] = DB::table('afina_deliveries')->where('consumer_id', 'remote')->where('status', DeliveryStatus::RUNNING)->where('lease_until', '<', Carbon::now())->count();
+
+            return DeliveryOutcome::succeeded();
+        }
+    };
+    $this->subscriptions->register($slow, '', SubscriptionRegistry::ALL);
+    $ids = [($this->live)(1), ($this->live)(2)];
+    $leases = [];
+    $this->transport->answer = function (EventBatch $batch) use (&$leases) {
+        $leases[] = DB::table('afina_deliveries')->where('consumer_id', 'remote')->where('lease_until', '<', Carbon::now())->count();
+
+        return new TransportAcknowledgement(true, array_map(static fn (string $id) => new EventReceipt($id, EventReceipt::ACCEPTED, '', 1, 'sha256:a'), $batch->eventIds()));
+    };
+
+    $report = ($this->worker)()->run(100);
+
+    expect($this->transport->sizes('live'))->toBe([2])
+        ->and($leases)->toBe([0])
+        ->and($slow->expired)->toBe([0, 0])
+        ->and($report->succeeded)->toBe(4)
+        ->and(afinaLaneRow($ids[1])->status)->toBe(DeliveryStatus::SUCCEEDED);
 });
 
 it('holds a lone live event for linger_seconds in a lingering run, then sends it; a full batch goes at once', function () {
@@ -520,7 +565,7 @@ it('stops history while the consumer is paused, and lets an operator pause only 
 
     expect($this->transport->sizes('history'))->toBe([3, 3])
         ->and(afinaLaneCounts()['history'])->toBe(['succeeded' => 3])
-        ->and(DB::table('afina_delivery_actions')->pluck('action')->all())->toBe(['history', 'resume', 'pause_history', 'resume_history'])
+        ->and(DB::table('afina_delivery_actions')->pluck('action')->all())->toEqualCanonicalizing(['history', 'resume', 'pause_history', 'resume_history'])
         ->and($this->logger->contexts('aFina delivery history lane paused'))->toBe([['consumer_id' => 'remote']])
         ->and($this->logger->contexts('aFina delivery history lane resumed'))->toBe([['consumer_id' => 'remote', 'paused_seconds' => 360]])
         ->and(fn () => $operations->resumeHistory('remote', 'operator:7', 'again'))->toThrow(DeliveryException::class, 'not paused');
@@ -574,11 +619,12 @@ it('keeps the late answer and receipt of a history delivery that none cancelled 
 
     afinaAdvance(5);
 
-    expect($worker->complete($byEvent[$ids[0]], DeliveryOutcome::succeeded(['status' => 'accepted'], 41, 'sha256:ab')))->toBe(DeliveryWorker::FENCED)
+    expect($worker->complete($byEvent[$ids[0]], DeliveryOutcome::succeeded(['status' => 'accepted'], 41, 'sha256:' . str_repeat('ab', 32))))->toBe(DeliveryWorker::FENCED)
         ->and($worker->complete($byEvent[$ids[1]], DeliveryOutcome::permanent('Rejected by the service: schema', '', 'rejected')))->toBe(DeliveryWorker::FENCED)
         ->and($worker->complete($byEvent[$ids[2]], DeliveryOutcome::retry('timeout')))->toBe(DeliveryWorker::FENCED)
         ->and(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::HELD, 'ledger_index' => 41,
-            'entry_hash' => 'sha256:ab', 'remote_receipt' => '{"status":"accepted"}', 'lease_token' => null, 'lease_until' => null, 'completed_at' => $cancelledAt])
+            'entry_hash' => 'sha256:' . str_repeat('ab', 32), 'lease_token' => null, 'lease_until' => null, 'completed_at' => $cancelledAt])
+        ->and(json_decode(afinaLaneRow($ids[0])->remote_receipt, true))->toBe(['status' => 'accepted'])
         ->and(afinaLaneRow($ids[1]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::NOT_HELD, 'ledger_index' => null, 'lease_token' => null])
         ->and(afinaLaneRow($ids[2]))->toMatchArray(['status' => DeliveryStatus::CANCELLED, 'answer' => DeliveryAnswer::UNKNOWN, 'last_error' => 'timeout', 'lease_token' => null])
         // A second answer under the same lease changes nothing.
@@ -592,6 +638,30 @@ it('keeps the late answer and receipt of a history delivery that none cancelled 
         ->and(afinaLaneRow($ids[0])->status)->toBe(DeliveryStatus::CANCELLED)
         ->and(afinaLaneRow($ids[1]))->toMatchArray(['status' => DeliveryStatus::QUEUED, 'lease_token' => null, 'sends' => 1])
         ->and(afinaLaneRow($ids[2])->status)->toBe(DeliveryStatus::QUEUED);
+});
+
+it('gives a history delivery that waited, was cancelled and is queued again a fresh wait budget', function () {
+    $ids = ($this->old)(1, 2, 1);
+    $backfill = ($this->backfill)();
+    $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'));
+    $backfill->catchUp();
+    $this->transport->answer = fn (EventBatch $b) => new TransportAcknowledgement(true, array_map(
+        static fn (string $id) => new EventReceipt($id, EventReceipt::DEFERRED, 'busy', retryAfterSeconds: 60),
+        $b->eventIds(),
+    ));
+    $worker = ($this->worker)($backfill);
+    $worker->run();
+
+    expect(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::RETRY, 'waits' => 1])
+        ->and(afinaLaneRow($ids[0])->first_wait_at)->not->toBeNull();
+
+    $backfill->decideHistory(HistoryDecision::none('operator:7'));
+    $backfill->decideHistory(HistoryDecision::days(7, 'operator:7'));
+
+    expect($backfill->catchUp())->toBe(2)
+        ->and(afinaLaneRow($ids[0]))->toMatchArray(['status' => DeliveryStatus::QUEUED, 'attempts' => 0, 'waits' => 0, 'first_wait_at' => null,
+            'park_code' => null, 'parked_at' => null, 'park_checks' => 0])
+        ->and($worker->claimNext()->waits)->toBe(0);
 });
 
 it('counts sends apart from attempts: a wait gives the attempt back, not the send', function () {

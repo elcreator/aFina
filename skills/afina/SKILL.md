@@ -43,7 +43,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
-  `afina.mapping.delete`, `afina.scommerce.backfill` and `afina.subject.erase` also destructive tools and
+  `afina.mapping.delete`, `afina.scommerce.backfill`, `afina.review.act`, `afina.subject.erase` and `afina.subject.review.erase` also destructive tools and
   `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
   secrets.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do
@@ -187,7 +187,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.consumers` | read | none |
 | `afina.mappings` | read | `connection`* |
 | `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
-| `afina.reviews` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; closing them is manager-only) |
+| `afina.reviews` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
 | `afina.refund_requests` | read | `status`, `payment`, `page`, `limit` |
 | `afina.documents` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operations` | read | none |
@@ -208,11 +208,16 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.delivery.ignore` | destructive | `delivery`*, `reason`*, `confirm`* |
 | `afina.refund_request.approve` | destructive, money | `request`*, `amount_minor`, `reason`, `confirm`* (`afina_refund`) |
 | `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
+| `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `reason` (optional; never invent one), `confirm`* (`afina_manage`) |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
 | `afina.subject.export` | personal data | same, `reason`* (off by default) |
 | `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |
+| `afina.subject.review` | personal data | same or `erasure`, `location`*, `after`, `limit` (off by default) |
+| `afina.subject.review.row` | personal data | same or `erasure`, `location`*, `id`*, `reason`* (off by default) |
+| `afina.subject.review.keep` | write, personal data | `erasure`*, `location`*, `id`*, `reason`* (off by default) |
+| `afina.subject.review.erase` | destructive, personal data | `erasure`*, `location`*, `id`*, `reason`*, `confirm`* (off by default) |
 
 `*` required.
 
@@ -223,7 +228,22 @@ to `true` in the site's `core/custom/config/cms/settings/aFina.php`. They send c
 shop owner is responsible for that (GDPR). Use them only on the owner's explicit
 request for a data subject request, ask before every export and erasure, and do
 not keep or repeat exported data beyond what the owner asked for. Erasure cannot
-be undone.
+be undone. Rows in `needs_review` (id and reason only) hold the person's id without a
+typed match and are not erased.
+
+Reviewing them, only when the owner asks:
+
+1. List one page per location with `afina.subject.review`. After an erasure, pass its
+   `erasure` id, because the person's refs are gone. Continue with `after` = `next` until
+   `next` is null.
+2. Read a listed row with `afina.subject.review.row`. Its content is personal data and goes
+   to the AI provider. Decide whether it is about this person: the id under another key,
+   or a quantity, price or another person's id that happens to be equal.
+3. Record each decision on the erasure. Use `afina.subject.review.keep` with a reason when
+   the row is not the person's. Use `afina.subject.review.erase` when it is, but first tell
+   the owner what the row holds, and set `confirm=true` only after they agreed to erase
+   exactly that row. Never erase a row without that step, and never erase rows in bulk on
+   your own.
 
 ## Limitations
 

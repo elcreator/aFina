@@ -33,7 +33,7 @@ it('moves the status without touching config, its revision or the credentials', 
     expect($after->status())->toBe('needs_reauth')
         ->and($after->statusReason())->toBe('invalid_grant')
         ->and($after->statusChangedAt()?->format('Y-m-d H:i:s.v e'))->toBe('2026-12-07 10:00:00.250 UTC')
-        ->and($stored->status_changed_at)->toBe('2026-12-07 10:00:00.250')
+        ->and(Carbon::parse($stored->status_changed_at)->format('Y-m-d H:i:s.v'))->toBe('2026-12-07 10:00:00.250')
         ->and($after->configRevision())->toBe($before->configRevision())
         ->and($after->credentialsRevision())->toBe($before->credentialsRevision())
         ->and($after->config())->toBe(['region' => 'eu'])

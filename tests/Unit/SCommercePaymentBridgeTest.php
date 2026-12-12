@@ -200,7 +200,7 @@ function afinaBridgeTables(): void
         $t->char('currency', 3)->default('EUR');
         $t->integer('payment_status')->default(0);
         $t->integer('status')->default(1);
-        $t->text('meta')->nullable();
+        $t->json('meta')->nullable();
         $t->timestamps();
         $t->softDeletes();
     });
@@ -228,10 +228,10 @@ function afinaBridgeTables(): void
         $t->boolean('active')->default(false);
         $t->unsignedInteger('position')->default(0);
         // JSON columns default to an empty array, as in sCommerce.
-        $t->text('title')->default('[]');
-        $t->text('description')->default('[]');
-        $t->text('settings')->default('[]');
-        $t->text('credentials')->default('[]');
+        $t->text('title')->nullable();
+        $t->text('description')->nullable();
+        $t->text('settings')->nullable();
+        $t->text('credentials')->nullable();
         $t->string('mode')->default('');
         $t->timestamps();
     });
@@ -556,8 +556,10 @@ it('passes the order\'s contact only to a provider that asks for it, without sto
     // Order ingest keeps the order snapshot by design (privacy.md); every other row and every payment event must not.
     $rows = json_encode(DB::table('afina_events')->where('source', '<>', 'scommerce')->get()->all());
 
-    foreach (DB::select("select name from sqlite_master where type = 'table' and name like 'afina_%' and name not in ('afina_events', 'afina_source_journal', 'afina_source_state')") as $table) {
-        $rows .= json_encode(DB::table($table->name)->get()->all());
+    foreach (DB::connection()->getSchemaBuilder()->getTables() as $table) {
+        if (str_starts_with($table['name'], 'afina_') && !in_array($table['name'], ['afina_events', 'afina_source_journal', 'afina_source_state'], true)) {
+            $rows .= json_encode(DB::table($table['name'])->get()->all());
+        }
     }
 
     expect($paid['success'])->toBeTrue()

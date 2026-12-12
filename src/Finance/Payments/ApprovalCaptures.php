@@ -64,6 +64,9 @@ final class ApprovalCaptures
     /** Tries without the payer's approval before the queue entry is dropped; a later APPROVED fact queues it again. */
     private const MAX_NOT_APPROVED = 24;
     private const MAX_BACKOFF_MINUTES = 60;
+    private const CANCEL_IN_FLIGHT = 'cancel_in_flight';
+
+    private PaymentCancels $cancels;
 
     public function __construct(
         private ConnectionRepository $connections,
@@ -71,6 +74,7 @@ final class ApprovalCaptures
         private OperationRunner $runner,
         private PaymentJournal $journal,
     ) {
+        $this->cancels = new PaymentCancels($connections, $providers, $runner, $journal);
     }
 
     /**
@@ -125,10 +129,28 @@ final class ApprovalCaptures
             return $this->stop($payment, 'capture_unsupported');
         }
 
+        try {
+            if (!$this->cancels->settleSent($payment)) {
+                return $this->stop($payment, 'cancel_unresolved');
+            }
+        } catch (\Throwable) {
+            // Not settled now: the check before the dispatch holds the capture back and a later try asks again.
+        }
+
         $operation = $this->runner->run(
             $this->operationRequest($payment, $connection),
-            fn (OperationContext $op) => self::answer($this->mayDispatch((int) $payment->id) ? $provider->captureApproval($this->request($payment, $connection, $op))
-                : ApprovalCaptureResult::notApproved()),
+            function (OperationContext $op) use ($payment, $connection, $provider) {
+                if (!$this->mayDispatch((int) $payment->id)) {
+                    return self::answer(ApprovalCaptureResult::notApproved());
+                }
+
+                // Read after this operation went running; PaymentCancels checks the other way round, so one of two racing calls stops.
+                if (self::cancelUnsettled($payment)) {
+                    throw new OperationNotSentException(self::CANCEL_IN_FLIGHT);
+                }
+
+                return self::answer($provider->captureApproval($this->request($payment, $connection, $op)));
+            },
             fn (OperationContext $op) => self::recovered($provider->findApprovalCapture($this->request($payment, $connection, $op))),
         );
 
@@ -262,7 +284,11 @@ final class ApprovalCaptures
         return match ($operation->state) {
             OperationState::SUCCEEDED => $this->record($payment, $connection, ApprovalCaptureResult::fromArray((array) $operation->result)),
             OperationState::FAILED => $this->declined($payment, $connection, self::errorCode($operation->error)),
-            OperationState::PENDING => $this->mayDispatch((int) $payment->id) ? $this->postpone($payment, true, self::NOT_APPROVED) : $this->dequeue($payment),
+            OperationState::PENDING => match (true) {
+                self::errorCode($operation->error) === self::CANCEL_IN_FLIGHT => $this->postpone($payment, false, self::BUSY),
+                $this->mayDispatch((int) $payment->id) => $this->postpone($payment, true, self::NOT_APPROVED),
+                default => $this->dequeue($payment),
+            },
             OperationState::UNKNOWN => $this->postpone($payment, false, self::UNKNOWN),
             default => self::BUSY,
         };
@@ -297,11 +323,6 @@ final class ApprovalCaptures
                 DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
 
                 foreach ($facts as $fact) {
-                    // The journal reads a known capture id as a duplicate whatever payment holds it.
-                    if ($fact->kind === FactKind::CAPTURE && self::capturedElsewhere($payment, $fact)) {
-                        throw new QuarantineException('capture_fact_conflict');
-                    }
-
                     $this->journal->apply($connection, $fact, 'capture:' . $payment->uuid);
                 }
 
@@ -360,8 +381,19 @@ final class ApprovalCaptures
         return self::SKIPPED;
     }
 
-    /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
-    private static function capturedElsewhere(object $payment, ProviderFact $fact): bool
+    /**
+     * An operator's cancel of the payment (PaymentCancels) that may still take effect: running (whatever its lease),
+     * unknown, or succeeded on a payment still pending (its answer not applied yet). The capture waits until
+     * PaymentCancels::settleSent() has settled it; called from the effect, where the payment is known to be pending.
+     */
+    private static function cancelUnsettled(object $payment): bool
+    {
+        return DB::table('afina_operations')->where('scope', PaymentCancels::SCOPE)->where('target', 'payment:' . $payment->uuid)
+            ->whereIn('state', [OperationState::RUNNING->value, OperationState::UNKNOWN->value, OperationState::SUCCEEDED->value])->exists();
+    }
+
+    /** A capture fact whose provider id is recorded on another payment (the journal quarantines it too, as capture_fact_conflict). */
+    public static function capturedElsewhere(object $payment, ProviderFact $fact): bool
     {
         return DB::table('afina_transactions')
             ->where('provider', $payment->provider)
@@ -373,10 +405,10 @@ final class ApprovalCaptures
             ->exists();
     }
 
+    /** Takes the payment off the queue with a code for an operator; an APPROVED fact no longer queues it. */
     private function stop(object $payment, string $code): string
     {
-        DB::table('afina_payments')->where('id', $payment->id)
-            ->update(['capture_due_at' => null, 'capture_error' => substr($code, 0, 64), 'updated_at' => Carbon::now()]);
+        CaptureErrors::store(DB::table('afina_payments')->where('id', $payment->id), $code);
 
         return self::ERROR;
     }

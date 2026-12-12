@@ -125,3 +125,33 @@ it('rejects malformed candidates', function () {
         ->and(fn () => new FactCandidate('K', 'p', 'd', '', 'live', 'r', new Money(10, 'EUR'), '2026-12-01T10:00:00.000Z', allocations: [['key' => 'a', 'amount_minor' => 11]]))
         ->toThrow(FactException::class);
 });
+
+it('records a new fact and a quarantine without a locking read of fact rows not there yet', function () {
+    $statements = afinaLockedStatements();
+    $this->registry->record(afinaCandidate(['aliases' => ['charge' => 'ch_1']]));
+    $this->registry->record(afinaCandidate(['amount' => 1001]));
+
+    $locked = array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'for update')
+        && str_contains($sql, 'from afina_facts'));
+
+    expect(array_values($locked))->toHaveCount(1) // the accepted fact the quarantined replay is compared with
+        ->and(DB::table('afina_facts')->count())->toBe(2);
+});
+
+it('reads the aliases it attaches with a lock on the retry after a lost race', function () {
+    $first = $this->registry->record(afinaCandidate(['aliases' => ['charge' => 'ch_1']]));
+    $statements = afinaLockedStatements();
+
+    // The retry record() makes after a unique violation: a plain read there may miss the winner's rows on InnoDB.
+    $result = (fn (FactCandidate $c) => $this->attempt($c, true))
+        ->call($this->registry, afinaCandidate(['receipt' => 'rcpt-2', 'aliases' => ['charge' => 'ch_1']]));
+
+    $aliasReads = array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
+        && str_contains($sql, 'afina_event_aliases'));
+
+    expect($result->status)->toBe(CanonicalFactResult::EXISTING)
+        ->and($result->factId)->toBe($first->factId)
+        ->and($aliasReads)->not->toBe([])
+        ->and(array_filter($aliasReads, static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([])
+        ->and(DB::table('afina_event_aliases')->where('fact_id', $first->factId)->count())->toBe(3);
+});

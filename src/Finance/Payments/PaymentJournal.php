@@ -66,6 +66,8 @@ final class PaymentJournal
     public const APPLIED = 'applied';
     public const DUPLICATE = 'duplicate';
     public const UNCHANGED = 'unchanged';
+    /** Quarantine codes of a capture id journaled for another payment or for other money. */
+    public const CAPTURE_CONFLICTS = ['capture_fact_conflict', 'capture_mismatch'];
 
     private SubscriptionInvoices $invoices;
 
@@ -77,9 +79,11 @@ final class PaymentJournal
 
     /**
      * @param string $causationId what led to the fact, e.g. the receipt; at most 64 bytes
+     * @param bool $lookup the fact reads the remote state (ReportsPaymentStatus) instead of announcing an event: an
+     *                     APPROVED one leaves a payment already queued for its capture, or not collected by aFina, unqueued
      * @throws QuarantineException when the fact cannot be linked or applied safely
      */
-    public function apply(ConnectionInterface $connection, ProviderFact $fact, string $causationId): string
+    public function apply(ConnectionInterface $connection, ProviderFact $fact, string $causationId, bool $lookup = false): string
     {
         if (DB::transactionLevel() === 0) {
             throw new FinanceException('Facts are applied inside the transaction that settles their receipt.');
@@ -95,8 +99,9 @@ final class PaymentJournal
         return match ($fact->kind) {
             // A failure the provider proved is final: a late or replayed pending notice does not revive it.
             FactKind::PENDING => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact, self::processing($payment)),
-            FactKind::APPROVED => $payment->failure_fact_id !== null ? self::UNCHANGED
-                : $this->advance($payment, PaymentStatus::PENDING, $fact, self::processing($payment) + self::captureDue($payment)),
+            // A lookup repeats the approval on every ask: only a notification is a new one that makes a queued capture due.
+            FactKind::APPROVED => $payment->failure_fact_id !== null ? self::UNCHANGED : $this->advance($payment, PaymentStatus::PENDING, $fact,
+                self::processing($payment) + ($lookup && (($payment->capture_due_at ?? null) !== null || $payment->collection_owner !== 'afina') ? [] : self::captureDue($payment))),
             FactKind::CAPTURE => $this->capture($payment, $connection, $fact, $causationId),
             FactKind::FAILURE, FactKind::EXPIRED, FactKind::CANCELED => $this->fail($payment, $fact, $causationId),
             FactKind::REFUND => $this->refund($payment, $connection, $fact, $causationId),
@@ -104,6 +109,16 @@ final class PaymentJournal
             FactKind::REFUND_PENDING => $this->refundPending($payment, $connection, $fact),
             FactKind::CAPTURE_REVERSED => $this->refund($payment, $connection, self::reversalAsRefund($fact), $causationId, true),
         };
+    }
+
+    /**
+     * @internal For PendingPayments: locks a payment as apply() does, in the same order, so what a lookup reads next
+     * includes every fact a concurrent notification committed for it.
+     */
+    public function lock(object $payment): void
+    {
+        $this->invoices->lockFor($payment);
+        DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
     }
 
     /**
@@ -259,19 +274,23 @@ final class PaymentJournal
     {
         $money = $fact->money;
 
-        if ($money->currency !== $payment->currency) {
-            throw new QuarantineException('currency_mismatch');
+        $journal = TransactionJournal::findFor($payment, $fact->providerFactId, FactKind::CAPTURE);
+
+        // A known capture id is a replay only of the same money of the same payment.
+        if ($journal !== null) {
+            if ((int) $journal->payment_id !== (int) $payment->id) {
+                throw new QuarantineException('capture_fact_conflict');
+            }
+
+            if ((int) $journal->amount_minor !== $money->amount_minor || $journal->currency !== $money->currency) {
+                throw new QuarantineException('capture_mismatch');
+            }
+
+            return self::DUPLICATE;
         }
 
-        $journal = DB::table('afina_transactions')
-            ->where('provider', $payment->provider)
-            ->where('account_key', $payment->account_key)
-            ->where('environment', $payment->environment)
-            ->where('provider_fact_id', $fact->providerFactId)
-            ->where('type', FactKind::CAPTURE->value);
-
-        if ($journal->exists()) {
-            return self::DUPLICATE;
+        if ($money->currency !== $payment->currency) {
+            throw new QuarantineException('currency_mismatch');
         }
 
         $captured = (int) $payment->captured_minor + $money->amount_minor;
@@ -299,15 +318,9 @@ final class PaymentJournal
             throw new QuarantineException('invalid_event'); // e.g. provider time far ahead of ours
         }
 
-        DB::table('afina_transactions')->insert([
+        TransactionJournal::insert($payment, $connection->id(), FactKind::CAPTURE, [
             'uuid' => $transaction->uuid,
             'fact_id' => $transaction->fact_id,
-            'payment_id' => $payment->id,
-            'connection_id' => $connection->id(),
-            'provider' => $payment->provider,
-            'account_key' => $payment->account_key,
-            'environment' => $payment->environment,
-            'type' => FactKind::CAPTURE->value,
             'amount_minor' => $money->amount_minor,
             'currency' => $money->currency,
             'provider_fact_id' => $fact->providerFactId,
@@ -398,13 +411,7 @@ final class PaymentJournal
         $this->matches($row, $fact);
 
         $now = Carbon::now();
-        $existing = DB::table('afina_transactions')
-            ->where('provider', $payment->provider)
-            ->where('account_key', $payment->account_key)
-            ->where('environment', $payment->environment)
-            ->where('provider_fact_id', $fact->providerFactId)
-            ->where('type', FactKind::REFUND->value)
-            ->first();
+        $existing = TransactionJournal::findFor($payment, $fact->providerFactId, FactKind::REFUND);
 
         if ($existing !== null) {
             if ((int) $existing->payment_id !== (int) $payment->id) {
@@ -474,15 +481,9 @@ final class PaymentJournal
             throw new QuarantineException('invalid_event');
         }
 
-        DB::table('afina_transactions')->insert([
+        TransactionJournal::insert($payment, $connection->id(), FactKind::REFUND, [
             'uuid' => $transaction->uuid,
             'fact_id' => $transaction->fact_id,
-            'payment_id' => $payment->id,
-            'connection_id' => $connection->id(),
-            'provider' => $payment->provider,
-            'account_key' => $payment->account_key,
-            'environment' => $payment->environment,
-            'type' => FactKind::REFUND->value,
             'amount_minor' => $money->amount_minor,
             'currency' => $money->currency,
             'provider_fact_id' => $fact->providerFactId,
@@ -616,9 +617,7 @@ final class PaymentJournal
             return self::APPLIED;
         }
 
-        $journaled = DB::table('afina_transactions')->where('provider', $payment->provider)->where('account_key', $payment->account_key)
-            ->where('environment', $payment->environment)->where('provider_fact_id', $fact->providerFactId)->where('type', FactKind::REFUND->value)
-            ->first();
+        $journaled = TransactionJournal::findFor($payment, $fact->providerFactId, FactKind::REFUND);
 
         if ($journaled !== null) {
             if ((int) $journaled->payment_id !== (int) $payment->id) {

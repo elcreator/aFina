@@ -70,7 +70,7 @@ it('creates a connection by the schema, typed, with the secret only in the encry
     expect($c->status())->toBe('active')
         ->and($c->type())->toBe('erp')
         ->and($c->managedBy())->toBe('ui')
-        ->and($c->config())->toBe(['base_url' => 'https://erp.example.test', 'verify_tls' => false, 'timeout' => 15, 'mode' => 'orders'])
+        ->and(afinaCanon($c->config()))->toBe(afinaCanon(['base_url' => 'https://erp.example.test', 'verify_tls' => false, 'timeout' => 15, 'mode' => 'orders']))
         ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER])
         ->and($saved->check->status)->toBe('active')
         ->and(FakeConnector::$calls)->toBe(1)
@@ -131,8 +131,8 @@ it('keeps settings its package stored outside the schema, and lets the provider 
 
     expect($tested->connection->status())->toBe('active')
         ->and($tested->missing)->toBe([])
-        ->and($replaced->connection->config())->toBe(['base_url' => 'https://erp2.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
-        ->and($merged->connection->config())->toBe(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']])
+        ->and(afinaCanon($replaced->connection->config()))->toBe(afinaCanon(['base_url' => 'https://erp2.example.test', 'api_key_env' => 'ERP_KEY', 'domains' => ['product']]))
+        ->and(afinaCanon($merged->connection->config()))->toBe(afinaCanon(['base_url' => 'https://erp2.example.test', 'timeout' => 5, 'api_key_env' => 'ERP_KEY', 'domains' => ['product']]))
         ->and($merged->connection->status())->toBe('active')
         ->and($changed->field)->toBe('config.api_key_env');
 });
@@ -207,7 +207,7 @@ it('compares the revision of a disable or enable under the row lock of the statu
     $bumped = false;
     // A settings save lands after the connection was read for the action and before its status moves.
     DB::listen(function ($query) use (&$bumped, $c) {
-        if (!$bumped && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"afina_connections"') && in_array($c->id(), $query->bindings, true)) {
+        if (!$bumped && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select') && str_contains(afinaPlainSql($query->sql), 'afina_connections') && in_array($c->id(), $query->bindings, true)) {
             $bumped = true;
             DB::table('afina_connections')->where('id', $c->id())->increment('config_revision');
         }
@@ -291,7 +291,7 @@ it('updates the settings at the revision seen, replaces the whole set and refuse
     $saved = afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test', 'timeout' => 9]);
     $stale = afinaRefusal(fn () => afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp3.example.test']));
 
-    expect($saved->connection->config())->toBe(['base_url' => 'https://erp2.example.test', 'timeout' => 9])
+    expect(afinaCanon($saved->connection->config()))->toBe(afinaCanon(['base_url' => 'https://erp2.example.test', 'timeout' => 9]))
         ->and($saved->connection->configRevision())->toBe($c->configRevision() + 1)
         ->and($stale->reason)->toBe(ConnectionRefused::CONFLICT)
         ->and($this->repo->get($c->id())->config()['base_url'])->toBe('https://erp2.example.test');
@@ -411,4 +411,26 @@ it('checks a payment connection through the Finance connection tester', function
         ->and($saved->connection->type())->toBe('payment')
         ->and($this->app->make(MockPaymentProvider::class)->healthChecks)->toBe(1)
         ->and(DB::table('afina_operations')->where('connection_id', $saved->connection->id())->value('scope'))->toBe('finance.provider.health');
+});
+
+it('saves settings and secrets of an update together: a credentials conflict leaves the settings as they were', function () {
+    $c = afinaFakeConnection();
+    $bumped = false;
+    // Another save of the secrets lands while the settings of this update are written.
+    DB::listen(function ($query) use (&$bumped, $c) {
+        if (!$bumped && str_starts_with(strtolower($query->sql), 'update') && str_contains(afinaPlainSql($query->sql), 'afina_connections') && in_array($c->id(), $query->bindings, true)) {
+            $bumped = true;
+            DB::table('afina_connections')->where('id', $c->id())->increment('credentials_revision');
+        }
+    });
+
+    $refused = afinaRefusal(fn () => afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp2.example.test'], ['api_key' => 'second-key-1234']));
+    $stored = $this->repo->get($c->id());
+
+    expect($bumped)->toBeTrue()
+        ->and($refused->reason)->toBe(ConnectionRefused::CONFLICT)
+        ->and($refused->field)->toBe('credentials_revision')
+        ->and($stored->config())->toBe($c->config())
+        ->and($stored->configRevision())->toBe($c->configRevision())
+        ->and($this->repo->credentials($c->id()))->toBe(['api_key' => AFINA_MCP_MARKER]);
 });

@@ -133,7 +133,7 @@ function afinaK40Tables(): void
         $t->string('identifier')->nullable();
         $t->string('reference')->nullable();
         $t->text('totals')->nullable();
-        $t->text('meta')->nullable();
+        $t->json('meta')->nullable();
         $t->timestamps();
         $t->softDeletes();
     });
