@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Console;
 
 use Elcreator\aFina\Privacy\SharedSubject;
+use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Illuminate\Console\Command;
 
@@ -106,7 +107,9 @@ abstract class SubjectCommand extends Command
         $total = array_sum(array_map(static fn (array $r) => count($r['rows']) + $r['overflow'], $review));
         $this->line(sprintf('%-17s %d%s', 'needs_review', $total, $total > 0 && $erased ? ' (not erased: check these rows by hand)' : ''));
 
-        foreach ($review as $location => $r) {
+        foreach ($review as $key => $r) {
+            $location = SubjectData::displayKey((string) $key);
+
             foreach ($r['rows'] as $row) {
                 $this->line(sprintf('  %-17s %s %s', $location, $row['id'], $row['reason']));
             }

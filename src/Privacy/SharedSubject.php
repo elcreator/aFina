@@ -18,6 +18,7 @@ final class SharedSubject
     public const SETTING = 'cms.settings.aFina.privacy.shared_subject';
     public const ACTIONS = ['find', 'export', 'erase'];
     private const ID_MAX = 191;
+    private const LOCATION_MAX = 128;
 
     public static function enabled(): bool
     {
@@ -130,7 +131,7 @@ final class SharedSubject
             if (count($rows) >= SubjectData::REVIEW_LIMIT) {
                 $overflow++;
             } else {
-                $rows[] = ['location' => mb_substr($row['location'], 0, 64), 'id' => self::cut($row['id'], self::ID_MAX), 'reason' => mb_substr($row['reason'], 0, 32)];
+                $rows[] = ['location' => self::cut($row['location'], self::LOCATION_MAX), 'id' => self::cut($row['id'], self::ID_MAX), 'reason' => mb_substr($row['reason'], 0, 32)];
             }
         }
 
