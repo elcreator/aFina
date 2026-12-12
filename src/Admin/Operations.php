@@ -52,6 +52,7 @@ use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Payments\RefundRequestRecord;
+use Elcreator\aFina\Privacy\CmsUsers;
 use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
@@ -2130,12 +2131,13 @@ final class Operations
 
             $this->access->require(Permissions::MANAGE);
             $erasure = $byErasure ? $this->text($a, 'erasure', 36) : '';
+            $byEmail = [];
 
             if ($erasure !== '') {
                 $context['erasure'] = $erasure;
                 $subject = $erasure;
             } else {
-                $subject = $this->selector($a);
+                $subject = $this->selector($a, $byEmail);
                 $hash = $this->subjectHash($subject);
             }
             $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
@@ -2143,7 +2145,8 @@ final class Operations
             $result = $run($subject, $reason);
             $outcome = 'ok';
 
-            return $result + ['subject' => $hash] + ($erasure === '' ? [] : ['erasure' => $erasure]);
+            return $result + ['subject' => $hash] + ($byEmail === [] ? [] : ['evo_users_by_email' => $byEmail])
+                + ($erasure === '' ? [] : ['erasure' => $erasure]);
         } catch (AdminFailure $e) {
             $outcome = $e->error;
 
@@ -2167,15 +2170,39 @@ final class Operations
         }
     }
 
-    /** @param array<string, mixed> $a */
-    private function selector(array $a): SubjectSelector
+    /**
+     * Like the console's --email, `email` is matched as an external id and, without an evo_user local, names the
+     * Evolution CMS users holding it as `evo_user:<id>`.
+     *
+     * @param array<string, mixed> $a
+     * @param list<string> $byEmail set to the users the email matched
+     */
+    private function selector(array $a, ?array &$byEmail = null): SubjectSelector
     {
         $list = static fn (mixed $v): array => array_values(array_filter(array_map(
             static fn ($i) => is_scalar($i) ? trim((string) $i) : '',
             is_array($v) ? $v : (is_scalar($v) && trim((string) $v) !== '' ? [$v] : []),
         ), static fn (string $i) => $i !== ''));
 
-        return SubjectSelector::parse(array_slice($list($a['local'] ?? []), 0, 20), array_slice($list($a['external'] ?? []), 0, 20), $this->text($a, 'provider', 64));
+        $locals = array_slice($list($a['local'] ?? []), 0, 20);
+        $externals = array_slice($list($a['external'] ?? []), 0, 20);
+        $email = $this->text($a, 'email', 254);
+        $byEmail = [];
+
+        if ($email !== '') {
+            if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+                throw new \InvalidArgumentException('email takes an email address.');
+            }
+
+            $externals[] = $email;
+
+            if (preg_grep('/^evo_user:[1-9][0-9]{0,18}$/D', $locals) === []) {
+                $byEmail = CmsUsers::idsByEmail($email);
+                $locals = [...$locals, ...array_map(static fn (string $id) => 'evo_user:' . $id, $byEmail)];
+            }
+        }
+
+        return SubjectSelector::parse($locals, $externals, $this->text($a, 'provider', 64));
     }
 
     /**

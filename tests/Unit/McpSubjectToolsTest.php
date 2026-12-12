@@ -317,3 +317,31 @@ it('gives no version for a review row with masked values over MCP and refuses it
         ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u2'))->value('body'))->not->toBeNull()
         ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u3'))->value('body'))->toBeNull();
 });
+
+it('names the Evolution CMS user an email belongs to, as the console does', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    Illuminate\Support\Facades\Schema::create('user_attributes', function (Illuminate\Database\Schema\Blueprint $t) {
+        $t->increments('id');
+        $t->unsignedInteger('internalKey')->default(0);
+        $t->string('email')->default('');
+    });
+    DB::table('user_attributes')->insert([['internalKey' => 7, 'email' => 'other@example.com'], ['internalKey' => 42, 'email' => 'Ann@Example.com']]);
+    afinaMcpEvent('42', 'CustomerUpdated', 'evo_user');
+
+    $byEmail = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ANN@example.com'])['data'];
+    $named = afinaMcpCall(Tools\SubjectFindTool::class, ['local' => ['evo_user:42'], 'external' => ['ANN@example.com']])['data'];
+    $exported = afinaMcpCall(Tools\SubjectExportTool::class, ['email' => 'ann@example.com', 'reason' => 'request'])['data'];
+    $user = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ann@example.com', 'local' => ['evo_user:7']])['data'];
+    $bad = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'not-an-email'])['data'];
+
+    expect($byEmail['evo_users_by_email'])->toBe(['42'])
+        ->and($byEmail['locations']['events'])->toBe(1)
+        ->and($byEmail['subject'])->toBe($named['subject'])
+        ->and($named)->not->toHaveKey('evo_users_by_email')
+        ->and($exported['evo_users_by_email'])->toBe(['42'])
+        ->and($exported['export']['locations']['events'])->toHaveCount(1)
+        ->and($user)->not->toHaveKey('evo_users_by_email')
+        ->and($user['locations']['events'])->toBe(0)
+        ->and($bad['error'])->toBe('invalid')
+        ->and(json_encode(afinaMcpLog()->records))->not->toContain('example.com');
+});

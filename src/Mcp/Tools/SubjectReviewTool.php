@@ -36,6 +36,7 @@ class SubjectReviewTool extends AfinaTool
         return [
             'local' => $schema->array()->items($schema->string())->description('Local identities as type:id, such as customer:42'),
             'external' => $schema->array()->items($schema->string())->description('External ids, such as a provider customer id'),
+            'email' => $schema->string()->description('Email address: matched as an external id, and names the Evolution CMS users holding it unless an evo_user local is given'),
             'provider' => $schema->string()->description('Limit external references to this provider'),
             'erasure' => $schema->string()->description('Erasure id instead of a person: the rows that erasure left'),
             'location' => $schema->string()->description('events, webhook_receipts, facts, source_state, source_journal or documents')->required(),
