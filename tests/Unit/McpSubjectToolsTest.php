@@ -8,6 +8,7 @@ use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Mcp\ToolProvider;
 use Elcreator\aFina\Mcp\Tools;
+use Elcreator\aFina\Privacy\CmsUsers;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -349,4 +350,36 @@ it('names the Evolution CMS user an email belongs to, as the console does', func
     DB::table('user_attributes')->insert(['internalKey' => 43, 'email' => 'ann@example.com']);
 
     expect(afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ann@example.com'])['data']['evo_users_by_email'])->toBe(['42', '43']);
+});
+
+it('refuses to erase for an email several Evolution CMS users share, and any request past the lookup limit', function () {
+    $this->app['config']->set(Operations::SUBJECT_SETTING, true);
+    Illuminate\Support\Facades\Schema::create('user_attributes', function (Illuminate\Database\Schema\Blueprint $t) {
+        $t->increments('id');
+        $t->unsignedInteger('internalKey')->default(0);
+        $t->string('email')->default('');
+    });
+    DB::table('user_attributes')->insert([['internalKey' => 42, 'email' => 'ann@example.com'], ['internalKey' => 43, 'email' => 'ANN@example.com']]);
+    afinaMcpEvent('42', 'CustomerUpdated', 'evo_user');
+    $erase = ['email' => 'ann@example.com', 'reason' => 'request', 'confirm' => true];
+
+    $shared = afinaMcpCall(Tools\SubjectEraseTool::class, $erase)['data'];
+    $found = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ann@example.com'])['data'];
+    $erasuresAfterRefusal = DB::table('afina_erasures')->count();
+    $named = afinaMcpCall(Tools\SubjectEraseTool::class, $erase + ['local' => ['evo_user:42']])['data'];
+
+    expect($shared['error'])->toBe('refused')
+        ->and($shared['message'])->toContain('42, 43')->toContain('evo_user')
+        ->and($found['evo_users_by_email'])->toBe(['42', '43'])
+        ->and($erasuresAfterRefusal)->toBe(0)
+        ->and($named)->not->toHaveKey('error')
+        ->and($named)->not->toHaveKey('evo_users_by_email');
+
+    DB::table('user_attributes')->insert(array_map(static fn (int $id) => ['internalKey' => $id, 'email' => 'ann@example.com'], range(100, 100 + CmsUsers::LIMIT)));
+
+    $over = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ann@example.com'])['data'];
+
+    expect($over['error'])->toBe('refused')
+        ->and($over['message'])->toContain('More than ' . CmsUsers::LIMIT . ' Evolution CMS users have this email')
+        ->and(json_encode(afinaMcpLog()->records))->not->toContain('example.com');
 });
