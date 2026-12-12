@@ -500,3 +500,43 @@ it('keeps a package named like a core location apart from it', function () {
 
     expect($stored)->toHaveKeys(['package:events:x', 'package:events'])->and($stored['package:events']['overflow'])->toBe(3)->and($stored['events']['overflow'] ?? 0)->toBe(0);
 });
+
+it('keeps package review locations up to 128 characters and marks a longer one as cut', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $whole = str_repeat('l', 128);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+        'package' => 'aVoucher', 'locations' => ['x'], 'found' => 1, 'erased' => 0,
+        'needs_review' => [['location' => $whole, 'id' => '1', 'reason' => 'x'], ['location' => str_repeat('m', 300), 'id' => '2', 'reason' => 'x']],
+    ] : null);
+
+    $rows = (new SharedSubject())->ask('erase', SharedSubject::subject('jana@example.com', null, []), false);
+    $locations = array_column(end($rows)['needs_review'], 'location');
+
+    expect($locations[0])->toBe($whole)->and(mb_strlen($locations[1]))->toBe(128)->and($locations[1])->toEndWith('...[cut]');
+});
+
+it('escapes colons in package and location names so review keys stay unambiguous', function () {
+    expect(SubjectData::packageKey('a:b', 'c'))->not->toBe(SubjectData::packageKey('a', 'b:c'))
+        ->and(SubjectData::packageKey('a:b', 'c'))->toBe('package:a%3Ab:c')
+        ->and(SubjectData::packageKey('100%'))->toBe('package:100%25')
+        ->and(SubjectData::displayKey('package:a%3Ab:c%25'))->toBe('package:a:b:c%')
+        ->and(SubjectData::displayKey('events'))->toBe('events');
+});
+
+it('keeps only the users whose email equals the given one in any case when the database also folds accents', function () {
+    // Stands in for an accent-insensitive MySQL collation: the SQL prefilter returns é for e, PHP must reject it.
+    DB::connection()->getPdo()->sqliteCreateFunction('LOWER', static fn ($v) => $v === null ? null : strtr(mb_strtolower((string) $v), ['é' => 'e']), 1);
+    afinaK66Users([41 => 'jose@example.com', 42 => 'JOSÉ@example.com', 43 => 'josé@example.com', 44 => 'JOSE@Example.com']);
+
+    expect(CmsUsers::idsByEmail('Jose@example.com'))->toBe(['41', '44']);
+});
+
+it('counts only the exact matches toward the limit when the database also folds accents', function () {
+    DB::connection()->getPdo()->sqliteCreateFunction('LOWER', static fn ($v) => $v === null ? null : strtr(mb_strtolower((string) $v), ['é' => 'e']), 1);
+    afinaK66Users(array_fill_keys(range(1, 250), 'josé@example.com') + array_fill_keys(range(301, 300 + CmsUsers::LIMIT), 'jose@example.com'));
+    $exact = CmsUsers::idsByEmail('jose@example.com');
+    DB::table('user_attributes')->insert(['internalKey' => 999, 'email' => 'JOSE@example.com']);
+
+    expect($exact)->toBe(array_map('strval', range(301, 300 + CmsUsers::LIMIT)))
+        ->and(fn () => CmsUsers::idsByEmail('jose@example.com'))->toThrow(\OverflowException::class);
+});
