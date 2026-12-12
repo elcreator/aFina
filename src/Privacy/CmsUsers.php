@@ -35,11 +35,11 @@ final class CmsUsers
         $ids = [];
         $rows = DB::table('user_attributes')
             ->select(['id', 'internalKey', 'email'])
-            ->whereRaw('LOWER(email) = ?', [$email])
+            ->whereRaw('LOWER(TRIM(email)) = ?', [$email])
             ->where('internalKey', '>', 0)
             ->lazyById(100, 'id');
         foreach ($rows as $row) {
-            if (mb_strtolower((string) $row->email) === $email) {
+            if (mb_strtolower(trim((string) $row->email)) === $email) {
                 $ids[(string) $row->internalKey] = true;
                 if (count($ids) > self::LIMIT) {
                     break;

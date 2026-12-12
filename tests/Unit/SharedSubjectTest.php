@@ -531,6 +531,12 @@ it('keeps only the users whose email equals the given one in any case when the d
     expect(CmsUsers::idsByEmail('Jose@example.com'))->toBe(['41', '44']);
 });
 
+it('finds a user whose stored email has surrounding spaces, on every database', function () {
+    afinaK66Users([51 => ' jana@example.com ', 52 => 'jana@example.org']);
+
+    expect(CmsUsers::idsByEmail('Jana@example.com'))->toBe(['51']);
+});
+
 it('counts only the exact matches toward the limit when the database also folds accents', function () {
     DB::connection()->getPdo()->sqliteCreateFunction('LOWER', static fn ($v) => $v === null ? null : strtr(mb_strtolower((string) $v), ['é' => 'e']), 1);
     afinaK66Users(array_fill_keys(range(1, 250), 'josé@example.com') + array_fill_keys(range(301, 300 + CmsUsers::LIMIT), 'jose@example.com'));
