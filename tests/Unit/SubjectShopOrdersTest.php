@@ -109,6 +109,33 @@ it('finds an order whose snapshot email has non-ASCII characters, escaped or not
     expect(array_column($orders, 'id'))->toBe(['1', '2']);
 });
 
+it('finds an order whose snapshot email has a character JSON escapes', function () {
+    afinaK67Tables();
+    DB::table('s_orders')->insert([
+        afinaK67Order(1, 0, 'a/b@example.com'),
+        ['user_info' => json_encode(['email' => "O'Brien@example.com"], JSON_HEX_APOS)] + afinaK67Order(2, 0, ''),
+        afinaK67Order(3, 0, 'a-b@example.com'),
+    ]);
+
+    $slash = $this->data->find(new SubjectSelector([], ['A/B@example.com']))['rows'][ShopOrders::LOCATION];
+    $apostrophe = $this->data->find(new SubjectSelector([], ["o'brien@example.com"]))['rows'][ShopOrders::LOCATION];
+
+    expect(array_column($slash, 'id'))->toBe(['1'])->and(array_column($apostrophe, 'id'))->toBe(['2']);
+});
+
+it('keeps every order id of an erasure, not only the first review page', function () {
+    afinaK67Tables();
+    $count = SubjectData::REVIEW_LIMIT + 2;
+    DB::table('s_orders')->insert(array_map(static fn (int $id) => afinaK67Order($id, 42, 'jana@example.com'), range(1, $count)));
+
+    $result = $this->data->erase($this->jana, 'dpo', 'request');
+    $stored = json_decode(DB::table('afina_erasures')->where('id', $result['erasure_id'])->value('needs_review'), true)[ShopOrders::LOCATION];
+
+    expect($stored['ids'])->toBe(array_map('strval', range(1, $count)))
+        ->and($stored['rows'])->toHaveCount(SubjectData::REVIEW_LIMIT)->and($stored['overflow'])->toBe(2)
+        ->and($result['needs_review'][ShopOrders::LOCATION])->not->toHaveKey('ids');
+});
+
 it('never writes to the sCommerce orders on erase and lists each for review', function () {
     afinaK67Tables();
     DB::table('s_orders')->insert([afinaK67Order(1, 42, 'jana@example.com'), afinaK67Order(2, 0, 'JANA@example.com'), afinaK67Order(3, 7, 'petr@example.com')]);
@@ -127,7 +154,7 @@ it('never writes to the sCommerce orders on erase and lists each for review', fu
     expect($writes)->toBe([])
         ->and(DB::table('s_orders')->orderBy('id')->get()->map(static fn ($r) => (array) $r)->all())->toBe($before)
         ->and($result['needs_review'][ShopOrders::LOCATION])->toBe($expected)
-        ->and($stored[ShopOrders::LOCATION])->toBe($expected)
+        ->and($stored[ShopOrders::LOCATION])->toBe($expected + ['ids' => ['1', '2']])
         ->and(DB::table('afina_erasure_review')->where('location', ShopOrders::LOCATION)->count())->toBe(0)
         ->and(fn () => $this->data->decide($result['erasure_id'], ShopOrders::LOCATION, '1', 'erase', 'dpo', 'request', 'v'))
         ->toThrow(InvalidArgumentException::class);

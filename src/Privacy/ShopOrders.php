@@ -46,10 +46,11 @@ final class ShopOrders
             $column = $q->getGrammar()->wrap('user_info');
             $text = $q->getConnection()->getDriverName() === 'pgsql' ? "cast({$column} as text)" : $column;
 
-            // A prefilter only: the email is confirmed in the decoded snapshot below. Non-ASCII may be stored \u-escaped
-            // and SQLite lowers ASCII only, so such an address is prefiltered by its longest ASCII run.
+            // A prefilter only: the email is confirmed in the decoded snapshot below. JSON may store a character escaped
+            // (\/ , \u00e1, \u0027) and SQLite lowers ASCII only, so the prefilter is the longest run of characters
+            // that no encoder escapes.
             foreach ($emails as $email) {
-                $runs = preg_split('/[^\x00-\x7F]+/', $email);
+                $runs = preg_split('/[^a-z0-9@.+_-]+/', $email);
                 usort($runs, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
                 $q->orWhereRaw("LOWER({$text}) LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $runs[0]) . '%']);
             }

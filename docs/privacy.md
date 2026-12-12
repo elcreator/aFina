@@ -31,7 +31,8 @@ Where the subject's data stays after an erasure:
 | `scommerce.orders` (sCommerce `s_orders`, only when the table exists) | `s_orders.user_id` equal to an `evo_user` id, or the `email` in the order's `user_info` snapshot (any case, trimmed); soft-deleted orders too | never changed: orders are usually kept for the tax retention period and belong to sCommerce. Each goes to `needs_review` with the reason `kept_by_scommerce`: anonymise it in sCommerce when its retention period ends |
 
 `find` and `export` list each order (id, uuid, user id, creation and deletion time, `matched_by`), not the snapshot.
-The orders are only listed in `afina_erasures.needs_review` (first 200, the rest counted), not in
+The orders are only listed in `afina_erasures.needs_review` (first 200 as `rows`, the rest counted; every order id is also
+kept there as `ids`, as the subject's references are gone after an erasure), not in
 `afina_erasure_review`: there is no aFina decision for them, and `afina:subject:review` does not page them. A later
 `find` still lists them, as nothing in `s_orders` changed.
 

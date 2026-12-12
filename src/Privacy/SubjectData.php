@@ -598,7 +598,8 @@ final class SubjectData
                 $review[$location] = ['rows' => $first, 'overflow' => $overflow, 'next' => $overflow > 0 ? $first[self::REVIEW_LIMIT - 1]['id'] : null];
             }
 
-            $review += self::orderReview(self::shopOrders($locals, $externals) ?? []);
+            $orders = self::shopOrders($locals, $externals) ?? [];
+            $review += self::orderReview($orders);
 
             $now = Carbon::now();
             $summary = array_fill_keys(self::LOCATIONS, 0);
@@ -616,9 +617,15 @@ final class SubjectData
                 $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
             }
 
+            // The record keeps every order id (the subject's refs are gone after this, so the orders cannot be found again).
+            $stored = $review;
+            if ($orders !== []) {
+                $stored[ShopOrders::LOCATION]['ids'] = array_column($orders, 'id');
+            }
+
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
-                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($review, JSON_THROW_ON_ERROR), 'created_at' => $now,
+                'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($stored, JSON_THROW_ON_ERROR), 'created_at' => $now,
             ]);
             $entries = [];
             foreach ($left as $location => $list) {
