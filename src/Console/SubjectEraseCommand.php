@@ -80,7 +80,7 @@ class SubjectEraseCommand extends SubjectCommand
         $review = [];
         foreach ($answers as $a) {
             if ($data !== null && $erasureId !== null && !empty($a['needs_review'])) {
-                $review += $data->addPackageReview($erasureId, $a['package'], $a['needs_review'], $a['needs_review_overflow'] ?? 0);
+                $review = SubjectData::mergeReview($review, $data->addPackageReview($erasureId, $a['package'], $a['needs_review'], $a['needs_review_overflow'] ?? 0));
             }
         }
 

@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Added: an `evo.SubjectData` erase answer may carry `needs_review` rows (location, id, reason); the core keeps them in
-  `afina_erasures.needs_review` as `<package>:<location>` and prints them with its own list.
+  `afina_erasures.needs_review` as `<package>:<location>` and prints them with its own list. Several answers for one package and location are merged; rows past the page limit are
+  only counted, and the output says the rest is in the package.
 - Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
   `docs/architecture.md`.
 - Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with

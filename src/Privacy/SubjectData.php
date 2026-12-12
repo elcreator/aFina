@@ -233,7 +233,7 @@ final class SubjectData
 
     /**
      * Adds the rows another package left for review to the erasure's needs_review, under `<package>:<location>`;
-     * rows past the page limit are only counted, under `<package>`. Returns the added part, in the shape of find().
+     * rows past the page limit are only counted, under `<package>` (with no next page: the rest stays in the package). Returns the added part, in the shape of find().
      *
      * @param list<array{location: string, id: string, reason: string}> $rows
      * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>
@@ -259,10 +259,40 @@ final class SubjectData
         $db->transaction(function (DbConnection $db) use ($erasureId, $added) {
             $stored = $db->table('afina_erasures')->where('id', $erasureId)->lockForUpdate()->value('needs_review');
             $current = is_string($stored) ? (json_decode($stored, true) ?: []) : [];
-            $db->table('afina_erasures')->where('id', $erasureId)->update(['needs_review' => json_encode($added + $current, JSON_THROW_ON_ERROR)]);
+            $db->table('afina_erasures')->where('id', $erasureId)->update([
+                'needs_review' => json_encode(self::mergeReview($current, $added), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
+            ]);
         });
 
         return $added;
+    }
+
+    /**
+     * Merges two needs_review maps key by key: rows are joined (past the page limit they are only counted) and
+     * overflow counts add up.
+     *
+     * @param array<string, array{rows: list<array<string, mixed>>, overflow: int, next: ?string}> $a
+     * @param array<string, array{rows: list<array<string, mixed>>, overflow: int, next: ?string}> $b
+     * @return array<string, array{rows: list<array<string, mixed>>, overflow: int, next: ?string}>
+     */
+    public static function mergeReview(array $a, array $b): array
+    {
+        foreach ($b as $key => $entry) {
+            if (!isset($a[$key])) {
+                $a[$key] = $entry;
+
+                continue;
+            }
+
+            $rows = array_merge($a[$key]['rows'], $entry['rows']);
+            $a[$key] = [
+                'rows' => array_slice($rows, 0, self::REVIEW_LIMIT),
+                'overflow' => $a[$key]['overflow'] + $entry['overflow'] + max(0, count($rows) - self::REVIEW_LIMIT),
+                'next' => $a[$key]['next'] ?? $entry['next'],
+            ];
+        }
+
+        return $a;
     }
 
     /**
