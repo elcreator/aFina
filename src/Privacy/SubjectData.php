@@ -231,8 +231,22 @@ final class SubjectData
         return $db->table('afina_erasure_review')->where('erasure_id', $erasureId)->where('location', $location)->whereNull('decision');
     }
 
+    /** The needs_review key of a package's rows; `:` and `%` in the names are escaped so the parts stay apart. */
+    public static function packageKey(string $package, ?string $location = null): string
+    {
+        $esc = static fn (string $v) => strtr($v, [':' => '%3A', '%' => '%25']);
+
+        return 'package:' . $esc($package) . ($location === null ? '' : ':' . $esc($location));
+    }
+
+    /** A needs_review key for people: package keys are unescaped. */
+    public static function displayKey(string $key): string
+    {
+        return str_starts_with($key, 'package:') ? 'package:' . implode(':', array_map('rawurldecode', explode(':', substr($key, 8)))) : $key;
+    }
+
     /**
-     * Adds the rows another package left for review to the erasure's needs_review, under `package:<package>:<location>`;
+     * Adds the rows another package left for review to the erasure's needs_review, under `package:<package>:<location>` (`:` and `%` inside a name are percent-escaped);
      * rows past the page limit are only counted, under `package:<package>` (with no next page: the rest stays in the package). Returns the added part, in the shape of find().
      *
      * @param list<array{location: string, id: string, reason: string}> $rows
@@ -243,7 +257,7 @@ final class SubjectData
         $added = [];
 
         foreach ($rows as $row) {
-            $added["package:{$package}:{$row['location']}"]['rows'][] = ['id' => $row['id'], 'reason' => $row['reason']];
+            $added[self::packageKey($package, $row['location'])]['rows'][] = ['id' => $row['id'], 'reason' => $row['reason']];
         }
 
         foreach ($added as &$entry) {
@@ -252,7 +266,7 @@ final class SubjectData
         unset($entry);
 
         if ($overflow > 0) {
-            $added["package:{$package}"] = ['rows' => [], 'overflow' => $overflow, 'next' => null];
+            $added[self::packageKey($package)] = ['rows' => [], 'overflow' => $overflow, 'next' => null];
         }
 
         $db = $this->db();
