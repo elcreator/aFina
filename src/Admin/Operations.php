@@ -34,6 +34,8 @@ use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Documents\WatchedDeadline;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\JobStatus;
 use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingException;
@@ -184,6 +186,7 @@ final class Operations
             // running, stale or never, for afina:deliver (own cron line or supervisor) and afina:jobs:drain (CMS scheduler).
             'worker_state' => ['deliver' => $state[DeliveryWorker::WORKER], 'jobs' => $state[JobWorker::WORKER]],
             'queue' => $queue + ['history_pending' => $history],
+            'jobs_unhandled' => $this->unhandledJobs($db),
             'lag_seconds' => $oldest === null ? 0 : (int) Carbon::parse($oldest)->diffInSeconds($now, true),
             'paused_consumers' => array_values(array_map(static fn (array $p) => [
                 'consumer_id' => $p['consumer_id'],
@@ -207,6 +210,31 @@ final class Operations
             'remote_transport' => $this->remoteEnabled(),
             'reviews_open' => $this->reviewCounts(),
         ];
+    }
+
+    /**
+     * Unfinished background jobs per type that has no handler in this process, for example the types of a
+     * package switched off. They wait in the queue as they are.
+     *
+     * @return array<string, int>
+     */
+    private function unhandledJobs(\Illuminate\Database\Connection $db): array
+    {
+        $query = $db->table('afina_jobs')->selectRaw('job_type, count(*) as n')
+            ->whereIn('status', [JobStatus::QUEUED, JobStatus::RETRY]);
+        $types = $this->app->make(JobHandlerRegistry::class)->types();
+
+        if ($types !== []) {
+            $query->whereNotIn('job_type', $types);
+        }
+
+        $out = [];
+
+        foreach ($query->groupBy('job_type')->orderBy('job_type')->get() as $row) {
+            $out[(string) $row->job_type] = (int) $row->n;
+        }
+
+        return $out;
     }
 
     /**

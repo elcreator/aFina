@@ -716,3 +716,23 @@ it('answers a refusal as a ToolError result an agent can branch on', function ()
         ->and($result['data'])->toBe(['ok' => false, 'error' => 'forbidden', 'message' => 'The manager lacks the permission afina_manage.', 'status' => 403])
         ->and($missing['data']['candidates'])->toBe([['id' => $this->connection->id(), 'title' => 'dolibarr live acct_dolibarr']]);
 });
+
+it('lists queued jobs of types without a handler in health', function () {
+    $registry = new \Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $registry->register('test.sync', new class implements \Elcreator\aFina\Jobs\JobHandlerInterface {
+        public function execute(\Elcreator\aFina\Jobs\JobRequest $request, \Elcreator\aFina\Jobs\JobRuntime $runtime): \Elcreator\aFina\Jobs\JobOutcome
+        {
+            return \Elcreator\aFina\Jobs\JobOutcome::succeeded();
+        }
+    });
+    (new \Elcreator\aFina\Jobs\DatabaseTaskQueue($registry))->enqueue(new \Elcreator\aFina\Jobs\JobRequest(
+        'test.sync', 1, ['v' => 1], new \Elcreator\aFina\Jobs\ExecutionContext('shop', '', 'live'), 'k', '', new \Elcreator\aFina\Jobs\RetryPolicy(3, 10, 100),
+    ));
+
+    // The app registry does not know the type: its package is off.
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe(['test.sync' => 1]);
+
+    Container::getInstance()->instance(\Elcreator\aFina\Jobs\JobHandlerRegistry::class, $registry);
+
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe([]);
+});
