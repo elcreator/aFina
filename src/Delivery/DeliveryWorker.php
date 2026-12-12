@@ -967,7 +967,7 @@ final class DeliveryWorker
                     ->update(['status' => DeliveryStatus::SUCCEEDED] + $values);
             }));
         } catch (QueryException $e) {
-            if (!$this->causedByConcurrencyError($e)) {
+            if (!$this->causedByConcurrencyError($e) && !Parking::lockWaitGaveUp($e)) {
                 throw $e;
             }
 
@@ -1022,7 +1022,7 @@ final class DeliveryWorker
         try {
             Parking::withLockWait($db, Parking::SYNC_LOCK_WAIT_SECONDS, $sync);
         } catch (QueryException $e) {
-            if (!$this->causedByConcurrencyError($e)) {
+            if (!$this->causedByConcurrencyError($e) && !Parking::lockWaitGaveUp($e)) {
                 throw $e;
             }
 

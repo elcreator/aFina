@@ -67,7 +67,9 @@ hash and size stay. A redelivery of a receipt still waiting or failed whose body
 string is not processed and its receipt is quarantined as `erased`, which also covers a body purged before the
 erasure could match it. Only identifiers that name a person count here: an email (in any case), or an external id or
 dedup key the erasure found in the same connection; a string under 6 characters or of digits only, such as a local
-id, never does, so an unrelated event is not dropped.
+id, never does, so an unrelated event is not dropped. On PostgreSQL an email with non-ASCII characters stored with JSON
+escapes (`\u00c1`) in another case may not be found, since ILIKE does not fold the escapes; the exact decoded matching
+of the separate QA02 change is the place to fold that case.
 
 `--email=jana@example.com` and `--user=42` name the subject to other packages as well. Here the email is matched like
 an external id and the user as the local identity `evo_user:42`; `--local=evo_user:42` names the user to them too.

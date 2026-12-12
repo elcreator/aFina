@@ -111,6 +111,22 @@ it('finds a subject by external id alone', function () {
     expect($counts['external_refs'])->toBe(1)->and($counts['events'])->toBe(1)->and($counts['webhook_receipts'])->toBe(1);
 });
 
+it('finds a subject whose value is stored in another case', function () {
+    $counts = $this->data->counts(new SubjectSelector([], ['JANA@Example.COM']));
+
+    expect($counts['webhook_receipts'])->toBe(1);
+});
+
+it('matches non-email identifiers exactly on PostgreSQL in find and erase', function () {
+    DB::table('afina_webhook_receipts')->insert(['id' => 'r9', 'connection_id' => 'c1', 'provider' => 'stripe', 'dedup_key' => 'evt_9', 'body_hash' => 'sha256:dd',
+        'stored_body_hash' => null, 'body_size' => 30, 'body' => '{"customer":"customera"}', 'state' => 'processed', 'received_at' => Carbon::now()]);
+    $subject = new SubjectSelector([], ['CustomerA']);
+
+    expect($this->data->counts($subject)['webhook_receipts'])->toBe(0);
+    $this->data->erase($subject, 'dpo', 'request');
+    expect(DB::table('afina_webhook_receipts')->where('id', 'r9')->value('body'))->toBe('{"customer":"customera"}');
+})->skip(getenv('AFINA_TEST_DB') !== 'pgsql', 'PostgreSQL only: SQLite and MySQL LIKE is case-insensitive');
+
 it('replaces personal data with a tombstone and audits the erasure', function () {
     $result = $this->data->erase($this->jana, 'dpo', 'subject request');
     $row = DB::table('afina_events')->where('source_entity_id', '42')->first();

@@ -89,7 +89,8 @@ final class DeliveryQueries
             ->when($filter->entityType !== null, static fn (Builder $q) => $q->where('e.source_entity_type', $filter->entityType))
             ->when($filter->entityIds !== null, static fn (Builder $q) => $q->whereIn('e.source_entity_id', array_values(array_unique($filter->entityIds))))
             // `!` escapes the wildcards on every driver; SQLite has no default LIKE escape.
-            ->when($filter->errorContains !== null, static fn (Builder $q) => $q->whereRaw("d.last_error like ? escape '!'",
+            // PostgreSQL's like is case-sensitive, unlike MySQL collations and SQLite: ilike matches them.
+            ->when($filter->errorContains !== null, static fn (Builder $q) => $q->whereRaw('d.last_error ' . ($q->getConnection()->getDriverName() === 'pgsql' ? 'ilike' : 'like') . " ? escape '!'",
                 ['%' . strtr((string) $filter->errorContains, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%']));
 
         $rows = $query->orderByDesc('d.updated_at')->orderByDesc('d.created_at')->orderByDesc('d.id')

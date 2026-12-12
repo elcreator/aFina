@@ -173,6 +173,21 @@
   (`capture_fact_conflict`) or for another amount or currency (`capture_mismatch`) is quarantined instead of read as
   a duplicate, on every path: notification, status lookup (the payment keeps the code in `capture_error`), capture
   after approval and late capture.
+- Changed: README states PostgreSQL support next to MySQL and MariaDB.
+- Fixed: on MySQL and MariaDB a job heartbeat or progress report within the same second as the previous renewal
+  counted as a lost lease (the update changed no row), so a long job such as the order backfill gave up and retried.
+- Fixed: subject export, erasure and the subject lookups failed on PostgreSQL (no LIKE on json columns); they search
+  the columns' text there.
+- Fixed: on PostgreSQL the delivery list's error filter matches case-insensitively (ILIKE), as it does on MySQL, MariaDB
+  and SQLite. Subject lookups stay exact there for identifiers; only email identifiers match in any case, as erasure
+  marks do.
+- Fixed: on PostgreSQL, columns that may hold an empty connection id, hash or refund id are varchar, so an empty
+  value no longer reads back as spaces (internal gift card payments were not recognised as such, events carried a
+  blank connection). New migrations; MySQL, MariaDB and SQLite are unchanged.
+- Fixed: on PostgreSQL the delivery worker's wake index sync waits for locks at most 3 seconds (`lock_timeout`), as on
+  MySQL and MariaDB, and a wait that gives up makes the park due at once instead of failing the completion.
+- Fixed: an enqueue that loses the race for a job's active key inside a caller's transaction no longer aborts that
+  transaction on PostgreSQL.
 - Added: the test suite can run on PostgreSQL or MySQL with `AFINA_TEST_DB=pgsql|mysql` (see docs/development.md);
   in-memory SQLite stays the default.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what

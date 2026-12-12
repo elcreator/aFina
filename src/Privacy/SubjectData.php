@@ -988,8 +988,16 @@ final class SubjectData
     /** @param list<string> $needles */
     private function orContains(Builder $q, string $column, array $needles): Builder
     {
+        $wrapped = $q->getGrammar()->wrap($column);
+        // PostgreSQL has no LIKE for json columns; their text keeps the stored bytes.
+        $pg = $q->getConnection()->getDriverName() === 'pgsql';
+        $text = $pg ? "cast({$wrapped} as text)" : $wrapped;
+
         foreach (array_unique($needles) as $needle) {
-            $q->orWhereRaw($q->getGrammar()->wrap($column) . " LIKE ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
+            // PostgreSQL LIKE is case-sensitive: identifiers stay exact there, emails match in any case as erasure marks do.
+            $decoded = json_decode($needle);
+            $like = $pg && is_string($decoded) && Erasures::isEmail($decoded) ? 'ILIKE' : 'LIKE';
+            $q->orWhereRaw($text . " {$like} ? ESCAPE '!'", ['%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $needle) . '%']);
         }
 
         return $q;

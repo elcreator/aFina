@@ -297,9 +297,9 @@ final class Parking
     }
 
     /**
-     * Runs the wake index sync with a lock wait of at most $seconds on MySQL and MariaDB, then restores
-     * the session's setting. Its waits are behind publishers that may sit in a long shop transaction;
-     * the caller treats a wait that gives up as a possibly missed wake. Other drivers run it as it is.
+     * Runs the wake index sync with a lock wait of at most $seconds on MySQL, MariaDB and PostgreSQL, then
+     * restores the session's setting. Its waits are behind publishers that may sit in a long shop transaction;
+     * the caller treats a wait that gives up (lockWaitGaveUp()) as a possibly missed wake. Other drivers run it as it is.
      *
      * @template T
      * @param \Closure(): T $sync
@@ -307,6 +307,10 @@ final class Parking
      */
     public static function withLockWait(DbConnection $db, int $seconds, \Closure $sync): mixed
     {
+        if ($db->getDriverName() === 'pgsql') {
+            return self::withPostgresLockTimeout($db, $seconds, $sync);
+        }
+
         if (!in_array($db->getDriverName(), ['mysql', 'mariadb'], true)) {
             return $sync();
         }
@@ -324,6 +328,43 @@ final class Parking
             return $sync();
         } finally {
             $db->statement('set session innodb_lock_wait_timeout = ' . max(1, $previous));
+        }
+    }
+
+    /** Whether a query failed because a lock wait bounded by withLockWait() gave up. */
+    public static function lockWaitGaveUp(\Illuminate\Database\QueryException $e): bool
+    {
+        // PostgreSQL's lock_timeout (55P03) is not among the errors Laravel counts as concurrency errors.
+        return $e->getCode() === '55P03';
+    }
+
+    /**
+     * @template T
+     * @param \Closure(): T $sync
+     * @return T
+     */
+    private static function withPostgresLockTimeout(\Illuminate\Database\Connection $db, int $seconds, \Closure $sync): mixed
+    {
+        // Inside a caller's transaction the setting is local to it, and the sync runs in a savepoint, so a wait
+        // that gives up rolls back only the sync instead of aborting the caller's transaction.
+        $nested = $db->transactionLevel() > 0;
+        $local = $nested ? 'true' : 'false';
+
+        try {
+            $previous = (string) $db->selectOne("select current_setting('lock_timeout') as lock_timeout", [], false)->lock_timeout;
+            $db->select("select set_config('lock_timeout', ?, {$local})", [max(1, $seconds) . 's'], false);
+        } catch (\Illuminate\Database\QueryException) {
+            return $sync();
+        }
+
+        try {
+            return $nested ? $db->transaction($sync) : $sync();
+        } finally {
+            try {
+                $db->select("select set_config('lock_timeout', ?, {$local})", [$previous], false);
+            } catch (\Illuminate\Database\QueryException) {
+                // The connection's transaction was aborted elsewhere; its rollback restores the setting.
+            }
         }
     }
 

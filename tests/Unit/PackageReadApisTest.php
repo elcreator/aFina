@@ -179,6 +179,7 @@ it('lists by status, event type, entity ids, source and error text, newest first
         ->and(afinaReadEvents($this->queries->list(new DeliveryFilter(consumerId: 'erp', source: 'adolibarr'))))->toBe([$own])
         // `_` is a literal here, not a LIKE wildcard that would also match AX1.
         ->and(afinaReadEvents($this->queries->list(new DeliveryFilter(consumerId: 'erp', errorContains: '[sku:A_1]'))))->toBe([$p2])
+        ->and(afinaReadEvents($this->queries->list(new DeliveryFilter(consumerId: 'erp', errorContains: '[SKU:a_1]'))))->toBe([$p2])
         ->and(afinaReadEvents($this->queries->list(new DeliveryFilter(consumerId: 'erp', errorContains: '100%'))))->toBe([])
         ->and(afinaReadEvents($this->queries->list(new DeliveryFilter(consumerId: 'erp'), 2)))->toBe([$p3, $p1])
         // The two untouched order events tie on time; their order is the delivery id's.
