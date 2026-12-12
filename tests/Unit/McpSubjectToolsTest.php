@@ -344,4 +344,9 @@ it('names the Evolution CMS user an email belongs to, as the console does', func
         ->and($user['locations']['events'])->toBe(0)
         ->and($bad['error'])->toBe('invalid')
         ->and(json_encode(afinaMcpLog()->records))->not->toContain('example.com');
+
+    // The tools never ask other packages, so two users sharing the email are both named, as two evo_user locals are.
+    DB::table('user_attributes')->insert(['internalKey' => 43, 'email' => 'ann@example.com']);
+
+    expect(afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ann@example.com'])['data']['evo_users_by_email'])->toBe(['42', '43']);
 });
