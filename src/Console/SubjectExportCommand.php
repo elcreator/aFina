@@ -27,7 +27,7 @@ class SubjectExportCommand extends SubjectCommand
 
         $export = $data->export($subject);
 
-        if ($this->emailUsers() !== []) {
+        if ($this->looksUpEmail()) {
             $export['evo_users_by_email'] = $this->emailUsers();
         }
 

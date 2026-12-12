@@ -120,7 +120,7 @@ final class SharedSubject
         $overflow = 0;
 
         foreach (is_array($entries) ? $entries : [] as $entry) {
-            $row = is_array($entry) ? array_map(static fn ($k) => is_scalar($entry[$k] ?? null) ? trim((string) $entry[$k]) : '', ['location' => 'location', 'id' => 'id', 'reason' => 'reason']) : [];
+            $row = is_array($entry) ? array_map(static fn ($k) => is_scalar($entry[$k] ?? null) ? trim(mb_scrub((string) $entry[$k], 'UTF-8')) : '', ['location' => 'location', 'id' => 'id', 'reason' => 'reason']) : [];
 
             if (($row['location'] ?? '') === '' || $row['id'] === '' || $row['reason'] === '') {
                 continue;

@@ -88,8 +88,10 @@ an external id and the user as the local identity `evo_user:42`; `--local=evo_us
 Other packages keep only the user id, so `--email` without `--user` or `--local=evo_user:<id>` looks the email up in
 the Evolution CMS users (`user_attributes.email`, in any case) and adds each match as `evo_user:<id>`. One match is
 the `user_id` other packages are asked about. Find and erase print the users matched (`Evolution CMS user 42 matched
-by --email.`), export lists them under `evo_users_by_email`. The lookup only reads; a dry run still changes nothing.
-The admin and MCP subject tools take `email` the same way and return the matches as `evo_users_by_email`.
+by --email.`, or `No Evolution CMS user has this email.`), export lists them under `evo_users_by_email`. The lookup
+only reads; a dry run still changes nothing. More than 20 users sharing the email are refused rather than cut short.
+The admin and MCP subject tools take `email` the same way and return the matches as `evo_users_by_email`; their erase
+refuses an email several users share, so the one to erase is named as the local `evo_user:<id>`.
 The event carries one user: while other packages would be asked, two different users in one run, also two users
 sharing the email, are refused before anything changes; name one with `--user`. The commands also fire the string event
 `evo.SubjectData {action: find|export|erase, subject: {email, user_id, external_ids[]}, dry_run}`. Each listening

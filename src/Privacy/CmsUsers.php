@@ -11,13 +11,15 @@ use Illuminate\Support\Facades\Schema;
  */
 final class CmsUsers
 {
-    /** Users listed per email; more are not looked at. */
+    /** Users listed per email; an email more users share is refused. */
     public const LIMIT = 20;
 
     /**
      * Ids (`user_attributes.internalKey`) of the users whose email equals this one in any case, ascending.
      *
      * @return list<string>
+     *
+     * @throws \OverflowException when more than LIMIT users share the email, so none is left out unnoticed
      */
     public static function idsByEmail(string $email): array
     {
@@ -29,15 +31,21 @@ final class CmsUsers
         }
 
         // Equality, not LIKE: an underscore in an address must not match any character.
-        return DB::table('user_attributes')
+        $ids = DB::table('user_attributes')
             ->whereRaw('LOWER(email) = ?', [$email])
             ->where('internalKey', '>', 0)
             ->distinct()
             ->orderBy('internalKey')
-            ->limit(self::LIMIT)
+            ->limit(self::LIMIT + 1)
             ->pluck('internalKey')
             ->map(static fn ($id) => (string) $id)
             ->values()
             ->all();
+
+        if (count($ids) > self::LIMIT) {
+            throw new \OverflowException(sprintf('More than %d Evolution CMS users have this email.', self::LIMIT));
+        }
+
+        return $ids;
     }
 }

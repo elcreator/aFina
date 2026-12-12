@@ -30,11 +30,21 @@ abstract class SubjectCommand extends Command
 
     protected function subject(): ?SubjectSelector
     {
+        // A command instance may run more than once (Artisan::call, the scheduler).
+        $this->emailUsers = null;
         $email = $this->email();
         $user = $this->user();
 
         if ($email === false || $user === false) {
             $this->error('--email takes an email address and --user a positive user id.');
+
+            return null;
+        }
+
+        try {
+            $this->emailUsers();
+        } catch (\OverflowException $e) {
+            $this->error($e->getMessage() . ' Name the user with --user.');
 
             return null;
         }
@@ -86,20 +96,30 @@ abstract class SubjectCommand extends Command
     {
         if ($this->emailUsers === null) {
             $email = $this->email();
-            $this->emailUsers = is_string($email) && $this->namedUsers() === [] ? CmsUsers::idsByEmail($email) : [];
+            $this->emailUsers = $this->looksUpEmail() ? CmsUsers::idsByEmail((string) $email) : [];
         }
 
         return $this->emailUsers;
     }
 
-    /** Which users --email matched; nothing when none did or a user was named. */
+    /** Whether --email is looked up in the Evolution CMS users: given, and no user named. */
+    protected function looksUpEmail(): bool
+    {
+        return is_string($this->email()) && $this->namedUsers() === [];
+    }
+
+    /** Which users --email matched, or that none did; nothing when a user was named. */
     protected function emailUsersLine(): void
     {
+        if (!$this->looksUpEmail()) {
+            return;
+        }
+
         $ids = $this->emailUsers();
 
-        if ($ids !== []) {
-            $this->line(sprintf('Evolution CMS user%s %s matched by --email.', count($ids) > 1 ? 's' : '', implode(', ', $ids)));
-        }
+        $this->line($ids === []
+            ? 'No Evolution CMS user has this email.'
+            : sprintf('Evolution CMS user%s %s matched by --email.', count($ids) > 1 ? 's' : '', implode(', ', $ids)));
     }
 
     /** @return list<string> */
@@ -149,9 +169,8 @@ abstract class SubjectCommand extends Command
             foreach ($r['rows'] as $row) {
                 $this->line(sprintf('  %-17s %s %s', $location, $row['id'], $row['reason']));
             }
-            // Without a cursor (sCommerce orders, other packages) the rest can only be counted.
             if ($r['overflow'] > 0 && $r['next'] === null) {
-                $this->line(sprintf('  %-17s +%d more', $location, $r['overflow']));
+                $this->line(sprintf('  %-17s +%d more, the rest is in the package (this command cannot page it)', $location, $r['overflow']));
             } elseif ($r['overflow'] > 0) {
                 $this->line(sprintf('  %-17s +%d more, next page: afina:subject:review %s--location=%s --after=%s', $location, $r['overflow'],
                     $erasureId === null ? '' : "--erasure={$erasureId} ", $location, $r['next'] ?? ''));

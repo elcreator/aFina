@@ -1972,7 +1972,7 @@ final class Operations
             $this->confirmed($a);
 
             return ['erasure' => $this->subjects()->erase($s, $this->access->actorId(), $reason)];
-        }, true);
+        }, true, oneEmailUser: true);
     }
 
     /**
@@ -2117,8 +2117,9 @@ final class Operations
      * @param callable(SubjectSelector, string): array<string, mixed> $run
      * @param array<string, string> $context logged with the outcome, such as the location and row id
      * @param bool $byErasure an `erasure` id may name the scope instead of a subject; it is passed to $run as a string
+     * @param bool $oneEmailUser refuse an `email` that several Evolution CMS users share
      */
-    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = [], bool $byErasure = false): array
+    private function subject(string $tool, array $a, callable $run, bool $reasonRequired = false, array $context = [], bool $byErasure = false, bool $oneEmailUser = false): array
     {
         $outcome = 'refused';
         $hash = null;
@@ -2137,7 +2138,16 @@ final class Operations
                 $context['erasure'] = $erasure;
                 $subject = $erasure;
             } else {
-                $subject = $this->selector($a, $byEmail);
+                try {
+                    $subject = $this->selector($a, $byEmail);
+                } catch (\OverflowException $e) {
+                    throw AdminFailure::refused($e->getMessage() . ' Name the user as the local evo_user:<id>.');
+                }
+
+                // Erasing for every user an email matches would act on people the requester may not be.
+                if ($oneEmailUser && count($byEmail) > 1) {
+                    throw AdminFailure::refused(sprintf('email matches Evolution CMS users %s; name the one to erase as the local evo_user:<id>.', implode(', ', $byEmail)));
+                }
                 $hash = $this->subjectHash($subject);
             }
             $reason = $reasonRequired ? $this->reason($a) : $this->text($a, 'reason', 500);
