@@ -581,7 +581,8 @@ it('reports health: workers, queue, lag, pauses, recent errors and optional part
         ->and($health['scommerce'])->toBe(['adapter' => false, 'payment_methods' => false])
         ->and($health['finance'])->toBeTrue()
         ->and($health['version'])->toBeString()
-        ->and($health['remote_transport'])->toBeFalse();
+        ->and($health['remote_transport'])->toBeFalse()
+        ->and($health['secret'])->toBe('file');
 });
 
 // ---------------------------------------------------------------------------

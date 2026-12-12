@@ -34,6 +34,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Payments\PaymentCancellations;
 use Elcreator\aFina\Payments\RefundRequestDecisions;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Security\EncryptedColumns;
 use EvolutionCMS\ServiceProvider;
 use Psr\Log\LoggerInterface;
 
@@ -61,6 +62,7 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->when([ReceiptProcessor::class, WebhookReceiver::class])->needs(LoggerInterface::class)
             ->give(static fn ($app) => aFinaServiceProvider::logger($app));
         $this->app->singleton(ReceiptProcessor::class);
+        EncryptedColumns::add(ReceiptProcessor::TABLE, 'payload');
         $this->app->singleton(ReceiptQuarantine::class);
         $this->app->singleton(WebhookReceiver::class);
         $this->app->singleton(PaymentWebhookUrls::class);

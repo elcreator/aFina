@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance\Console;
 
+use Elcreator\aFina\Console\WaitsForSecret;
 use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
 use Elcreator\aFina\Finance\Payments\PendingPayments;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
@@ -15,6 +16,8 @@ use Illuminate\Console\Command;
  */
 class RecoverCommand extends Command
 {
+    use WaitsForSecret;
+
     protected $signature = 'afina:finance:recover {--limit=50 : Most refunds, pending payments and owed captures to look at in this run}';
 
     protected $description = 'Resolve aFina Finance refunds whose outcome is unknown or pending, and pending payments, by looking them up at the provider, and capture approved payments.';

@@ -184,7 +184,18 @@ owner who saves the connection form at the same time.
 
 Connection credentials are encrypted with AES-256-GCM (`ext-openssl`). The key comes from the `AFINA_SECRET`
 environment variable, or else from `core/custom/afina.secret`: 32 random bytes encoded as base64 or hex. Keep that
-file out of version control and web-readable backups. A missing key fails closed. To rotate, set the new key in
+file out of version control and web-readable backups. `php artisan migrate` creates that file with a fresh key (mode
+0600 where the system has file modes) when neither `AFINA_SECRET` nor the file is set; it never overwrites a key and
+never prints one. It creates none while values encrypted with an earlier key are stored, since a new key cannot read
+them: restore the original instead. Run `migrate` as the user the site and its cron run as, so both can read the file,
+and if you use `AFINA_SECRET`, set it for the console too. The migration runs once: where it could not create the file
+(`core/custom` not writable, encrypted values stored), fix the cause and run `php artisan afina:secret:create`, which
+does the same and says what it did, or create the file yourself with 32 random bytes in base64, for example
+`php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;' > core/custom/afina.secret`. A missing key fails closed:
+storing credentials is refused, and the scheduled `afina:finance-receipts` and `afina:finance:recover` skip with one
+line until a key is there, as they do while the key file cannot be read by the cron user. A malformed key still makes
+them fail. Overview and `afina.health` (`secret`: `env`, `file`, `missing`, `unreadable` or `invalid`, as the web
+server sees it) show the state, never the key. To rotate, set the new key in
 `AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
 under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
 restart of long-running workers. All options are listed in the [Configuration reference](configuration.md).

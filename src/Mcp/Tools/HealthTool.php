@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.health')]
-#[Description('Read-only. aFina at a glance: version, delivery workers and their last heartbeat, queue by status, live lag in seconds, paused consumers and history lanes, dead deliveries of the last hours by error code and consumer, and whether sCommerce payment methods, Finance and the remote transport are active. Start every diagnosis here.')]
+#[Description('Read-only. aFina at a glance: version, delivery workers and their last heartbeat, queue by status, live lag in seconds, paused consumers and history lanes, dead deliveries of the last hours by error code and consumer, whether sCommerce payment methods, Finance and the remote transport are active, and where the encryption key comes from (secret: env, file, missing, unreadable or invalid). Start every diagnosis here.')]
 #[IsReadOnly]
 class HealthTool extends AfinaTool
 {

@@ -117,6 +117,10 @@ They run only if the server's cron calls the CMS scheduler every minute, for exa
 
 `afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](delivery.md)).
 
+While no encryption key is configured, or its file cannot be read by the cron user, `afina:finance-receipts` and
+`afina:finance:recover` skip each run with one line instead of failing; Overview and `afina.health` report the missing
+key, and `php artisan afina:secret:create` creates one (see [Secrets](connections.md#secrets)).
+
 ## Video
 
 Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):

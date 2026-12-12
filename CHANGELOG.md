@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: `php artisan migrate` creates `core/custom/afina.secret` with a fresh key (mode 0600 where the system has
+  file modes) when neither `AFINA_SECRET` nor the key file is set and no encrypted values are stored; it never
+  overwrites or prints a key. `php artisan afina:secret:create` does the same where the migration could not. Without a
+  key, or with a key file the cron user cannot read, `afina:finance-receipts` and `afina:finance:recover` skip their
+  scheduled run with one line instead of failing every minute with "No encryption key is configured"; a malformed key
+  still fails. `afina.health` and the Overview tab report the key's state (`secret`: `env`, `file`, `missing`,
+  `unreadable` or `invalid`), never the key. Packages name columns they encrypt in `Security\EncryptedColumns`.
 - Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
   `docs/architecture.md`.
 - Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with

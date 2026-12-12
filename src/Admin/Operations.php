@@ -205,6 +205,8 @@ final class Operations
             ],
             'finance' => Schema::hasTable('afina_payments'),
             'remote_transport' => $this->remoteEnabled(),
+            // env, file, missing, unreadable or invalid (Crypt::source()); never the key.
+            'secret' => Crypt::source(),
             'reviews_open' => $this->reviewCounts(),
         ];
     }

@@ -149,6 +149,18 @@ return [
     'ui_component_scommerce' => 'sCommerce orders',
     'ui_component_payment_methods' => 'sCommerce payment methods',
     'ui_component_remote' => 'Hosted transport',
+    'ui_component_secret' => 'Encryption key',
+    'ui_secret_env' => 'Set (AFINA_SECRET)',
+    'ui_secret_file' => 'Set (core/custom/afina.secret)',
+    'ui_secret_missing' => 'Missing',
+    'ui_secret_unreadable' => 'Key file cannot be read',
+    'ui_secret_invalid' => 'Not a valid key',
+    'ui_secret_missing_title' => 'No encryption key is configured, so connection credentials cannot be stored and payment notifications are not processed.',
+    'ui_secret_missing_hint' => 'Run php artisan afina:secret:create in the site core to create core/custom/afina.secret, or set AFINA_SECRET to 32 random bytes encoded as base64 or hex. Until then the scheduled payment runs are skipped.',
+    'ui_secret_unreadable_title' => 'The encryption key file core/custom/afina.secret cannot be read.',
+    'ui_secret_unreadable_hint' => 'Let the system user that runs the site and the CMS scheduler read the file, for example by making it the owner, and keep it unreadable for everyone else. This happens when php artisan migrate ran as another user. Until then the scheduled payment runs are skipped.',
+    'ui_secret_invalid_title' => 'The encryption key is not valid.',
+    'ui_secret_invalid_hint' => 'AFINA_SECRET, core/custom/afina.secret and each AFINA_SECRET_PREVIOUS entry must be 32 random bytes encoded as base64 or hex. Restore the original key: a new one cannot read the stored credentials.',
 
     // Connections.
     'ui_connections_none' => 'No connections yet. Add one below for an installed connector or payment provider (for example aDolibarr), or declare it in config.',

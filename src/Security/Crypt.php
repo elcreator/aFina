@@ -38,23 +38,63 @@ final class Crypt
         $this->previous = array_map(self::decodeKey(...), array_values($previousKeys));
     }
 
+    public const SOURCE_ENV = 'env';
+    public const SOURCE_FILE = 'file';
+    public const SOURCE_MISSING = 'missing';
+    public const SOURCE_UNREADABLE = 'unreadable';
+    public const SOURCE_INVALID = 'invalid';
+
     public static function fromEnvironment(?string $secretFile = null): self
     {
-        $secretFile ??= (defined('EVO_CORE_PATH') ? EVO_CORE_PATH : '') . 'custom/afina.secret';
-
-        $current = self::env('AFINA_SECRET');
+        $current = self::currentEncoded($secretFile);
 
         if ($current === '') {
-            $current = is_file($secretFile) ? trim((string) file_get_contents($secretFile)) : '';
-        }
-
-        if ($current === '') {
-            throw new CryptException('No encryption key is configured.');
+            throw new MissingSecretException('No encryption key is configured.');
         }
 
         $previous = array_values(array_filter(array_map('trim', explode(',', self::env('AFINA_SECRET_PREVIOUS')))));
 
         return new self($current, $previous);
+    }
+
+    public static function defaultFile(): string
+    {
+        return (defined('EVO_CORE_PATH') ? EVO_CORE_PATH : '') . 'custom/afina.secret';
+    }
+
+    /** Whether a key is set at all, usable or not: in the environment, as a non-empty key file or an unreadable one. */
+    public static function isConfigured(?string $secretFile = null): bool
+    {
+        try {
+            return self::currentEncoded($secretFile) !== '';
+        } catch (UnreadableSecretException) {
+            return true;
+        }
+    }
+
+    /**
+     * Where the key comes from (SOURCE_ENV, SOURCE_FILE), or SOURCE_MISSING, SOURCE_UNREADABLE for a key file this
+     * process cannot read, SOURCE_INVALID for a malformed key (also in AFINA_SECRET_PREVIOUS). Never the key itself.
+     */
+    public static function source(?string $secretFile = null): string
+    {
+        try {
+            self::fromEnvironment($secretFile);
+        } catch (MissingSecretException) {
+            return self::SOURCE_MISSING;
+        } catch (UnreadableSecretException) {
+            return self::SOURCE_UNREADABLE;
+        } catch (CryptException) {
+            return self::SOURCE_INVALID;
+        }
+
+        return self::env('AFINA_SECRET') !== '' ? self::SOURCE_ENV : self::SOURCE_FILE;
+    }
+
+    /** Creates the key file once when no key is configured; never overwrites. Returns whether it created it. */
+    public static function provision(?string $secretFile = null): bool
+    {
+        return self::env('AFINA_SECRET') === '' && self::provisionFile($secretFile ?? self::defaultFile());
     }
 
     /** A new encoded key suitable for AFINA_SECRET. */
@@ -174,6 +214,30 @@ final class Crypt
         }
 
         return $raw;
+    }
+
+    private static function currentEncoded(?string $secretFile): string
+    {
+        $current = self::env('AFINA_SECRET');
+
+        if ($current === '') {
+            $secretFile ??= self::defaultFile();
+
+            if (!is_file($secretFile)) {
+                return '';
+            }
+
+            $read = is_readable($secretFile) ? @file_get_contents($secretFile) : false;
+
+            // Typically created by a migrate run as another user than the one the scheduler runs as.
+            if ($read === false) {
+                throw new UnreadableSecretException('The key file core/custom/afina.secret cannot be read.');
+            }
+
+            $current = trim($read);
+        }
+
+        return $current;
     }
 
     private static function env(string $name): string

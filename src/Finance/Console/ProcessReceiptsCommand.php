@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance\Console;
 
+use Elcreator\aFina\Console\WaitsForSecret;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Webhooks\PrebindReceipts;
 use Elcreator\aFina\Finance\Webhooks\ReceiptProcessor;
@@ -16,6 +17,8 @@ use Illuminate\Container\Container;
  */
 class ProcessReceiptsCommand extends Command
 {
+    use WaitsForSecret;
+
     protected $signature = 'afina:finance-receipts
         {--limit= : Most receipts to process in this run (default 50), or to list on one page (default 100, at most 500)}
         {--list : List quarantined receipts (metadata only), oldest first, instead of processing}

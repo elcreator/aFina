@@ -11,6 +11,7 @@ use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Manager\ModuleController;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Support\Facades\DB;
@@ -342,6 +343,29 @@ it('tells the owner how to start the workers until both report in', function () 
         ->and($stale['workers'][0]['stale'])->toBeTrue();
 });
 
+it('warns on Overview and in health while no encryption key is configured, and names only its source', function () {
+    $file = Crypt::defaultFile();
+    $key = trim((string) file_get_contents($file));
+    $fine = (string) afinaManagerGet()->getContent();
+    rename($file, $file . '.aside');
+
+    try {
+        $missing = (string) afinaManagerGet()->getContent();
+        $health = afinaMcpOps()->health([]);
+        file_put_contents($file, 'short');
+        $invalid = (string) afinaManagerGet()->getContent();
+    } finally {
+        unlink($file);
+        rename($file . '.aside', $file);
+    }
+
+    expect($fine)->toContain('Set (core/custom/afina.secret)')->not->toContain('No encryption key is configured')->not->toContain($key)
+        ->and($missing)->toContain('No encryption key is configured')->toContain('php artisan afina:secret:create')
+        ->and($health['secret'])->toBe('missing')
+        ->and($invalid)->toContain('The encryption key is not valid.')->not->toContain('short')
+        ->and(afinaMcpOps()->health([])['secret'])->toBe('file');
+});
+
 it('puts the CSRF token in every change form and lets the core refuse a change without it', function () {
     $pages = implode('', array_map(static fn (array $q) => (string) afinaManagerGet($q)->getContent(), afinaManagerTabs()));
     preg_match_all('#<form[^>]*method="post"[^>]*>(.*?)</form>#s', $pages, $forms);
@@ -413,6 +437,9 @@ it('has an English string for every key the module uses', function () {
         ...array_map(static fn ($e) => 'error_' . $e, ['forbidden', 'not_found', 'invalid', 'refused', 'conflict', 'failed']),
         ...array_map(static fn ($s) => 'status_' . $s, ['queued', 'running', 'retry', 'succeeded', 'dead', 'ignored', 'cancelled']),
         ...array_map(static fn ($s) => 'ui_worker_' . $s, ['running', 'stale', 'never']),
+        ...array_map(static fn ($s) => 'ui_secret_' . $s, ['env', 'file', 'missing', 'unreadable', 'invalid']),
+        ...array_map(static fn ($s) => 'ui_secret_' . $s . '_title', ['missing', 'unreadable', 'invalid']),
+        ...array_map(static fn ($s) => 'ui_secret_' . $s . '_hint', ['missing', 'unreadable', 'invalid']),
         ...array_map(static fn ($s) => 'ui_queue_' . $s, ['queued', 'retry', 'running', 'dead', 'history_pending']),
         ...array_map(static fn ($s) => 'ui_stage_' . $s, ['awaiting_customer', 'processing']),
         ...array_map(static fn ($d) => 'ui_document_dimension_' . $d, \Elcreator\aFina\Documents\DocumentStatus::DIMENSIONS),
