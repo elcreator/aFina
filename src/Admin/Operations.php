@@ -213,7 +213,7 @@ final class Operations
     }
 
     /**
-     * Unfinished background jobs per type that has no handler in this process, for example the types of a
+     * Unfinished background jobs (queued, retrying or running on an expired lease) per type that has no handler in this process, for example the types of a
      * package switched off. They wait in the queue as they are.
      *
      * @return array<string, int>
@@ -221,7 +221,8 @@ final class Operations
     private function unhandledJobs(\Illuminate\Database\Connection $db): array
     {
         $query = $db->table('afina_jobs')->selectRaw('job_type, count(*) as n')
-            ->whereIn('status', [JobStatus::QUEUED, JobStatus::RETRY]);
+            ->where(static fn (Builder $q) => $q->whereIn('status', [JobStatus::QUEUED, JobStatus::RETRY])
+                ->orWhere(static fn (Builder $r) => $r->where('status', JobStatus::RUNNING)->where('lease_until', '<', Carbon::now())));
         $types = $this->app->make(JobHandlerRegistry::class)->types();
 
         if ($types !== []) {

@@ -732,6 +732,14 @@ it('lists queued jobs of types without a handler in health', function () {
     // The app registry does not know the type: its package is off.
     expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe(['test.sync' => 1]);
 
+    // A job stuck running on an expired lease counts too; a live lease does not.
+    $table = \Illuminate\Support\Facades\DB::table('afina_jobs');
+    $table->update(['status' => 'running', 'lease_until' => \Carbon\Carbon::now()->addMinutes(5)]);
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe([]);
+    $table->update(['lease_until' => \Carbon\Carbon::now()->subMinute()]);
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe(['test.sync' => 1]);
+    $table->update(['status' => 'queued', 'lease_until' => null]);
+
     Container::getInstance()->instance(\Elcreator\aFina\Jobs\JobHandlerRegistry::class, $registry);
 
     expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe([]);
