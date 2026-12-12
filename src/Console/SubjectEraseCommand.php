@@ -61,12 +61,12 @@ class SubjectEraseCommand extends SubjectCommand
             'actor' => trim((string) $this->option('actor')),
             'reason' => trim((string) $this->option('reason')),
             'erasure_id' => $result['erasure_id'],
-        ]);
+        ], $data, $result['erasure_id']);
 
         return self::SUCCESS;
     }
 
-    private function shared(SharedSubject $shared, bool $dryRun, array $extra = []): void
+    private function shared(SharedSubject $shared, bool $dryRun, array $extra = [], ?SubjectData $data = null, ?string $erasureId = null): void
     {
         if (!SharedSubject::shares('erase')) {
             $this->notShared();
@@ -74,6 +74,18 @@ class SubjectEraseCommand extends SubjectCommand
             return;
         }
 
-        $this->packageLines($shared->ask('erase', $this->sharedSubject(), $dryRun, $extra), $dryRun ? 'found' : 'erased');
+        $answers = $shared->ask('erase', $this->sharedSubject(), $dryRun, $extra);
+        $this->packageLines($answers, $dryRun ? 'found' : 'erased');
+
+        $review = [];
+        foreach ($answers as $a) {
+            if ($data !== null && $erasureId !== null && !empty($a['needs_review'])) {
+                $review += $data->addPackageReview($erasureId, $a['package'], $a['needs_review'], $a['needs_review_overflow'] ?? 0);
+            }
+        }
+
+        if ($review !== []) {
+            $this->reviewLines($review, true, $erasureId);
+        }
     }
 }

@@ -232,6 +232,40 @@ final class SubjectData
     }
 
     /**
+     * Adds the rows another package left for review to the erasure's needs_review, under `<package>:<location>`;
+     * rows past the page limit are only counted, under `<package>`. Returns the added part, in the shape of find().
+     *
+     * @param list<array{location: string, id: string, reason: string}> $rows
+     * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>
+     */
+    public function addPackageReview(string $erasureId, string $package, array $rows, int $overflow = 0): array
+    {
+        $added = [];
+
+        foreach ($rows as $row) {
+            $added["{$package}:{$row['location']}"]['rows'][] = ['id' => $row['id'], 'reason' => $row['reason']];
+        }
+
+        foreach ($added as &$entry) {
+            $entry += ['overflow' => 0, 'next' => null];
+        }
+        unset($entry);
+
+        if ($overflow > 0) {
+            $added[$package] = ['rows' => [], 'overflow' => $overflow, 'next' => null];
+        }
+
+        $db = $this->db();
+        $db->transaction(function (DbConnection $db) use ($erasureId, $added) {
+            $stored = $db->table('afina_erasures')->where('id', $erasureId)->lockForUpdate()->value('needs_review');
+            $current = is_string($stored) ? (json_decode($stored, true) ?: []) : [];
+            $db->table('afina_erasures')->where('id', $erasureId)->update(['needs_review' => json_encode($added + $current, JSON_THROW_ON_ERROR)]);
+        });
+
+        return $added;
+    }
+
+    /**
      * @param array<string, mixed> $row
      * @return array<string, mixed>
      */

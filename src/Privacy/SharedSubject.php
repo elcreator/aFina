@@ -9,7 +9,8 @@ use Illuminate\Container\Container;
  * Asks other installed packages about the same data subject through the string event
  * `evo.SubjectData {action: find|export|erase, subject: {email, user_id, external_ids}, dry_run}`.
  * A listener answers for its own package with `{package, locations[], found, exported?, erased?}`
- * or null when it holds nothing of that kind. Export and erase are shared only while the owner
+ * or null when it holds nothing of that kind. An erase answer may add `needs_review: [{location, id, reason}]`:
+ * rows the package left untouched for an operator to check (id and reason only, never content). Export and erase are shared only while the owner
  * turned on `privacy.shared_subject` (off by default); find always is.
  */
 final class SharedSubject
@@ -106,9 +107,33 @@ final class SharedSubject
 
         if ($action === 'erase' && !$dryRun) {
             $out['erased'] = self::count($answer['erased'] ?? 0);
+            $out += self::review($answer['needs_review'] ?? null);
         }
 
         return $out;
+    }
+
+    /** @return array{needs_review?: list<array{location: string, id: string, reason: string}>, needs_review_overflow?: int} */
+    private static function review(mixed $entries): array
+    {
+        $rows = [];
+        $overflow = 0;
+
+        foreach (is_array($entries) ? $entries : [] as $entry) {
+            $row = is_array($entry) ? array_map(static fn ($k) => is_scalar($entry[$k] ?? null) ? trim((string) $entry[$k]) : '', ['location' => 'location', 'id' => 'id', 'reason' => 'reason']) : [];
+
+            if (($row['location'] ?? '') === '' || $row['id'] === '' || $row['reason'] === '') {
+                continue;
+            }
+
+            if (count($rows) >= SubjectData::REVIEW_LIMIT) {
+                $overflow++;
+            } else {
+                $rows[] = ['location' => mb_substr($row['location'], 0, 64), 'id' => mb_substr($row['id'], 0, 64), 'reason' => mb_substr($row['reason'], 0, 32)];
+            }
+        }
+
+        return $rows === [] ? [] : ['needs_review' => $rows, 'needs_review_overflow' => $overflow];
     }
 
     private static function count(mixed $value): int

@@ -275,3 +275,19 @@ it('keeps the export archive whole when a package exports data JSON cannot hold'
         ->and($export['packages'][1]['package'])->toBe('aVoucher')
         ->and($export['packages'][2])->toBe(['package' => null, 'listener' => 3, 'error' => 'invalid_answer']);
 });
+
+it('keeps the needs_review rows of a package answer in the erasure record and the output', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+        'package' => 'aVoucher', 'locations' => ['avoucher_recipients'], 'found' => 1, 'erased' => 1,
+        'needs_review' => [['location' => 'avoucher_notes', 'id' => '17', 'reason' => 'bare_local_id'], ['location' => '', 'id' => '1', 'reason' => 'x'], 'junk'],
+    ] : null);
+
+    $answers = (new SharedSubject())->ask('erase', SharedSubject::subject('jana@example.com', null, []), false);
+    [, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+    $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
+
+    expect(end($answers)['needs_review'])->toBe([['location' => 'avoucher_notes', 'id' => '17', 'reason' => 'bare_local_id']])
+        ->and($stored['aVoucher:avoucher_notes'])->toBe(['rows' => [['id' => '17', 'reason' => 'bare_local_id']], 'overflow' => 0, 'next' => null])
+        ->and($out)->toContain('avoucher_notes');
+});

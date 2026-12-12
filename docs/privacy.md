@@ -81,6 +81,9 @@ holds nothing:
 
 - **find** asks them every time and prints one line per package.
 - **export** adds their answers to the archive under `packages`.
+- **erase** answers may add `needs_review: [{location, id, reason}]`: rows the package left for an operator (id
+  and reason only, never content; the first 200 are kept, the rest counted). With `--force` aFina stores them in
+  `afina_erasures.needs_review` under `<package>:<location>` next to its own and prints them.
 - **erase** without `--force` is a dry run (`dry_run: true`) that reports what they would erase. With `--force`,
   aFina erases first, then the packages get `dry_run: false` plus `actor`, `reason` and the aFina `erasure_id`.
 
