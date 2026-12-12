@@ -35,6 +35,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Parked deliveries](docs/delivery.md#parked-deliveries): wait for a business condition, wake up on change.
 - [Operations with an external service](docs/operations.md#operations): at most once per idempotency key, recoverable when the outcome is unknown.
 - [Background jobs](docs/operations.md#background-jobs): a queue drained from the CMS scheduler.
+- [Switching a package off](docs/operations.md#switching-a-package-off): when to, what is lost, and how erasure behaves.
 - [sCommerce adapter](docs/scommerce-adapter.md): orders of an existing shop, optional.
 - [Architecture](docs/architecture.md), [Integrating a package](docs/integration.md): the guide for provider and consumer packages.
 - [Integration by case](docs/integration/README.md): shop, payment provider, accounting and ERP, subscriptions, analytics, operator.

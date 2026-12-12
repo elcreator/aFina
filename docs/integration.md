@@ -114,6 +114,13 @@ on first use (aDolibarr passes a closure that builds its exporter lazily). If yo
 ask `ConnectionRepository::installed()` first: on a fresh install the migrations have not run yet. aDolibarr wraps its subscription in a
 `try` and reports errors, so a broken integration never takes the site down.
 
+### The enabled switch
+
+Give the package an `enabled` config key bound to `<PACKAGE>_ENABLED`. When it is false, register nothing (routes,
+commands, consumers, job handlers, manager screens, MCP tools) except the data-subject erasure and export handlers of
+your own tables, and register those before checking the flag. Operators read the consequences in
+[Switching a package off](operations.md#switching-a-package-off).
+
 ### Database, permissions and translations
 
 - **Migrations** create your own tables only, named with your package's prefix (`bmc_`, `avoucher_`, `adolibarr_`).

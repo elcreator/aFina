@@ -95,6 +95,41 @@ the queued `WebhookJobHandler`; only the claim's owner can settle it. Known limi
   receipt `processing`. Nothing reruns it on its own: a redelivery by the sender after the claim lease reclaims and
   processes it.
 
+## Switching a package off
+
+Every aFina package has an `enabled` key in its config and an environment variable `<PACKAGE>_ENABLED` (for example
+`AFINAFAKTUROID_ENABLED`; each package README gives the exact name). Off means the package registers nothing: no
+routes, commands, consumers, job handlers, manager screens or MCP tools. The one exception is its data-subject
+erasure and export handlers, which stay registered so a subject can still be erased (see
+[Erasure and switched-off packages](privacy.md#erasure-and-switched-off-packages)). aPaywall is the exception to the
+exception: it stays closed instead (paid content is not served, see the table).
+
+| Situation | What to do | Turn it back on? |
+| --- | --- | --- |
+| A staging or dev copy of a live database | Set `<PACKAGE>_ENABLED=false` in that copy's `.env`, so it cannot create real invoices, charges or exports | Never |
+| The package is installed but no connection is set up yet | Keep it off | Once, when ready |
+| You moved away from a provider (for example Efaktura to Fakturoid) | Turn the old package off; its data stays for audit and erasure | Usually not |
+| Incident: the package itself breaks the site or sends bad data out | Emergency switch, without `composer remove` | Yes, after the fix |
+| aPaywall: stop selling for a while | Off: paid content stays closed, what was paid stays available, new paywall orders are refused | Yes |
+
+To stop a package for a while without losing anything, do not use the flag. Pause its consumer in Manager,
+Deliveries: the consumer stays registered, so new events keep being queued for it and wait until you resume (see
+[Delivery](delivery.md)). A package without a consumer of its own (Stripe, Ko-fi, Buy Me a Coffee) has no
+lossless stop.
+
+### What is lost between off and on
+
+- **Events.** `OutboxPublisher` creates deliveries only for the consumers registered when the event is published. An
+  event published while the package is off is never queued for it and does not arrive after the switch-on. Orders can
+  be sent again with the sCommerce backfill ([Existing orders](scommerce-adapter.md#existing-orders)). A paused consumer, by
+  contrast, keeps its queue.
+- **Provider webhooks.** With the package off no verifier is registered for its provider, so the webhook endpoint
+  answers a bare 404, as it does for a connection that is not `active` or `degraded`. Stripe retries for up to three
+  days; Ko-fi and Buy Me a Coffee may not retry at all.
+- **Jobs already queued.** The worker finds no handler for a job type of an off package, spends one attempt per run
+  on "no handler" and buries the job `dead` after the last one; it does not continue after the switch-on. This is a
+  known limitation. Drain or cancel such jobs first, or keep the package on until its queue is empty.
+
 ## Scheduled tasks
 
 Lease and batch options of jobs and operations are in the [Configuration reference](configuration.md#delivery-and-jobs).
@@ -104,7 +139,7 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | Command | Registered | What it does |
 | --- | --- | --- |
 | `afina:jobs:drain` | always | runs queued background jobs (see [Background jobs](#background-jobs)) |
-| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see [sCommerce adapter](scommerce-adapter.md)) |
+| `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see [sCommerce adapter](scommerce-adapter.md#existing-orders)) |
 | `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see [Finance](finance.md)) |
 | `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
 | `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |

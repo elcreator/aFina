@@ -128,6 +128,21 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
   longer be recognised and their data could come back through a re-import, so the erasures would have to be repeated
   for the subjects you can still identify.
 
+## Erasure and switched-off packages
+
+Whether a package is switched on (see [Switching a package off](operations.md#switching-a-package-off)) does not
+change what an erasure reaches.
+
+| Where the data is | Erased when the package is off? |
+| --- | --- |
+| Kernel tables (events, deliveries, facts, receipts, external refs, documents) | Yes. `afina:subject:erase` works in any state of the packages; most packages keep personal data only here. |
+| Own tables of a package: aFinaKoFi, aVoucher | Yes. Their erasure handlers are registered before the enabled flag is checked, so they work while the package is off. |
+| Own tables of a package: aPaywall, aFinaSubscriptions | See the privacy section of each package README. |
+| Copies in external systems (Fakturoid, efaktura.sk, Zoho Books, Dolibarr, Stripe) | Never, in any state. aFina does not erase there; invoices are kept as the law requires. The operator deletes the contact by hand in that system. |
+
+Switching a package on again after an erasure restores nothing: the erasure marks still refuse a replay, a re-import
+or a webhook naming the subject (see [Erasure marks](#erasure-marks-and-the-erasure-pepper)).
+
 ## Payer contact for payment providers
 
 Some payment APIs need the payer's contact to open a payment (Przelewy24 an email; Comgate a name and an email or a

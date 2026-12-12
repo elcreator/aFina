@@ -489,3 +489,10 @@ it('lists every config option and every environment variable read in src in the 
         expect($doc)->toContain('`' . $name . '`');
     }
 });
+
+it('keeps the stable anchor of the switching-a-package-off section and links it from the README and the guide', function () {
+    expect(afinaDocsAnchors('docs/operations.md'))->toContain('switching-a-package-off')
+        ->and(afinaDocsAnchors('docs/privacy.md'))->toContain('erasure-and-switched-off-packages')
+        ->and((string) file_get_contents(afinaPath('README.md')))->toContain('docs/operations.md#switching-a-package-off')
+        ->and((string) file_get_contents(afinaPath('docs/integration.md')))->toContain('operations.md#switching-a-package-off');
+});
