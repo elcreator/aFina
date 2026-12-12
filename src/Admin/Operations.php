@@ -2132,7 +2132,7 @@ final class Operations
 
             $this->access->require(Permissions::MANAGE);
             $erasure = $byErasure ? $this->text($a, 'erasure', 36) : '';
-            $byEmail = [];
+            $byEmail = null;
 
             if ($erasure !== '') {
                 $context['erasure'] = $erasure;
@@ -2145,7 +2145,7 @@ final class Operations
                 }
 
                 // Erasing for every user an email matches would act on people the requester may not be.
-                if ($oneEmailUser && count($byEmail) > 1) {
+                if ($oneEmailUser && count($byEmail ?? []) > 1) {
                     throw AdminFailure::refused(sprintf('email matches Evolution CMS users %s; name the one to erase as the local evo_user:<id>.', implode(', ', $byEmail)));
                 }
                 $hash = $this->subjectHash($subject);
@@ -2155,7 +2155,7 @@ final class Operations
             $result = $run($subject, $reason);
             $outcome = 'ok';
 
-            return $result + ['subject' => $hash] + ($byEmail === [] ? [] : ['evo_users_by_email' => $byEmail])
+            return $result + ['subject' => $hash] + ($byEmail === null ? [] : ['evo_users_by_email' => $byEmail])
                 + ($erasure === '' ? [] : ['erasure' => $erasure]);
         } catch (AdminFailure $e) {
             $outcome = $e->error;
@@ -2197,7 +2197,7 @@ final class Operations
         $locals = array_slice($list($a['local'] ?? []), 0, 20);
         $externals = array_slice($list($a['external'] ?? []), 0, 20);
         $email = $this->text($a, 'email', 254);
-        $byEmail = [];
+        $byEmail = null;
 
         if ($email !== '') {
             if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {

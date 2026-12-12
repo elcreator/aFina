@@ -29,6 +29,10 @@ class SubjectExportCommand extends SubjectCommand
 
         if ($this->looksUpEmail()) {
             $export['evo_users_by_email'] = $this->emailUsers();
+
+            if ($export['evo_users_by_email'] === []) {
+                $export['evo_users_by_email_note'] = 'No Evolution CMS user has this email.';
+            }
         }
 
         if (SharedSubject::shares('export')) {

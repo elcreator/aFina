@@ -334,8 +334,10 @@ it('names the Evolution CMS user an email belongs to, as the console does', func
     $exported = afinaMcpCall(Tools\SubjectExportTool::class, ['email' => 'ann@example.com', 'reason' => 'request'])['data'];
     $user = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'ann@example.com', 'local' => ['evo_user:7']])['data'];
     $bad = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'not-an-email'])['data'];
+    $none = afinaMcpCall(Tools\SubjectFindTool::class, ['email' => 'nobody@example.com'])['data'];
 
-    expect($byEmail['evo_users_by_email'])->toBe(['42'])
+    expect($none['evo_users_by_email'])->toBe([])
+        ->and($byEmail['evo_users_by_email'])->toBe(['42'])
         ->and($byEmail['locations']['events'])->toBe(1)
         ->and($byEmail['subject'])->toBe($named['subject'])
         ->and($named)->not->toHaveKey('evo_users_by_email')

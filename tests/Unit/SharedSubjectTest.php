@@ -461,12 +461,15 @@ it('says when no Evolution CMS user has the email', function () {
     [, $find] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'nobody@example.com']);
     [, $erase] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'nobody@example.com']);
     [, $export] = afinaK30Subject(new SubjectExportCommand(), ['--email' => 'nobody@example.com']);
+    [, $matchedExport] = afinaK30Subject(new SubjectExportCommand(), ['--email' => 'jana@example.com']);
     [, $named] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'nobody@example.com', '--user' => '42']);
     [, $matched] = afinaK30Subject(new SubjectFindCommand(), ['--email' => 'jana@example.com']);
 
     expect($find)->toContain('No Evolution CMS user has this email.')
         ->and($erase)->toContain('No Evolution CMS user has this email.')
         ->and(json_decode($export, true)['evo_users_by_email'])->toBe([])
+        ->and(json_decode($export, true)['evo_users_by_email_note'])->toBe('No Evolution CMS user has this email.')
+        ->and(json_decode($matchedExport, true))->not->toHaveKey('evo_users_by_email_note')
         ->and($named)->not->toContain('No Evolution CMS user')
         ->and($matched)->not->toContain('No Evolution CMS user');
 });
