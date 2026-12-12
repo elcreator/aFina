@@ -17,6 +17,7 @@ final class SharedSubject
 {
     public const SETTING = 'cms.settings.aFina.privacy.shared_subject';
     public const ACTIONS = ['find', 'export', 'erase'];
+    private const ID_MAX = 191;
 
     public static function enabled(): bool
     {
@@ -129,11 +130,17 @@ final class SharedSubject
             if (count($rows) >= SubjectData::REVIEW_LIMIT) {
                 $overflow++;
             } else {
-                $rows[] = ['location' => mb_substr($row['location'], 0, 64), 'id' => mb_substr($row['id'], 0, 64), 'reason' => mb_substr($row['reason'], 0, 32)];
+                $rows[] = ['location' => mb_substr($row['location'], 0, 64), 'id' => self::cut($row['id'], self::ID_MAX), 'reason' => mb_substr($row['reason'], 0, 32)];
             }
         }
 
         return $rows === [] ? [] : ['needs_review' => $rows, 'needs_review_overflow' => $overflow];
+    }
+
+    /** A cut value ends in "...[cut]", so it is never mistaken for a whole one. */
+    private static function cut(string $value, int $max): string
+    {
+        return mb_strlen($value) <= $max ? $value : mb_substr($value, 0, $max - 8) . '...[cut]';
     }
 
     private static function count(mixed $value): int

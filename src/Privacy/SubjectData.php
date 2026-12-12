@@ -273,8 +273,8 @@ final class SubjectData
     }
 
     /**
-     * Adds the rows another package left for review to the erasure's needs_review, under `<package>:<location>`;
-     * rows past the page limit are only counted, under `<package>` (with no next page: the rest stays in the package). Returns the added part, in the shape of find().
+     * Adds the rows another package left for review to the erasure's needs_review, under `package:<package>:<location>`;
+     * rows past the page limit are only counted, under `package:<package>` (with no next page: the rest stays in the package). Returns the added part, in the shape of find().
      *
      * @param list<array{location: string, id: string, reason: string}> $rows
      * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: ?string}>
@@ -284,7 +284,7 @@ final class SubjectData
         $added = [];
 
         foreach ($rows as $row) {
-            $added["{$package}:{$row['location']}"]['rows'][] = ['id' => $row['id'], 'reason' => $row['reason']];
+            $added["package:{$package}:{$row['location']}"]['rows'][] = ['id' => $row['id'], 'reason' => $row['reason']];
         }
 
         foreach ($added as &$entry) {
@@ -293,7 +293,7 @@ final class SubjectData
         unset($entry);
 
         if ($overflow > 0) {
-            $added[$package] = ['rows' => [], 'overflow' => $overflow, 'next' => null];
+            $added["package:{$package}"] = ['rows' => [], 'overflow' => $overflow, 'next' => null];
         }
 
         $db = $this->db();
