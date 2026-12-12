@@ -379,3 +379,47 @@ it('refuses an email two Evolution CMS users share while other packages would be
         ->and(DB::table('afina_erasures')->count())->toBe(1)
         ->and(DB::table('afina_external_refs')->count())->toBe(0);
 });
+
+it('merges the needs_review rows of several listeners answering for the same package and location', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    foreach ([['1', 'a'], ['2', 'b']] as [$id, $reason]) {
+        $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+            'package' => 'aVoucher', 'locations' => ['avoucher_notes'], 'found' => 1, 'erased' => 0,
+            'needs_review' => [['location' => 'avoucher_notes', 'id' => $id, 'reason' => $reason]],
+        ] : null);
+    }
+
+    [, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+    $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
+
+    expect($stored['aVoucher:avoucher_notes']['rows'])->toBe([['id' => '1', 'reason' => 'a'], ['id' => '2', 'reason' => 'b']])
+        ->and($out)->toContain('needs_review      2');
+});
+
+it('says the overflow of a package is in the package instead of offering a review page', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $rows = array_map(static fn (int $i) => ['location' => 'avoucher_notes', 'id' => (string) $i, 'reason' => 'x'], range(1, SubjectData::REVIEW_LIMIT + 3));
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+        'package' => 'aVoucher', 'locations' => ['avoucher_notes'], 'found' => 1, 'erased' => 0, 'needs_review' => $rows,
+    ] : null);
+
+    [, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+
+    expect($out)->toContain('+3 more, the rest is in the package')->and($out)->not->toContain('--after=');
+});
+
+it('substitutes invalid UTF-8 in needs_review fields instead of failing after the erasure', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+        'package' => 'aVoucher', 'locations' => ['avoucher_notes'], 'found' => 1, 'erased' => 1,
+        'needs_review' => [['location' => 'avoucher_notes', 'id' => "7\xB1", 'reason' => 'bare_local_id']],
+    ] : null);
+
+    [$code, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+    $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
+
+    expect($code)->toBe(0)->and($stored['aVoucher:avoucher_notes']['rows'][0]['reason'])->toBe('bare_local_id');
+
+    $rows = (new SubjectData())->addPackageReview((string) DB::table('afina_erasures')->value('id'), 'aVoucher', [['location' => "n\xB1", 'id' => "8\xB1", 'reason' => 'x']]);
+    expect($rows)->toHaveCount(1);
+});

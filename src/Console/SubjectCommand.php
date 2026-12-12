@@ -149,7 +149,9 @@ abstract class SubjectCommand extends Command
             foreach ($r['rows'] as $row) {
                 $this->line(sprintf('  %-17s %s %s', $location, $row['id'], $row['reason']));
             }
-            if ($r['overflow'] > 0) {
+            if ($r['overflow'] > 0 && $r['next'] === null) {
+                $this->line(sprintf('  %-17s +%d more, the rest is in the package (this command cannot page it)', $location, $r['overflow']));
+            } elseif ($r['overflow'] > 0) {
                 $this->line(sprintf('  %-17s +%d more, next page: afina:subject:review %s--location=%s --after=%s', $location, $r['overflow'],
                     $erasureId === null ? '' : "--erasure={$erasureId} ", $location, $r['next'] ?? ''));
             }
