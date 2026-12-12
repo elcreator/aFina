@@ -103,7 +103,9 @@ no such switch: aFina itself stays active while its packages are off. Off means 
 routes, commands, consumers, job handlers, manager screens or MCP tools. The one exception is its data-subject
 erasure and export handlers, which stay registered so a subject can still be erased (see
 [Erasure and switched-off packages](privacy.md#erasure-and-switched-off-packages)). aPaywall is the exception to the
-exception: it stays closed instead (paid content is not served, see the table).
+exception: switched off, it keeps its access gate, credit route, downloads and the aFina consumers that grant or
+revoke access, so paid content stays available to entitled users and its consumers keep receiving events. Only selling
+stops: the checkout guard refuses paywall orders (see the table).
 
 | Situation | What to do | Turn it back on? |
 | --- | --- | --- |
@@ -111,7 +113,7 @@ exception: it stays closed instead (paid content is not served, see the table).
 | The package is installed but no connection is set up yet | Keep it off | Once, when ready |
 | You moved away from a provider (for example Efaktura to Fakturoid) | Turn the old package off; its data stays for audit and erasure | Usually not |
 | Incident: the package itself breaks the site or sends bad data out | Emergency switch, without `composer remove` | Yes, after the fix |
-| aPaywall: stop selling for a while | Off: paid content stays closed, what was paid stays available, new paywall orders are refused | Yes |
+| aPaywall: stop selling for a while | Off: what was paid stays available to entitled users (gate, credit route, downloads, access consumers stay on), visitors without access still see the teaser, new paywall orders are refused | Yes |
 
 To stop a package for a while without losing anything, do not use the flag. The Manager pause of a consumer
 (Deliveries) stops only its history lane (older events created by a catch-up); live deliveries keep going. Live
