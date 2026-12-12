@@ -131,13 +131,15 @@ encoded as base64 or hex). It is separate from the encryption secret, which can 
 ## Erasure and switched-off packages
 
 Whether a package is switched on (see [Switching a package off](operations.md#switching-a-package-off)) does not
-change what an erasure reaches.
+change what an erasure reaches. To reach the packages' own tables, set `privacy.shared_subject` to `true` first;
+otherwise `afina:subject:erase` touches kernel data only and prints that other packages were not asked. To verify a
+`--force` run, look for the `Other packages:` block of the output: one line per asked package with its erased count,
+and a `listener_failed` entry for one that threw.
 
 | Where the data is | Erased when the package is off? |
 | --- | --- |
 | Kernel tables (events, deliveries, facts, receipts, external refs, documents) | Yes. `afina:subject:erase` works in any state of the packages; most packages keep personal data only here. |
-| Own tables of a package: aFinaKoFi, aVoucher | Yes. Their erasure handlers are registered before the enabled flag is checked, so they work while the package is off. |
-| Own tables of a package: aPaywall, aFinaSubscriptions | See the privacy section of each package README. |
+| Own tables of a package: aFinaKoFi, aVoucher, aPaywall, aFinaSubscriptions | Yes. Their `evo.SubjectData` listeners are registered whether or not the package is on. They are asked only when `privacy.shared_subject` is `true` (default `false`); aVoucher also has its own recipient erase command. |
 | Copies in external systems (Fakturoid, efaktura.sk, Zoho Books, Dolibarr, Stripe) | Never, in any state. aFina does not erase there; invoices are kept as the law requires. The operator deletes the contact by hand in that system. |
 
 Switching a package on again after an erasure restores nothing: the erasure marks still refuse a replay, a re-import

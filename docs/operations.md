@@ -97,8 +97,9 @@ the queued `WebhookJobHandler`; only the claim's owner can settle it. Known limi
 
 ## Switching a package off
 
-Every aFina package has an `enabled` key in its config and an environment variable `<PACKAGE>_ENABLED` (for example
-`AFINAFAKTUROID_ENABLED`; each package README gives the exact name). Off means the package registers nothing: no
+Every package that plugs into aFina has an `enabled` key in its config and an environment variable
+`<PACKAGE>_ENABLED` (for example `AFINAFAKTUROID_ENABLED`; each package README gives the exact name). The kernel has
+no such switch: aFina itself stays active while its packages are off. Off means the package registers nothing: no
 routes, commands, consumers, job handlers, manager screens or MCP tools. The one exception is its data-subject
 erasure and export handlers, which stay registered so a subject can still be erased (see
 [Erasure and switched-off packages](privacy.md#erasure-and-switched-off-packages)). aPaywall is the exception to the
@@ -112,16 +113,23 @@ exception: it stays closed instead (paid content is not served, see the table).
 | Incident: the package itself breaks the site or sends bad data out | Emergency switch, without `composer remove` | Yes, after the fix |
 | aPaywall: stop selling for a while | Off: paid content stays closed, what was paid stays available, new paywall orders are refused | Yes |
 
-To stop a package for a while without losing anything, do not use the flag. Pause its consumer in Manager,
-Deliveries: the consumer stays registered, so new events keep being queued for it and wait until you resume (see
-[Delivery](delivery.md)). A package without a consumer of its own (Stripe, Ko-fi, Buy Me a Coffee) has no
-lossless stop.
+To stop a package for a while without losing anything, do not use the flag. The Manager pause of a consumer
+(Deliveries) stops only its history lane (older events created by a catch-up); live deliveries keep going. Live
+deliveries pause by themselves while the consumer's service is down and resume after a probe gets an answer (see
+[Delivery](delivery.md)); an operator cannot pause them. The one lossless stop is to stop the `afina:deliver` worker
+(and whatever restarts it): the consumers stay registered in the web process, so new events keep being queued and
+wait until the worker runs again. This stops every consumer, not one. A package without a consumer of its own
+(Stripe, Ko-fi, Buy Me a Coffee) has no lossless stop.
 
 ### What is lost between off and on
 
 - **Events.** `OutboxPublisher` creates deliveries only for the consumers registered when the event is published. An
-  event published while the package is off is never queued for it and does not arrive after the switch-on. Orders can
-  be sent again with the sCommerce backfill ([Existing orders](scommerce-adapter.md#existing-orders)). A paused consumer, by
+  event published while the package is off is never queued for it and does not arrive after the switch-on. The sCommerce backfill
+  ([Existing orders](scommerce-adapter.md#existing-orders)) does not recover them: it skips every order that already
+  has a revision in aFina, and an order seen before the switch-off has one. No kernel command replays missed events
+  to a consumer (`DeliveryOperations::redeliver()` only requeues existing `dead` or `ignored` deliveries); an order
+  changed later is published as a new revision and reaches the consumer then. Send the rest by hand, or avoid the
+  gap with the worker stop above. A paused consumer, by
   contrast, keeps its queue.
 - **Provider webhooks.** With the package off no verifier is registered for its provider, so the webhook endpoint
   answers a bare 404, as it does for a connection that is not `active` or `degraded`. Stripe retries for up to three
