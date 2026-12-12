@@ -30,17 +30,24 @@ final class CmsUsers
             return [];
         }
 
-        // Equality, not LIKE: an underscore in an address must not match any character.
-        $ids = DB::table('user_attributes')
+        // Equality, not LIKE: an underscore in an address must not match any character. The SQL only narrows the
+        // rows: an accent-insensitive collation also matches é for e, so each email is compared again here.
+        $ids = [];
+        $rows = DB::table('user_attributes')
+            ->select(['id', 'internalKey', 'email'])
             ->whereRaw('LOWER(email) = ?', [$email])
             ->where('internalKey', '>', 0)
-            ->distinct()
-            ->orderBy('internalKey')
-            ->limit(self::LIMIT + 1)
-            ->pluck('internalKey')
-            ->map(static fn ($id) => (string) $id)
-            ->values()
-            ->all();
+            ->lazyById(100, 'id');
+        foreach ($rows as $row) {
+            if (mb_strtolower((string) $row->email) === $email) {
+                $ids[(string) $row->internalKey] = true;
+                if (count($ids) > self::LIMIT) {
+                    break;
+                }
+            }
+        }
+        $ids = array_map('strval', array_keys($ids));
+        sort($ids, SORT_NUMERIC);
 
         if (count($ids) > self::LIMIT) {
             throw new \OverflowException(sprintf('More than %d Evolution CMS users have this email.', self::LIMIT));

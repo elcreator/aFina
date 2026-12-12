@@ -522,3 +522,21 @@ it('escapes colons in package and location names so review keys stay unambiguous
         ->and(SubjectData::displayKey('package:a%3Ab:c%25'))->toBe('package:a:b:c%')
         ->and(SubjectData::displayKey('events'))->toBe('events');
 });
+
+it('keeps only the users whose email equals the given one in any case when the database also folds accents', function () {
+    // Stands in for an accent-insensitive MySQL collation: the SQL prefilter returns é for e, PHP must reject it.
+    DB::connection()->getPdo()->sqliteCreateFunction('LOWER', static fn ($v) => $v === null ? null : strtr(mb_strtolower((string) $v), ['é' => 'e']), 1);
+    afinaK66Users([41 => 'jose@example.com', 42 => 'JOSÉ@example.com', 43 => 'josé@example.com', 44 => 'JOSE@Example.com']);
+
+    expect(CmsUsers::idsByEmail('Jose@example.com'))->toBe(['41', '44']);
+});
+
+it('counts only the exact matches toward the limit when the database also folds accents', function () {
+    DB::connection()->getPdo()->sqliteCreateFunction('LOWER', static fn ($v) => $v === null ? null : strtr(mb_strtolower((string) $v), ['é' => 'e']), 1);
+    afinaK66Users(array_fill_keys(range(1, 250), 'josé@example.com') + array_fill_keys(range(301, 300 + CmsUsers::LIMIT), 'jose@example.com'));
+    $exact = CmsUsers::idsByEmail('jose@example.com');
+    DB::table('user_attributes')->insert(['internalKey' => 999, 'email' => 'JOSE@example.com']);
+
+    expect($exact)->toBe(array_map('strval', range(301, 300 + CmsUsers::LIMIT)))
+        ->and(fn () => CmsUsers::idsByEmail('jose@example.com'))->toThrow(\OverflowException::class);
+});
