@@ -139,9 +139,12 @@ it('takes the stream lock first, inside a transaction even without a caller one'
 
     $this->publisher->publish(afinaOutboxEvent());
 
-    expect($log[0][0])->toStartWith('update "afina_sequences" set "value" = "value" + 1')
+    // Identifier quoting differs per driver (double quotes, backticks).
+    $sql = array_map(static fn ($q) => str_replace(['"', '`'], '', $q[0]), $log);
+
+    expect($sql[0])->toStartWith('update afina_sequences set value = value + 1')
         ->and(array_unique(array_column($log, 1)))->toBe([1])
-        ->and(array_search(true, array_map(static fn ($q) => str_starts_with($q[0], 'insert into "afina_events"'), $log), true))
+        ->and(array_search(true, array_map(static fn ($q) => str_starts_with($q, 'insert into afina_events'), $sql), true))
         ->toBeGreaterThan(0);
 });
 
@@ -238,8 +241,17 @@ describe('two sessions on one database', function () {
         $b = afinaOutboxEvent(['source_entity_id' => '1002']);
 
         DB::beginTransaction();
-        expect($this->sessionA->publish($a)->record->stream_seq)->toBe(1)
-            ->and(fn () => $this->sessionB->publish($b))->toThrow(QueryException::class, 'locked')
+        $first = $this->sessionA->publish($a)->record->stream_seq;
+        $blocked = null;
+
+        try {
+            $this->sessionB->publish($b);
+        } catch (QueryException $e) {
+            $blocked = $e;
+        }
+
+        expect($first)->toBe(1)
+            ->and($blocked !== null && afinaIsLockTimeout($blocked))->toBeTrue()
             ->and(afinaStreamSeqs($this->reader))->toBe([]);
         DB::commit();
 

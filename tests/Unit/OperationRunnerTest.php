@@ -247,7 +247,7 @@ it('asks the remote before running again when a claimed attempt died before send
         ->and($result->attempts)->toBe(2)
         ->and($this->remote->reads)->toBe(1)
         ->and($this->remote->writes)->toBe(1);
-});
+})->skip(afinaOnServer(), 'needs SQLite: the local write failure is simulated with PRAGMA query_only');
 
 it('recovers a remote success whose local write was lost, without a second remote call', function () {
     $effect = function (OperationContext $context) {
@@ -291,7 +291,7 @@ it('recovers a remote success whose local write was lost, without a second remot
 
     expect($this->runner->run(afinaOperation(), $this->effect, $this->recover)->executed)->toBeFalse()
         ->and($this->remote->reads)->toBe(1);
-});
+})->skip(afinaOnServer(), 'needs SQLite: the local write failure is simulated with PRAGMA query_only');
 
 it('never retries an unknown outcome blindly', function () {
     $timeout = function () {

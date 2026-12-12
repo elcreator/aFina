@@ -173,6 +173,8 @@
   (`capture_fact_conflict`) or for another amount or currency (`capture_mismatch`) is quarantined instead of read as
   a duplicate, on every path: notification, status lookup (the payment keeps the code in `capture_error`), capture
   after approval and late capture.
+- Added: the test suite can run on PostgreSQL or MySQL with `AFINA_TEST_DB=pgsql|mysql` (see docs/development.md);
+  in-memory SQLite stays the default.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a
