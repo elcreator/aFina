@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.subject.find')]
-#[Description('Personal data, opt-in. Count where aFina holds data about one person (refs, receipts, deliveries, facts, events, source state). needs_review lists rows (id and reason only) that hold the person\'s id without a typed match: an erasure leaves them for the owner to check. Off unless the owner enabled mcp.subject_tools. Ask the owner before looking a person up.')]
+#[Description('Personal data, opt-in. Count where aFina holds data about one person (refs, receipts, deliveries, facts, events, source state; sCommerce orders, which aFina never changes). needs_review lists rows (id and reason only) that hold the person\'s id without a typed match: an erasure leaves them for the owner to check. Off unless the owner enabled mcp.subject_tools. Ask the owner before looking a person up.')]
 #[IsReadOnly]
 class SubjectFindTool extends AfinaTool
 {

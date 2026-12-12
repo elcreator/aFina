@@ -107,7 +107,47 @@ final class SubjectData
             $review[$location] = $this->scan($db, $location, $rows[$location], $match, null, self::REVIEW_LIMIT, true);
         }
 
+        $orders = self::shopOrders($locals, $externals);
+        if ($orders !== null) {
+            $rows[ShopOrders::LOCATION] = $orders;
+            $review += self::orderReview($orders);
+        }
+
         return ['identifiers' => $identifiers, 'rows' => $rows, 'needs_review' => $review];
+    }
+
+    /**
+     * sCommerce keeps its orders (tax retention): an erasure never changes them and lists each for an operator to
+     * anonymise in sCommerce when its retention ends. Only kept in `afina_erasures.needs_review`, so the rest is counted.
+     *
+     * @param list<array{id: string}> $orders
+     * @return array<string, array{rows: list<array{id: string, reason: string}>, overflow: int, next: null}>
+     */
+    private static function orderReview(array $orders): array
+    {
+        if ($orders === []) {
+            return [];
+        }
+
+        $first = array_slice($orders, 0, self::REVIEW_LIMIT);
+
+        return [ShopOrders::LOCATION => [
+            'rows' => array_map(static fn (array $o) => ['id' => $o['id'], 'reason' => ShopOrders::REASON], $first),
+            'overflow' => count($orders) - count($first), 'next' => null,
+        ]];
+    }
+
+    /**
+     * The subject's sCommerce orders, null without sCommerce: by its Evolution CMS users and emails.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals
+     */
+    private static function shopOrders(array $locals, array $externals): ?array
+    {
+        $users = array_map(static fn (array $l) => $l[1], array_filter($locals, static fn (array $l) => $l[0] === 'evo_user'));
+
+        return ShopOrders::find(array_values($users), array_column($externals, 1));
     }
 
     /**
@@ -526,6 +566,8 @@ final class SubjectData
                 $overflow = count($left[$location]) - count($first);
                 $review[$location] = ['rows' => $first, 'overflow' => $overflow, 'next' => $overflow > 0 ? $first[self::REVIEW_LIMIT - 1]['id'] : null];
             }
+
+            $review += self::orderReview(self::shopOrders($locals, $externals) ?? []);
 
             $now = Carbon::now();
             $summary = array_fill_keys(self::LOCATIONS, 0);
