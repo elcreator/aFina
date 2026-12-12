@@ -156,6 +156,7 @@ Deadline waivers are decided in the manager (Documents tab).
 | --- | --- | --- | --- |
 | `reviews.overdue_days` | config file | `3` | The digest also reminds about reviews open longer than this. |
 | `reviews.digest_at` | config file | `08:00` | Server time when `afina:reviews:digest` runs. |
+| `reviews.confirm_all_actions` | config file | `true` | The manager asks for a confirmation on every review action; `false` asks only where the source flagged the action. The reason stays mandatory, and `afina.review.act` keeps its own confirm. See [Manager](manager.md). |
 
 Resolving or dismissing a review is done in the manager (Reviews tab). The digest address is `operator_email`.
 
