@@ -288,7 +288,7 @@ it('keeps the needs_review rows of a package answer in the erasure record and th
     $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
 
     expect(end($answers)['needs_review'])->toBe([['location' => 'avoucher_notes', 'id' => '17', 'reason' => 'bare_local_id']])
-        ->and($stored['aVoucher:avoucher_notes'])->toBe(['rows' => [['id' => '17', 'reason' => 'bare_local_id']], 'overflow' => 0, 'next' => null])
+        ->and($stored['package:aVoucher:avoucher_notes'])->toBe(['rows' => [['id' => '17', 'reason' => 'bare_local_id']], 'overflow' => 0, 'next' => null])
         ->and($out)->toContain('avoucher_notes');
 });
 
@@ -304,7 +304,7 @@ it('merges the needs_review rows of several listeners answering for the same pac
     [, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
     $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
 
-    expect($stored['aVoucher:avoucher_notes']['rows'])->toBe([['id' => '1', 'reason' => 'a'], ['id' => '2', 'reason' => 'b']])
+    expect($stored['package:aVoucher:avoucher_notes']['rows'])->toBe([['id' => '1', 'reason' => 'a'], ['id' => '2', 'reason' => 'b']])
         ->and($out)->toContain('needs_review      2');
 });
 
@@ -330,8 +330,35 @@ it('substitutes invalid UTF-8 in needs_review fields instead of failing after th
     [$code, $out] = afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
     $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
 
-    expect($code)->toBe(0)->and($stored['aVoucher:avoucher_notes']['rows'][0]['reason'])->toBe('bare_local_id');
+    expect($code)->toBe(0)->and($stored['package:aVoucher:avoucher_notes']['rows'][0]['reason'])->toBe('bare_local_id');
 
     $rows = (new SubjectData())->addPackageReview((string) DB::table('afina_erasures')->value('id'), 'aVoucher', [['location' => "n\xB1", 'id' => "8\xB1", 'reason' => 'x']]);
     expect($rows)->toHaveCount(1);
+});
+
+it('keeps long package row ids whole up to 191 characters and marks a longer one as cut', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $long = str_repeat('a', 150);
+    $longer = str_repeat('b', 300);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+        'package' => 'aVoucher', 'locations' => ['avoucher_notes'], 'found' => 1, 'erased' => 0,
+        'needs_review' => [['location' => 'avoucher_notes', 'id' => $long, 'reason' => 'x'], ['location' => 'avoucher_notes', 'id' => $longer, 'reason' => 'x']],
+    ] : null);
+
+    afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+    $rows = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true)['package:aVoucher:avoucher_notes']['rows'];
+
+    expect($rows[0]['id'])->toBe($long)->and(mb_strlen($rows[1]['id']))->toBe(191)->and($rows[1]['id'])->toEndWith('...[cut]');
+});
+
+it('keeps a package named like a core location apart from it', function () {
+    $this->app['config']->set(SharedSubject::SETTING, true);
+    $this->events->listen(SoftEvents::SUBJECT_DATA, static fn (array $request) => $request['action'] === 'erase' && !$request['dry_run'] ? [
+        'package' => 'events', 'locations' => ['x'], 'found' => 1, 'erased' => 0, 'needs_review' => array_map(static fn (int $i) => ['location' => 'x', 'id' => (string) $i, 'reason' => 'a'], range(1, SubjectData::REVIEW_LIMIT + 3)),
+    ] : null);
+
+    afinaK30Subject(new SubjectEraseCommand(), ['--email' => 'jana@example.com', '--force' => true, '--actor' => 'dpo', '--reason' => 'request']);
+    $stored = json_decode((string) DB::table('afina_erasures')->value('needs_review'), true);
+
+    expect($stored)->toHaveKeys(['package:events:x', 'package:events'])->and($stored['package:events']['overflow'])->toBe(3)->and($stored['events']['overflow'] ?? 0)->toBe(0);
 });
