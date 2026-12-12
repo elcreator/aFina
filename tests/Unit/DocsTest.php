@@ -446,3 +446,46 @@ it('names only string events, MCP tools and artisan commands that exist in the p
 
     expect($checked)->toBeGreaterThan(30);
 });
+
+/** Dotted keys of the package config; the lists below are leaves, so are groups keyed by data (jurisdictions, kinds, consumer ids). */
+function afinaConfigKeys(array $config, string $prefix = ''): array
+{
+    $leaves = ['documents.retention', 'documents.deadlines.warn_before', 'minimisation.default', 'commerce.customer_fields', 'commerce.payment_kinds'];
+    $keys = [];
+
+    foreach ($config as $key => $value) {
+        $path = $prefix . $key;
+
+        if (is_array($value) && $value !== [] && !array_is_list($value) && !in_array($path, $leaves, true)) {
+            array_push($keys, ...afinaConfigKeys($value, $path . '.'));
+        } else {
+            $keys[] = $path;
+        }
+    }
+
+    return $keys;
+}
+
+it('lists every config option and every environment variable read in src in the configuration reference', function () {
+    $path = afinaPath('docs/configuration.md');
+    expect(is_file($path))->toBeTrue();
+    $doc = (string) file_get_contents($path);
+
+    foreach (afinaConfigKeys(require afinaPath('config/aFina.php')) as $key) {
+        expect($doc)->toContain('`' . $key . '`');
+    }
+
+    $names = [];
+
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(afinaPath('src'), FilesystemIterator::SKIP_DOTS)) as $file) {
+        if ($file->getExtension() === 'php' && preg_match_all('/(?:getenv|self::env)\(\s*\'([A-Z][A-Z0-9_]+)\'/', (string) file_get_contents($file->getPathname()), $m)) {
+            array_push($names, ...$m[1]);
+        }
+    }
+
+    expect($names)->toContain('AFINA_SECRET');
+
+    foreach (array_unique($names) as $name) {
+        expect($doc)->toContain('`' . $name . '`');
+    }
+});

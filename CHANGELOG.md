@@ -190,6 +190,8 @@
   transaction on PostgreSQL.
 - Added: the test suite can run on PostgreSQL or MySQL with `AFINA_TEST_DB=pgsql|mysql` (see docs/development.md);
   in-memory SQLite stays the default.
+- Docs: `docs/configuration.md` collects every config option and environment variable, with where each is set and
+  when a change applies; a test fails when a config key or an environment variable read in `src` is missing from it.
 - Added: pending payment lifecycle. Optional `Finance\Contracts\ReportsPaymentStatus` lets a provider report what
   became of a pending payment; `afina:finance:recover` asks it with a backoff (config
   `finance.pending_poll_after_minutes`, default 10; columns `afina_payments.poll_attempts`, `poll_next_at`), and a

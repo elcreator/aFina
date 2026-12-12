@@ -105,6 +105,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
 - [Data minimisation and data subjects](docs/privacy.md)
 - [sCommerce adapter](docs/scommerce-adapter.md), [Optional transport](docs/transport.md)
+- [Configuration reference](docs/configuration.md): every option and where it is set
 - [Development](docs/development.md): running the tests
 
 ## Videos
