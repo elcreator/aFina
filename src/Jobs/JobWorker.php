@@ -34,6 +34,9 @@ final class JobWorker
 
     private const ROUNDS = 10;
 
+    /** Seconds a job without a registered handler waits before it is looked at again. */
+    private const NO_HANDLER_WAIT = 300;
+
     /** @var (\Closure(int, int): int)|null */
     private ?\Closure $random;
 
@@ -116,7 +119,8 @@ final class JobWorker
         $handler = $this->registry->handler($lease->request->type);
 
         if ($handler === null) {
-            return $this->complete($lease, JobOutcome::retry("No handler for job type {$lease->request->type} is registered."), $report);
+            // A type without a handler (its package is off) waits untouched: no attempt is spent.
+            return $this->complete($lease, JobOutcome::deferred("No handler for job type {$lease->request->type} is registered.", self::NO_HANDLER_WAIT), $report);
         }
 
         try {

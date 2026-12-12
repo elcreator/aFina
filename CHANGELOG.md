@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: jobs of a type without a registered handler (a switched-off package) no longer spend attempts or go dead;
+  they wait and run once the handler is back. Health and the Manager overview show them as `jobs_unhandled`.
 - Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
   `docs/architecture.md`.
 - Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with

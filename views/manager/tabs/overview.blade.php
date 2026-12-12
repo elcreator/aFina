@@ -35,6 +35,17 @@
         </div>
     </section>
 
+    @if(!empty($h['jobs_unhandled']))
+        <div class="af-alert af-warn" style="margin-top:1rem">
+            <strong>{{ $ui->t('ui_jobs_unhandled_title') }}</strong>
+            <ul>
+                @foreach($h['jobs_unhandled'] as $type => $n)
+                    <li>{{ $ui->t('ui_jobs_unhandled', ['type' => $type, 'n' => $n]) }}</li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
     @if($state['deliver'] !== 'running' || $state['jobs'] !== 'running')
         <div class="af-alert af-warn" style="margin-top:1rem">
             <strong>{{ $ui->t('ui_worker_hint_title') }}</strong>
