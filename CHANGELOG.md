@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: the subject tools list the sCommerce orders of a data subject. With an `s_orders` table, `find` and `export`
+  (console, admin, MCP) list as `scommerce.orders` each order whose `user_id` is one of the subject's Evolution CMS
+  users or whose `user_info` email is the subject's (any case). An erasure never changes `s_orders`: each order goes to
+  `needs_review` with the reason `kept_by_scommerce`, to be anonymised in sCommerce when its retention period ends.
 - Added: a data subject request by email alone reaches the Evolution CMS user. `afina:subject:find|export|erase
   --email` without `--user`, and the admin and MCP subject tools with the new `email` argument, look the email up in
   `user_attributes` (any case) and add each match as `evo_user:<id>`. One match is the `user_id` sent in

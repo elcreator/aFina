@@ -23,6 +23,18 @@ as `overflow`, with a `next` cursor to page on. The row content is never include
 and without `--force`) print or return the list, the admin and MCP subject tools return it, and each erasure keeps it
 in `afina_erasures.needs_review`.
 
+Where the subject's data stays after an erasure:
+
+| Location | Found by | On erase |
+| --- | --- | --- |
+| aFina tables (`external_refs` … `documents`) | typed ids and emails, as above | erased or tombstoned; rows without a typed match go to `needs_review` |
+| `scommerce.orders` (sCommerce `s_orders`, only when the table exists) | `s_orders.user_id` equal to an `evo_user` id, or the `email` in the order's `user_info` snapshot (any case, trimmed); soft-deleted orders too | never changed: orders are usually kept for the tax retention period and belong to sCommerce. Each goes to `needs_review` with the reason `kept_by_scommerce`: anonymise it in sCommerce when its retention period ends |
+
+`find` and `export` list each order (id, uuid, user id, creation and deletion time, `matched_by`), not the snapshot.
+The orders are only listed in `afina_erasures.needs_review` (first 200, the rest counted), not in
+`afina_erasure_review`: there is no aFina decision for them, and `afina:subject:review` does not page them. A later
+`find` still lists them, as nothing in `s_orders` changed.
+
 Reviewing the rows:
 
 - `afina:subject:review --local=customer:42 --location=webhook_receipts [--after=<next>] [--limit=200]` pages through
