@@ -451,8 +451,9 @@ final class ConnectionAdmin
             // Untranslated: decided below.
         }
 
-        // A bare key like `webhook_secret` or `aDolibarr::global.field_x` without its file reads as the fallback.
-        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 ? $fallback : $key;
+        // A bare key like `webhook_secret` or `aDolibarr::global.field_x` without its file reads as the fallback;
+        // a plain word such as a manifest's `Stripe` is already the name.
+        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 && strpbrk($key, '_.:') !== false ? $fallback : $key;
     }
 
     private function manager(): ConnectionManager

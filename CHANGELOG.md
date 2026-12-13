@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changed: the module's menu icon is the Tabler `cash-banknote-code` where the installed blade-tabler-icons has it
+  (3.54+), else `cash-banknote`, else Font Awesome `fa-money-bill`; it was `fa-exchange-alt`, which the 3.6 manager does
+  not draw. The SVG is checked on disk because `svg()` throws on a name the installed set lacks.
+- Fixed: Add connection lists a provider whose name is a plain word (Stripe) by that name, not by its id (`stripe`):
+  only a name with `::`, `.` or `_` is read as a translation key.
 - Fixed: `php artisan migrate` creates `core/custom/afina.secret` with a fresh key (mode 0600 where the system has
   file modes) when neither `AFINA_SECRET` nor the key file is set and no encrypted values are stored; it never
   overwrites or prints a key. `php artisan afina:secret:create` does the same where the migration could not. Without a
