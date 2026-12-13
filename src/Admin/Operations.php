@@ -781,8 +781,10 @@ final class Operations
             ->when(($payment = $this->text($a, 'payment', 36)) !== '', static fn ($q) => $q->where('p.uuid', $payment));
         $total = (clone $query)->count();
         $waiting = $this->db()->table('afina_refund_requests')->where('status', RefundRequestRecord::REQUESTED);
-        $rows = $query->orderByRaw('CASE WHEN q.status = ? THEN 0 ELSE 1 END', [RefundRequestRecord::REQUESTED])
-            ->orderByRaw('CASE WHEN q.status = ? THEN q.id END', [RefundRequestRecord::REQUESTED])->orderByDesc('q.id')
+        // Raw SQL gets no table prefix of its own: the grammar names the alias as the query does (evo_q on Evolution).
+        [$statusColumn, $idColumn] = [$query->getGrammar()->wrap('q.status'), $query->getGrammar()->wrap('q.id')];
+        $rows = $query->orderByRaw("CASE WHEN {$statusColumn} = ? THEN 0 ELSE 1 END", [RefundRequestRecord::REQUESTED])
+            ->orderByRaw("CASE WHEN {$statusColumn} = ? THEN {$idColumn} END", [RefundRequestRecord::REQUESTED])->orderByDesc('q.id')
             ->offset(($page - 1) * $limit)->limit($limit)
             ->get(['q.*', 'p.uuid as payment_uuid', 'p.provider', 'p.environment', 'p.commerce_source', 'p.order_local_type', 'p.order_local_id']);
         $refunds = $rows->whereNotNull('refund_uuid')->isEmpty() ? collect() : $this->db()->table('afina_refunds')

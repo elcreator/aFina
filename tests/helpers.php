@@ -43,7 +43,7 @@ function afinaServerConnection(): ?array
         'database' => $env('NAME', 'afina'),
         'username' => $env('USER', 'afina'),
         'password' => $env('PASS', 'afina'),
-        'prefix' => '',
+        'prefix' => afinaTestTablePrefix(),
     ];
 
     return $driver === 'pgsql'
@@ -195,6 +195,27 @@ function afinaPlainSql(string $sql): string
     return str_replace(['"', '`'], '', $sql);
 }
 
+/**
+ * Table prefix of the test connections. Evolution CMS sites run with one (evo_), which raw SQL naming
+ * an alias (q.status) misses: AFINA_TEST_DB_PREFIX=evo_ runs the suite as such a site does.
+ */
+function afinaTestTablePrefix(): string
+{
+    return (string) getenv('AFINA_TEST_DB_PREFIX');
+}
+
+/** Runs $test with the test connections on the table prefix $prefix, as on an Evolution CMS site. */
+function afinaWithTablePrefix(string $prefix, callable $test): mixed
+{
+    $previous = getenv('AFINA_TEST_DB_PREFIX');
+    putenv('AFINA_TEST_DB_PREFIX=' . $prefix);
+    try {
+        return $test();
+    } finally {
+        putenv($previous === false ? 'AFINA_TEST_DB_PREFIX' : 'AFINA_TEST_DB_PREFIX=' . $previous);
+    }
+}
+
 /** Whether the suite runs on a server database instead of in-memory SQLite. */
 function afinaOnServer(): bool
 {
@@ -224,8 +245,8 @@ function afinaBoot(?string $file = null): Container
         // The peer is a second session on the same database.
         $file !== null && $capsule->addConnection($server, 'peer');
     } else {
-        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
-        $file !== null && $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
+        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => afinaTestTablePrefix(), 'busy_timeout' => 0]);
+        $file !== null && $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => afinaTestTablePrefix(), 'busy_timeout' => 0], 'peer');
     }
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();

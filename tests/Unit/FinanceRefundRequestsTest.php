@@ -3,6 +3,8 @@
 require_once __DIR__ . '/../finance.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
@@ -434,4 +436,27 @@ it('never takes a refund of another payment under the same key for the refund of
     expect(afinaRequestFailure(fn () => afinaRequests()->approve($request->id, 'manager:7'))?->refusal)->toBe('connection_unavailable')
         ->and(afinaRequests()->find($request->id)->status)->toBe('requested')
         ->and($this->mock->refunds)->toHaveCount(1);
+});
+
+it('lists refund requests, the waiting ones first, on a site with a table prefix', function () {
+    // Evolution CMS names the table evo_afina_refund_requests and the alias evo_q: raw SQL naming q.status failed there.
+    afinaWithTablePrefix('evo_', function () {
+        $this->app = afinaFinanceBoot();
+        $this->app->singleton(PaymentRefunder::class);
+        $this->app->singleton(RefundRequests::class);
+        $this->mock = afinaFinanceMock();
+        AfinaTestCore::$loginUserId = 7;
+        AfinaTestCore::$permissions = ['afina_refund'];
+        $payment = afinaRequestsCaptured();
+        $decided = afinaRequestCreate($payment, 100, 'k1');
+        afinaRequests()->reject($decided->id, 'manager:7', 'not eligible');
+        $waiting = afinaRequestCreate($payment, 200, 'k2');
+        AfinaTestCore::$permissions = ['afina_view'];
+
+        $list = (new Operations($this->app, new Access(7)))->refundRequests([]);
+
+        expect(DB::connection()->getTablePrefix())->toBe('evo_')
+            ->and(array_column($list['refund_requests'], 'id'))->toBe([$waiting->id, $decided->id])
+            ->and($list['waiting']['count'])->toBe(1);
+    });
 });
