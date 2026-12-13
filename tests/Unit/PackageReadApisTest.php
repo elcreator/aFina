@@ -435,3 +435,21 @@ it('tells whether the kernel tables are installed without an encryption key, as 
 
     expect(ConnectionRepository::installed())->toBeFalse();
 });
+
+it('filters deliveries by error text on a site with a table prefix', function () {
+    // Evolution CMS names the alias of afina_deliveries evo_d: raw SQL naming d.last_error failed there.
+    afinaWithTablePrefix('evo_', function () {
+        afinaBoot();
+        $registry = new SubscriptionRegistry();
+        $registry->subscribe('erp', [SubscriptionRegistry::ALL]);
+        $publisher = new OutboxPublisher($registry, 'eu');
+        $queries = new DeliveryQueries(new Minimiser(['erp' => ['mode' => Minimiser::FULL]]));
+        $failed = afinaReadEvent($publisher, 'PaymentCaptured', 'payment', 'p-1', 'afina');
+        $other = afinaReadEvent($publisher, 'PaymentCaptured', 'payment', 'p-2', 'afina');
+        afinaReadSet('erp', $failed, ['status' => DeliveryStatus::DEAD, 'last_error' => 'UNMAPPED_SKU: [sku:A_1] missing']);
+        afinaReadSet('erp', $other, ['status' => DeliveryStatus::DEAD, 'last_error' => 'REJECTED: refused']);
+
+        expect(Illuminate\Support\Facades\DB::connection()->getTablePrefix())->toBe('evo_')
+            ->and(afinaReadEvents($queries->list(new DeliveryFilter(consumerId: 'erp', errorContains: '[sku:A_1]'))))->toBe([$failed]);
+    });
+});

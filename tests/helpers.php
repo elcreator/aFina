@@ -43,7 +43,7 @@ function afinaServerConnection(): ?array
         'database' => $env('NAME', 'afina'),
         'username' => $env('USER', 'afina'),
         'password' => $env('PASS', 'afina'),
-        'prefix' => '',
+        'prefix' => afinaTestTablePrefix(),
     ];
 
     return $driver === 'pgsql'
@@ -99,6 +99,7 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
 {
     static $previous = null;
     static $migrated = false;
+    static $migratedPrefix = '';
 
     // Closing the last test's sessions rolls back what it left open and frees the server's connection slots.
     foreach ($previous === null ? [] : array_keys($previous->getDatabaseManager()->getConnections()) as $name) {
@@ -120,15 +121,18 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
 
     $connection = $capsule->getConnection();
 
-    if (!$migrated || !afinaServerSchemaFingerprint(false, $capsule)) {
+    // Another table prefix leaves the old tables, and the same fingerprint, behind: build the schema anew.
+    if (!$migrated || $migratedPrefix !== $server['prefix'] || !afinaServerSchemaFingerprint(false, $capsule)) {
         $capsule->schema()->dropAllTables();
         $migrated = true;
+        $migratedPrefix = $server['prefix'];
 
         return;
     }
 
     $pgsql = $server['driver'] === 'pgsql';
     $grammar = $connection->getQueryGrammar();
+    // Physical names, prefix included: wrap() quotes one as it is, where wrapTable() and table() would prefix it again.
     $tables = array_column($capsule->schema()->getTables(), 'name');
 
     if ($tables === []) {
@@ -137,7 +141,7 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
 
     if ($pgsql) {
         // Every table: a test may have emptied one whose sequence has moved on.
-        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrapTable'], $tables)) . ' restart identity cascade');
+        $connection->statement('truncate ' . implode(', ', array_map([$grammar, 'wrap'], $tables)) . ' restart identity cascade');
 
         return;
     }
@@ -152,12 +156,12 @@ function afinaResetServerSchema(Capsule $capsule, array $server, bool $peer): vo
     $advanced = array_column($connection->select(
         'select table_name as name from information_schema.tables where table_schema = database() and auto_increment > 1'
     ), 'name');
-    $filled = array_values(array_filter($tables, static fn (string $t) => in_array($t, $advanced, true) || $connection->table($t)->exists()));
+    $filled = array_values(array_filter($tables, static fn (string $t) => in_array($t, $advanced, true) || $connection->select('select 1 from ' . $grammar->wrap($t) . ' limit 1') !== []));
 
     $connection->statement('set foreign_key_checks = 0');
 
     foreach ($filled as $table) {
-        $connection->statement('truncate ' . $grammar->wrapTable($table));
+        $connection->statement('truncate ' . $grammar->wrap($table));
     }
 
     $connection->statement('set foreign_key_checks = 1');
@@ -195,6 +199,30 @@ function afinaPlainSql(string $sql): string
     return str_replace(['"', '`'], '', $sql);
 }
 
+/** Table prefix of the test connections: none, except inside afinaWithTablePrefix(); a string sets it. */
+function afinaTestTablePrefix(?string $prefix = null): string
+{
+    static $current = '';
+
+    return $current = $prefix ?? $current;
+}
+
+/**
+ * Runs $test with the test connections on the table prefix $prefix, as on an Evolution CMS site (evo_), where raw SQL
+ * naming an alias (q.status) misses the prefix the query builder gives the alias. Only tests written for it run so:
+ * other tests issue raw SQL on unprefixed table names.
+ */
+function afinaWithTablePrefix(string $prefix, callable $test): mixed
+{
+    $previous = afinaTestTablePrefix();
+    afinaTestTablePrefix($prefix);
+    try {
+        return $test();
+    } finally {
+        afinaTestTablePrefix($previous);
+    }
+}
+
 /** Whether the suite runs on a server database instead of in-memory SQLite. */
 function afinaOnServer(): bool
 {
@@ -224,8 +252,8 @@ function afinaBoot(?string $file = null): Container
         // The peer is a second session on the same database.
         $file !== null && $capsule->addConnection($server, 'peer');
     } else {
-        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => '', 'busy_timeout' => 0]);
-        $file !== null && $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'busy_timeout' => 0], 'peer');
+        $capsule->addConnection(['driver' => 'sqlite', 'database' => $file ?? ':memory:', 'prefix' => afinaTestTablePrefix(), 'busy_timeout' => 0]);
+        $file !== null && $capsule->addConnection(['driver' => 'sqlite', 'database' => $file, 'prefix' => afinaTestTablePrefix(), 'busy_timeout' => 0], 'peer');
     }
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
