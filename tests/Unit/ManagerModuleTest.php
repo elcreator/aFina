@@ -552,6 +552,41 @@ it('explains on the payments tab a refund whose provider answer was recorded as 
         ->toContain('pending at the provider for too long; check it there, the amount stays reserved');
 });
 
+it('picks the banknote icon the installed Tabler set has, else Font Awesome', function (array $svgs, string $icon) {
+    $dir = sys_get_temp_dir() . '/afina-tabler-' . bin2hex(random_bytes(4));
+    mkdir($dir);
+    foreach ($svgs as $svg) {
+        file_put_contents($dir . '/' . $svg . '.svg', '<svg/>');
+    }
+    $provider = new class(new Illuminate\Container\Container(), $dir) extends Elcreator\aFina\aFinaServiceProvider {
+        public function __construct($app, private string $dir)
+        {
+            parent::__construct($app);
+        }
+
+        public function icon(): string
+        {
+            return $this->moduleIcon();
+        }
+
+        protected function tablerSvgDir(): ?string
+        {
+            return $this->dir;
+        }
+    };
+
+    try {
+        expect($provider->icon())->toBe($icon);
+    } finally {
+        array_map('unlink', glob($dir . '/*.svg') ?: []);
+        rmdir($dir);
+    }
+})->with([
+    'blade-tabler-icons 3.54+' => [['cash-banknote-code', 'cash-banknote'], 'tabler-cash-banknote-code'],
+    'older Tabler set' => [['cash-banknote'], 'tabler-cash-banknote'],
+    'no Tabler SVG' => [[], 'fa fa-money-bill'],
+]);
+
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {
     $app = new class extends Illuminate\Container\Container {
         public array $modules = [];
@@ -565,9 +600,12 @@ it('registers the module under Modules where the core offers routing modules, un
     };
     $app->instance('config', new Illuminate\Config\Repository([]));
     $register = new ReflectionMethod(Elcreator\aFina\aFinaServiceProvider::class, 'registerManagerModule');
-    $register->invoke(new Elcreator\aFina\aFinaServiceProvider($app));
+    $provider = new Elcreator\aFina\aFinaServiceProvider($app);
+    $icon = (new ReflectionMethod($provider, 'moduleIcon'))->invoke($provider);
+    $register->invoke($provider);
 
-    expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), 'fa fa-exchange-alt']]);
+    expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), $icon]])
+        ->and(Elcreator\aFina\aFinaServiceProvider::MODULE_ICONS)->toContain($icon);
 
     $app->modules = [];
     $app['config']->set('cms.settings.aFina.manager.enabled', false);

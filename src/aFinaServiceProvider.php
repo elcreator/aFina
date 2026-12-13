@@ -92,8 +92,11 @@ class aFinaServiceProvider extends ServiceProvider
     /** Translation and view namespace, the config key under `cms.settings` and the manager module name. */
     public const NAME = 'aFina';
 
-    /** Font Awesome 5 icon of the module menu entry (the 3.5 manager ships FA 5 free). */
-    public const MODULE_ICON = 'fa fa-exchange-alt';
+    /**
+     * Menu icons, best first: Tabler names need their SVG in the installed blade-tabler-icons
+     * (`cash-banknote-code` arrived in 3.54), the last one is Font Awesome 5 (the 3.5 manager ships FA 5 free).
+     */
+    public const MODULE_ICONS = ['tabler-cash-banknote-code', 'tabler-cash-banknote', 'fa fa-money-bill'];
 
     public function register(): void
     {
@@ -384,8 +387,35 @@ class aFinaServiceProvider extends ServiceProvider
     private function registerManagerModule(): void
     {
         if ($this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
-            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
+            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', $this->moduleIcon());
         }
+    }
+
+    /** The first of MODULE_ICONS the manager can draw: `svg()` throws on a Tabler name the installed set lacks. */
+    protected function moduleIcon(): string
+    {
+        $dir = function_exists('svg') ? $this->tablerSvgDir() : null;
+        foreach (self::MODULE_ICONS as $icon) {
+            if (!str_starts_with($icon, 'tabler-')) {
+                return $icon;
+            }
+            if ($dir !== null && is_file($dir . '/' . substr($icon, 7) . '.svg')) {
+                return $icon;
+            }
+        }
+
+        return 'fa fa-cube';
+    }
+
+    protected function tablerSvgDir(): ?string
+    {
+        $package = 'secondnetwork/blade-tabler-icons';
+        if (!class_exists(\Composer\InstalledVersions::class) || !\Composer\InstalledVersions::isInstalled($package)) {
+            return null;
+        }
+        $path = \Composer\InstalledVersions::getInstallPath($package);
+
+        return $path === null ? null : $path . '/resources/svg';
     }
 
     /** Only English ships: a manager in another language reads English, not raw keys. */
