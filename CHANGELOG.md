@@ -4,7 +4,7 @@
 
 - Fixed: the Payments tab failed with "Unknown column 'q.status' in 'order clause'" on a site with a table prefix
   (Evolution CMS: `evo_`), and so did the Deliveries error-text filter (`d.last_error`): raw SQL named the table alias
-  without the prefix the query builder gives it. Tests run with a prefix through `AFINA_TEST_DB_PREFIX`.
+  without the prefix the query builder gives it. `afinaWithTablePrefix()` runs a test with a prefix.
 - Changed: the module's menu icon is the Tabler `cash-banknote-code` where the installed blade-tabler-icons has it
   (3.54+), else `cash-banknote`, else Font Awesome `fa-money-bill`; it was `fa-exchange-alt`, which the 3.6 manager does
   not draw. The SVG is checked on disk because `svg()` throws on a name the installed set lacks.

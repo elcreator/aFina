@@ -199,24 +199,27 @@ function afinaPlainSql(string $sql): string
     return str_replace(['"', '`'], '', $sql);
 }
 
-/**
- * Table prefix of the test connections. Evolution CMS sites run with one (evo_), which raw SQL naming
- * an alias (q.status) misses: AFINA_TEST_DB_PREFIX=evo_ runs the suite as such a site does.
- */
-function afinaTestTablePrefix(): string
+/** Table prefix of the test connections: none, except inside afinaWithTablePrefix(); a string sets it. */
+function afinaTestTablePrefix(?string $prefix = null): string
 {
-    return (string) getenv('AFINA_TEST_DB_PREFIX');
+    static $current = '';
+
+    return $current = $prefix ?? $current;
 }
 
-/** Runs $test with the test connections on the table prefix $prefix, as on an Evolution CMS site. */
+/**
+ * Runs $test with the test connections on the table prefix $prefix, as on an Evolution CMS site (evo_), where raw SQL
+ * naming an alias (q.status) misses the prefix the query builder gives the alias. Only tests written for it run so:
+ * other tests issue raw SQL on unprefixed table names.
+ */
 function afinaWithTablePrefix(string $prefix, callable $test): mixed
 {
-    $previous = getenv('AFINA_TEST_DB_PREFIX');
-    putenv('AFINA_TEST_DB_PREFIX=' . $prefix);
+    $previous = afinaTestTablePrefix();
+    afinaTestTablePrefix($prefix);
     try {
         return $test();
     } finally {
-        putenv($previous === false ? 'AFINA_TEST_DB_PREFIX' : 'AFINA_TEST_DB_PREFIX=' . $previous);
+        afinaTestTablePrefix($previous);
     }
 }
 
