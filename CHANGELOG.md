@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changed: a form opened from a table row (Retry now, Retry, Close without delivery, the refund decisions) gives its
+  Reason field the full width of the cell and puts its button on a line of its own.
 - Fixed: the Payments tab failed with "Unknown column 'q.status' in 'order clause'" on a site with a table prefix
   (Evolution CMS: `evo_`), and so did the Deliveries error-text filter (`d.last_error`): raw SQL named the table alias
   without the prefix the query builder gives it. `afinaWithTablePrefix()` runs a test with a prefix.
