@@ -7,6 +7,9 @@ use Elcreator\aFina\Security\SecretMask;
 /** The registered {@see ConnectionSource}s; the first that declares a provider answers for it. */
 final class ConnectionSources
 {
+    /** Most choices read from a provider for one field. */
+    public const MAX_CHOICES = 500;
+
     /** @var list<ConnectionSource> */
     private array $sources = [];
 
@@ -65,6 +68,41 @@ final class ConnectionSources
         }
 
         return $out;
+    }
+
+    /**
+     * The values the answering source offers for a field chosen after connect (ChoicesProvidingConnectionSource),
+     * cleaned: a string value and label each, no duplicates, at most MAX_CHOICES.
+     *
+     * @return list<array{value: string, label: string}>
+     * @throws ConnectionException when the source does not list choices; whatever the source throws passes through
+     */
+    public function choices(Connection $connection, string $field): array
+    {
+        $source = $this->find($connection->provider())[0];
+
+        if (!$source instanceof ChoicesProvidingConnectionSource) {
+            throw new ConnectionException("{$connection->provider()} lists no choices for {$field}.");
+        }
+
+        $out = [];
+
+        foreach ($source->fieldChoices($connection, $field) as $choice) {
+            $value = is_array($choice) && is_scalar($choice['value'] ?? null) ? (string) $choice['value'] : '';
+
+            if ($value === '' || strlen($value) > ConnectionField::MAX_LENGTH || isset($out[$value])) {
+                continue;
+            }
+
+            $label = is_scalar($choice['label'] ?? null) ? trim((string) $choice['label']) : '';
+            $out[$value] = ['value' => $value, 'label' => SecretMask::redact($label === '' ? $value : $label, 200)];
+
+            if (count($out) >= self::MAX_CHOICES) {
+                break;
+            }
+        }
+
+        return array_values($out);
     }
 
     /**

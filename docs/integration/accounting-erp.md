@@ -46,6 +46,11 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
   lists it while empty, so the connection stays `pending_auth`), and `afina:connections:sync` never overwrites a
   stored value: a config value that differs is reported as a warning. Settings your package writes that the schema
   does not declare (`api_domain`, `org_snapshot`) are kept by every update, sync included.
+- **Choices after connect.** On a string field bound after connect, `choicesAfterConnect: true` plus
+  `ChoicesProvidingConnectionSource::fieldChoices(Connection $c, string $field)` (a list of `value` and `label`) lets
+  the owner pick the value from what the provider lists for the authorized account, such as its organizations. aFina
+  asks only for a connection that is not pending_auth or disabled, shows a provider failure as text, refuses a changed
+  value that is not listed, and never asks in config sync. Return values and labels without secrets; throw to report a failure.
 - **Account and value forms.** `accountPattern: '[a-z0-9][a-z0-9_\-]{0,63}'` (with `accountHelp`, a translation key
   or text that says it in words) makes aFina refuse an account key of another form on every path; `pattern:` does the
   same for a string field. Write the pattern without delimiters or anchors: it matches the whole value, and the form

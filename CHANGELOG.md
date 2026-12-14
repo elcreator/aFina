@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: a field bound after connect may take its values from the provider (`ConnectionField` `choicesAfterConnect`,
+  `ChoicesProvidingConnectionSource::fieldChoices()`). The connection form shows them as a select once connected, or the
+  reason when the provider fails; a changed value must be listed, a provider that cannot be asked refuses it, and config
+  sync never asks. `afina:connection:choices` and the `afina.connection.choices` tool list the values read only.
 - Added: a provider may declare the form of its account keys (`ConnectionSchema` `accountPattern`, described by
   `accountHelp`) and of a string setting or secret (`ConnectionField` `pattern`). Create, config sync and
   `bindAccountKey()` refuse a value out of that form as `invalid` (the provisional key of a deferred account

@@ -14,6 +14,25 @@
     @if($field['secret'])
         <input type="password" name="{{ $name }}" autocomplete="new-password" @if($pattern !== '') pattern="{{ $pattern }}" @endif
             placeholder="{{ ($field['stored'] ?? false) ? $ui->t('ui_connection_secret_stored') : $ui->t('ui_connection_secret_missing') }}">
+    @elseif($field['choices_after_connect'] ?? false)
+        @if(isset($field['choices']))
+            {{-- Offered by the provider once connected; the stored value stays selectable even when it is no longer listed. --}}
+            @php $listed = array_column($field['choices'], 'label', 'value'); @endphp
+            <select name="{{ $name }}">
+                <option value=""></option>
+                @if($value !== null && $value !== '' && !isset($listed[$value]))
+                    <option value="{{ $value }}" selected>{{ $value }} ({{ $ui->t('ui_connection_choice_unlisted') }})</option>
+                @endif
+                @foreach($field['choices'] as $choice)
+                    <option value="{{ $choice['value'] }}" @if($value === $choice['value']) selected @endif>{{ $choice['label'] }} ({{ $choice['value'] }})</option>
+                @endforeach
+            </select>
+        @else
+            {{-- No list to choose from: the stored value is posted back unchanged, so saving the form does not drop it. --}}
+            @if($value !== null && $value !== '')<input type="hidden" name="{{ $name }}" value="{{ $value }}">@endif
+            <span>{{ $value === null || $value === '' ? '-' : $value }}</span>
+            <span class="af-small">{{ isset($field['choices_error']) ? $ui->t('ui_connection_choices_error', ['error' => $field['choices_error']]) : $ui->t('ui_connection_choices_pending') }}</span>
+        @endif
     @elseif($field['type'] === 'bool')
         <input type="hidden" name="{{ $name }}" value="0">
         <span class="af-check"><input type="checkbox" name="{{ $name }}" value="1" @if($value === true) checked @endif> {{ $ui->t('ui_yes') }}</span>

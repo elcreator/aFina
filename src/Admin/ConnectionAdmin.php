@@ -79,13 +79,44 @@ final class ConnectionAdmin
                 // Raw: the form posts it back, so a masked value would be saved. Public settings only, for afina_manage.
                 'value' => $value,
                 'stored' => $field->secret ? in_array($field->key, $stored, true) : null,
-            ];
+            ] + ($field->choicesAfterConnect && $connection->managedBy() !== 'config' ? $this->choicesState($connection->id(), $field->key) : []);
         }
 
         $oauth = $this->call(fn (ConnectionManager $m) => $m->oauthConnected($connection->id()));
 
         return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields]
             + ['oauth' => $oauth === null ? null : ['connected' => $oauth]];
+    }
+
+    /**
+     * The values the provider offers for a field chosen after connect, read from the service now. Read only; needs afina_manage.
+     *
+     * @param array<string, mixed> $a `connection`, `field`
+     * @return array{connection: string, field: string, choices: list<array{value: string, label: string}>}
+     */
+    public function choices(array $a): array
+    {
+        $this->access->require(Permissions::MANAGE);
+        $id = $this->required($a, 'connection', 64);
+        $field = $this->required($a, 'field', 64);
+
+        return ['connection' => $id, 'field' => $field, 'choices' => $this->call(fn (ConnectionManager $m) => $m->fieldChoices($id, $field))];
+    }
+
+    /**
+     * What the edit form shows for a field with choices: the list, or why there is none (not connected yet, provider failed).
+     *
+     * @return array<string, mixed>
+     */
+    private function choicesState(string $id, string $field): array
+    {
+        try {
+            return ['choices' => $this->manager()->fieldChoices($id, $field)];
+        } catch (ConnectionRefused $e) {
+            return $e->reason === ConnectionRefused::NOT_CONNECTED
+                ? ['choices_pending' => true]
+                : ['choices_error' => SecretMask::redact($e->getMessage(), 500)];
+        }
     }
 
     /**
@@ -431,6 +462,7 @@ final class ConnectionAdmin
             'secret' => $f->secret,
             'options' => $f->options,
         ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
+            + ($f->choicesAfterConnect ? ['choices_after_connect' => true] : [])
             + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
             + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)])
             + ($f->pattern === '' ? [] : ['pattern' => $f->pattern]);

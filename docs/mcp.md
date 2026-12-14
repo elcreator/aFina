@@ -41,6 +41,7 @@ explicit even for it.
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
 | `afina.connection.test` | write (status) | `afina_manage` | |
+| `afina.connection.choices` | read | `afina_manage` | values the provider offers for a field with `choices_after_connect`; connection not pending_auth or disabled |
 | `afina.scommerce.backfill_status` | read | `afina_view` | sCommerce order adapter active |
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |

@@ -23,6 +23,11 @@ final class ConnectionRefused extends ConnectionException
     /** Only the package that answers for the provider binds its account keys. */
     public const NOT_OWNER = 'not_owner';
 
+    /** The connection is not authorized yet (or is disabled), so the provider cannot list a field's choices. */
+    public const NOT_CONNECTED = 'not_connected';
+    /** The provider could not list a field's choices now. */
+    public const CHOICES_UNAVAILABLE = 'choices_unavailable';
+
     /** @param list<string> $details */
     public function __construct(public readonly string $reason, string $message, public readonly string $field = '', public readonly array $details = [])
     {
