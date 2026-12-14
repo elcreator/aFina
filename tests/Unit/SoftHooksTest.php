@@ -88,15 +88,16 @@ afterEach(function () {
 
 // ---------------------------------------------------------------- aCloudflare.CollectBypass
 
-it('answers aCloudflare.CollectBypass with both webhook paths from the routes, under the base URL', function () {
+it('answers aCloudflare.CollectBypass with the webhook and OAuth callback paths from the routes, under the base URL', function () {
     afinaK30Router();
     require afinaPath('routes/webhooks.php');
+    require afinaPath('routes/public.php');
     require afinaPath('src/Finance/routes.php');
     $events = new Dispatcher($this->app);
     $events->listen(SoftEvents::COLLECT_BYPASS, new EdgeBypass('/shop/'));
 
     expect($events->dispatch('aCloudflare.CollectBypass', [[]]))->toBe([[
-        'paths' => ['/shop/afina/finance/webhooks/*', '/shop/afina/webhooks/*'],
+        'paths' => ['/shop/afina/finance/webhooks/*', '/shop/afina/webhooks/*', '/shop/afina/oauth/callback', '/shop/afina/oauth/callback/'],
         'cookies' => [],
         'query_params' => [],
         'waf_skip' => true,
@@ -106,12 +107,12 @@ it('answers aCloudflare.CollectBypass with both webhook paths from the routes, u
 it('builds each bypass path from the registered route, and from the known URI without one', function () {
     afinaK30Router()->post('hooks/connectors/{publicId}', static fn () => null)->name('afina.webhooks.receive');
 
-    expect((new EdgeBypass('/'))()['paths'])->toBe(['/afina/finance/webhooks/*', '/hooks/connectors/*'])
-        ->and((new EdgeBypass('sub/dir'))()['paths'])->toBe(['/sub/dir/afina/finance/webhooks/*', '/sub/dir/hooks/connectors/*']);
+    expect((new EdgeBypass('/'))()['paths'])->toBe(['/afina/finance/webhooks/*', '/hooks/connectors/*', '/afina/oauth/callback', '/afina/oauth/callback/'])
+        ->and((new EdgeBypass('sub/dir'))()['paths'])->toBe(['/sub/dir/afina/finance/webhooks/*', '/sub/dir/hooks/connectors/*', '/sub/dir/afina/oauth/callback', '/sub/dir/afina/oauth/callback/']);
 
     $this->app->offsetUnset('router');
 
-    expect((new EdgeBypass())()['paths'])->toBe(['/afina/finance/webhooks/*', '/afina/webhooks/*']);
+    expect((new EdgeBypass())()['paths'])->toBe(['/afina/finance/webhooks/*', '/afina/webhooks/*', '/afina/oauth/callback', '/afina/oauth/callback/']);
 });
 
 it('registers the bypass listener once with the service provider, and nothing without a dispatcher', function () {
@@ -133,7 +134,7 @@ it('registers the bypass listener once with the service provider, and nothing wi
     $answers = $this->app->make('events')->dispatch(SoftEvents::COLLECT_BYPASS, [[]]);
 
     expect($answers)->toHaveCount(1)
-        ->and($answers[0]['paths'])->toBe(['/afina/finance/webhooks/*', '/afina/webhooks/*'])
+        ->and($answers[0]['paths'])->toBe(['/afina/finance/webhooks/*', '/afina/webhooks/*', '/afina/oauth/callback', '/afina/oauth/callback/'])
         ->and($answers[0]['waf_skip'])->toBeTrue();
 });
 

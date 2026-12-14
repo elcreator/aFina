@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Fixed: Connect with OAuth ended in "Request blocked" on a site with the manager's referer check
+  (`validate_referer`, Evolution CMS 3.6): the provider sent the browser back to the module's `oauth/callback` with its
+  own Referer (Zoho: `accounts.zoho.eu`), which the manager refuses, so the connection stayed not connected. The
+  redirect URI is now the public `afina/oauth/callback` under the site URL: a page without a Referer (meta tag, since a
+  server may override the header) that passes only the OAuth parameters on to the module route, which checks the
+  manager's session and the state as before. A connect started with the module route still finishes, a client from
+  dynamic registration is registered again on the next connect, and `aCloudflare.CollectBypass` lists the path.
+  `oauth.callback_url` still overrides the default.
+- Upgrade note: for a provider whose OAuth app you registered by hand (client id and secret entered on the
+  connection), add the new redirect URI shown on the connection's card to that app before you connect again; the card
+  says so when the app was last connected with another one.
 - Added: a provider may declare the form of its account keys (`ConnectionSchema` `accountPattern`, described by
   `accountHelp`) and of a string setting or secret (`ConnectionField` `pattern`). Create, config sync and
   `bindAccountKey()` refuse a value out of that form as `invalid` (the provisional key of a deferred account

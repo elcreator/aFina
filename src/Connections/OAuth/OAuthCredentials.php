@@ -15,7 +15,8 @@ use Carbon\Carbon;
  *   `grant_client` (a short hash of the client the grant was issued to: a grant of another client counts as none),
  *   `oauth_scope` and `oauth_claims` (JSON of the claims and fields the profile asks for);
  * - the registered client (dynamic client registration only): `oauth_client_id`, `oauth_client_secret` and
- *   `oauth_client_redirect` (a hash of the redirect URI it was registered for).
+ *   `oauth_client_redirect` (a hash of the redirect URI it was registered for; for a declared client, of the redirect
+ *   URI its last connect used).
  */
 final class OAuthCredentials
 {

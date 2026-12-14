@@ -137,11 +137,20 @@ package binds the real key once, typically in its check after the connect:
   with another key fails as any changed binding.
 - The refusals are `ConnectionRefused` with these reasons, translated as `aFina::global.connection_refused_<reason>`.
 
-The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
-request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
+The redirect URI is the public `afina/oauth/callback` under the site URL (built from the site's constants, never from
+the request), or `oauth.callback_url` when set. That page exchanges nothing and reads no session: it answers with a
+page (`Cache-Control: no-store`, no Referrer) that sends the browser on to the module's `oauth/callback` with only
+`state`, `code`, `error` and `error_description`, where the manager's session and the state are checked. The provider
+cannot send the browser to the module route directly: the manager's referer check (`validate_referer`, Evolution CMS
+3.6) refuses a request that comes with the provider's Referer, such as Zoho's. The page carries
+`<meta name="referrer" content="no-referrer">` because a server may override the `Referrer-Policy` header. A query
+string over 4096 bytes is refused with 400. The module route keeps working: a connect started with it before an
+upgrade still finishes, since the state remembers which redirect URI it was started with. With aCloudflare, the path is
+announced through `aCloudflare.CollectBypass`. It must be reachable by the browser, and many providers refuse
 `localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
 to `127.0.0.1`, and set `oauth.callback_url` when the manager is behind a proxy. Changing the redirect URI needs the
-provider's app changed too; with client registration, aFina registers again on the next connect and keeps the old
+provider's app changed too (the card says so when an app registered by hand was last connected with another redirect
+URI); with client registration, aFina registers again on the next connect and keeps the old
 client and grant until that connect succeeds.
 
 Only a manager with `afina_manage` starts a connect, and the provider's answer is accepted only in the same

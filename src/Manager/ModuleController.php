@@ -270,7 +270,7 @@ final class ModuleController
     public function oauthCallback(Request $request): HttpResponse
     {
         try {
-            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::url());
+            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::candidates());
         } catch (AdminFailure $e) {
             return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
         }

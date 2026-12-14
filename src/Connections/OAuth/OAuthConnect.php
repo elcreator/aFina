@@ -131,13 +131,16 @@ final class OAuthConnect
      *
      * @param array<string, mixed> $query the callback's query parameters
      * @param int $sessionUser the signed-in manager of the browser session, 0 for none
+     * @param string|list<string> $redirectUri the redirect URI, or each one the connect may have been started with: the
+     *        state's hash picks the one the provider was sent with, so a connect started before the default changed ends
      */
-    public function complete(array $query, int $sessionUser, string $redirectUri, ?string $actorId = null): OAuthOutcome
+    public function complete(array $query, int $sessionUser, string|array $redirectUri, ?string $actorId = null): OAuthOutcome
     {
-        return $this->guard(null, fn () => $this->finish($query, $sessionUser, $redirectUri, $actorId ?? 'manager:' . $sessionUser));
+        return $this->guard(null, fn () => $this->finish($query, $sessionUser, (array) $redirectUri, $actorId ?? 'manager:' . $sessionUser));
     }
 
-    private function finish(array $query, int $sessionUser, string $redirectUri, string $actorId): OAuthOutcome
+    /** @param list<string> $candidates */
+    private function finish(array $query, int $sessionUser, array $candidates, string $actorId): OAuthOutcome
     {
         $bound = $this->states->consume(self::param($query, 'state'));
 
@@ -156,7 +159,16 @@ final class OAuthConnect
             return $fail(self::USER_MISMATCH);
         }
 
-        if (!hash_equals($bound['redirect_hash'], OAuthCredentials::redirectHash($redirectUri))) {
+        $redirectUri = null;
+
+        foreach ($candidates as $candidate) {
+            if (is_string($candidate) && hash_equals($bound['redirect_hash'], OAuthCredentials::redirectHash($candidate))) {
+                $redirectUri = $candidate;
+                break;
+            }
+        }
+
+        if ($redirectUri === null) {
             return $fail(self::REDIRECT_CHANGED);
         }
 
@@ -235,8 +247,9 @@ final class OAuthConnect
                 return new OAuthOutcome(self::GRANT_REFUSED, $id, $current->status(), detail: $veto);
             }
 
-            // A client registered for this connect replaces the stored one together with the grant, never before.
-            $client = $pending === null ? [] : [
+            // A client registered for this connect replaces the stored one together with the grant, never before. A
+            // client of the package's own fields keeps only the redirect URI, to tell when the default moves away from it.
+            $client = $pending === null ? [OAuthCredentials::CLIENT_REDIRECT => OAuthCredentials::redirectHash($redirectUri)] : [
                 OAuthCredentials::CLIENT_ID => $pending[0],
                 OAuthCredentials::CLIENT_SECRET => $pending[1],
                 OAuthCredentials::CLIENT_REDIRECT => OAuthCredentials::redirectHash($redirectUri),

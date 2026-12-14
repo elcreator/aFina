@@ -24,7 +24,7 @@ an environment variable.
 - A connection listed under `connections` in the config file is managed by `afina:connections:sync`. The manager
   shows it read-only. A connection created in the manager, with `afina:connection:create` or by an agent is stored
   in the database and is not touched by the sync.
-- `oauth.callback_url`, when set, replaces the redirect URI derived from the manager URL.
+- `oauth.callback_url`, when set, replaces the redirect URI derived from the site URL.
 - Where the config file comments say a partial group keeps the defaults of the keys left out (`delivery`), you may
   give only the keys you change. For any other group, give the keys you change and check the result in the
   affected page; do not rely on a partial override of a nested array.
@@ -127,7 +127,7 @@ See [Connections and secrets](connections.md).
 | `connections` | config file | empty list | Connections applied by `afina:connections:sync`. Each entry names its secrets by environment variable (`credentials_env`). |
 | Connection settings and credentials | manager (Connections tab), `afina:connection:*` commands | none | Per connection, per environment and account. Credentials are stored encrypted and never shown again. |
 | Connection secrets from a variable | environment, named in `credentials_env` or `--secret-env` | none | Read when the sync or the command runs. An unset variable keeps the stored secret. |
-| `oauth.callback_url` | config file | empty | Redirect URI sent to providers. Empty: the module's `oauth/callback` under the manager URL. |
+| `oauth.callback_url` | config file | empty | Redirect URI sent to providers. Empty: the public `afina/oauth/callback` under the site URL, which passes the browser on to the module's `oauth/callback`. |
 | `oauth.refresh_before_seconds` | config file | `300` | Renews an access token this long before it expires. |
 | `oauth.timeout_seconds` | config file | `20` | Time limit of a call to a token, registration or revocation endpoint. |
 | OAuth client id and secret | manager (connection form) | none | Entered per connection for providers without dynamic registration. |

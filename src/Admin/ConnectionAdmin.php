@@ -83,9 +83,10 @@ final class ConnectionAdmin
         }
 
         $oauth = $this->call(fn (ConnectionManager $m) => $m->oauthConnected($connection->id()));
+        $redirect = $oauth === true ? $this->call(fn (ConnectionManager $m) => $m->oauthRedirectHash($connection->id())) : null;
 
         return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields]
-            + ['oauth' => $oauth === null ? null : ['connected' => $oauth]];
+            + ['oauth' => $oauth === null ? null : ['connected' => $oauth, 'redirect_hash' => $redirect]];
     }
 
     /**
@@ -110,9 +111,10 @@ final class ConnectionAdmin
      * Never echoes the query. Needs afina_manage.
      *
      * @param array<string, mixed> $query
+     * @param string|list<string> $redirectUri the redirect URI, or each one the connect may have been started with
      * @return array{outcome: string, connection: ?string, status: ?string}
      */
-    public function oauthCallback(array $query, string $redirectUri): array
+    public function oauthCallback(array $query, string|array $redirectUri): array
     {
         $this->oauthAllowed();
         $done = $this->app->make(OAuthConnect::class)->complete($query, $this->access->userId, $redirectUri, $this->access->actorId());

@@ -364,6 +364,7 @@ class aFinaServiceProvider extends ServiceProvider
 
         if ($this->app->bound('router')) {
             $this->loadRoutesFrom(dirname(__DIR__) . '/routes/webhooks.php');
+            $this->loadRoutesFrom(dirname(__DIR__) . '/routes/public.php');
         }
 
         $this->registerSoftListeners();

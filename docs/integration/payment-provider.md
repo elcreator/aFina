@@ -38,7 +38,8 @@ does not use OAuth, such as one with a static API key):
   client authentication method, registers once per connection and again when the redirect URI changed (the new
   client replaces the old one, with the grant, only when that connect succeeds). Without it,
   the schema declares the secret fields `client_id` and `client_secret`, which the owner fills in from the
-  provider's developer console.
+  provider's developer console, with the redirect URI the connection's card shows (the public
+  `afina/oauth/callback` under the site URL, unless `oauth.callback_url` is set).
 - `claims`: claims to read from the access token or the ID token when it is a JWT, such as `org_id`, and `fields`:
   extra keys of the token answer to keep. They are read without verifying the signature, so treat them as a hint
   (prefill a field bound after connect, show which account was connected), never as proof.
