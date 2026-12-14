@@ -264,7 +264,7 @@ final class ModuleController
     }
 
     /**
-     * GET from the provider (the browser comes back with the manager session): finishes the connect and always goes
+     * GET from the public callback page, without the provider's Referer (the browser comes back with the manager session): finishes the connect and always goes
      * back to the connections tab with an outcome code. Never echoes the query.
      */
     public function oauthCallback(Request $request): HttpResponse
