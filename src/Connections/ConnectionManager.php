@@ -376,6 +376,12 @@ final class ConnectionManager
             throw ConnectionRefused::invalid('account', 'The account is 1 to 191 characters without control characters.');
         }
 
+        $schema = $this->schema($connection->provider());
+
+        if (!$schema->acceptsAccount($accountKey)) {
+            throw self::accountForm($schema);
+        }
+
         try {
             return $this->connections->withLock($connectionId, function (Connection $current) use ($accountKey): Connection {
                 if (!$current->accountKeyProvisional()) {
@@ -400,6 +406,12 @@ final class ConnectionManager
             // Taken by another connection (or rows left by one) between the check above and the write: rolled back.
             throw $this->accountTaken($connection, null);
         }
+    }
+
+    private static function accountForm(ConnectionSchema $schema): ConnectionRefused
+    {
+        // The help may be a translation key; the pattern reads the same from the screen, the CLI and MCP.
+        return ConnectionRefused::invalid('account', "The account key does not have the form {$schema->provider} expects (pattern {$schema->accountPattern}).");
     }
 
     /**
@@ -431,6 +443,11 @@ final class ConnectionManager
 
         if (preg_match(self::ACCOUNT_PATTERN, $accountKey) !== 1 || str_starts_with($accountKey, Connection::PROVISIONAL_ACCOUNT_PREFIX)) {
             throw ConnectionRefused::invalid('account', 'The account is at most 191 characters without control characters.');
+        }
+
+        // An empty key of a deferred account becomes a provisional one; its package binds the real key later.
+        if (!self::provisional($schema, $accountKey) && !$schema->acceptsAccount($accountKey)) {
+            throw self::accountForm($schema);
         }
 
         return [$schema, $type, $environment, $accountKey];
@@ -516,6 +533,10 @@ final class ConnectionManager
 
             if (strlen($value) > ConnectionField::MAX_SECRET_LENGTH || ($field->type === 'string' && preg_match('/[\x00-\x1F\x7F]/', $value) === 1)) {
                 throw ConnectionRefused::invalid('credentials.' . $key, "The secret {$key} is too long or holds control characters.");
+            }
+
+            if ($value !== '' && !$field->accepts($value)) {
+                throw ConnectionRefused::invalid('credentials.' . $key, "The secret {$key} does not have the form the provider expects.");
             }
 
             if ($value !== '') {
@@ -781,6 +802,10 @@ final class ConnectionManager
 
                 if (mb_strlen($text) > ConnectionField::MAX_LENGTH || preg_match($field->type === 'string' ? '/[\x00-\x1F\x7F]/' : '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $text) === 1) {
                     return $fail('is too long or holds control characters');
+                }
+
+                if ($text !== '' && !$field->accepts($text)) {
+                    return $fail('does not have the form the provider expects');
                 }
 
                 return $text;

@@ -11,6 +11,9 @@ final readonly class ConnectionSchema
      * @param string $name translation key (any namespace) or plain text
      * @param bool $deferredAccount the account id is known only after the grant: a connection created without an
      *        account key gets a provisional one, which the provider's package binds once (ConnectionManager::bindAccountKey())
+     * @param string $accountPattern the form of the account keys the provider accepts, as ConnectionField::pattern()
+     *        reads it; '' takes any key. A provisional (empty) key of a deferred account is exempt.
+     * @param string $accountHelp translation key (any namespace) or plain text that describes that form
      */
     public function __construct(
         public string $provider,
@@ -19,6 +22,8 @@ final readonly class ConnectionSchema
         public array $fields,
         public string $name = '',
         public bool $deferredAccount = false,
+        public string $accountPattern = '',
+        public string $accountHelp = '',
     ) {
         $keys = [];
 
@@ -33,6 +38,16 @@ final readonly class ConnectionSchema
         if ($environments === []) {
             throw new ConnectionException("Connection schema {$provider}: at least one environment is required.");
         }
+
+        if ($accountPattern !== '' && !ConnectionField::validPattern($accountPattern)) {
+            throw new ConnectionException("Connection schema {$provider}: the account pattern does not compile.");
+        }
+    }
+
+    /** Whether an account key has the form the provider accepts. */
+    public function acceptsAccount(string $accountKey): bool
+    {
+        return $this->accountPattern === '' || preg_match(ConnectionField::pattern($this->accountPattern), $accountKey) === 1;
     }
 
     public function field(string $key): ?ConnectionField
@@ -80,6 +95,6 @@ final readonly class ConnectionSchema
             'environments' => $this->environments,
             'deferred_account' => $this->deferredAccount,
             'fields' => array_map(static fn (ConnectionField $f) => $f->toArray(), $this->fields),
-        ];
+        ] + ($this->accountPattern === '' ? [] : ['account_pattern' => $this->accountPattern, 'account_help' => $this->accountHelp]);
     }
 }

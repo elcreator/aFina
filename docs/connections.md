@@ -26,6 +26,11 @@ so the rules are the same everywhere:
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
   package later, so it is never required up front; config sync never overwrites a stored value of it.
+- A schema may declare the form of its account keys (`accountPattern`, described by `accountHelp`) and a string field
+  the form of its value (`pattern`, settings and secrets alike). Every create refuses a key or value out of that form
+  (`invalid` with the field `account`, `config.<key>` or `credentials.<key>`; a secret is never echoed), and so does
+  `bindAccountKey()`; an empty key of a deferred account stays provisional. The manager form gives the pattern to the
+  browser and shows the help, so a typo is caught before posting.
 - Every change, create and enable makes the parked deliveries of the connection's consumers due at once, and those of
   consumers bound to no connection in its environment (`DeliveryOperations::wakeParked()`): a fixed connection may be
   what they wait for.

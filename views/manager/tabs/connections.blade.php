@@ -168,7 +168,18 @@
                     <label>{{ $ui->t('ui_environment') }}
                         <select name="environment">@foreach($add['environments'] as $environment)<option value="{{ $environment }}">{{ $environment }}</option>@endforeach</select>
                     </label>
-                    <label>{{ $ui->t('ui_account') }}<input type="text" name="account" maxlength="191"></label>
+                    @php
+                        // The browser checks the provider's account form before posting; the server checks it again.
+                        $accountPattern = $add['account_pattern'] ?? '';
+                        $accountHelp = $add['account_help'] ?? '';
+                    @endphp
+                    <label>
+                        <span>{{ $ui->t('ui_account') }}@if($accountPattern !== '' && !($add['deferred_account'] ?? false)) <span class="af-small">({{ $ui->t('ui_required') }})</span>@endif</span>
+                        <input type="text" name="account" maxlength="191"
+                            @if($accountPattern !== '') pattern="{{ $accountPattern }}" @unless($add['deferred_account'] ?? false) required @endunless @endif
+                            @if($accountHelp !== '') title="{{ $accountHelp }}" @endif>
+                        @if($accountHelp !== '')<span class="af-small">{{ $accountHelp }}</span>@endif
+                    </label>
                     @foreach($add['fields'] as $field)
                         @unless($field['secret'])
                             @include('aFina::manager.partials.connection-field', ['field' => $field])

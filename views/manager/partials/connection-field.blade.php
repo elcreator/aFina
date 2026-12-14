@@ -7,11 +7,12 @@
     $value = $field['value'] ?? null;
     // A field bound after connect is filled in by its package later, so the form never insists on it.
     $required = $field['required'] && !$field['secret'] && !($field['bound_after_connect'] ?? false);
+    $pattern = $field['pattern'] ?? '';
 @endphp
 <label>
     <span>{{ $field['label'] }}@if($field['required']) <span class="af-small">({{ $ui->t('ui_required') }})</span>@endif</span>
     @if($field['secret'])
-        <input type="password" name="{{ $name }}" autocomplete="new-password"
+        <input type="password" name="{{ $name }}" autocomplete="new-password" @if($pattern !== '') pattern="{{ $pattern }}" @endif
             placeholder="{{ ($field['stored'] ?? false) ? $ui->t('ui_connection_secret_stored') : $ui->t('ui_connection_secret_missing') }}">
     @elseif($field['type'] === 'bool')
         <input type="hidden" name="{{ $name }}" value="0">
@@ -31,7 +32,8 @@
     @elseif($field['type'] === 'text')
         <textarea name="{{ $name }}" rows="3" @if($required) required @endif>{{ $value }}</textarea>
     @else
-        <input type="text" class="af-wide" name="{{ $name }}" value="{{ $value }}" maxlength="2000" @if($required) required @endif>
+        <input type="text" class="af-wide" name="{{ $name }}" value="{{ $value }}" maxlength="2000" @if($required) required @endif
+            @if($pattern !== '') pattern="{{ $pattern }}" @if($field['help'] !== '') title="{{ $field['help'] }}" @endif @endif>
     @endif
     @if($field['help'] !== '')<span class="af-small">{{ $field['help'] }}</span>@endif
 </label>

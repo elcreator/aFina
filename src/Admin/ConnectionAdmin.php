@@ -414,6 +414,9 @@ final class ConnectionAdmin
             'type' => $s->type,
             'environments' => $s->environments,
             'fields' => array_map(fn (ConnectionField $f) => $this->fieldView($f), $s->fields),
+            'deferred_account' => $s->deferredAccount,
+            'account_pattern' => $s->accountPattern,
+            'account_help' => $s->accountHelp === '' ? '' : $this->label($s->accountHelp, ''),
         ];
     }
 
@@ -429,7 +432,8 @@ final class ConnectionAdmin
             'options' => $f->options,
         ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
             + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
-            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)]);
+            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)])
+            + ($f->pattern === '' ? [] : ['pattern' => $f->pattern]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */

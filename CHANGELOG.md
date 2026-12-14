@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: a provider may declare the form of its account keys (`ConnectionSchema` `accountPattern`, described by
+  `accountHelp`) and of a string setting or secret (`ConnectionField` `pattern`). Create, config sync and
+  `bindAccountKey()` refuse a value out of that form as `invalid` (the provisional key of a deferred account
+  excepted), and the Add connection form gives the pattern to the browser and shows the help, so a key such as
+  `Zoho Books` for a provider that takes `zoho-books` is caught before it is saved.
 - Changed: a form opened from a table row (Retry now, Retry, Close without delivery, the refund decisions) gives its
   Reason field the full width of the cell and puts its button on a line of its own.
 - Fixed: the Payments tab failed with "Unknown column 'q.status' in 'order clause'" on a site with a table prefix

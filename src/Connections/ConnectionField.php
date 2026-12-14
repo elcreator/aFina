@@ -30,6 +30,9 @@ final readonly class ConnectionField
     /** Deepest accepted nesting of a structured value. */
     public const MAX_DEPTH = 8;
 
+    /** Longest accepted value pattern. */
+    public const MAX_PATTERN_LENGTH = 500;
+
     /**
      * @param string $type string|text|bool|int|enum|list|object; a secret is a string or text with $secret set
      * @param list<string> $options the values of an enum
@@ -37,6 +40,7 @@ final readonly class ConnectionField
      * @param bool $boundAfterConnect filled in by the package after connecting; config sync keeps a stored value
      * @param ?ConnectionField $items the items of a list; null takes any scalar
      * @param list<ConnectionField> $fields the keys of an object; empty takes any key
+     * @param string $pattern the form a string value must have (see pattern()); '' takes any text
      */
     public function __construct(
         public string $key,
@@ -49,6 +53,7 @@ final readonly class ConnectionField
         public bool $boundAfterConnect = false,
         public ?ConnectionField $items = null,
         public array $fields = [],
+        public string $pattern = '',
     ) {
         if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $key)) {
             throw new ConnectionException('A connection field key is lowercase letters, digits and underscores.');
@@ -74,6 +79,10 @@ final readonly class ConnectionField
             throw new ConnectionException("Fields belong to object fields only ({$key}).");
         }
 
+        if ($pattern !== '' && ($type !== 'string' || !self::validPattern($pattern))) {
+            throw new ConnectionException("A pattern belongs to string fields only and must compile ({$key}).");
+        }
+
         $keys = [];
 
         foreach ($fields as $field) {
@@ -82,6 +91,39 @@ final readonly class ConnectionField
             }
 
             $keys[$field->key] = true;
+        }
+    }
+
+    /** Whether a value has the field's form; any value when the field has no pattern. */
+    public function accepts(string $value): bool
+    {
+        return $this->pattern === '' || preg_match(self::pattern($this->pattern), $value) === 1;
+    }
+
+    /**
+     * The PCRE of a declared pattern. A pattern is written without delimiters or anchors and matches the whole value;
+     * it is also the `pattern` attribute of the form's input, which browsers compile as a JavaScript `v`-mode regex,
+     * so it keeps to what both read alike (inside a class, escape `-` and the other set punctuators: `[a-z0-9_\-]`).
+     */
+    public static function pattern(string $pattern): string
+    {
+        // Parentheses as delimiters nest, so the pattern needs no escaping of its own.
+        return '(^(?:' . $pattern . ')$)Du';
+    }
+
+    public static function validPattern(string $pattern): bool
+    {
+        if ($pattern === '' || strlen($pattern) > self::MAX_PATTERN_LENGTH) {
+            return false;
+        }
+
+        // A pattern that does not compile is a refusal here, not a PHP warning.
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            return preg_match(self::pattern($pattern), '') !== false;
+        } finally {
+            restore_error_handler();
         }
     }
 
@@ -99,6 +141,7 @@ final readonly class ConnectionField
             'help' => $this->help,
         ] + ($this->boundAfterConnect ? ['bound_after_connect' => true] : [])
             + ($this->items === null ? [] : ['items' => $this->items->toArray()])
-            + ($this->fields === [] ? [] : ['fields' => array_map(static fn (self $f) => $f->toArray(), $this->fields)]);
+            + ($this->fields === [] ? [] : ['fields' => array_map(static fn (self $f) => $f->toArray(), $this->fields)])
+            + ($this->pattern === '' ? [] : ['pattern' => $this->pattern]);
     }
 }

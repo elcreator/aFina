@@ -46,6 +46,10 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
   lists it while empty, so the connection stays `pending_auth`), and `afina:connections:sync` never overwrites a
   stored value: a config value that differs is reported as a warning. Settings your package writes that the schema
   does not declare (`api_domain`, `org_snapshot`) are kept by every update, sync included.
+- **Account and value forms.** `accountPattern: '[a-z0-9][a-z0-9_\-]{0,63}'` (with `accountHelp`, a translation key
+  or text that says it in words) makes aFina refuse an account key of another form on every path; `pattern:` does the
+  same for a string field. Write the pattern without delimiters or anchors: it matches the whole value, and the form
+  also gives it to the browser, which reads it as a JavaScript `v`-mode regex, so escape `-` inside a class.
 - **Validation before the save.** Implement `Connections\ValidatingConnectionSource` (or extend
   `Connections\AbstractConnectionSource`, whose `validate()`, `check()` and `deleteBlockers()` do nothing) to check
   settings before they are stored. `validate(array $fields, ConnectionSchema $schema, string $environment,
