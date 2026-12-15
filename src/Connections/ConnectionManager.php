@@ -75,7 +75,7 @@ final class ConnectionManager
             throw ConnectionRefused::invalid('config.' . $field, "The setting {$field} takes no choices from the provider.");
         }
 
-        if (in_array($connection->status(), ['pending_auth', 'disabled'], true)) {
+        if ($connection->status() === 'disabled' || ($connection->status() === 'pending_auth' && !$this->pendingOnlyForChoices($connection))) {
             throw new ConnectionRefused(ConnectionRefused::NOT_CONNECTED, "The choices for {$field} are available once the connection is authorized and enabled.", 'config.' . $field);
         }
 
@@ -85,6 +85,25 @@ final class ConnectionManager
             throw new ConnectionRefused(ConnectionRefused::CHOICES_UNAVAILABLE, "The choices for {$field} could not be read from {$connection->provider()}: "
                 . SecretMask::redact($e->getMessage() === '' ? (new \ReflectionClass($e))->getShortName() : $e->getMessage(), 200), 'config.' . $field);
         }
+    }
+
+    /**
+     * Whether a pending connection waits only for a required field that takes its choices after connect, so it is
+     * authorized already and the choice is the very thing it needs.
+     */
+    private function pendingOnlyForChoices(Connection $connection): bool
+    {
+        $schema = $this->sources->schema($connection->provider());
+
+        if ($schema === null || $this->oauthConnected($connection->id()) === false) {
+            return false;
+        }
+
+        $secrets = $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [];
+        $missing = $this->missing($schema, $connection->config(), $secrets);
+        $choosable = array_map(static fn (ConnectionField $f) => $f->key, array_filter($schema->fields, static fn (ConnectionField $f) => $f->choicesAfterConnect));
+
+        return $missing !== [] && array_diff($missing, $choosable) === [];
     }
 
     /**

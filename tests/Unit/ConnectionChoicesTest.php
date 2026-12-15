@@ -30,7 +30,10 @@ final class AfinaChoicesSource extends AbstractConnectionSource implements Choic
         return [new ConnectionSchema('fakechoices', 'erp', ['live'], [
             new ConnectionField('organization_id', label: 'Organization', boundAfterConnect: true, choicesAfterConnect: true),
             new ConnectionField('label'),
-        ], 'Fake Choices')];
+        ], 'Fake Choices'), new ConnectionSchema('fakerequired', 'erp', ['live'], [
+            new ConnectionField('organization_id', label: 'Organization', required: true, boundAfterConnect: true, choicesAfterConnect: true),
+            new ConnectionField('label', required: true),
+        ], 'Fake Required')];
     }
 
     public function fieldChoices(Connection $connection, string $field): array
@@ -191,4 +194,16 @@ it('describes the field in the JSON view and lists the choices over the console 
         ->and($tool['data']['choices'][1])->toBe(['value' => '222', 'label' => 'Beta Inc'])
         ->and($failed['ok'])->toBeFalse()->and($failed['json'])->not->toContain(AFINA_MCP_MARKER)
         ->and($save['ok'])->toBeFalse()->and($save['json'])->not->toContain(AFINA_MCP_MARKER);
+});
+
+it('lists the choices of a connection that is pending only for the required field it chooses', function () {
+    $m = afinaConnections();
+    $required = $m->create('fakerequired', '', 'live', 'acme', ['label' => 'x'])->connection;
+
+    expect($required->status())->toBe('pending_auth')
+        ->and(array_column($m->fieldChoices($required->id(), 'organization_id'), 'value'))->toBe(['111', '222']);
+
+    $saved = $m->update($required->id(), $required->configRevision(), ['label' => 'x', 'organization_id' => '222']);
+
+    expect($saved->connection->config()['organization_id'])->toBe('222');
 });
