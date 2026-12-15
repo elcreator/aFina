@@ -147,6 +147,9 @@ return [
         // Absolute site URL the paths are resolved against, e.g. https://shop.example.com/. Empty: the
         // site_url of Evolution CMS.
         'site_url' => '',
+        // Payments sCommerce records itself (an order marked paid, cash, a transfer, its own gateways) reach the
+        // accounting and ERP connectors like payments taken through aFina.
+        'shop_payments' => true,
     ],
 
     // Order snapshots of any shop adapter.

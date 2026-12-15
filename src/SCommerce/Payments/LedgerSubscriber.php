@@ -91,6 +91,11 @@ final class LedgerSubscriber implements EventSubscriberInterface
             return self::policyMissing('capture');
         }
 
+        // Its ledger row is what the capture was made from; a second row would pay the order twice.
+        if ($p['provider'] === ShopPayments::SOURCE) {
+            return DeliveryOutcome::succeeded(['skipped' => 'shop_payment']);
+        }
+
         $allocations = self::allocations($p);
 
         if ($allocations === []) {

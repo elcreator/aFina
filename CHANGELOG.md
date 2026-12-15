@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: payments sCommerce takes without aFina (an order marked paid, "Record payment", a settlement on a status, its
+  own gateways) now make a `PaymentCaptured` with the method key of sCommerce, so accounting and ERP connectors get
+  orders paid in cash or by transfer too. Payments from before the update are not sent. After updating run
+  `php artisan afina:scommerce:scan` once and map the methods you use in your connectors; `scommerce.shop_payments`
+  switches it off.
 - Added: a package may link the manager into its service's web app through the new optional
   `LinkingConnectionSource` (`connectionLinks()`, `documentLinks()`). The Connections tab shows the links of a connection and
   the Documents tab those of a document, in a new browser tab. Only `https://` addresses without credentials are shown; a

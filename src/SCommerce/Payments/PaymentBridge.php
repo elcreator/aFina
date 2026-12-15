@@ -2,8 +2,10 @@
 
 namespace Elcreator\aFina\SCommerce\Payments;
 
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
@@ -23,7 +25,7 @@ final class PaymentBridge
 {
     public const BASE_METHOD = 'Seiger\sCommerce\Payment\BasePaymentMethod';
 
-    public static function register(Container $app): void
+    public static function register(Container $app, string $paymentModel = SCommerceBootstrap::PAYMENT_MODEL): void
     {
         if (!class_exists(self::BASE_METHOD) || !$app->bound(PaymentInitiator::class) || $app->bound(CheckoutPayments::class)) {
             return;
@@ -59,8 +61,46 @@ final class PaymentBridge
 
         $app->afterResolving(SubscriptionRegistry::class, $subscribe);
 
+        self::shopPayments($app, $paymentModel);
+
         if (class_exists(Artisan::class)) {
             Artisan::starting(static fn (Artisan $artisan) => $artisan->resolveCommands([AddPaymentMethodCommand::class]));
+        }
+    }
+
+    /** Payments the shop took itself, unless `scommerce.shop_payments` is off; the scan command recovers missed ones. */
+    private static function shopPayments(Container $app, string $paymentModel): void
+    {
+        if (!class_exists($paymentModel)) {
+            return;
+        }
+
+        $app->singleton(ShopPayments::class, static fn ($app) => new ShopPayments(
+            $paymentModel,
+            $app->make(SCommerceAdapter::class),
+            $app->make(InternalPayments::class),
+            $app->make(CheckpointRepository::class),
+            self::logger($app),
+            (bool) $app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true),
+        ));
+
+        $source = static fn (ProviderRegistry $providers) => $providers->registerInternalSource(ShopPayments::SOURCE);
+
+        if ($app->resolved(ProviderRegistry::class)) {
+            $source($app->make(ProviderRegistry::class));
+        }
+
+        $app->afterResolving(ProviderRegistry::class, $source);
+
+        // sCommerce dispatches both after its commit, so the order is already paid when a consumer reads it.
+        foreach (['sCommerce.PaymentRecorded' => true, 'sCommerce.PaymentStatusChanged' => false] as $event => $created) {
+            $app->make('events')->listen($event, static function (array $payload = []) use ($app, $created): void {
+                try {
+                    $app->make(ShopPayments::class)->reported((int) ($payload['paymentId'] ?? 0), $created);
+                } catch (\Throwable $e) {
+                    self::logger($app)->warning('aFina could not record a sCommerce payment; the scan retries it.', ['exception' => $e::class]);
+                }
+            });
         }
     }
 

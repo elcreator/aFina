@@ -54,6 +54,7 @@ use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\LedgerSubscriber;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\Payments\SCommerceLedger;
+use Elcreator\aFina\SCommerce\Payments\ShopPayments;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Container\Container;
 use Illuminate\Database\Schema\Blueprint;
@@ -1302,4 +1303,164 @@ it('does not mistake the stubs for the real sCommerce once they are loaded', fun
     $file = (new ReflectionClass('Seiger\\sCommerce\\Interfaces\\PaymentMethodInterface'))->getFileName();
 
     expect(afinaRealSCommerce())->toBe(!str_ends_with(str_replace('\\', '/', $file), 'tests/Support/SCommerceStubs.php'));
+});
+
+/** A ledger row sCommerce writes itself, reported by its event unless $report is off. */
+function afinaShopRow(FakeOrder $order, array $row = [], bool $report = true): int
+{
+    $entry = array_replace(['kind' => 'manual', 'status' => 'captured', 'amount' => 49.90, 'provider' => 'manual', 'ref' => null, 'metadata' => []], $row);
+    $id = (int) (new PaymentFlow())->record($order, new LedgerEntry($entry['kind'], $entry['status'], $entry['amount'], 'EUR', $entry['provider'], $entry['ref'],
+        null, $entry['metadata']))->payment->id;
+    // The stub ledger writes no timestamps and takes the real clock for captured_at.
+    $now = Carbon::now()->format('Y-m-d H:i:s');
+    DB::table('s_order_payments')->where('id', $id)->update(['created_at' => $now, 'updated_at' => $now] + ($entry['status'] === 'captured' ? ['captured_at' => $now] : []));
+
+    if ($report) {
+        Container::getInstance()->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $id, 'orderId' => $order->getKey()]]);
+    }
+
+    return $id;
+}
+
+function afinaShopMethod(string $name, string $identifier = ''): void
+{
+    DB::table('s_payment_methods')->insert(['name' => $name, 'identifier' => $identifier, 'class' => 'Shop\\' . ucfirst($name), 'active' => true]);
+}
+
+/** @return list<array<string, mixed>> */
+function afinaShopCaptures(): array
+{
+    return DB::table('afina_events')->where('event_type', 'PaymentCaptured')->orderBy('stream_seq')->pluck('payload')
+        ->map(static fn ($p) => json_decode($p, true))->filter(static fn ($p) => $p['provider'] === ShopPayments::SOURCE)->values()->all();
+}
+
+function afinaShopScan(): int
+{
+    return Container::getInstance()->make(ShopPayments::class)->scan();
+}
+
+it('turns an order marked paid in sCommerce into one capture with the method of the order, and pays it once', function () {
+    foreach (['cash', 'bank_invoice'] as $name) {
+        afinaShopMethod($name);
+    }
+    afinaShopScan();
+    $order = afinaBridgeOrder(extra: ['payment_info' => ['method' => 'bank_invoice']]);
+    $id = afinaShopRow($order);
+    $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $id]]);
+    afinaShopScan();
+    afinaBridgeWorker()->run();
+
+    $captures = afinaShopCaptures();
+
+    expect($captures)->toHaveCount(1)
+        ->and($captures[0])->toMatchArray(['provider_ref' => 'ledger:' . $id, 'method_code' => 'bank_invoice', 'amount_minor' => 4990, 'currency' => 'EUR',
+            'ledger_kind' => 'manual', 'environment' => 'live'])
+        ->and($captures[0]['allocations'][0])->toMatchArray(['commerce_source' => 'scommerce', 'order_local_id' => (string) $order->id])
+        // No second row: the one sCommerce wrote is the payment.
+        ->and(afinaBridgeLedger($order->id))->toBe([['manual', 'captured', '49.90', 'manual', null]])
+        ->and((int) $order->fresh()->payment_status)->toBe(3)
+        ->and(DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->pluck('status')->all())->toBe(['succeeded']);
+});
+
+it('takes the method sCommerce names, and never an aFina one', function (?string $method, string $provider, string $expected) {
+    afinaShopMethod('cash');
+    afinaShopMethod('cash', '_cheque');
+    afinaShopMethod('bank_invoice');
+    afinaShopMethod('liqpay');
+    afinaShopMethod('afina', '_0192a4f0_card');
+    afinaShopScan();
+    afinaShopRow(afinaBridgeOrder(extra: ['payment_info' => $method === null ? [] : ['method' => $method]]), ['provider' => $provider, 'ref' => $provider === 'manual' ? null : 'r1']);
+
+    expect(array_column(afinaShopCaptures(), 'method_code'))->toBe([$expected]);
+})->with([
+    'marked paid' => ['cash', 'manual', 'cash'],
+    'a second method of the same type' => ['cash_cheque', 'cash', 'cash_cheque'],
+    'another method than the order has' => ['bank_invoice', 'cash', 'cash'],
+    'a gateway of sCommerce' => ['liqpay', 'liqpay', 'liqpay'],
+    'a gateway with its own ledger key' => ['liqpay', 'liqpay-live', 'liqpay'],
+    'an aFina method, marked paid by hand' => ['afina_0192a4f0_card', 'manual', 'manual'],
+    'no method' => [null, 'manual', 'manual'],
+]);
+
+it('leaves out rows aFina wrote, returned packaging, refunds, unpaid rows and other money it did not take', function () {
+    afinaShopScan();
+    $order = afinaBridgeOrder();
+    DB::transaction(function () use ($order) {
+        $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+        $this->app->make(InternalPayments::class)->capture(new InternalCapture('giftcard', 'redemption-1', new Money(1000, 'EUR'), 'live', 'final', 'scommerce', (string) $order->id));
+    });
+    // Without metadata, as a minimisation policy may leave it: found by the reference.
+    afinaShopRow($order, ['amount' => 10.0, 'provider' => 'giftcard-live', 'ref' => 'redemption-1']);
+    afinaShopRow($order, ['amount' => 5.0, 'provider' => 'stripe-live', 'ref' => 'pi_1', 'metadata' => ['afina_payment_id' => 'x']]);
+    afinaShopRow($order, ['amount' => 5.0, 'provider' => 'container_deposit', 'ref' => 'container-credit/1']);
+    afinaShopRow($order, ['amount' => 5.0, 'status' => 'pending']);
+    afinaShopRow($order, ['amount' => 5.0, 'kind' => 'refund', 'status' => 'refunded', 'provider' => 'cash', 'ref' => 'ret-1']);
+    afinaShopScan();
+
+    expect(afinaShopCaptures())->toBe([]);
+});
+
+it('sends no payment from before the first scan, but one that arrives later on an old row', function () {
+    Carbon::setTestNow('2026-12-15 10:00:00');
+    $old = afinaBridgeOrder(extra: ['payment_info' => ['method' => 'cash']]);
+    $waiting = afinaBridgeOrder(extra: ['payment_info' => ['method' => 'bank_invoice']]);
+    afinaShopRow($old, report: false);
+    $row = afinaShopRow($waiting, ['status' => 'pending'], report: false);
+    afinaShopScan();
+    Carbon::setTestNow('2026-12-15 10:10:00');
+    DB::table('s_order_payments')->where('order_id', $old->id)->update(['updated_at' => '2026-12-15 10:10:00']);
+    afinaShopScan();
+    expect(afinaShopCaptures())->toBe([]);
+
+    DB::table('s_order_payments')->where('id', $row)->update(['status' => 'captured', 'captured_at' => '2026-12-15 10:10:00', 'updated_at' => '2026-12-15 10:10:00']);
+    $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $row]);
+});
+
+it('starts at the first new payment when that comes before the first scan', function () {
+    afinaShopRow(afinaBridgeOrder(), report: false);
+    $id = afinaShopRow(afinaBridgeOrder());
+    afinaShopScan();
+
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $id]);
+});
+
+it('finds by the scan a payment no event reported, in pages', function () {
+    afinaShopScan();
+    $ids = [];
+    afinaAdvance(60);
+    foreach (range(1, 3) as $i) {
+        $ids[] = 'ledger:' . afinaShopRow(afinaBridgeOrder(), report: false);
+    }
+    $payments = $this->app->make(ShopPayments::class);
+
+    expect([$payments->scan(2), $payments->scan(2), $payments->scan(2)])->toBe([2, 1, 0])
+        ->and(array_column(afinaShopCaptures(), 'provider_ref'))->toBe($ids);
+});
+
+it('records a test order as a test payment, and goes on after a row it cannot record', function () {
+    afinaShopScan();
+    afinaAdvance(60);
+    $broken = afinaShopRow(afinaBridgeOrder(), report: false);
+    DB::table('s_order_payments')->where('id', $broken)->update(['currency' => '???']);
+    afinaShopRow(afinaBridgeOrder('test'), report: false);
+
+    expect(afinaShopScan())->toBe(1)
+        ->and(array_column(afinaShopCaptures(), 'environment'))->toBe(['test'])
+        ->and(array_column($this->log->records, 'message'))->toHaveCount(1);
+});
+
+it('keeps what was paid while it was switched off out for good', function () {
+    afinaShopScan();
+    afinaAdvance(60);
+    $off = new ShopPayments(FakeOrderPayment::class, $this->app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), $this->app->make(InternalPayments::class),
+        $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class), enabled: false);
+    $row = afinaShopRow(afinaBridgeOrder(), report: false);
+    $off->reported($row, true);
+    $off->scan();
+    afinaAdvance(60);
+    afinaShopScan();
+
+    expect(afinaShopCaptures())->toBe([]);
 });
