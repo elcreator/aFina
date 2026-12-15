@@ -224,9 +224,10 @@ return [
 
     // Connecting with OAuth: the Connect button of connections whose package declares an OAuth profile.
     'oauth' => [
-        // The redirect URI providers send the browser back to. Empty: the aFina module's
-        // `oauth/callback` under EVO_MANAGER_URL. Set it when the manager is reached under another
-        // host than the provider should use; never taken from the request's Host header.
+        // The redirect URI providers send the browser back to. Empty: the public `afina/oauth/callback`
+        // under EVO_SITE_URL, which passes the browser on, without the provider's Referer, to the aFina
+        // module's `oauth/callback`. Set it when the site is reached under another host than the
+        // provider should use; never taken from the request's Host header.
         'callback_url' => '',
         // Renew an access token this many seconds before it expires, once for all processes.
         'refresh_before_seconds' => 300,

@@ -255,7 +255,7 @@ final class ModuleController
         $id = self::scalar($in['connection'] ?? '');
 
         try {
-            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url());
+            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url(), OAuthCallback::managerUrl() ?: null);
         } catch (AdminFailure $e) {
             return $this->page($request, ['tab' => 'connections'] + self::filters('connections', ['edit' => $id]), $e);
         }
@@ -264,13 +264,13 @@ final class ModuleController
     }
 
     /**
-     * GET from the provider (the browser comes back with the manager session): finishes the connect and always goes
+     * GET from the public callback page, without the provider's Referer (the browser comes back with the manager session): finishes the connect and always goes
      * back to the connections tab with an outcome code. Never echoes the query.
      */
     public function oauthCallback(Request $request): HttpResponse
     {
         try {
-            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::url());
+            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::candidates());
         } catch (AdminFailure $e) {
             return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
         }

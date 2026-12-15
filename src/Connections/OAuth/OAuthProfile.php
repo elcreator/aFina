@@ -16,6 +16,8 @@ namespace Elcreator\aFina\Connections\OAuth;
  *   signature; `fields`: extra members of the token answer to keep. Both are hints for the package
  *   ({@see OAuthTokens::claims()}), never proof of anything.
  * - `headers`: extra headers of the calls to the token, registration and revocation endpoints, such as a User-Agent.
+ * - `tokenEndpoint`: a parameter of the redirect back that picks the token endpoint (and revocation endpoint) of the
+ *   grant among listed hosts ({@see OAuthEndpointChoice}); `tokenUrl` and `revokeUrl` then serve grants without it.
  */
 final readonly class OAuthProfile
 {
@@ -45,6 +47,7 @@ final readonly class OAuthProfile
         public array $claims = [],
         public array $fields = [],
         public array $headers = [],
+        public ?OAuthEndpointChoice $tokenEndpoint = null,
     ) {
         foreach (['authorizeUrl' => $authorizeUrl, 'tokenUrl' => $tokenUrl, 'revokeUrl' => $revokeUrl ?? 'https://x', 'resource' => $resource ?? 'https://x'] as $name => $url) {
             if (!self::isUrl($url)) {
@@ -72,6 +75,32 @@ final readonly class OAuthProfile
                 throw new \InvalidArgumentException('OAuthProfile: headers are plain names and values, never Authorization.');
             }
         }
+    }
+
+    /** This profile with the token (and, if declared, revocation) endpoint of a listed host of `tokenEndpoint`. */
+    public function withTokenHost(string $host): self
+    {
+        $choice = $this->tokenEndpoint;
+
+        if ($choice === null || !in_array($host, $choice->hosts, true)) {
+            throw new \InvalidArgumentException('OAuthProfile: the host is not one of the token endpoint choice.');
+        }
+
+        return new self($this->authorizeUrl, $choice->tokenUrl($host), $choice->revokeUrl($host) ?? $this->revokeUrl, $this->scopes, $this->resource,
+            $this->pkce, $this->clientAuth, $this->rotatesRefreshToken, $this->registration, $this->claims, $this->fields, $this->headers, $choice);
+    }
+
+    /**
+     * The profile a stored grant is refreshed and revoked with: the token URL stored with it when it is still one of
+     * the listed hosts, otherwise this profile as declared.
+     *
+     * @param array<string, string> $credentials
+     */
+    public function forGrant(array $credentials): self
+    {
+        $host = $this->tokenEndpoint?->hostOfTokenUrl((string) ($credentials[OAuthCredentials::TOKEN_URL] ?? ''));
+
+        return $host === null ? $this : $this->withTokenHost($host);
     }
 
     public function usesPkce(): bool

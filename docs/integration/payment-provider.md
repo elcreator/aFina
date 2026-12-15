@@ -38,12 +38,42 @@ does not use OAuth, such as one with a static API key):
   client authentication method, registers once per connection and again when the redirect URI changed (the new
   client replaces the old one, with the grant, only when that connect succeeds). Without it,
   the schema declares the secret fields `client_id` and `client_secret`, which the owner fills in from the
-  provider's developer console.
+  provider's developer console, with the redirect URI the connection's card shows (the public
+  `afina/oauth/callback` under the site URL, unless `oauth.callback_url` is set).
 - `claims`: claims to read from the access token or the ID token when it is a JWT, such as `org_id`, and `fields`:
   extra keys of the token answer to keep. They are read without verifying the signature, so treat them as a hint
   (prefill a field bound after connect, show which account was connected), never as proof.
 - `headers`: extra headers of the token, registration and revocation requests, such as the `User-Agent` a
   provider requires. `Authorization` is aFina's.
+- `tokenEndpoint`: for a provider with several data centres whose redirect back names the one of the owner's account
+  (Zoho: `accounts-server=https://accounts.zoho.eu`), an `OAuthEndpointChoice(param, hosts, tokenPath, revokePath)`,
+  for example `new OAuthEndpointChoice('accounts-server', ['accounts.zoho.com', 'accounts.zoho.eu'], '/oauth/v2/token',
+  '/oauth/v2/token/revoke')`. A value is accepted only as `https://` and a listed host (no userinfo, port, path, query
+  or suffix match); anything else refuses the callback as `token_endpoint_refused` before the code is sent, and
+  nothing changes. The token URL built from that host is used for the code exchange and kept with the grant
+  (`oauth_token_url`) for every refresh and, with `revokePath`, the revocation. Without the parameter, and for grants
+  without the key, `tokenUrl` and `revokeUrl` serve as before; a stored URL whose host is no longer listed is ignored.
+  To judge a grant by where it came from (refuse another data centre than the connection's organization lives in),
+  implement `TokenEndpointVetoingConnectionSource::acceptGrantFrom(Connection $connection, array $claims, ?string
+  $tokenUrl)`, asked like `GrantVetoingConnectionSource::acceptGrant()` (and instead of it), with null for the
+  profile's own token URL. The public callback page knows no connection, so the source must also declare its choices
+  without one: implement `TokenEndpointDeclaringConnectionSource::tokenEndpointChoices()` returning every
+  `OAuthEndpointChoice` its profiles may use. The page passes on the standard OAuth parameters (`state`, `code`,
+  `error`, `error_description`, `error_uri`, `iss`) and the parameters registered sources declare there, nothing
+  else; the module route reads only the one the connection's profile declares. A parameter that is not declared
+  never arrives, so a profile whose `tokenEndpoint` parameter its source does not declare refuses to start the
+  connect as `configuration` (logged). While a source's `tokenEndpointChoices()` throws, the page cannot tell which
+  parameters matter: it answers 503 (logged) to a redirect back, of any provider, that has a parameter besides the
+  standard ones, and still passes on one that has none.
+- To check a new grant against the service before it replaces a working one (a reconnect whose login cannot reach
+  the organization the connection is bound to), implement `GrantVerifyingConnectionSource::verifyGrant(Connection
+  $connection, OAuthGrant $grant, ?string $tokenUrl): ?string`. It runs right after the code exchange, outside the
+  connection's lock, and may call the service with the new grant. A reason (or an exception, logged redacted)
+  refuses it: the new grant is revoked at the endpoint it came from (best effort), nothing is stored, the card shows
+  `grant_refused` with the redacted reason in `OAuthOutcome::$detail`, and the stored grant and the status stay as
+  they were. Null accepts it; the local vetoes above still run under the lock when it is stored. A grant whose
+  connection's account key, environment or settings changed while it was checked is revoked and dropped too
+  (`connection_changed`), so a selection kept in the settings is always the one the grant was checked against.
 
 The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
 `refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the

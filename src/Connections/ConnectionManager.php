@@ -334,9 +334,21 @@ final class ConnectionManager
      *
      * @param array<string, string> $claims
      */
-    public function acceptGrant(Connection $connection, array $claims): ?string
+    public function acceptGrant(Connection $connection, array $claims, ?string $tokenUrl = null): ?string
     {
-        return $this->sources->acceptGrant($connection, $claims);
+        return $this->sources->acceptGrant($connection, $claims, $tokenUrl);
+    }
+
+    /** Null when the connection's source accepts a new grant after checking it with the service, else its reason (OAuth\GrantVerifyingConnectionSource). */
+    public function verifyGrant(Connection $connection, OAuth\OAuthGrant $grant, ?string $tokenUrl = null): ?string
+    {
+        return $this->sources->verifyGrant($connection, $grant, $tokenUrl);
+    }
+
+    /** Whether the connection's source declares the redirect-back parameter of a token endpoint choice (OAuth\TokenEndpointDeclaringConnectionSource). */
+    public function declaresTokenEndpoint(Connection $connection, string $param): bool
+    {
+        return $this->sources->declaresTokenEndpoint($connection, $param);
     }
 
     /** Whether an OAuth connection holds a grant of its current client; null when it is not authorized with OAuth. */
@@ -350,6 +362,23 @@ final class ConnectionManager
         }
 
         return $connection->hasCredentials() && OAuth\OAuthCredentials::connected($profile, $this->connections->credentials($id));
+    }
+
+    /**
+     * For a connected OAuth connection whose client the manager registered at the provider by hand: the hash of the
+     * redirect URI its last connect used, '' for a connect that stored none (before aFina kept it). Null otherwise:
+     * not OAuth, not connected, or a client aFina registers itself and registers again when the redirect URI moves.
+     */
+    public function oauthRedirectHash(string $id): ?string
+    {
+        $connection = $this->get($id);
+        $profile = $this->oauthProfile($connection);
+
+        if ($profile === null || $profile->registration !== null || $this->oauthConnected($id) !== true) {
+            return null;
+        }
+
+        return (string) ($this->connections->credentials($id)[OAuth\OAuthCredentials::CLIENT_REDIRECT] ?? '');
     }
 
     /**

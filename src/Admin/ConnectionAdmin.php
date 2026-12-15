@@ -83,9 +83,10 @@ final class ConnectionAdmin
         }
 
         $oauth = $this->call(fn (ConnectionManager $m) => $m->oauthConnected($connection->id()));
+        $redirect = $oauth === true ? $this->call(fn (ConnectionManager $m) => $m->oauthRedirectHash($connection->id())) : null;
 
         return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields]
-            + ['oauth' => $oauth === null ? null : ['connected' => $oauth]];
+            + ['oauth' => $oauth === null ? null : ['connected' => $oauth, 'redirect_hash' => $redirect]];
     }
 
     /**
@@ -129,13 +130,14 @@ final class ConnectionAdmin
      * code why not. Manager pages only (the URL carries the one-time state); needs afina_manage.
      *
      * @param array<string, mixed> $a `connection`
+     * @param ?string $returnUrl the module callback URL on the manager host the connect starts from
      * @return array{outcome: string, connection: ?string, url?: string}
      */
-    public function oauthStart(array $a, string $redirectUri): array
+    public function oauthStart(array $a, string $redirectUri, ?string $returnUrl = null): array
     {
         $this->oauthAllowed();
         $id = $this->required($a, 'connection', 64);
-        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri);
+        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri, $returnUrl);
         $this->oauthAudit('oauth_connect', $started->connectionId ?? $id, $started->outcome);
 
         return ['outcome' => $started->outcome, 'connection' => $started->connectionId] + ($started->url === null ? [] : ['url' => $started->url]);
@@ -146,9 +148,10 @@ final class ConnectionAdmin
      * Never echoes the query. Needs afina_manage.
      *
      * @param array<string, mixed> $query
+     * @param string|list<string> $redirectUri the redirect URI, or each one the connect may have been started with
      * @return array{outcome: string, connection: ?string, status: ?string}
      */
-    public function oauthCallback(array $query, string $redirectUri): array
+    public function oauthCallback(array $query, string|array $redirectUri): array
     {
         $this->oauthAllowed();
         $done = $this->app->make(OAuthConnect::class)->complete($query, $this->access->userId, $redirectUri, $this->access->actorId());

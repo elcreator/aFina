@@ -112,7 +112,10 @@ A connection kind whose package declares an OAuth profile (see
 4. A package can refuse a new grant before it is stored by implementing
    `GrantVetoingConnectionSource::acceptGrant(Connection $connection, array $claims): ?string`, for example when
    the owner approved another company than the connection is bound to. The card shows `grant_refused`, the stored
-   grant keeps working, and `OAuthOutcome::$detail` carries the package's reason.
+   grant keeps working, and `OAuthOutcome::$detail` carries the package's reason. A package that has to ask the
+   service implements `GrantVerifyingConnectionSource::verifyGrant()` instead: it runs outside the lock, and a
+   grant it refuses is also revoked. When the connection's account key, environment or settings change while it
+   runs, the grant is revoked as well and the callback ends as `connection_changed`.
 
 **Account key bound after connect.** Some providers (Stripe Connect, Fakturoid) tell the account id only after the
 grant. Their schema sets `deferredAccount: true`; a connection created without an account key (in the manager, the
@@ -144,11 +147,22 @@ package binds the real key once, typically in its check after the connect:
   with another key fails as any changed binding.
 - The refusals are `ConnectionRefused` with these reasons, translated as `aFina::global.connection_refused_<reason>`.
 
-The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
-request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
+The redirect URI is the public `afina/oauth/callback` under the site URL (built from the site's constants, never from
+the request), or `oauth.callback_url` when set. That page exchanges nothing and reads no session: it answers with a
+page (`Cache-Control: no-store`, no Referrer) that sends the browser on to the module's `oauth/callback` with only
+`state`, `code`, `error` and `error_description`, where the manager's session and the state are checked. It sends
+the browser to the module route on the manager host the connect was started from (stored with the state), so a
+`oauth.callback_url` on another host still lands where the manager's session is. The provider
+cannot send the browser to the module route directly: the manager's referer check (`validate_referer`, Evolution CMS
+3.6) refuses a request that comes with the provider's Referer, such as Zoho's. The page carries
+`<meta name="referrer" content="no-referrer">` because a server may override the `Referrer-Policy` header. A query
+string over 16 KiB (16384 bytes) is refused with 400. The module route keeps working: a connect started with it before an
+upgrade still finishes, since the state remembers which redirect URI it was started with. With aCloudflare, the path is
+announced through `aCloudflare.CollectBypass`. It must be reachable by the browser, and many providers refuse
 `localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
 to `127.0.0.1`, and set `oauth.callback_url` when the manager is behind a proxy. Changing the redirect URI needs the
-provider's app changed too; with client registration, aFina registers again on the next connect and keeps the old
+provider's app changed too (the card says so when an app registered by hand was last connected with another redirect
+URI); with client registration, aFina registers again on the next connect and keeps the old
 client and grant until that connect succeeds.
 
 Only a manager with `afina_manage` starts a connect, and the provider's answer is accepted only in the same
