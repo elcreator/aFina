@@ -148,7 +148,7 @@ return [
     'ui_component_finance' => 'aFina Finance (payments)',
     'ui_component_scommerce' => 'sCommerce orders',
     'ui_component_payment_methods' => 'sCommerce payment methods',
-    'ui_component_remote' => 'Hosted transport',
+    'ui_component_remote' => 'Events are also sent to an external service',
     'ui_component_secret' => 'Encryption key',
     'ui_secret_env' => 'Set (AFINA_SECRET)',
     'ui_secret_file' => 'Set (core/custom/afina.secret)',

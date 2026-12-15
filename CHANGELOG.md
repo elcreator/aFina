@@ -22,6 +22,8 @@
   `grant_refused` with the redacted reason: a reconnect whose login cannot reach what the connection is bound to keeps
   the working grant. When the connection's account key, environment or settings change during that check, the grant
   is revoked too and the callback ends as `connection_changed`.
+- Changed: Overview no longer lists "Hosted transport: No". The optional transport is shown only while one is enabled,
+  as "Events are also sent to an external service"; `afina.health` still reports `remote_transport`.
 - Fixed: Connect with OAuth opens the provider in a new browser tab. The manager shows the module in a frame, where a
   provider such as Zoho refuses to be displayed, so the button led to an empty frame.
 - Fixed: Connect with OAuth ended in "Request blocked" on a site with the manager's referer check

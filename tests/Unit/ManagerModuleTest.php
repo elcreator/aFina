@@ -14,6 +14,11 @@ use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Transport\EventBatch;
+use Elcreator\aFina\Transport\RemoteTransportInterface;
+use Elcreator\aFina\Transport\TransportAcknowledgement;
+use Elcreator\aFina\Transport\TransportCapabilities;
+use Elcreator\aFina\Transport\TransportHealth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -78,6 +83,34 @@ it('renders every tab for a viewer without a secret or personal data on any of t
         ->and($pages['payments'])->toContain('49.90 EUR')->toContain('4711')->toContain('pi_demo_1')
         ->and($pages['consumers'])->toContain('adolibarr.erp')
         ->and($pages['overview'])->toContain('UNMAPPED_PRODUCT');
+});
+
+it('names the external event service on the overview only while one is enabled', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $without = (string) afinaManagerGet(['tab' => 'overview'])->getContent();
+
+    $this->app->instance(RemoteTransportInterface::class, new class () implements RemoteTransportInterface {
+        public function capabilities(): TransportCapabilities
+        {
+            return new TransportCapabilities(true);
+        }
+
+        public function push(EventBatch $batch): TransportAcknowledgement
+        {
+            return TransportAcknowledgement::inactive();
+        }
+
+        public function health(): TransportHealth
+        {
+            return TransportHealth::disabled();
+        }
+    });
+    $with = (string) afinaManagerGet(['tab' => 'overview'])->getContent();
+
+    expect($without)->toContain('Encryption key')
+        ->not->toContain('external service')
+        ->not->toContain('Hosted transport')
+        ->and($with)->toContain('Events are also sent to an external service');
 });
 
 it('shows a viewer no action and refuses every change from them with nothing changed', function () {
