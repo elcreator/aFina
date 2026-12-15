@@ -26,6 +26,9 @@ so the rules are the same everywhere:
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
   package later, so it is never required up front; config sync never overwrites a stored value of it.
+- A source may implement `LinkingConnectionSource` to link a connection, and the documents recorded under it, to the
+  service's own web app. The Connections and Documents tabs show them to anyone who may see the tab; the service asks for
+  its own login. Addresses are computed from stored data, `https://` only.
 - A string field bound after connect may also set `choicesAfterConnect`: the package's source implements
   `ChoicesProvidingConnectionSource::fieldChoices()` and aFina lists the provider's values in the edit form (a select;
   the stored value stays selectable, marked when unlisted) once the connection is not `pending_auth` or `disabled`.

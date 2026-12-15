@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Security\SecretMask;
 
 /** The registered {@see ConnectionSource}s; the first that declares a provider answers for it. */
@@ -12,6 +13,9 @@ final class ConnectionSources
 
     /** Most choices accepted from a provider for one field; a longer answer is refused, not cut. */
     public const HARD_MAX_CHOICES = 10000;
+
+    /** Most links shown for one connection or document. */
+    public const MAX_LINKS = 10;
 
     /** @var list<ConnectionSource> */
     private array $sources = [];
@@ -106,6 +110,48 @@ final class ConnectionSources
         }
 
         return array_values($out);
+    }
+
+    /**
+     * The answering source's links into the service's web app for the connection, or for a document of it
+     * (LinkingConnectionSource). A source that fails has none: a link never breaks the page it is on.
+     *
+     * @return list<array{label: string, url: string}>
+     */
+    public function links(Connection $connection, ?LegalDocument $document = null): array
+    {
+        $source = $this->find($connection->provider())[0];
+
+        if (!$source instanceof LinkingConnectionSource) {
+            return [];
+        }
+
+        try {
+            $links = $document === null ? $source->connectionLinks($connection) : $source->documentLinks($connection, $document);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $out = [];
+
+        foreach ($links as $link) {
+            $label = is_array($link) && is_string($link['label'] ?? null) ? trim($link['label']) : '';
+            $url = is_array($link) && is_string($link['url'] ?? null) ? $link['url'] : '';
+
+            if ($label !== '' && self::webAddress($url) && count($out) < self::MAX_LINKS) {
+                $out[] = ['label' => mb_substr($label, 0, 200), 'url' => $url];
+            }
+        }
+
+        return $out;
+    }
+
+    /** An https address without credentials in it; nothing a browser would run or a reader would mistake. */
+    private static function webAddress(string $url): bool
+    {
+        $parts = strlen($url) <= 2048 && preg_match('/^[\x21-\x7e]+$/D', $url) === 1 ? parse_url($url) : false;
+
+        return is_array($parts) && strtolower($parts['scheme'] ?? '') === 'https' && ($parts['host'] ?? '') !== '' && !isset($parts['user']) && !isset($parts['pass']);
     }
 
     /** Whether connections of the provider may be connected with OAuth, so its app needs aFina's redirect URI. */

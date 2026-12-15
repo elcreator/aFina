@@ -360,6 +360,7 @@ return [
     'ui_document_history' => 'Status history',
     'ui_document_late' => 'late, history only',
     'ui_document_links' => 'Linked',
+    'ui_document_open_in' => 'Open',
     'ui_document_identifiers' => 'Identifiers',
     'ui_document_deadlines' => 'Deadlines',
     'ui_deadline_filter_approaching' => 'Approaching',
