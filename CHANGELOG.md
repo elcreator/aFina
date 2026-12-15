@@ -2,11 +2,18 @@
 
 ## Unreleased
 
+- Added: an OAuth profile may let the provider's redirect back pick the token endpoint among listed hosts
+  (`OAuthProfile::$tokenEndpoint`, `OAuthEndpointChoice`), as Zoho names the accounts server of the owner's data
+  centre in `accounts-server`. Only `https://` and a listed host is accepted, else the callback ends as
+  `token_endpoint_refused` before the code is sent. The chosen token URL is stored with the grant (`oauth_token_url`)
+  and used for every refresh and the revocation. A package learns it before the grant is stored through the new
+  optional `TokenEndpointVetoingConnectionSource::acceptGrantFrom()` and may refuse the grant there. Profiles without
+  the choice work as before.
 - Fixed: Connect with OAuth ended in "Request blocked" on a site with the manager's referer check
   (`validate_referer`, Evolution CMS 3.6): the provider sent the browser back to the module's `oauth/callback` with its
   own Referer (Zoho: `accounts.zoho.eu`), which the manager refuses, so the connection stayed not connected. The
   redirect URI is now the public `afina/oauth/callback` under the site URL: a page without a Referer (meta tag, since a
-  server may override the header) that passes only the OAuth parameters on to the module route, which checks the
+  server may override the header) that passes the OAuth parameters (and a few others with short lowercase names) on to the module route, which checks the
   manager's session and the state as before. A connect started with the module route still finishes, a client from
   dynamic registration is registered again on the next connect, and `aCloudflare.CollectBypass` lists the path.
   `oauth.callback_url` still overrides the default.

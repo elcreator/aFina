@@ -45,6 +45,19 @@ does not use OAuth, such as one with a static API key):
   (prefill a field bound after connect, show which account was connected), never as proof.
 - `headers`: extra headers of the token, registration and revocation requests, such as the `User-Agent` a
   provider requires. `Authorization` is aFina's.
+- `tokenEndpoint`: for a provider with several data centres whose redirect back names the one of the owner's account
+  (Zoho: `accounts-server=https://accounts.zoho.eu`), an `OAuthEndpointChoice(param, hosts, tokenPath, revokePath)`,
+  for example `new OAuthEndpointChoice('accounts-server', ['accounts.zoho.com', 'accounts.zoho.eu'], '/oauth/v2/token',
+  '/oauth/v2/token/revoke')`. A value is accepted only as `https://` and a listed host (no userinfo, port, path, query
+  or suffix match); anything else refuses the callback as `token_endpoint_refused` before the code is sent, and
+  nothing changes. The token URL built from that host is used for the code exchange and kept with the grant
+  (`oauth_token_url`) for every refresh and, with `revokePath`, the revocation. Without the parameter, and for grants
+  without the key, `tokenUrl` and `revokeUrl` serve as before; a stored URL whose host is no longer listed is ignored.
+  To judge a grant by where it came from (refuse another data centre than the connection's organization lives in),
+  implement `TokenEndpointVetoingConnectionSource::acceptGrantFrom(Connection $connection, array $claims, ?string
+  $tokenUrl)`, asked like `GrantVetoingConnectionSource::acceptGrant()` (and instead of it), with null for the
+  profile's own token URL. The public callback page passes the OAuth parameters and up to eight others with short
+  lowercase names on to the module route, which reads only the ones the profile declares.
 
 The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
 `refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the

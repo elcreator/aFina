@@ -195,9 +195,9 @@ final class ConnectionManager
      *
      * @param array<string, string> $claims
      */
-    public function acceptGrant(Connection $connection, array $claims): ?string
+    public function acceptGrant(Connection $connection, array $claims, ?string $tokenUrl = null): ?string
     {
-        return $this->sources->acceptGrant($connection, $claims);
+        return $this->sources->acceptGrant($connection, $claims, $tokenUrl);
     }
 
     /** Whether an OAuth connection holds a grant of its current client; null when it is not authorized with OAuth. */

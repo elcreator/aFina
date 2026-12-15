@@ -62,7 +62,7 @@ afterEach(function () {
 });
 
 it('answers the provider\'s redirect back with a page to the module route, whatever Referer it brings', function () {
-    $response = afinaBounce('/afina/oauth/callback?state=s-1&code=c-2&extra=x&code_verifier=v', [
+    $response = afinaBounce('/afina/oauth/callback?state=s-1&code=c-2&Extra=x&x%5B%5D=v', [
         'HTTP_REFERER' => 'https://accounts.zoho.eu/',
         'HTTP_SEC_FETCH_SITE' => 'cross-site',
     ]);
@@ -74,8 +74,8 @@ it('answers the provider\'s redirect back with a page to the module route, whate
         ->and($page)->toContain('<meta name="referrer" content="no-referrer">')
         ->and($page)->toContain('<meta http-equiv="refresh" content="0;url=' . htmlspecialchars($target) . '">')
         ->and($page)->toContain('<a href="' . htmlspecialchars($target) . '" rel="noreferrer">Continue</a>')
-        ->and($page)->not->toContain('extra')
-        ->and($page)->not->toContain('code_verifier')
+        ->and($page)->not->toContain('Extra')
+        ->and($page)->not->toContain('x%5B')
         ->and($response->headers->get('Cache-Control'))->toContain('no-store')
         ->and($response->headers->get('Cache-Control'))->toContain('private')
         ->and($response->headers->get('Referrer-Policy'))->toBe('no-referrer')
@@ -106,11 +106,20 @@ it('escapes the passed parameters in the attribute, the link and the script', fu
         ->and($page)->not->toContain('"></a>');
 });
 
-it('passes only the OAuth parameters, and those a provider is known to add', function () {
-    $query = ['state' => 's', 'code' => 'c', 'location' => 'eu', 'accounts-server' => 'https://accounts.zoho.eu', 'error' => ['x']];
+it('passes the OAuth parameters first, then a few others with short lowercase names and string values', function () {
+    $query = ['location' => 'eu', 'state' => 's', 'code' => 'c', 'accounts-server' => 'https://accounts.zoho.eu', 'error' => ['x'],
+        'Upper' => 'u', 'list' => ['a'], str_repeat('n', 65) => 'long', '1st' => 'd'];
 
-    expect(OAuthCallback::forward($query))->toBe(['state' => 's', 'code' => 'c'])
-        ->and(OAuthCallback::forward($query, ['location']))->toBe(['state' => 's', 'code' => 'c', 'location' => 'eu']);
+    expect(OAuthCallback::forward($query))->toBe(['state' => 's', 'code' => 'c', 'location' => 'eu', 'accounts-server' => 'https://accounts.zoho.eu'])
+        ->and(OAuthCallback::forward($query, ['location']))->toBe(['state' => 's', 'code' => 'c', 'location' => 'eu', 'accounts-server' => 'https://accounts.zoho.eu']);
+
+    $many = ['state' => 's'];
+
+    for ($i = 0; $i < OAuthCallback::MAX_EXTRA + 3; $i++) {
+        $many['p' . $i] = 'v';
+    }
+
+    expect(OAuthCallback::forward($many))->toHaveCount(1 + OAuthCallback::MAX_EXTRA);
 });
 
 it('builds the public redirect URI from the site URL and keeps the module route among the candidates', function () {

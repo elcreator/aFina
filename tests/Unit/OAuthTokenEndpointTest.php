@@ -1,0 +1,202 @@
+<?php
+
+require_once __DIR__ . '/../oauth.php';
+
+use AfinaTests\OAuth\FakeOAuthServer;
+use AfinaTests\OAuth\FakeOAuthSource;
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\AbstractConnectionSource;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Connections\ConnectorConnectionSource;
+use Elcreator\aFina\Connections\OAuth\OAuthConnect;
+use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
+use Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
+use Elcreator\aFina\Connections\OAuth\OAuthStates;
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+use Elcreator\aFina\Connections\OAuth\TokenEndpointVetoingConnectionSource;
+use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Illuminate\Support\Facades\DB;
+
+/** A Zoho-like source: the redirect back names the accounts server of the owner's data centre. */
+final class AfinaDataCentreSource extends AbstractConnectionSource implements TokenEndpointVetoingConnectionSource
+{
+    public const EU = 'auth.provider.eu';
+
+    /** @var list<?string> token URLs it was asked about */
+    public static array $asked = [];
+
+    /** Refuses grants from any other token URL than this one, when set. */
+    public static ?string $only = null;
+
+    public function schemas(): array
+    {
+        return [new ConnectionSchema('fakedc', 'accounting', ['live'], [
+            new ConnectionField('client_id', 'string', true, true, label: 'Client id'),
+            new ConnectionField('client_secret', 'string', true, true, label: 'Client secret'),
+        ], 'Fake DC')];
+    }
+
+    public function oauthProfile(Connection $connection): ?OAuthProfile
+    {
+        return new OAuthProfile(authorizeUrl: FakeOAuthServer::AUTHORIZE, tokenUrl: FakeOAuthServer::TOKEN, revokeUrl: FakeOAuthServer::REVOKE,
+            pkce: OAuthProfile::PKCE_NONE,
+            tokenEndpoint: new OAuthEndpointChoice('accounts-server', ['auth.provider.test', self::EU], '/oauth/token', '/oauth/revoke'));
+    }
+
+    public function acceptGrantFrom(Connection $connection, array $claims, ?string $tokenUrl): ?string
+    {
+        self::$asked[] = $tokenUrl;
+
+        return self::$only === null || self::$only === $tokenUrl ? null : 'other_data_centre';
+    }
+
+    public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+    {
+        return (new FakeOAuthSource())->check($connection, $actorId);
+    }
+}
+
+beforeEach(function () {
+    $this->server = afinaOAuthBoot();
+    AfinaDataCentreSource::$asked = [];
+    AfinaDataCentreSource::$only = null;
+    $sources = new ConnectionSources();
+    $sources->add(new ConnectorConnectionSource(Illuminate\Container\Container::getInstance()->make(ConnectorRegistry::class)));
+    $sources->add(new FakeOAuthSource());
+    $sources->add(new AfinaDataCentreSource());
+    Illuminate\Container\Container::getInstance()->instance(ConnectionSources::class, $sources);
+    $this->dc = afinaConnections()->create('fakedc', '', 'live', 'dc-1', [], ['client_id' => AFINA_OAUTH_CLIENT, 'client_secret' => AFINA_OAUTH_SECRET])->connection;
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+/** Connects with the extra parameters added to the redirect back. */
+function afinaDcConnect(Connection $connection, array $extra): Elcreator\aFina\Connections\OAuth\OAuthOutcome
+{
+    return afinaOAuthConnect()->complete(afinaOAuthApprove($connection) + $extra, AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK);
+}
+
+const AFINA_DC_EU_TOKEN = 'https://' . AfinaDataCentreSource::EU . '/oauth/token';
+
+it('picks a listed host for the token endpoint and keeps it with the grant for refresh and revoke', function () {
+    $done = afinaDcConnect($this->dc, ['accounts-server' => 'https://Auth.Provider.EU/']);
+
+    expect($done->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and($this->server->calls('/oauth/token')[0]['host'])->toBe(AfinaDataCentreSource::EU)
+        ->and(afinaOAuthStored($this->dc)[OAuthCredentials::TOKEN_URL])->toBe(AFINA_DC_EU_TOKEN)
+        ->and(AfinaDataCentreSource::$asked)->toBe([AFINA_DC_EU_TOKEN]);
+
+    afinaAdvance(3600);
+    OAuthTokens::for($this->dc)->accessToken();
+    $refresh = afinaOAuthStored($this->dc)[OAuthCredentials::REFRESH_TOKEN];
+    OAuthTokens::for($this->dc)->disconnect();
+
+    expect(array_column($this->server->calls('/oauth/token'), 'host'))->toBe([AfinaDataCentreSource::EU, AfinaDataCentreSource::EU])
+        ->and($this->server->calls('/oauth/token')[1]['body']['grant_type'])->toBe('refresh_token')
+        ->and($this->server->calls('/oauth/revoke')[0]['host'])->toBe(AfinaDataCentreSource::EU)
+        ->and($this->server->calls('/oauth/revoke')[0]['body']['token'])->toBe($refresh)
+        ->and(afinaOAuthStored($this->dc))->not->toHaveKey(OAuthCredentials::TOKEN_URL);
+});
+
+it('refuses a redirect back naming a host off the list, before the code goes anywhere', function (mixed $value) {
+    $done = afinaDcConnect($this->dc, ['accounts-server' => $value]);
+
+    expect($done->outcome)->toBe(OAuthConnect::TOKEN_ENDPOINT_REFUSED)
+        ->and($done->connectionId)->toBe($this->dc->id())
+        ->and($this->server->calls('/oauth/token'))->toBe([])
+        ->and(array_intersect(array_keys(afinaOAuthStored($this->dc)), OAuthCredentials::GRANT))->toBe([])
+        ->and(DB::table(OAuthStates::TABLE)->whereNull('consumed_at')->count())->toBe(0)
+        ->and(OAuthConnect::OUTCOMES)->toContain(OAuthConnect::TOKEN_ENDPOINT_REFUSED);
+})->with([
+    'suffix' => 'https://auth.provider.eu.evil.com',
+    'http' => 'http://auth.provider.eu',
+    'userinfo' => 'https://user@auth.provider.eu',
+    'port' => 'https://auth.provider.eu:443',
+    'path' => 'https://auth.provider.eu/oauth',
+    'query' => 'https://auth.provider.eu?x=1',
+    'trailing dot' => 'https://auth.provider.eu.',
+    'backslash' => 'https://auth.provider.eu\\@evil.com',
+    'no host' => 'https://',
+    'empty' => '',
+    'array' => [['https://auth.provider.eu']],
+]);
+
+it('uses the profile\'s own token URL without the parameter, and a reconnect without it drops an earlier choice', function () {
+    expect(afinaDcConnect($this->dc, ['accounts-server' => 'https://' . AfinaDataCentreSource::EU])->outcome)->toBe(OAuthConnect::CONNECTED);
+
+    $done = afinaDcConnect($this->dc, []);
+    afinaAdvance(3600);
+    OAuthTokens::for($this->dc)->accessToken();
+
+    expect($done->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and(array_column($this->server->calls('/oauth/token'), 'host'))->toBe([AfinaDataCentreSource::EU, 'auth.provider.test', 'auth.provider.test'])
+        ->and(afinaOAuthStored($this->dc))->not->toHaveKey(OAuthCredentials::TOKEN_URL)
+        ->and(AfinaDataCentreSource::$asked)->toBe([AFINA_DC_EU_TOKEN, null]);
+});
+
+it('lets the package refuse a grant of another token endpoint, keeping the old grant and its endpoint working', function () {
+    expect(afinaDcConnect($this->dc, ['accounts-server' => 'https://' . AfinaDataCentreSource::EU])->outcome)->toBe(OAuthConnect::CONNECTED);
+    $before = afinaOAuthStored($this->dc);
+    AfinaDataCentreSource::$only = AFINA_DC_EU_TOKEN;
+
+    $refused = afinaDcConnect($this->dc, ['accounts-server' => 'https://auth.provider.test']);
+    afinaAdvance(3600);
+    $token = OAuthTokens::for($this->dc)->accessToken();
+
+    expect($refused->outcome)->toBe(OAuthConnect::GRANT_REFUSED)
+        ->and($refused->detail)->toBe('other_data_centre')
+        ->and(AfinaDataCentreSource::$asked)->toBe([AFINA_DC_EU_TOKEN, 'https://auth.provider.test/oauth/token'])
+        ->and($token)->not->toBe($before[OAuthCredentials::ACCESS_TOKEN])
+        ->and(end($this->server->journal)['host'])->toBe(AfinaDataCentreSource::EU)
+        ->and(end($this->server->journal)['body']['refresh_token'])->toBe($before[OAuthCredentials::REFRESH_TOKEN])
+        ->and(afinaOAuthStored($this->dc)[OAuthCredentials::TOKEN_URL])->toBe(AFINA_DC_EU_TOKEN);
+});
+
+it('ignores a stored token URL that is no longer one of the listed hosts', function () {
+    expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED);
+    afinaOAuthRepo()->replaceOAuthCredentials($this->dc->id(), [OAuthCredentials::TOKEN_URL => 'https://evil.test/oauth/token']);
+    afinaAdvance(3600);
+    OAuthTokens::for($this->dc)->accessToken();
+
+    expect(end($this->server->journal)['host'])->toBe('auth.provider.test');
+});
+
+it('leaves profiles without the choice as they were: the parameter is ignored and no new key is stored', function () {
+    $books = afinaBooksConnection();
+    $done = afinaOAuthConnect()->complete(afinaOAuthApprove($books) + ['accounts-server' => 'https://evil.test'], AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK);
+
+    expect($done->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and($this->server->calls('/oauth/token')[0]['host'])->toBe('auth.provider.test')
+        ->and(afinaOAuthStored($books))->not->toHaveKey(OAuthCredentials::TOKEN_URL);
+});
+
+it('validates the declaration and builds endpoints only from listed hosts', function () {
+    $choice = new OAuthEndpointChoice('accounts-server', ['accounts.zoho.com', 'accounts.zoho.eu'], '/oauth/v2/token', '/oauth/v2/token/revoke');
+
+    expect($choice->host('https://accounts.zoho.eu'))->toBe('accounts.zoho.eu')
+        ->and($choice->host('https://accounts.zoho.eu/'))->toBe('accounts.zoho.eu')
+        ->and($choice->host('https://zoho.eu'))->toBeNull()
+        ->and($choice->host(' https://accounts.zoho.eu'))->toBeNull()
+        ->and($choice->hostOfTokenUrl('https://accounts.zoho.eu/oauth/v2/token'))->toBe('accounts.zoho.eu')
+        ->and($choice->hostOfTokenUrl('https://accounts.zoho.eu/oauth/v2/token?x'))->toBeNull()
+        ->and($choice->revokeUrl('accounts.zoho.eu'))->toBe('https://accounts.zoho.eu/oauth/v2/token/revoke');
+
+    foreach ([
+        fn () => new OAuthEndpointChoice('state', ['a.test'], '/t'),
+        fn () => new OAuthEndpointChoice('Accounts', ['a.test'], '/t'),
+        fn () => new OAuthEndpointChoice('p', [], '/t'),
+        fn () => new OAuthEndpointChoice('p', ['A.test'], '/t'),
+        fn () => new OAuthEndpointChoice('p', ['a.test:8443'], '/t'),
+        fn () => new OAuthEndpointChoice('p', ['a.test'], 't'),
+        fn () => new OAuthEndpointChoice('p', ['a.test'], '/t?x=1'),
+    ] as $bad) {
+        expect(afinaOAuthCatch($bad))->toBeInstanceOf(InvalidArgumentException::class);
+    }
+});

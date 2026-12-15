@@ -84,11 +84,18 @@ final class ConnectionSources
         return $profile;
     }
 
-    /** Null when the answering source accepts a new grant or does not judge grants (OAuth\GrantVetoingConnectionSource), else its reason. */
-    public function acceptGrant(Connection $connection, array $claims): ?string
+    /**
+     * Null when the answering source accepts a new grant or does not judge grants (OAuth\TokenEndpointVetoingConnectionSource,
+     * else OAuth\GrantVetoingConnectionSource), else its reason. $tokenUrl is the token URL the redirect back picked, if any.
+     */
+    public function acceptGrant(Connection $connection, array $claims, ?string $tokenUrl = null): ?string
     {
         [$source] = $this->find($connection->provider());
-        $reason = $source instanceof OAuth\GrantVetoingConnectionSource ? $source->acceptGrant($connection, $claims) : null;
+        $reason = match (true) {
+            $source instanceof OAuth\TokenEndpointVetoingConnectionSource => $source->acceptGrantFrom($connection, $claims, $tokenUrl),
+            $source instanceof OAuth\GrantVetoingConnectionSource => $source->acceptGrant($connection, $claims),
+            default => null,
+        };
 
         return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
     }

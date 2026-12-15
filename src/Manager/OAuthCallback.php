@@ -24,6 +24,9 @@ final class OAuthCallback
     /** A longer query string is no OAuth redirect back: the bounce refuses it. */
     public const MAX_QUERY = 4096;
 
+    /** How many parameters besides PARAMS the bounce passes on. */
+    public const MAX_EXTRA = 8;
+
     /** The absolute redirect URI, or '' when the site has no absolute URL to build it from. */
     public static function url(): string
     {
@@ -68,7 +71,10 @@ final class OAuthCallback
     }
 
     /**
-     * The query the bounce passes on: the known parameters with a string value, in a fixed order.
+     * The query the bounce passes on: the known parameters with a string value, in a fixed order, then up to
+     * MAX_EXTRA others with a short lowercase name and a string value, such as Zoho's `accounts-server`. The bounce
+     * knows no connection before the state is checked, so it cannot ask a profile which ones it declared; the module
+     * route reads only the parameters the connection's profile declares (OAuthProfile::$tokenEndpoint).
      *
      * @param array<string, mixed> $query
      * @param list<string> $extra parameters a provider is known to add to its redirect back
@@ -81,6 +87,16 @@ final class OAuthCallback
         foreach (array_unique([...self::PARAMS, ...$extra]) as $name) {
             if (isset($query[$name]) && is_string($query[$name])) {
                 $out[$name] = $query[$name];
+            }
+        }
+
+        $more = 0;
+
+        foreach ($query as $name => $value) {
+            if ($more < self::MAX_EXTRA && is_string($name) && !isset($out[$name]) && is_string($value)
+                && preg_match('/^[a-z][a-z0-9_-]{0,63}$/D', $name) === 1) {
+                $out[$name] = $value;
+                $more++;
             }
         }
 
