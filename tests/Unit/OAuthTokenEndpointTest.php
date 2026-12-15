@@ -342,3 +342,16 @@ it('still stores a grant when only the status changed while it was verified', fu
     expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED)
         ->and($this->server->calls('/oauth/revoke'))->toBe([]);
 });
+
+it('counts the expiry from the code exchange, not from when a slow verification ends', function () {
+    Carbon::setTestNow('2026-12-15 10:00:00');
+    $exchanged = Carbon::now()->getTimestamp();
+    AfinaDataCentreSource::$verify = static function () {
+        afinaAdvance(600);
+
+        return null;
+    };
+
+    expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and((int) afinaOAuthStored($this->dc)[OAuthCredentials::EXPIRES_AT])->toBe($exchanged + $this->server->ttl);
+});

@@ -245,6 +245,9 @@ final class OAuthConnect
             });
         }
 
+        // expires_in counts from the provider's answer, not from the end of a verification that may take a while.
+        $exchangedAt = Carbon::now()->getTimestamp();
+
         // Outside the lock, since the source may call the service with the new grant; a refusal keeps the stored one.
         // Read again, so a change during the exchange is part of what is verified and later compared.
         $connection = $this->connection($id) ?? $connection;
@@ -256,7 +259,7 @@ final class OAuthConnect
             return new OAuthOutcome(self::GRANT_REFUSED, $id, $connection->status(), detail: $verdict);
         }
 
-        $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;
+        $expiresAt = $grant->expiresIn === null ? null : $exchangedAt + $grant->expiresIn;
 
         // Every check runs again on the connection under the lock the grant is stored under: a newer connect, a disable,
         // another client or a changed binding while the code was exchanged wins over this callback.
