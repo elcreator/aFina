@@ -1891,6 +1891,12 @@ final class Operations
         return $this->access->can('exec_module') && $this->access->can('scommerce_payment_record');
     }
 
+    /** Whether a receipt would reach the connectors; with shop payments off it would stay in the ledger only. */
+    private function takesReceipts(): bool
+    {
+        return $this->app->bound(ManualReceipts::class) && (bool) $this->app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true);
+    }
+
     /**
      * The receipt form of an order page: amount left, currency, methods to choose from. Null when this manager may not
      * record payments, nothing is left to pay, or shop payments are off, so the choice would reach no connector.
@@ -1899,8 +1905,7 @@ final class Operations
      */
     public function orderReceiptForm(object $order, string $locale): ?array
     {
-        return $this->mayRecordReceipts() && $this->app->bound(ManualReceipts::class)
-            && (bool) $this->app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true)
+        return $this->mayRecordReceipts() && $this->takesReceipts()
             ? $this->app->make(ManualReceipts::class)->form($order, $locale) : null;
     }
 
@@ -1919,8 +1924,8 @@ final class Operations
             throw AdminFailure::forbidden($this->translated('aFina::global.receipt_error_permission', [], 'You may not record payments of orders.'));
         }
 
-        if (!$this->app->bound(ManualReceipts::class)) {
-            throw AdminFailure::refused($this->translated('aFina::global.receipt_error_failed', [], 'The payment was not recorded.'));
+        if (!$this->takesReceipts()) {
+            throw AdminFailure::refused($this->translated('aFina::global.receipt_error_off', [], 'The payment was not recorded: payments of the shop are switched off in aFina.'));
         }
 
         $text = static fn (string $key): string => is_scalar($a[$key] ?? null) ? trim((string) $a[$key]) : '';

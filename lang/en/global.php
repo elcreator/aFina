@@ -613,6 +613,8 @@ return [
     'receipt_error_too_much' => 'The amount is more than what is left to pay on this order.',
     'receipt_error_method' => 'Choose how it was paid.',
     'receipt_error_order' => 'The order does not exist any more.',
+    'receipt_error_off' => 'The payment was not recorded: payments of the shop are switched off in aFina.',
+    'receipt_unsaved' => 'The page reloads after that, and your unsaved changes of the order will be lost.',
     'receipt_error_form' => 'Reload the order and try again.',
     'receipt_error_repeated' => 'This form has already recorded a payment with another amount or method. Reload the order and look at its payments.',
     'manual_method_cash' => 'Cash',

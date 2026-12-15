@@ -1709,4 +1709,10 @@ it('shows no form while shop payments are off', function () {
 
     $this->app['config']->set('cms.settings.aFina.scommerce.shop_payments', false);
     expect(afinaReceiptForm($order))->toBeNull();
+
+    // A page opened before that still has the form.
+    $late = afinaManagerRoute('POST', '/scommerce/receipts', ['order' => $order->id, 'amount' => '49.90', 'method' => 'cash', 'nonce' => AFINA_RECEIPT_NONCE, '_token' => AFINA_MANAGER_TOKEN]);
+    expect($late->getStatusCode())->toBeGreaterThanOrEqual(400)
+        ->and($late->getContent())->toContain('switched off in aFina')
+        ->and(DB::table('s_order_payments')->count())->toBe(0);
 });
