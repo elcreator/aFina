@@ -355,3 +355,22 @@ it('counts the expiry from the code exchange, not from when a slow verification 
     expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED)
         ->and((int) afinaOAuthStored($this->dc)[OAuthCredentials::EXPIRES_AT])->toBe($exchanged + $this->server->ttl);
 });
+
+it('has the public bounce refuse a forwarded parameter that arrives as an array instead of dropping it', function (string $query) {
+    $response = (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?' . $query));
+
+    expect($response->getStatusCode())->toBe(400)
+        ->and($response->headers->get('Content-Type'))->toStartWith('text/plain')
+        ->and((string) $response->getContent())->not->toContain('location.replace')
+        ->and((string) $response->getContent())->not->toContain('oauth/callback');
+})->with([
+    'declared' => ['state=s&code=c&accounts-server[]=https%3A%2F%2Fauth.provider.eu'],
+    'code' => ['state=s&code[]=c'],
+    'state' => ['state[]=s&code=c'],
+]);
+
+it('has the public bounce ignore an undeclared parameter that arrives as an array', function () {
+    $response = (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?state=s&code=c&other[]=x'));
+
+    expect($response->getStatusCode())->toBe(200);
+});

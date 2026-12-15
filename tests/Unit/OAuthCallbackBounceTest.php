@@ -104,7 +104,7 @@ it('passes on an authorization code longer than 4 KiB', function () {
 
 it('escapes the passed parameters in the attribute, the link and the script', function () {
     $hostile = '"></a></script><script>alert(1)</script>&x=\'';
-    $response = afinaBounce('/afina/oauth/callback?' . http_build_query(['state' => $hostile, 'error' => 'access_denied', 'error_description' => 'a&b', 'code' => ['x']]));
+    $response = afinaBounce('/afina/oauth/callback?' . http_build_query(['state' => $hostile, 'error' => 'access_denied', 'error_description' => 'a&b']));
     $page = (string) $response->getContent();
     parse_str((string) parse_url(afinaBounceTarget($response), PHP_URL_QUERY), $query);
 

@@ -21,7 +21,7 @@
   own Referer (Zoho: `accounts.zoho.eu`), which the manager refuses, so the connection stayed not connected. The
   redirect URI is now the public `afina/oauth/callback` under the site URL: a page without a Referer (meta tag, since a
   server may override the header) that passes the standard OAuth parameters and those registered sources declare
-  (nothing else) on to the module route, which checks the
+  (nothing else, and a page with one of them sent as an array is refused) on to the module route, which checks the
   manager's session and the state as before. A connect started with the module route still finishes, a client from
   dynamic registration is registered again on the next connect, and `aCloudflare.CollectBypass` lists the path.
   `oauth.callback_url` still overrides the default; the page returns the browser to the manager host the connect

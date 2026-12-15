@@ -75,6 +75,24 @@ final class OAuthCallback
     }
 
     /**
+     * Whether a parameter the bounce would pass on came as something else than a string (`code[]=…`): dropping it
+     * would let the module route finish without it, such as at the default token endpoint.
+     *
+     * @param array<string, mixed> $query
+     * @param list<string> $declared
+     */
+    public static function malformed(array $query, array $declared = []): bool
+    {
+        foreach (array_unique([...self::PARAMS, ...$declared]) as $name) {
+            if (array_key_exists($name, $query) && !is_string($query[$name])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * The query the bounce passes on: PARAMS and the declared parameters with a string value, in a fixed order, and
      * nothing else. The bounce knows no connection before the state is checked, so the declared ones are those of
      * every registered source; the module route reads only those the connection's profile declares.

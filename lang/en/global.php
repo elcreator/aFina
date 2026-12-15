@@ -207,6 +207,7 @@ return [
     'oauth_bounce_continue' => 'Continue',
     'oauth_bounce_no_manager' => 'The site has no absolute manager URL to continue the connect at.',
     'oauth_bounce_too_long' => 'The address is too long for a redirect back from an OAuth provider.',
+    'oauth_bounce_malformed' => 'The redirect back from the OAuth provider is malformed. Connect again from the connection.',
     'oauth_outcome_connected' => 'Connected. The connection was checked; its status is shown below.',
     'oauth_outcome_not_found' => 'The connection no longer exists.',
     'oauth_outcome_disabled' => 'The connection is disabled: enable it, then connect.',

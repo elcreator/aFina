@@ -32,13 +32,19 @@ final class OAuthBounceController
             return self::plain($ui->t('oauth_bounce_too_long'), 400);
         }
 
+        $declared = self::declared($app);
+
+        if (OAuthCallback::malformed($request->query->all(), $declared)) {
+            return self::plain($ui->t('oauth_bounce_malformed'), 400);
+        }
+
         $target = self::started($app, $request->query->get('state')) ?? OAuthCallback::managerUrl($this->managerUrl);
 
         if ($target === '') {
             return self::plain($ui->t('oauth_bounce_no_manager'), 404);
         }
 
-        $query = OAuthCallback::forward($request->query->all(), self::declared($app));
+        $query = OAuthCallback::forward($request->query->all(), $declared);
         $url = $query === [] ? $target : $target . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
         $attr = htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $json = json_encode($url, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
