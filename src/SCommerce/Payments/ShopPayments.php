@@ -57,11 +57,17 @@ final class ShopPayments
     /** A committed ledger row sCommerce reported; $created is false for a status change. */
     public function reported(int $rowId, bool $created): void
     {
-        if (!$this->enabled || $rowId <= 0) {
+        if ($rowId <= 0) {
             return;
         }
 
         $cursor = $this->checkpoints->get(self::scope())->cursor ?? [];
+
+        if (!$this->enabled) {
+            $this->skipPaid($cursor);
+
+            return;
+        }
 
         if ($cursor === []) {
             if (!$created) {
@@ -89,10 +95,7 @@ final class ShopPayments
         $cursor = $this->checkpoints->get(self::scope())->cursor ?? [];
 
         if (!$this->enabled) {
-            // What is paid while this is off stays out when it is switched on again.
-            if ($cursor !== []) {
-                $this->checkpoints->locked(self::scope(), fn () => $this->baseline());
-            }
+            $this->skipPaid($cursor);
 
             return 0;
         }
@@ -111,20 +114,26 @@ final class ShopPayments
             ->orderBy('updated_at')->orderBy('id')->limit(max(1, $limit))->get();
         $recorded = 0;
         $next = null;
+        $failed = false;
 
         foreach ($rows as $row) {
             try {
                 $recorded += $this->record($row, $cursor) ? 1 : 0;
             } catch (\Throwable $e) {
-                $this->logger->warning('aFina could not record a sCommerce payment; the next scan retries it.', ['ledger_row' => (int) $row->id, 'exception' => $e::class]);
+                // The later rows are still tried, but the next scan starts again at this one. Logged once per scan.
+                if (!$failed) {
+                    $this->logger->warning('aFina could not record a sCommerce payment; the next scan retries it.', ['ledger_row' => (int) $row->id, 'exception' => $e::class]);
+                }
 
-                break;
+                $failed = true;
             }
 
-            $next = ['updated_at' => SCommerceAdapter::keysetTime($row->updated_at), 'id' => (int) $row->id];
+            if (!$failed) {
+                $next = ['updated_at' => SCommerceAdapter::keysetTime($row->updated_at), 'id' => (int) $row->id];
+            }
         }
 
-        if ($rows->isEmpty() || ($next !== null && $next['id'] === (int) $rows->last()->id && $rows->count() < max(1, $limit))) {
+        if (!$failed && $rows->count() < max(1, $limit)) {
             $next = ['updated_at' => Carbon::now()->subSeconds(self::OVERLAP_SECONDS)->format('Y-m-d H:i:s'), 'id' => 0];
         }
 
@@ -140,7 +149,8 @@ final class ShopPayments
     {
         // An older row counts when the money arrived later, e.g. a pending transfer.
         $new = (int) $row->id > (int) $cursor['baseline_id']
-            || ($row->captured_at !== null && SCommerceAdapter::keysetTime($row->captured_at) > (string) $cursor['baseline_at']);
+            || ($row->captured_at !== null && SCommerceAdapter::keysetTime($row->captured_at) >= (string) $cursor['baseline_at']
+                && !in_array((int) $row->id, (array) ($cursor['baseline_captured'] ?? []), true));
 
         if (!$new || $row->status !== 'captured' || !in_array($row->kind, self::KINDS, true) || (float) $row->amount <= 0
             || $row->provider === self::CONTAINER_DEPOSIT || $this->writtenByAfina($row)) {
@@ -159,7 +169,7 @@ final class ShopPayments
         $capturedAt = $row->captured_at === null ? $now : Carbon::parse($row->captured_at)->min($now);
 
         try {
-            return !DB::transaction(fn () => $this->payments->capture(new InternalCapture(
+            $capture = new InternalCapture(
                 source: self::SOURCE,
                 reference: $reference,
                 money: SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency)),
@@ -169,13 +179,15 @@ final class ShopPayments
                 orderLocalId: (string) $order->getKey(),
                 methodCode: $this->methodCode($order, strtolower(trim((string) $row->provider))),
                 occurredAt: Timestamp::format($capturedAt),
-            )))->duplicate();
+            );
         } catch (FinanceException|MoneyException $e) {
-            // Repeating would not help, so the scan goes on to the next row.
+            // The row itself is wrong, so repeating would not help. What capture() refuses may be the setup: that is retried.
             $this->logger->warning('aFina cannot record a sCommerce payment: ' . $e->getMessage(), ['ledger_row' => (int) $row->id]);
 
             return false;
         }
+
+        return !DB::transaction(fn () => $this->payments->capture($capture))->duplicate();
     }
 
     /**
@@ -188,14 +200,22 @@ final class ShopPayments
         $key = trim((string) (OrderMapper::json($order->getAttributes()['payment_info'] ?? null)['method'] ?? ''));
         $methods = DB::table('s_payment_methods')->get(['name', 'identifier']);
         $own = $methods->first(static fn ($m) => $m->name . $m->identifier === $key);
-        $known = $methods->first(static fn ($m) => in_array($provider, [strtolower($m->name), strtolower($m->name . $m->identifier)], true));
+        $exact = $methods->first(static fn ($m) => (string) $m->identifier !== '' && strtolower($m->name . $m->identifier) === $provider);
+        // sCommerce itself writes the name only, which several methods may share.
+        $named = $methods->filter(static fn ($m) => strtolower($m->name) === $provider);
 
-        if ($key === '' || str_starts_with($key, CheckoutPayments::NAME . '_') || $own?->name === CheckoutPayments::NAME
-            || ($provider !== self::MANUAL && $known !== null && $known->name !== $own?->name)) {
-            return $provider !== '' ? $provider : self::MANUAL;
-        }
+        $code = match (true) {
+            $exact !== null => $exact->name . $exact->identifier,
+            $named->isNotEmpty() && !$named->contains('name', $own?->name) => $named->count() === 1 ? $named->first()->name . $named->first()->identifier : $named->first()->name,
+            $key === '' || str_starts_with($key, CheckoutPayments::NAME . '_') || $own?->name === CheckoutPayments::NAME => $provider,
+            default => $key,
+        };
 
-        return strlen($key) <= 64 ? $key : $provider;
+        return match (true) {
+            $code === '' => self::MANUAL,
+            strlen($code) > 64 => $provider,
+            default => $code,
+        };
     }
 
     /** By the ids aFina leaves in the row, or by a capture of this order with the row's reference. */
@@ -218,6 +238,18 @@ final class ShopPayments
             ->exists();
     }
 
+    /**
+     * While this is off: what is paid now stays out when it is switched on again.
+     *
+     * @param array<string, mixed> $cursor
+     */
+    private function skipPaid(array $cursor): void
+    {
+        if ($cursor !== []) {
+            $this->checkpoints->locked(self::scope(), fn () => $this->baseline());
+        }
+    }
+
     /** @return array<string, mixed> the stored cursor, also when another process began first */
     private function begin(?int $upTo = null): array
     {
@@ -229,7 +261,15 @@ final class ShopPayments
     {
         $now = Carbon::now()->format('Y-m-d H:i:s');
 
-        return ['baseline_id' => $upTo ?? (int) $this->rows()->max('id'), 'baseline_at' => $now, 'updated_at' => $now, 'id' => 0];
+        return [
+            'baseline_id' => $upTo ?? (int) $this->rows()->max('id'),
+            'baseline_at' => $now,
+            // Times have whole seconds: these were captured in this one already, any other row of it only later.
+            'baseline_captured' => $this->rows()->where('status', 'captured')->where('captured_at', '>=', $now)
+                ->when($upTo !== null, static fn ($q) => $q->where('id', '<=', $upTo))->pluck('id')->map(static fn ($id) => (int) $id)->all(),
+            'updated_at' => $now,
+            'id' => 0,
+        ];
     }
 
     private function rows(): Builder

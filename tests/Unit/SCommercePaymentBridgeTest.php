@@ -1339,6 +1339,14 @@ function afinaShopScan(): int
     return Container::getInstance()->make(ShopPayments::class)->scan();
 }
 
+function afinaShopImport(?InternalPayments $payments = null, bool $enabled = true): ShopPayments
+{
+    $app = Container::getInstance();
+
+    return new ShopPayments(FakeOrderPayment::class, $app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), $payments ?? $app->make(InternalPayments::class),
+        $app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class), $app->make(LoggerInterface::class), $enabled);
+}
+
 it('turns an order marked paid in sCommerce into one capture with the method of the order, and pays it once', function () {
     foreach (['cash', 'bank_invoice'] as $name) {
         afinaShopMethod($name);
@@ -1365,6 +1373,7 @@ it('turns an order marked paid in sCommerce into one capture with the method of 
 it('takes the method sCommerce names, and never an aFina one', function (?string $method, string $provider, string $expected) {
     afinaShopMethod('cash');
     afinaShopMethod('cash', '_cheque');
+    afinaShopMethod('cash', '_voucher');
     afinaShopMethod('bank_invoice');
     afinaShopMethod('liqpay');
     afinaShopMethod('afina', '_0192a4f0_card');
@@ -1375,7 +1384,9 @@ it('takes the method sCommerce names, and never an aFina one', function (?string
 })->with([
     'marked paid' => ['cash', 'manual', 'cash'],
     'a second method of the same type' => ['cash_cheque', 'cash', 'cash_cheque'],
-    'another method than the order has' => ['bank_invoice', 'cash', 'cash'],
+    'another method than the order has' => ['bank_invoice', 'liqpay', 'liqpay'],
+    'another method of the same type' => ['cash_cheque', 'cash_voucher', 'cash_voucher'],
+    'a name several methods share' => ['bank_invoice', 'cash', 'cash'],
     'a gateway of sCommerce' => ['liqpay', 'liqpay', 'liqpay'],
     'a gateway with its own ledger key' => ['liqpay', 'liqpay-live', 'liqpay'],
     'an aFina method, marked paid by hand' => ['afina_0192a4f0_card', 'manual', 'manual'],
@@ -1451,16 +1462,42 @@ it('records a test order as a test payment, and goes on after a row it cannot re
         ->and(array_column($this->log->records, 'message'))->toHaveCount(1);
 });
 
-it('keeps what was paid while it was switched off out for good', function () {
+it('counts an old row paid in the very second of the first scan', function () {
+    Carbon::setTestNow('2026-12-15 10:00:00');
+    afinaShopRow(afinaBridgeOrder(), report: false);
+    $row = afinaShopRow(afinaBridgeOrder(), ['status' => 'pending'], report: false);
+    afinaShopScan();
+    DB::table('s_order_payments')->where('id', $row)->update(['status' => 'captured', 'captured_at' => '2026-12-15 10:00:00']);
+    afinaShopScan();
+
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $row]);
+});
+
+it('retries a payment the setup refused, without holding back the next one', function () {
     afinaShopScan();
     afinaAdvance(60);
-    $off = new ShopPayments(FakeOrderPayment::class, $this->app->make(\Elcreator\aFina\SCommerce\SCommerceAdapter::class), $this->app->make(InternalPayments::class),
-        $this->app->make(\Elcreator\aFina\Checkpoints\CheckpointRepository::class), enabled: false);
+    $first = afinaShopRow(afinaBridgeOrder(), report: false);
+    $second = afinaShopRow(afinaBridgeOrder(), report: false);
+    // The source not registered stands for any setup the owner can repair.
+    $bare = new InternalPayments(new ProviderRegistry($this->app), $this->app->make(\Elcreator\aFina\Events\EventPublisher::class));
+    $broken = afinaShopImport($bare);
+
+    expect($broken->scan())->toBe(0);
+    afinaAdvance(3600);
+
+    expect(afinaShopScan())->toBe(2)
+        ->and(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $first, 'ledger:' . $second])
+        ->and($this->log->records)->toHaveCount(1);
+});
+
+it('keeps what was paid while it was switched off out for good', function (bool $scanned) {
+    afinaShopScan();
+    afinaAdvance(60);
+    $off = afinaShopImport(enabled: false);
     $row = afinaShopRow(afinaBridgeOrder(), report: false);
-    $off->reported($row, true);
-    $off->scan();
+    $scanned ? $off->scan() : $off->reported($row, true);
     afinaAdvance(60);
     afinaShopScan();
 
     expect(afinaShopCaptures())->toBe([]);
-});
+})->with(['seen by the scan' => true, 'on again before a scan' => false]);
