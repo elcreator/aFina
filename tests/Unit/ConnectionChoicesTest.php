@@ -98,6 +98,15 @@ it('refuses choices on a field that is not a string bound after connect', functi
         expect($make)->toThrow(ConnectionException::class, 'Choices after connect');
     }
 
+    $choosing = new ConnectionField('c', boundAfterConnect: true, choicesAfterConnect: true);
+
+    foreach ([
+        fn () => new ConnectionField('l', 'list', items: $choosing),
+        fn () => new ConnectionField('o', 'object', fields: [$choosing]),
+    ] as $nested) {
+        expect($nested)->toThrow(ConnectionException::class, 'top-level');
+    }
+
     expect((new ConnectionField('a', boundAfterConnect: true, choicesAfterConnect: true))->toArray())->toMatchArray(['choices_after_connect' => true])
         ->and((new ConnectionField('a', boundAfterConnect: true))->toArray())->not->toHaveKey('choices_after_connect');
 });

@@ -79,6 +79,10 @@ final readonly class ConnectionField
             throw new ConnectionException("Items belong to list fields only and are never secret ({$key}).");
         }
 
+        if ($items?->choicesAfterConnect) {
+            throw new ConnectionException("Choices after connect belong to top-level fields only ({$key}).");
+        }
+
         if ($fields !== [] && $type !== 'object') {
             throw new ConnectionException("Fields belong to object fields only ({$key}).");
         }
@@ -96,6 +100,10 @@ final readonly class ConnectionField
         foreach ($fields as $field) {
             if (!$field instanceof self || $field->secret || isset($keys[$field->key])) {
                 throw new ConnectionException("Object field {$key}: invalid, secret or duplicate field.");
+            }
+
+            if ($field->choicesAfterConnect) {
+                throw new ConnectionException("Choices after connect belong to top-level fields only ({$key}).");
             }
 
             $keys[$field->key] = true;
