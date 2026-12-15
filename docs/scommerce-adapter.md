@@ -321,6 +321,41 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
   button.
 
+## Payments the shop takes itself
+
+sCommerce has payment methods of its own, such as cash, bank transfer or its own gateways, and they work without aFina.
+aFina turns the money they bring into the same `PaymentCaptured` a payment through aFina makes, so accounting and ERP
+connectors see every paid order. It needs no setup; `scommerce.shop_payments` in `config/aFina.php` switches it off.
+
+**What counts.** Every captured row of the sCommerce payments ledger that aFina did not write:
+
+| In sCommerce | The ledger row |
+| --- | --- |
+| The order's payment status set to Paid, or "Paid" for several orders | provider `manual` |
+| "Record payment" on the order, also for a part of the total | provider is the method's name |
+| A method that settles the order on a status (`settle_on_statuses`) | provider is the method's name |
+| A gateway of sCommerce | provider is the gateway's key |
+
+It is an [internal payment](finance.md#internal-payment-sources) of the source `scommerce` with the reference
+`ledger:<row id>`. The sCommerce ledger gets no second row. A refund, a payment marked unpaid again and returned
+packaging (`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`.
+
+**How it was paid.** `method_code` is the checkout key sCommerce has, the same as `payment_method.code` of the order
+snapshot, so one mapping serves both. aFina has no list of its own:
+
+- An order marked paid has the method the customer chose, because sCommerce stores nothing else. When a customer who
+  chose a transfer paid in cash, sCommerce still says transfer.
+- A row of another sCommerce method than the order's has that method.
+- An order without a method, or with an aFina method but paid past aFina, has the code `manual`. Map it, or the
+  connectors that need a mapping wait for it.
+- To tell cheques apart, add a payment method for them in sCommerce and map its key in the connectors.
+- A sale on credit is not a payment: the order stays unpaid and nothing is sent until the money arrives. A connector
+  may act on the order itself, as aZoho does with the trigger `on_order` for the method.
+
+**When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
+run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a
+payment made in the first minute is not taken for an old one. What is paid while the option is off is not sent later.
+
 ## Video
 
 Clips on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand, listed in [Videos](videos.md):
