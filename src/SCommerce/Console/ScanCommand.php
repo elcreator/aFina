@@ -16,12 +16,12 @@ class ScanCommand extends Command
 
     protected $description = 'Publish sCommerce order changes that no observer, hook or domain event reported.';
 
-    /** @param ShopPayments|null $shop null without Finance or the payment methods of sCommerce, which bind it */
-    public function handle(OrderScanner $scanner, ?ShopPayments $shop = null): int
+    public function handle(OrderScanner $scanner): int
     {
         $limit = max(1, (int) $this->option('limit'));
         $published = $scanner->scan($limit);
-        $payments = $shop?->scan($limit) ?? 0;
+        // Bound only with Finance and the payment methods of sCommerce; injected, it would fail the order scan without them.
+        $payments = $this->laravel?->bound(ShopPayments::class) ? $this->laravel->make(ShopPayments::class)->scan($limit) : 0;
         $this->info("[afina:scommerce:scan] published {$published}" . ($payments > 0 ? ", payments {$payments}" : '') . '.');
 
         return self::SUCCESS;

@@ -1437,6 +1437,45 @@ it('starts at the first new payment when that comes before the first scan', func
     expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $id]);
 });
 
+it('counts an old row whose payment is the first thing reported, and nothing paid before it', function () {
+    Carbon::setTestNow('2026-12-15 10:00:00');
+    afinaShopRow(afinaBridgeOrder(), report: false);
+    $row = afinaShopRow(afinaBridgeOrder(), ['status' => 'pending'], report: false);
+    afinaShopRow(afinaBridgeOrder(), report: false);
+    $events = $this->app->make('events');
+
+    // A row of long ago whose status changes is no new payment.
+    DB::table('s_order_payments')->insert(['order_id' => 1, 'sequence' => 9, 'kind' => 'manual', 'status' => 'captured', 'amount' => 5, 'currency' => 'EUR',
+        'provider' => 'cash', 'provider_ref' => 'old', 'captured_at' => '2026-01-01 10:00:00', 'updated_at' => '2026-12-15 10:00:00']);
+    $events->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => (int) DB::table('s_order_payments')->max('id')]]);
+
+    DB::table('s_order_payments')->where('id', $row)->update(['status' => 'captured', 'captured_at' => '2026-12-15 10:00:00', 'updated_at' => '2026-12-15 10:00:00']);
+    $events->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+    afinaShopScan();
+
+    expect(array_column(afinaShopCaptures(), 'provider_ref'))->toBe(['ledger:' . $row]);
+});
+
+it('scans orders through the console with and without the payment import', function (bool $bound) {
+    if (!$bound) {
+        unset($this->app[ShopPayments::class]);
+    } else {
+        afinaShopScan();
+        afinaAdvance(60);
+        afinaShopRow(afinaBridgeOrder(), report: false);
+    }
+    $command = $this->app->make(\Elcreator\aFina\SCommerce\Console\ScanCommand::class);
+    $command->setLaravel($this->app);
+    $input = new \Symfony\Component\Console\Input\ArrayInput([], $command->getDefinition());
+    $out = new \Symfony\Component\Console\Output\BufferedOutput();
+    $command->setInput($input);
+    $command->setOutput(new \Illuminate\Console\OutputStyle($input, $out));
+
+    // Through the container, as Laravel injects the arguments of a command.
+    expect($this->app->call([$command, 'handle']))->toBe(0)
+        ->and(str_contains($out->fetch(), 'payments 1'))->toBe($bound);
+})->with(['bound' => true, 'without Finance' => false]);
+
 it('finds by the scan a payment no event reported, in pages', function () {
     afinaShopScan();
     $ids = [];

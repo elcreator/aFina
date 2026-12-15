@@ -69,20 +69,22 @@ final class ShopPayments
             return;
         }
 
+        $row = $this->rows()->where('id', $rowId)->first();
+
+        if ($row === null) {
+            return;
+        }
+
         if ($cursor === []) {
-            if (!$created) {
+            // The first payment came before the first scan: it is new, everything before it is history.
+            if (!$created && ($row->captured_at === null || Carbon::parse($row->captured_at)->lt(Carbon::now()->subSeconds(self::OVERLAP_SECONDS)))) {
                 return;
             }
 
-            // The first payment came before the first scan: it is new, everything before it is history.
-            $cursor = $this->begin($rowId - 1);
+            $cursor = $this->begin($row, $created);
         }
 
-        $row = $this->rows()->where('id', $rowId)->first();
-
-        if ($row !== null) {
-            $this->record($row, $cursor);
-        }
+        $this->record($row, $cursor);
     }
 
     /** @return int captures recorded */
@@ -251,23 +253,28 @@ final class ShopPayments
     }
 
     /** @return array<string, mixed> the stored cursor, also when another process began first */
-    private function begin(?int $upTo = null): array
+    private function begin(?object $first = null, bool $created = false): array
     {
-        return $this->checkpoints->locked(self::scope(), fn (Checkpoint $current) => $current->cursor === [] ? $this->baseline($upTo) : null)->cursor;
+        return $this->checkpoints->locked(self::scope(), fn (Checkpoint $current) => $current->cursor === [] ? $this->baseline($first, $created) : null)->cursor;
     }
 
-    /** @return array<string, mixed> */
-    private function baseline(?int $upTo = null): array
+    /**
+     * @param object|null $first a ledger row that is new already: $created now, or an older one paid now
+     * @return array<string, mixed>
+     */
+    private function baseline(?object $first = null, bool $created = false): array
     {
         $now = Carbon::now()->format('Y-m-d H:i:s');
+        $at = $first === null || $first->captured_at === null ? $now : min($now, SCommerceAdapter::keysetTime($first->captured_at));
+        $upTo = $first !== null && $created ? (int) $first->id - 1 : (int) $this->rows()->max('id');
 
         return [
-            'baseline_id' => $upTo ?? (int) $this->rows()->max('id'),
-            'baseline_at' => $now,
-            // Times have whole seconds: these were captured in this one already, any other row of it only later.
-            'baseline_captured' => $this->rows()->where('status', 'captured')->where('captured_at', '>=', $now)
-                ->when($upTo !== null, static fn ($q) => $q->where('id', '<=', $upTo))->pluck('id')->map(static fn ($id) => (int) $id)->all(),
-            'updated_at' => $now,
+            'baseline_id' => $upTo,
+            'baseline_at' => $at,
+            // Captured since then already, most often in this very second; any other row is paid only later.
+            'baseline_captured' => $this->rows()->where('status', 'captured')->where('captured_at', '>=', $at)->where('id', '<=', $upTo)
+                ->when($first !== null, static fn ($q) => $q->where('id', '!=', $first->id))->pluck('id')->map(static fn ($id) => (int) $id)->all(),
+            'updated_at' => $at,
             'id' => 0,
         ];
     }
