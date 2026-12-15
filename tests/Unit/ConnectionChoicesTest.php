@@ -269,3 +269,20 @@ it('reaches choices beyond the display limit by search and offset, and says the 
         ->and(array_column($rest['choices'], 'value')[0])->toBe('501')->and(count($rest['choices']))->toBe(100)
         ->and($found['choices'])->toBe([['value' => '590', 'label' => 'Org 590']])->and($found['total'])->toBe(1)->and($found['incomplete'])->toBeFalse();
 });
+
+it('offers a text input and says so when the list is longer than the display limit, never marking a value past it unlisted', function () {
+    $c = afinaChoicesConnection();
+    AfinaChoicesSource::$many = ConnectionSources::MAX_CHOICES + 100;
+    \Illuminate\Support\Facades\DB::table('afina_connections')->where('id', $c->id())->update(['config' => json_encode(['label' => 'x', 'organization_id' => '550'])]);
+
+    $form = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $c->id()])->getContent();
+    [$code, $out] = afinaRunCommand(new ConnectionChoicesCommand(), ['connection' => $c->id(), 'field' => 'organization_id', '--search' => 'Org 59'], afinaConnections());
+    [, $all] = afinaRunCommand(new ConnectionChoicesCommand(), ['connection' => $c->id(), 'field' => 'organization_id'], afinaConnections());
+    $tool = afinaMcpCall(ConnectionChoicesTool::class, ['connection' => $c->id(), 'field' => 'organization_id', 'offset' => 500]);
+
+    expect($form)->toContain('<input type="text" name="config[organization_id]" value="550"')->toContain('Showing 500 of 600 choices')
+        ->not->toContain('not in the provider')
+        ->and($out)->toContain("590\tOrg 590")->not->toContain('Incomplete list')
+        ->and($all)->toContain('Incomplete list: 500 shown from offset 0 of 600')
+        ->and($tool['data']['total'])->toBe(600)->and($tool['data']['incomplete'])->toBeTrue()->and(count($tool['data']['choices']))->toBe(100);
+});

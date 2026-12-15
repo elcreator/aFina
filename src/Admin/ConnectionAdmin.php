@@ -91,8 +91,8 @@ final class ConnectionAdmin
     /**
      * The values the provider offers for a field chosen after connect, read from the service now. Read only; needs afina_manage.
      *
-     * @param array<string, mixed> $a `connection`, `field`
-     * @return array{connection: string, field: string, choices: list<array{value: string, label: string}>}
+     * @param array<string, mixed> $a `connection`, `field`, optional `search` and `offset` to reach choices past the display limit
+     * @return array{connection: string, field: string, choices: list<array{value: string, label: string}>, total: int, offset: int, incomplete: bool}
      */
     public function choices(array $a): array
     {
@@ -100,7 +100,10 @@ final class ConnectionAdmin
         $id = $this->required($a, 'connection', 64);
         $field = $this->required($a, 'field', 64);
 
-        return ['connection' => $id, 'field' => $field, 'choices' => $this->call(fn (ConnectionManager $m) => $m->fieldChoices($id, $field))];
+        $search = is_string($a['search'] ?? null) ? mb_substr($a['search'], 0, 100) : '';
+        $page = $this->call(fn (ConnectionManager $m) => $m->choicePage($id, $field, $search, is_numeric($a['offset'] ?? null) ? (int) $a['offset'] : 0));
+
+        return ['connection' => $id, 'field' => $field] + $page;
     }
 
     /**
@@ -111,7 +114,9 @@ final class ConnectionAdmin
     private function choicesState(string $id, string $field): array
     {
         try {
-            return ['choices' => $this->manager()->fieldChoices($id, $field)];
+            $page = $this->manager()->choicePage($id, $field);
+
+            return ['choices' => $page['choices'], 'choices_total' => $page['total'], 'choices_incomplete' => $page['incomplete']];
         } catch (ConnectionRefused $e) {
             return $e->reason === ConnectionRefused::NOT_CONNECTED
                 ? ['choices_pending' => true]

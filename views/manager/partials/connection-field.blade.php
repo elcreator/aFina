@@ -18,6 +18,16 @@
         @if(isset($field['choices']))
             {{-- Offered by the provider once connected; the stored value stays selectable even when it is no longer listed. --}}
             @php $listed = array_column($field['choices'], 'label', 'value'); @endphp
+            @if($field['choices_incomplete'] ?? false)
+                {{-- Past the display limit: a text input with suggestions, checked against the full list on save. --}}
+                <input type="text" name="{{ $name }}" value="{{ $value }}" list="{{ $name }}-choices" maxlength="191" autocomplete="off">
+                <datalist id="{{ $name }}-choices">
+                    @foreach($field['choices'] as $choice)
+                        <option value="{{ $choice['value'] }}">{{ $choice['label'] }}</option>
+                    @endforeach
+                </datalist>
+                <span class="af-small">{{ $ui->t('ui_connection_choices_incomplete', ['shown' => count($field['choices']), 'total' => $field['choices_total']]) }}</span>
+            @else
             <select name="{{ $name }}">
                 <option value=""></option>
                 @if($value !== null && $value !== '' && !isset($listed[$value]))
@@ -27,6 +37,7 @@
                     <option value="{{ $choice['value'] }}" @if($value === $choice['value']) selected @endif>{{ $choice['label'] }} ({{ $choice['value'] }})</option>
                 @endforeach
             </select>
+            @endif
         @else
             {{-- No list to choose from: the stored value is posted back unchanged, so saving the form does not drop it. --}}
             @if($value !== null && $value !== '')<input type="hidden" name="{{ $name }}" value="{{ $value }}">@endif
