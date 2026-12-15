@@ -10,6 +10,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -316,6 +317,21 @@ final class ModuleController
             'Content-Security-Policy' => "default-src 'none'; sandbox",
             'Cache-Control' => 'no-store',
         ]);
+    }
+
+    /** From the form on sCommerce's order page ({@see OrderReceiptForm}); answers in JSON. */
+    public function orderReceipt(Request $request): JsonResponse
+    {
+        $in = $request->request->all();
+        $ui = $this->ui($request, 'scommerce', []);
+
+        try {
+            $recorded = $this->operations()->orderReceipt(self::pick($in, ['order', 'amount', 'method', 'note', 'nonce']));
+        } catch (AdminFailure $e) {
+            return new JsonResponse(['success' => false, 'message' => $e->getMessage()], $e->status, ['Cache-Control' => 'no-store']);
+        }
+
+        return new JsonResponse(['success' => true, 'message' => $ui->t('receipt_saved')] + $recorded, 200, ['Cache-Control' => 'no-store']);
     }
 
     // ---------------------------------------------------------------- rendering

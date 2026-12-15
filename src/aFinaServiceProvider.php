@@ -77,6 +77,7 @@ use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Elcreator\aFina\Manager\OrderReceiptForm;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -389,7 +390,30 @@ class aFinaServiceProvider extends ServiceProvider
     {
         if ($this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
             $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', $this->moduleIcon());
+            $this->registerOrderReceiptForm();
         }
+    }
+
+    /** The form on sCommerce's order page posts to the module's routes, so it comes with them. */
+    private function registerOrderReceiptForm(): void
+    {
+        // Once per container, however often the provider boots.
+        if (!$this->app->bound('events') || $this->app->bound(OrderReceiptForm::class)) {
+            return;
+        }
+
+        $this->app->singleton(OrderReceiptForm::class, static fn ($app) => new OrderReceiptForm($app));
+        $app = $this->app;
+        $app->make('events')->listen(OrderReceiptForm::EVENT, static function (array $params = []) use ($app): ?array {
+            try {
+                return $app->make(OrderReceiptForm::class)->render($params);
+            } catch (\Throwable $e) {
+                // The order page works without the form.
+                self::logger($app)->warning('aFina could not show the payment form on the order page.', ['exception' => $e::class]);
+
+                return null;
+            }
+        });
     }
 
     /** The first of MODULE_ICONS the manager can draw: `svg()` throws on a Tabler name the installed set lacks. */

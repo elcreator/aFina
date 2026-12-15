@@ -150,6 +150,9 @@ return [
         // Payments sCommerce records itself (an order marked paid, cash, a transfer, its own gateways) reach the
         // accounting and ERP connectors like payments taken through aFina.
         'shop_payments' => true,
+        // Methods a manager can choose for money received on an order, besides the active methods of sCommerce: codes,
+        // or code => label. Map them in the connectors like any other method code. One the shop has is not repeated.
+        'manual_methods' => ['cash', 'card', 'cheque'],
     ],
 
     // Order snapshots of any shop adapter.

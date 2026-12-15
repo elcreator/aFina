@@ -438,7 +438,7 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
     expect($declared)->toBe([
         'index' => 'get', 'documentFile' => 'get', 'redeliver' => 'post', 'ignore' => 'post', 'retryNow' => 'post', 'retryCode' => 'post', 'wake' => 'post',
         'mappingSave' => 'post', 'mappingDelete' => 'post',
-        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillRetryFailed' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
+        'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillRetryFailed' => 'post', 'backfillCancel' => 'post', 'orderReceipt' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
         'refundRequestApprove' => 'post', 'paymentCancel' => 'post', 'refundRequestReject' => 'post', 'deadlineWaive' => 'post',
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
@@ -640,6 +640,12 @@ it('registers the module under Modules where the core offers routing modules, un
 
     expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), $icon]])
         ->and(Elcreator\aFina\aFinaServiceProvider::MODULE_ICONS)->toContain($icon);
+
+    // The form on sCommerce's order page comes with the module, once however often the provider boots.
+    $app->instance('events', new Illuminate\Events\Dispatcher($app));
+    $register->invoke($provider);
+    $register->invoke($provider);
+    expect($app['events']->getListeners('evolution.sCommerceManagerAddTabEvent'))->toHaveCount(1);
 
     $app->modules = [];
     $app['config']->set('cms.settings.aFina.manager.enabled', false);

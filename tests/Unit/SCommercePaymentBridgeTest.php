@@ -7,6 +7,7 @@ if (!afinaRealSCommerce()) {
     require_once __DIR__ . '/../Support/SCommerceStubs.php';
 }
 require_once __DIR__ . '/../finance.php';
+require_once __DIR__ . '/../manager.php';
 
 use AfinaTests\Fake\FakeOrder;
 use AfinaTests\Fake\FakeOrderPayment;
@@ -47,6 +48,7 @@ use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Manager\OrderReceiptForm;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\SCommerce\OrderScanner;
 use Elcreator\aFina\SCommerce\Payments\AFinaPaymentMethod;
@@ -54,6 +56,8 @@ use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\LedgerSubscriber;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\Payments\SCommerceLedger;
+use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
+use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
 use Elcreator\aFina\SCommerce\Payments\ShopPayments;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Container\Container;
@@ -1540,3 +1544,158 @@ it('keeps what was paid while it was switched off out for good', function (bool 
 
     expect(afinaShopCaptures())->toBe([]);
 })->with(['seen by the scan' => true, 'on again before a scan' => false]);
+
+// ------------------------------------------------------------ how it was paid, chosen on the order page
+
+const AFINA_RECEIPT_NONCE = '0123456789abcdef0123456789abcdef';
+
+function afinaManualReceipt(FakeOrder $order, string $amount, string $method, string $nonce = AFINA_RECEIPT_NONCE, string $note = ''): array
+{
+    return Container::getInstance()->make(ManualReceipts::class)->record((int) $order->id, $amount, $method, $note, $nonce, 7);
+}
+
+function afinaReceiptRefusal(callable $call): ?string
+{
+    try {
+        $call();
+    } catch (ManualReceiptException $e) {
+        return $e->reason;
+    }
+
+    return null;
+}
+
+/** @return array{view: string}|null */
+function afinaReceiptForm(FakeOrder $order, string $tab = 'order'): ?array
+{
+    return (new OrderReceiptForm(Container::getInstance(), 'https://shop.example.test/manager/'))->render(['currentTab' => $tab, 'dataInput' => ['item' => $order]]);
+}
+
+it('offers the methods of the shop, the own one of the order first, then the extra ones', function () {
+    afinaShopMethod('liqpay');
+    afinaShopMethod('cash');
+    afinaShopMethod('bank_invoice');
+    afinaShopMethod('cash', '_courier');
+    afinaShopMethod('afina', '_0192a4f0_card');
+    afinaShopMethod('giftcard');
+    DB::table('s_payment_methods')->where('name', 'bank_invoice')->update(['active' => false, 'title' => json_encode(['sk' => 'Prevod', 'en' => 'Bank transfer'])]);
+    DB::table('s_payment_methods')->where('name', 'cash')->update(['title' => json_encode(['en' => 'Cash'])]);
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash', 'cheque', 'terminal' => 'Card terminal', 'giftcard', 'Not a code!']);
+    $receipts = $this->app->make(ManualReceipts::class);
+
+    expect(array_map(fn ($m) => $m['label'], $receipts->methods(afinaBridgeOrder(extra: ['payment_info' => ['method' => 'bank_invoice']]), 'sk')))->toBe([
+        'bank_invoice' => 'Prevod', 'liqpay' => 'liqpay', 'cash' => 'Cash (cash)', 'cash_courier' => 'Cash (cash_courier)', 'cheque' => 'Cheque', 'terminal' => 'Card terminal',
+    ])->and($receipts->methods(afinaBridgeOrder()))->not->toHaveKey('bank_invoice');
+});
+
+it('records money by the chosen method and reports that one to the connectors', function (string $method, string $provider) {
+    afinaShopMethod('bank_invoice');
+    afinaShopMethod('cash', '_courier');
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cheque']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(extra: ['payment_info' => ['method' => 'bank_invoice']]);
+    $recorded = afinaManualReceipt($order, '49,90', $method, note: ' receipt 12 ');
+    $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $recorded['payment'], 'orderId' => $order->id]]);
+    afinaShopScan();
+    $row = DB::table('s_order_payments')->where('id', $recorded['payment'])->first();
+
+    expect($recorded['created'])->toBeTrue()
+        ->and([$row->provider, $row->kind, $row->status])->toBe([$provider, 'final', 'captured'])
+        ->and(json_decode($row->metadata, true))->toMatchArray(['method_code' => $method, 'note' => 'receipt 12'])
+        ->and(array_column(afinaShopCaptures(), 'method_code'))->toBe([$method])
+        ->and((int) $order->fresh()->payment_status)->toBe(3);
+})->with([['cheque', 'cheque'], ['cash_courier', 'cash'], ['bank_invoice', 'bank_invoice']]);
+
+it('records a form once, and never more than is left to pay', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    $order = afinaBridgeOrder();
+    $first = afinaManualReceipt($order, '20.00', 'cash');
+    $again = afinaManualReceipt($order, '20.00', 'cash');
+    $other = str_repeat('a', 32);
+
+    expect([$again['payment'], $again['created']])->toBe([$first['payment'], false])
+        ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '29.91', 'cash', $other)))->toBe('too_much')
+        ->and(afinaManualReceipt($order, '29.90', 'cash', $other)['created'])->toBeTrue()
+        ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '0.01', 'cash', str_repeat('b', 32))))->toBe('too_much')
+        ->and(DB::table('s_order_payments')->count())->toBe(2);
+});
+
+it('counts money on its way as received', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    $order = afinaBridgeOrder();
+    afinaShopRow($order, ['amount' => 40.0, 'status' => 'pending'], report: false);
+
+    expect(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '10.00', 'cash')))->toBe('too_much')
+        ->and(afinaManualReceipt($order, '9.90', 'cash')['created'])->toBeTrue();
+});
+
+it('refuses a receipt it cannot record', function (string $amount, string $method, string $nonce, string $reason) {
+    expect(afinaReceiptRefusal(fn () => afinaManualReceipt(afinaBridgeOrder(), $amount, $method, $nonce)))->toBe($reason)
+        ->and(DB::table('s_order_payments')->count())->toBe(0);
+})->with([
+    ['0', 'cash', AFINA_RECEIPT_NONCE, 'amount'],
+    ['-5', 'cash', AFINA_RECEIPT_NONCE, 'amount'],
+    ['1.234', 'cash', AFINA_RECEIPT_NONCE, 'amount'],
+    ['5', 'barter', AFINA_RECEIPT_NONCE, 'method'],
+    ['5', 'afina_0192a4f0_card', AFINA_RECEIPT_NONCE, 'method'],
+    ['5', 'cash', 'x', 'form'],
+]);
+
+it('shows the form on the order page to a manager who may record payments', function () {
+    afinaManagerViews($this->app);
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash', 'cheque']);
+    $order = afinaBridgeOrder();
+    afinaMcpAs(7, ['exec_module']);
+    expect(afinaReceiptForm($order))->toBeNull();
+
+    afinaMcpAs(7, ['exec_module', 'scommerce_payment_record']);
+    $html = afinaReceiptForm($order)['view'];
+    expect($html)->toContain('data-url="/manager/modules/' . md5('aFina') . '/scommerce/receipts"')
+        ->toContain('value="49.90"')->toContain('<option value="cheque">Cheque</option>')->toContain(AFINA_MANAGER_TOKEN)
+        ->not->toContain('<form')->not->toContain(' name=')
+        ->and(afinaReceiptForm($order, 'orders'))->toBeNull()
+        ->and(afinaReceiptForm(new FakeOrder()))->toBeNull();
+
+    afinaManualReceipt($order, '49.90', 'cash');
+    expect(afinaReceiptForm($order->fresh()))->toBeNull();
+});
+
+it('takes the form from the page in JSON, with sCommerce\'s permission and the CSRF token only', function () {
+    afinaManagerViews($this->app);
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cheque']);
+    $order = afinaBridgeOrder();
+    $fields = ['order' => $order->id, 'amount' => '49.90', 'method' => 'cheque', 'nonce' => AFINA_RECEIPT_NONCE];
+    $post = fn (array $f) => afinaManagerRoute('POST', '/scommerce/receipts', $f);
+
+    afinaMcpAs(7, ['exec_module', 'afina_view', 'afina_manage']);
+    expect($post($fields + ['_token' => AFINA_MANAGER_TOKEN])->getStatusCode())->toBe(403);
+
+    afinaMcpAs(7, ['exec_module', 'scommerce_payment_record']);
+    try {
+        $refused = $post($fields)->getStatusCode() >= 400;
+    } catch (\Throwable) {
+        $refused = true;
+    }
+    expect($refused)->toBeTrue()->and(DB::table('s_order_payments')->count())->toBe(0);
+
+    $bad = $post(['amount' => '99'] + $fields + ['_token' => AFINA_MANAGER_TOKEN]);
+    expect([$bad->getStatusCode(), json_decode($bad->getContent(), true)])->toBe([422, ['success' => false, 'message' => 'The amount is more than what is left to pay on this order.']]);
+
+    $ok = $post($fields + ['_token' => AFINA_MANAGER_TOKEN]);
+    expect($ok->getStatusCode())->toBe(200)
+        ->and(json_decode($ok->getContent(), true))->toMatchArray(['success' => true, 'created' => true])
+        ->and(DB::table('s_order_payments')->value('provider'))->toBe('cheque');
+});
+
+it('shows no form while shop payments are off', function () {
+    afinaManagerViews($this->app);
+    afinaMcpAs(7, ['exec_module', 'scommerce_payment_record']);
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    $order = afinaBridgeOrder();
+
+    expect(afinaReceiptForm($order))->not->toBeNull();
+
+    $this->app['config']->set('cms.settings.aFina.scommerce.shop_payments', false);
+    expect(afinaReceiptForm($order))->toBeNull();
+});

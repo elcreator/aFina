@@ -26,6 +26,7 @@ Route::post('/payment-methods/add', [ModuleController::class, 'paymentMethodAdd'
 Route::post('/scommerce/backfill', [ModuleController::class, 'backfillStart'])->name('afina.manager.backfill_start');
 Route::post('/scommerce/backfill/retry-failed', [ModuleController::class, 'backfillRetryFailed'])->name('afina.manager.backfill_retry_failed');
 Route::post('/scommerce/backfill/cancel', [ModuleController::class, 'backfillCancel'])->name('afina.manager.backfill_cancel');
+Route::post('/scommerce/receipts', [ModuleController::class, 'orderReceipt'])->name('afina.manager.order_receipt');
 Route::post('/connections/save', [ModuleController::class, 'connectionSave'])->name('afina.manager.connection_save');
 Route::post('/connections/test', [ModuleController::class, 'connectionTest'])->name('afina.manager.connection_test');
 Route::post('/payments/refund-requests/approve', [ModuleController::class, 'refundRequestApprove'])->name('afina.manager.refund_request_approve');
