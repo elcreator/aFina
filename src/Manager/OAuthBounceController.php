@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Manager;
 
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -12,6 +13,8 @@ use Illuminate\Http\Response;
  * manager's referer check would refuse. It exchanges nothing and reads no session: it answers with a page that sends
  * the browser on to the module's callback route with the same OAuth parameters and no Referer (the meta tag, since a
  * server may override the Referrer-Policy header). The module route checks the state and the manager's session.
+ * The target is the module route on the manager host the connect started from, read (not used up) from the open
+ * state, since the callback may come in on another host where the manager has no session; otherwise the site's own.
  */
 final class OAuthBounceController
 {
@@ -24,14 +27,15 @@ final class OAuthBounceController
     {
         $app = Container::getInstance();
         $ui = new Ui($app->bound('translator') ? $app['translator'] : null, '', '', '', []);
-        $target = OAuthCallback::managerUrl($this->managerUrl);
-
-        if ($target === '') {
-            return self::plain($ui->t('oauth_bounce_no_manager'), 404);
-        }
 
         if (strlen((string) $request->server('QUERY_STRING', '')) > OAuthCallback::MAX_QUERY) {
             return self::plain($ui->t('oauth_bounce_too_long'), 400);
+        }
+
+        $target = self::started($app, $request->query->get('state')) ?? OAuthCallback::managerUrl($this->managerUrl);
+
+        if ($target === '') {
+            return self::plain($ui->t('oauth_bounce_no_manager'), 404);
         }
 
         $query = OAuthCallback::forward($request->query->all(), self::declared($app));
@@ -59,6 +63,22 @@ final class OAuthBounceController
         } catch (\Throwable) {
             return [];
         }
+    }
+
+    /** The module callback URL stored with the open state, when it is one. */
+    private static function started(Container $app, mixed $state): ?string
+    {
+        if (!is_string($state) || $state === '') {
+            return null;
+        }
+
+        try {
+            $url = $app->make(OAuthStates::class)->returnUrl($state);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $url !== null && OAuthCallback::isModuleCallback($url) ? $url : null;
     }
 
     private static function plain(string $text, int $status): Response

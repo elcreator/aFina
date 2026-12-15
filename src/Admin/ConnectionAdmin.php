@@ -94,13 +94,14 @@ final class ConnectionAdmin
      * code why not. Manager pages only (the URL carries the one-time state); needs afina_manage.
      *
      * @param array<string, mixed> $a `connection`
+     * @param ?string $returnUrl the module callback URL on the manager host the connect starts from
      * @return array{outcome: string, connection: ?string, url?: string}
      */
-    public function oauthStart(array $a, string $redirectUri): array
+    public function oauthStart(array $a, string $redirectUri, ?string $returnUrl = null): array
     {
         $this->oauthAllowed();
         $id = $this->required($a, 'connection', 64);
-        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri);
+        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri, $returnUrl);
         $this->oauthAudit('oauth_connect', $started->connectionId ?? $id, $started->outcome);
 
         return ['outcome' => $started->outcome, 'connection' => $started->connectionId] + ($started->url === null ? [] : ['url' => $started->url]);

@@ -23,7 +23,8 @@
   (nothing else) on to the module route, which checks the
   manager's session and the state as before. A connect started with the module route still finishes, a client from
   dynamic registration is registered again on the next connect, and `aCloudflare.CollectBypass` lists the path.
-  `oauth.callback_url` still overrides the default.
+  `oauth.callback_url` still overrides the default; the page returns the browser to the manager host the connect
+  was started from, even when that URL is on another host.
 - Upgrade note: for a provider whose OAuth app you registered by hand (client id and secret entered on the
   connection), add the new redirect URI shown on the connection's card to that app before you connect again; the card
   says so when the app was last connected with another one.

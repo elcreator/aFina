@@ -6,6 +6,7 @@ use AfinaTests\OAuth\FakeOAuthServer;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
+use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Manager\OAuthBounceController;
 use Elcreator\aFina\Manager\OAuthCallback;
 use EvolutionCMS\Support\ManagerReferer;
@@ -207,3 +208,46 @@ it('keeps the redirect URI of a connect with a client registered by hand', funct
 
     expect(afinaOAuthStored($this->books)[OAuthCredentials::CLIENT_REDIRECT] ?? null)->toBe(OAuthCredentials::redirectHash(AFINA_OAUTH_CALLBACK));
 });
+
+it('sends the browser back to the manager host the connect started from when the callback comes in on another host', function () {
+    $started = 'https://admin.example.test/manager/modules/' . md5('aFina') . '/oauth/callback';
+    $start = afinaOAuthConnect()->start($this->books->id(), AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK, $started);
+    parse_str((string) parse_url((string) $start->url, PHP_URL_QUERY), $authorize);
+
+    $bounce = afinaBounce('/afina/oauth/callback?state=' . $authorize['state'] . '&code=c-2');
+    $unknown = afinaBounce('/afina/oauth/callback?state=' . str_repeat('a', 43) . '&code=c-2');
+
+    expect(afinaBounceTarget($bounce))->toBe($started . '?state=' . $authorize['state'] . '&code=c-2')
+        ->and(afinaBounceTarget($unknown))->toStartWith(OAuthCallback::managerUrl(AFINA_BOUNCE_MANAGER) . '?');
+});
+
+it('reads the stored return URL without using the state up, and drops it once the state is used up or expired', function () {
+    $started = 'https://admin.example.test/manager/modules/' . md5('aFina') . '/oauth/callback';
+    $start = afinaOAuthConnect()->start($this->books->id(), AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK, $started);
+    parse_str((string) parse_url((string) $start->url, PHP_URL_QUERY), $authorize);
+    $states = Container::getInstance()->make(OAuthStates::class);
+
+    expect($states->returnUrl($authorize['state']))->toBe($started)
+        ->and($states->returnUrl($authorize['state']))->toBe($started);
+
+    Carbon::setTestNow(Carbon::now()->addSeconds(OAuthStates::TTL + 1));
+    expect($states->returnUrl($authorize['state']))->toBeNull();
+    Carbon::setTestNow();
+
+    $states->consume($authorize['state']);
+    expect($states->returnUrl($authorize['state']))->toBeNull();
+});
+
+it('follows a stored return URL only when it is an http(s) address of the module callback route', function (string $stored) {
+    $start = afinaOAuthConnect()->start($this->books->id(), AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK, $stored);
+    parse_str((string) parse_url((string) $start->url, PHP_URL_QUERY), $authorize);
+
+    expect(afinaBounceTarget(afinaBounce('/afina/oauth/callback?state=' . $authorize['state'])))
+        ->toBe(OAuthCallback::managerUrl(AFINA_BOUNCE_MANAGER) . '?state=' . $authorize['state']);
+})->with([
+    'javascript' => ['javascript:alert(1)//modules/' . md5('aFina') . '/oauth/callback'],
+    'other path' => ['https://evil.test/phish'],
+    'query' => ['https://evil.test/modules/' . md5('aFina') . '/oauth/callback?x=1'],
+    'credentials' => ['https://u:p@evil.test/modules/' . md5('aFina') . '/oauth/callback'],
+    'protocol-relative' => ['//evil.test/modules/' . md5('aFina') . '/oauth/callback'],
+]);
