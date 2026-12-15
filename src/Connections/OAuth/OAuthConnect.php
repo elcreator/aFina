@@ -246,6 +246,8 @@ final class OAuthConnect
         }
 
         // Outside the lock, since the source may call the service with the new grant; a refusal keeps the stored one.
+        // Read again, so a change during the exchange is part of what is verified and later compared.
+        $connection = $this->connection($id) ?? $connection;
         $verdict = $this->verify($connection, $grant, $tokenUrl);
 
         if ($verdict !== null) {
