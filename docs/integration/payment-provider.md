@@ -56,8 +56,19 @@ does not use OAuth, such as one with a static API key):
   To judge a grant by where it came from (refuse another data centre than the connection's organization lives in),
   implement `TokenEndpointVetoingConnectionSource::acceptGrantFrom(Connection $connection, array $claims, ?string
   $tokenUrl)`, asked like `GrantVetoingConnectionSource::acceptGrant()` (and instead of it), with null for the
-  profile's own token URL. The public callback page passes the OAuth parameters and up to eight others with short
-  lowercase names on to the module route, which reads only the ones the profile declares.
+  profile's own token URL. The public callback page knows no connection, so the source must also declare its choices
+  without one: implement `TokenEndpointDeclaringConnectionSource::tokenEndpointChoices()` returning every
+  `OAuthEndpointChoice` its profiles may use. The page passes on the standard OAuth parameters (`state`, `code`,
+  `error`, `error_description`, `error_uri`, `iss`) and the parameters registered sources declare there, nothing
+  else; the module route reads only the one the connection's profile declares. A parameter that is not declared
+  never arrives, and the connect falls back to the profile's own `tokenUrl`.
+- To check a new grant against the service before it replaces a working one (a reconnect whose login cannot reach
+  the organization the connection is bound to), implement `GrantVerifyingConnectionSource::verifyGrant(Connection
+  $connection, OAuthGrant $grant, ?string $tokenUrl): ?string`. It runs right after the code exchange, outside the
+  connection's lock, and may call the service with the new grant. A reason (or an exception, logged redacted)
+  refuses it: the new grant is revoked at the endpoint it came from (best effort), nothing is stored, the card shows
+  `grant_refused` with the redacted reason in `OAuthOutcome::$detail`, and the stored grant and the status stay as
+  they were. Null accepts it; the local vetoes above still run under the lock when it is stored.
 
 The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
 `refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the
