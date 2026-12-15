@@ -374,6 +374,19 @@ it('counts the expiry from the code exchange, not from when a slow verification 
         ->and((int) afinaOAuthStored($this->dc)[OAuthCredentials::EXPIRES_AT])->toBe($exchanged + $this->server->ttl);
 });
 
+it('stores the code exchange as the issue time of the grant, not the end of a slow verification', function () {
+    Carbon::setTestNow('2026-12-15 10:00:00');
+    $exchanged = Carbon::now()->getTimestamp();
+    AfinaDataCentreSource::$verify = static function () {
+        afinaAdvance(600);
+
+        return null;
+    };
+
+    expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and((int) afinaOAuthStored($this->dc)[OAuthCredentials::ISSUED_AT])->toBe($exchanged);
+});
+
 it('has the public bounce refuse a forwarded parameter that arrives as an array instead of dropping it', function (string $query) {
     $response = (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?' . $query));
 

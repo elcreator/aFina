@@ -269,7 +269,7 @@ final class OAuthConnect
 
         // Every check runs again on the connection under the lock the grant is stored under: a newer connect, a disable,
         // another client or a changed binding while the code was exchanged wins over this callback.
-        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $connection, $profile, $grant, $expiresAt, $pending, $redirectUri, $id, $tokenUrl): ?OAuthOutcome {
+        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $connection, $profile, $grant, $expiresAt, $exchangedAt, $pending, $redirectUri, $id, $tokenUrl): ?OAuthOutcome {
             if (!$this->states->latest($bound['id'], $current->id())) {
                 return new OAuthOutcome(OAuthStates::USED, $id);
             }
@@ -307,7 +307,7 @@ final class OAuthConnect
             ];
             // A reconnect without a choice drops an earlier one; profiles without the choice keep their keys as they were.
             $endpoint = $profile->tokenEndpoint === null ? [] : [OAuthCredentials::TOKEN_URL => $tokenUrl];
-            $this->connections->replaceOAuthCredentials($current->id(), $client + $endpoint + OAuthCredentials::grantUpdate($grant, $clientId, $expiresAt, false));
+            $this->connections->replaceOAuthCredentials($current->id(), $client + $endpoint + OAuthCredentials::grantUpdate($grant, $clientId, $expiresAt, false, $exchangedAt));
 
             return null;
         });
