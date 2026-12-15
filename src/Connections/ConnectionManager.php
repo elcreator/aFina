@@ -64,11 +64,32 @@ final class ConnectionManager
      * The values the provider offers for a field marked `choicesAfterConnect`, read from the service now.
      *
      * @return list<array{value: string, label: string}>
-     * @throws ConnectionRefused invalid (no such field), not_connected (pending_auth or disabled) or choices_unavailable (the provider failed or listed too many; the message is cut and scrubbed); the list is cut to MAX_CHOICES
+     * @throws ConnectionRefused invalid (no such field), not_connected (pending_auth or disabled) or choices_unavailable (the provider failed or listed too many; the message is cut and scrubbed); the list is cut to MAX_CHOICES, see choicePage()
      */
     public function fieldChoices(string $id, string $field): array
     {
-        return array_slice($this->allChoices($id, $field), 0, ConnectionSources::MAX_CHOICES);
+        return $this->choicePage($id, $field)['choices'];
+    }
+
+    /**
+     * One page of the choices, for a list longer than MAX_CHOICES: the ones whose value or label contains the search
+     * term (all when empty), from the offset on.
+     *
+     * @return array{choices: list<array{value: string, label: string}>, total: int, offset: int, incomplete: bool} total counts the matches; incomplete is true when some are not in this page
+     * @throws ConnectionRefused as fieldChoices()
+     */
+    public function choicePage(string $id, string $field, string $search = '', int $offset = 0): array
+    {
+        $all = $this->allChoices($id, $field);
+
+        if ($search !== '') {
+            $all = array_values(array_filter($all, static fn (array $c) => mb_stripos($c['value'], $search) !== false || mb_stripos($c['label'], $search) !== false));
+        }
+
+        $offset = max(0, $offset);
+        $page = array_slice($all, $offset, ConnectionSources::MAX_CHOICES);
+
+        return ['choices' => $page, 'total' => count($all), 'offset' => $offset, 'incomplete' => $offset > 0 || count($all) > count($page)];
     }
 
     /** @return list<array{value: string, label: string}> every choice the provider lists (what a saved value is checked against) */
@@ -89,8 +110,28 @@ final class ConnectionManager
             return $this->sources->choices($connection, $field);
         } catch (\Throwable $e) {
             throw new ConnectionRefused(ConnectionRefused::CHOICES_UNAVAILABLE, "The choices for {$field} could not be read from {$connection->provider()}: "
-                . SecretMask::redact($e->getMessage() === '' ? (new \ReflectionClass($e))->getShortName() : $e->getMessage(), 200), 'config.' . $field);
+                . SecretMask::redact($this->scrub($connection, $e->getMessage() === '' ? (new \ReflectionClass($e))->getShortName() : $e->getMessage()), 200), 'config.' . $field);
         }
+    }
+
+    /** Masks every stored credential value of the connection in a provider's text; redact() alone misses short plain secrets. */
+    private function scrub(Connection $connection, string $text): string
+    {
+        $values = [];
+
+        try {
+            foreach ($connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [] as $value) {
+                if (is_string($value) && strlen($value) >= 4) {
+                    $values[] = $value;
+                }
+            }
+        } catch (\Throwable) {
+            // Unreadable secrets cannot leak into the text either.
+        }
+
+        usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
+
+        return $values === [] ? $text : str_replace($values, SecretMask::MASK, $text);
     }
 
     /**

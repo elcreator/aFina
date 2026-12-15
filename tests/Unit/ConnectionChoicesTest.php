@@ -27,6 +27,8 @@ final class AfinaChoicesSource extends AbstractConnectionSource implements Choic
 
     public static int $many = 0;
 
+    public static string $failure = '';
+
     public function schemas(): array
     {
         return [new ConnectionSchema('fakechoices', 'erp', ['live'], [
@@ -43,7 +45,7 @@ final class AfinaChoicesSource extends AbstractConnectionSource implements Choic
         self::$calls++;
 
         if (self::$down) {
-            throw new RuntimeException('Service down, token=' . AFINA_MCP_MARKER);
+            throw new RuntimeException(self::$failure !== '' ? self::$failure : 'Service down, token=' . AFINA_MCP_MARKER);
         }
 
         if (self::$many > 0) {
@@ -58,6 +60,7 @@ beforeEach(function () {
     $this->app = afinaConnectionsBoot();
     $this->app->make(ConnectionSources::class)->add(new AfinaChoicesSource());
     AfinaChoicesSource::$down = false;
+    AfinaChoicesSource::$failure = '';
     AfinaChoicesSource::$calls = 0;
     AfinaChoicesSource::$many = 0;
     $_SESSION['mgrValidated'] = 1;
@@ -238,4 +241,31 @@ it('checks a value against every choice but shows a capped list, and refuses an 
     expect($shown)->toBe(ConnectionSources::MAX_CHOICES)
         ->and($saved->config()['organization_id'])->toBe('550')
         ->and($refused->reason)->toBe(ConnectionRefused::CHOICES_UNAVAILABLE)->and($refused->getMessage())->toContain('more than');
+});
+
+it('scrubs the stored secrets of the connection from a provider error, even short plain ones', function () {
+    $m = afinaConnections();
+    $c = afinaChoicesConnection();
+    $m->get($c->id());
+    app(ConnectionRepository::class)->replaceCredentials($c->id(), 0, ['api_secret' => 'hunter42', 'pin' => 'ab']);
+    AfinaChoicesSource::$down = true;
+    AfinaChoicesSource::$failure = 'Login failed for hunter42 (pin ab)';
+
+    $message = afinaChoicesRefusal(fn () => $m->fieldChoices($c->id(), 'organization_id'))->getMessage();
+
+    expect($message)->toContain('Login failed for ********')->not->toContain('hunter42');
+});
+
+it('reaches choices beyond the display limit by search and offset, and says the list is incomplete', function () {
+    $m = afinaConnections();
+    $c = afinaChoicesConnection();
+    AfinaChoicesSource::$many = ConnectionSources::MAX_CHOICES + 100;
+
+    $first = $m->choicePage($c->id(), 'organization_id');
+    $rest = $m->choicePage($c->id(), 'organization_id', '', ConnectionSources::MAX_CHOICES);
+    $found = $m->choicePage($c->id(), 'organization_id', 'org 590');
+
+    expect($first['incomplete'])->toBeTrue()->and($first['total'])->toBe(600)->and(count($first['choices']))->toBe(500)
+        ->and(array_column($rest['choices'], 'value')[0])->toBe('501')->and(count($rest['choices']))->toBe(100)
+        ->and($found['choices'])->toBe([['value' => '590', 'label' => 'Org 590']])->and($found['total'])->toBe(1)->and($found['incomplete'])->toBeFalse();
 });
