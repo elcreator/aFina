@@ -128,6 +128,15 @@ it('refuses a redirect back naming a host off the list, before the code goes any
     'array' => [['https://auth.provider.eu']],
 ]);
 
+it('keeps a working grant and its token URL when a reconnect names a host off the list', function () {
+    expect(afinaDcConnect($this->dc, ['accounts-server' => 'https://' . AfinaDataCentreSource::EU])->outcome)->toBe(OAuthConnect::CONNECTED);
+    $before = afinaOAuthStored($this->dc);
+
+    expect(afinaDcConnect($this->dc, ['accounts-server' => 'https://auth.provider.eu.evil.com'])->outcome)->toBe(OAuthConnect::TOKEN_ENDPOINT_REFUSED)
+        ->and(afinaOAuthStored($this->dc))->toBe($before)
+        ->and($this->server->calls('/oauth/token'))->toHaveCount(1);
+});
+
 it('uses the profile\'s own token URL without the parameter, and a reconnect without it drops an earlier choice', function () {
     expect(afinaDcConnect($this->dc, ['accounts-server' => 'https://' . AfinaDataCentreSource::EU])->outcome)->toBe(OAuthConnect::CONNECTED);
 
