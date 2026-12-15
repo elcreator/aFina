@@ -341,16 +341,24 @@ It is an [internal payment](finance.md#internal-payment-sources) of the source `
 packaging (`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`.
 
 **How it was paid.** `method_code` is the checkout key sCommerce has, the same as `payment_method.code` of the order
-snapshot, so one mapping serves both. aFina has no list of its own:
+snapshot, so one mapping serves both:
 
 - An order marked paid has the method the customer chose, because sCommerce stores nothing else. When a customer who
-  chose a transfer paid in cash, sCommerce still says transfer.
+  chose a transfer paid in cash, record the money with the form below instead of setting the status.
 - A row of another sCommerce method than the order's has that method.
 - An order without a method, or with an aFina method but paid past aFina, has the code `manual`. Map it, or the
   connectors that need a mapping wait for it.
-- To tell cheques apart, add a payment method for them in sCommerce and map its key in the connectors.
 - A sale on credit is not a payment: the order stays unpaid and nothing is sent until the money arrives. A connector
   may act on the order itself, as aZoho does with the trigger `on_order` for the method.
+
+**Choosing how it was paid.** On an order with something left to pay, aFina adds the form *How was it paid?* below the
+payments: an amount (the balance due at first), *Paid with* and a note. It is for managers with sCommerce's permission
+`scommerce_payment_record`. The list has the order's own method first, then the other active methods of the shop, then
+`scommerce.manual_methods` from `config/aFina.php` (`cash`, `card`, `cheque`). aFina's methods and gift cards are not in
+it, because they record their money themselves. The payment gets the chosen code as `method_code`; map `cheque` and the
+others in your connectors like any method. The money becomes a normal row of the sCommerce ledger, with the method's name
+as its provider. Known limits: how money already recorded was paid cannot be changed, and sCommerce's own
+"Record return" counts only money received by the order's own method.
 
 **When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
 run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a

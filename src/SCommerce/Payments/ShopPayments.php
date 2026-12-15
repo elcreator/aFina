@@ -179,7 +179,7 @@ final class ShopPayments
                 ledgerKind: $row->kind,
                 commerceSource: OrderMapper::SOURCE,
                 orderLocalId: (string) $order->getKey(),
-                methodCode: $this->methodCode($order, strtolower(trim((string) $row->provider))),
+                methodCode: self::chosen($row) ?? $this->methodCode($order, strtolower(trim((string) $row->provider))),
                 occurredAt: Timestamp::format($capturedAt),
             );
         } catch (FinanceException|MoneyException $e) {
@@ -218,6 +218,15 @@ final class ShopPayments
             strlen($code) > 64 => $provider,
             default => $code,
         };
+    }
+
+    /** The method a manager chose for this very row (ManualReceipts), also when the order has another. */
+    private static function chosen(object $row): ?string
+    {
+        $method = OrderMapper::json($row->metadata ?? null)[ManualReceipts::METHOD] ?? null;
+        $method = is_string($method) ? trim($method) : '';
+
+        return $method !== '' && strlen($method) <= 64 ? $method : null;
     }
 
     /** By the ids aFina leaves in the row, or by a capture of this order with the row's reference. */

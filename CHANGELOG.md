@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: *How was it paid?* on sCommerce's order page. A manager records money received by another method than the
+  customer chose, such as cash or a cheque for an order to be paid by transfer, and the connectors get that method. The
+  list has the shop's methods and `scommerce.manual_methods`; map new codes such as `cheque` in your connectors.
 - Added: payments sCommerce takes without aFina (an order marked paid, "Record payment", a settlement on a status, its
   own gateways) now make a `PaymentCaptured` with the method key of sCommerce, so accounting and ERP connectors get
   orders paid in cash or by transfer too. Payments from before the update are not sent. After updating run

@@ -641,6 +641,27 @@ it('registers the module under Modules where the core offers routing modules, un
     expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), $icon]])
         ->and(Elcreator\aFina\aFinaServiceProvider::MODULE_ICONS)->toContain($icon);
 
+    // The form on sCommerce's order page comes with the module, once however often the provider boots. Its route
+    // needs a manager session, not access to the module.
+    $app->instance('events', new Illuminate\Events\Dispatcher($app));
+    $router = new Illuminate\Routing\Router($app['events'], $app);
+    $facades = Illuminate\Support\Facades\Facade::getFacadeApplication();
+    $app->instance('router', $router);
+    Illuminate\Support\Facades\Facade::clearResolvedInstances();
+    Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+
+    try {
+        $register->invoke($provider);
+        $register->invoke($provider);
+    } finally {
+        Illuminate\Support\Facades\Facade::clearResolvedInstances();
+        Illuminate\Support\Facades\Facade::setFacadeApplication($facades);
+    }
+
+    $routes = $router->getRoutes()->getRoutes();
+    expect($app['events']->getListeners('evolution.sCommerceManagerAddTabEvent'))->toHaveCount(1)
+        ->and(array_map(fn ($r) => [$r->methods(), $r->uri(), $r->gatherMiddleware()], $routes))->toBe([[['POST'], 'modules/' . md5('aFina') . '/scommerce/receipts', ['mgr']]]);
+
     $app->modules = [];
     $app['config']->set('cms.settings.aFina.manager.enabled', false);
     $register->invoke(new Elcreator\aFina\aFinaServiceProvider($app));

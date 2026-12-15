@@ -57,6 +57,8 @@ use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
+use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\OrderBackfill;
 use Elcreator\aFina\SCommerce\InvalidOrderBackfillFilter;
@@ -1881,6 +1883,66 @@ final class Operations
         }
 
         return ['payment_method' => ['id' => $added['id'], 'created' => $added['created'], 'active' => $added['active'], 'method' => $method, 'connection_id' => $connection->id()]];
+    }
+
+    /** sCommerce's own permission for receipts, as its "Record payment" asks. */
+    private function mayRecordReceipts(): bool
+    {
+        return $this->access->can('exec_module') && $this->access->can('scommerce_payment_record');
+    }
+
+    /** Whether a receipt would reach the connectors; with shop payments off it would stay in the ledger only. */
+    private function takesReceipts(): bool
+    {
+        return $this->app->bound(ManualReceipts::class) && (bool) $this->app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true);
+    }
+
+    /**
+     * The receipt form of an order page: amount left, currency, methods to choose from. Null when this manager may not
+     * record payments, nothing is left to pay, or shop payments are off, so the choice would reach no connector.
+     *
+     * @return array{order: int, amount: string, currency: string, methods: array<string, string>, nonce: string}|null
+     */
+    public function orderReceiptForm(object $order, string $locale): ?array
+    {
+        return $this->mayRecordReceipts() && $this->takesReceipts()
+            ? $this->app->make(ManualReceipts::class)->form($order, $locale) : null;
+    }
+
+    /**
+     * Money a manager received for a sCommerce order, by the method they chose. Allowed by sCommerce's own permission, as
+     * its "Record payment" is: the manager of the order page need not have access to aFina.
+     *
+     * @param array<string, mixed> $a order, amount (decimal), method (code), note, nonce
+     * @return array{payment: int, created: bool}
+     */
+    public function orderReceipt(array $a): array
+    {
+        $this->writeGate(true);
+
+        if (!$this->mayRecordReceipts()) {
+            throw AdminFailure::forbidden($this->translated('aFina::global.receipt_error_permission', [], 'You may not record payments of orders.'));
+        }
+
+        if (!$this->takesReceipts()) {
+            throw AdminFailure::refused($this->translated('aFina::global.receipt_error_off', [], 'The payment was not recorded: payments of the shop are switched off in aFina.'));
+        }
+
+        $text = static fn (string $key): string => is_scalar($a[$key] ?? null) ? trim((string) $a[$key]) : '';
+        $outcome = 'error';
+
+        try {
+            $recorded = $this->app->make(ManualReceipts::class)->record((int) $text('order'), $text('amount'), $text('method'), $text('note'), $text('nonce'), $this->access->userId);
+            $outcome = $recorded['created'] ? 'recorded' : 'repeated';
+
+            return $recorded;
+        } catch (ManualReceiptException $e) {
+            $outcome = 'refused:' . $e->reason;
+
+            throw AdminFailure::refused($this->translated('aFina::global.receipt_error_' . $e->reason, [], $e->getMessage()), 422);
+        } finally {
+            $this->logger()->info('aFina order receipt', ['order' => (int) $text('order'), 'method' => SecretMask::redact($text('method'), 64), 'actor_id' => $this->access->actorId(), 'outcome' => $outcome]);
+        }
     }
 
     /**

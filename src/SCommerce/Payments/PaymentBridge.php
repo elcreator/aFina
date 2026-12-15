@@ -84,6 +84,18 @@ final class PaymentBridge
             (bool) $app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true),
         ));
 
+        $app->singleton(ManualReceipts::class, static fn ($app) => new ManualReceipts(
+            $app->make(SCommerceAdapter::class),
+            $app->make(ProviderRegistry::class),
+            (array) $app->make('config')->get('cms.settings.aFina.scommerce.manual_methods', ManualReceipts::EXTRA),
+            static function (string $code) use ($app): ?string {
+                $key = 'aFina::global.manual_method_' . $code;
+                $text = $app->bound('translator') ? $app->make('translator')->get($key) : $key;
+
+                return is_string($text) && $text !== $key ? $text : null;
+            },
+        ));
+
         $source = static fn (ProviderRegistry $providers) => $providers->registerInternalSource(ShopPayments::SOURCE);
 
         if ($app->resolved(ProviderRegistry::class)) {

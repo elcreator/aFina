@@ -90,7 +90,9 @@ function afinaManagerRoute(string $method, string $path, array $fields = []): Re
     $app->instance('router', $router);
     Facade::clearResolvedInstance('router');
 
-    $router->middleware([VerifyCsrfToken::class])->prefix('modules/' . md5('aFina'))->group(afinaPath('routes/manager.php'));
+    foreach (['manager', 'receipts'] as $routes) {
+        $router->middleware([VerifyCsrfToken::class])->prefix('modules/' . md5('aFina'))->group(afinaPath("routes/{$routes}.php"));
+    }
 
     $request = Request::create('/modules/' . md5('aFina') . $path, $method, $fields);
     $app->instance('request', $request);

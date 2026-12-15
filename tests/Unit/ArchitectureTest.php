@@ -157,7 +157,8 @@ it('keeps the shared admin layer free of protocols, HTTP, views and optional pac
 });
 
 it('keeps the manager module a thin layer over the shared operations', function () {
-    $files = afinaSources('src/Manager') + ['routes/manager.php' => (string) file_get_contents(afinaPath('routes/manager.php'))];
+    $files = afinaSources('src/Manager') + ['routes/manager.php' => (string) file_get_contents(afinaPath('routes/manager.php')),
+        'routes/receipts.php' => (string) file_get_contents(afinaPath('routes/receipts.php'))];
 
     foreach ([...glob(afinaPath('views/manager/*.blade.php')), ...glob(afinaPath('views/manager/*/*.blade.php'))] as $view) {
         $files[$view] = (string) file_get_contents($view);
