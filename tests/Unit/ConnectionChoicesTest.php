@@ -246,14 +246,40 @@ it('checks a value against every choice but shows a capped list, and refuses an 
 it('scrubs the stored secrets of the connection from a provider error, even short plain ones', function () {
     $m = afinaConnections();
     $c = afinaChoicesConnection();
-    $m->get($c->id());
-    app(ConnectionRepository::class)->replaceCredentials($c->id(), 0, ['api_secret' => 'hunter42', 'pin' => 'ab']);
+    app(ConnectionRepository::class)->replaceCredentials($c->id(), 0, ['api_secret' => 'hunter42', 'code' => 4321, 'pin' => 'q7', 'empty' => '']);
     AfinaChoicesSource::$down = true;
-    AfinaChoicesSource::$failure = 'Login failed for hunter42 (pin ab)';
+    AfinaChoicesSource::$failure = 'Login failed for hunter42 (code 4321)';
 
     $message = afinaChoicesRefusal(fn () => $m->fieldChoices($c->id(), 'organization_id'))->getMessage();
 
-    expect($message)->toContain('Login failed for ********')->not->toContain('hunter42');
+    expect($message)->toContain('Login failed for ******** (code ********)');
+});
+
+it('shows only the exception class when a provider error holds a stored secret too short to mask', function (string|int $pin) {
+    $m = afinaConnections();
+    $c = afinaChoicesConnection();
+    app(ConnectionRepository::class)->replaceCredentials($c->id(), 0, ['api_secret' => 'hunter42', 'pin' => $pin]);
+    AfinaChoicesSource::$down = true;
+    AfinaChoicesSource::$failure = "Login failed for hunter42 (pin {$pin})";
+
+    $message = afinaChoicesRefusal(fn () => $m->fieldChoices($c->id(), 'organization_id'))->getMessage();
+    $form = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $c->id()])->getContent();
+
+    expect($message)->toBe('The choices for organization_id could not be read from fakechoices: RuntimeException')
+        ->and($form)->toContain('fakechoices: RuntimeException')->not->toContain('Login failed');
+})->with(['one character' => '~', 'three characters' => 'q7x', 'a number' => 739]);
+
+it('shows only the exception class when the stored secrets cannot be read to check a provider error', function () {
+    $m = afinaConnections();
+    $c = afinaChoicesConnection();
+    app(ConnectionRepository::class)->replaceCredentials($c->id(), 0, ['api_secret' => 'hunter42']);
+    \Illuminate\Support\Facades\DB::table('afina_connections')->where('id', $c->id())->update(['credentials' => 'unreadable']);
+    AfinaChoicesSource::$down = true;
+    AfinaChoicesSource::$failure = 'Login failed for hunter42';
+
+    $message = afinaChoicesRefusal(fn () => $m->fieldChoices($c->id(), 'organization_id'))->getMessage();
+
+    expect($message)->toBe('The choices for organization_id could not be read from fakechoices: RuntimeException');
 });
 
 it('reaches choices beyond the display limit by search and offset, and says the list is incomplete', function () {

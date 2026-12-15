@@ -109,24 +109,38 @@ final class ConnectionManager
         try {
             return $this->sources->choices($connection, $field);
         } catch (\Throwable $e) {
+            $reason = $e->getMessage() === '' ? null : $this->scrub($connection, $e->getMessage());
+
             throw new ConnectionRefused(ConnectionRefused::CHOICES_UNAVAILABLE, "The choices for {$field} could not be read from {$connection->provider()}: "
-                . SecretMask::redact($this->scrub($connection, $e->getMessage() === '' ? (new \ReflectionClass($e))->getShortName() : $e->getMessage()), 200), 'config.' . $field);
+                . SecretMask::redact($reason ?? (new \ReflectionClass($e))->getShortName(), 200), 'config.' . $field);
         }
     }
 
-    /** Masks every stored credential value of the connection in a provider's text; redact() alone misses short plain secrets. */
-    private function scrub(Connection $connection, string $text): string
+    /**
+     * Masks every stored credential value of the connection in a provider's text; redact() alone misses short plain
+     * secrets. Null when the text must not be shown: it holds a value too short to mask (under 4 characters), or the
+     * stored values cannot be read to check it.
+     */
+    private function scrub(Connection $connection, string $text): ?string
     {
         $values = [];
 
         try {
             foreach ($connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [] as $value) {
-                if (is_string($value) && strlen($value) >= 4) {
+                $value = is_scalar($value) ? (string) $value : '';
+
+                if ($value === '') {
+                    continue;
+                }
+
+                if (strlen($value) >= 4) {
                     $values[] = $value;
+                } elseif (str_contains($text, $value)) {
+                    return null;
                 }
             }
         } catch (\Throwable) {
-            // Unreadable secrets cannot leak into the text either.
+            return null;
         }
 
         usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
