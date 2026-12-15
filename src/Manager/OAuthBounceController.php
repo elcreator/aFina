@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Manager;
 
+use Elcreator\aFina\Connections\ConnectionSources;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -33,7 +34,7 @@ final class OAuthBounceController
             return self::plain($ui->t('oauth_bounce_too_long'), 400);
         }
 
-        $query = OAuthCallback::forward($request->query->all());
+        $query = OAuthCallback::forward($request->query->all(), self::declared($app));
         $url = $query === [] ? $target : $target . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
         $attr = htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $json = json_encode($url, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -44,6 +45,20 @@ final class OAuthBounceController
             . '<script>location.replace(' . $json . ');</script></body></html>';
 
         return new Response($html, 200, self::headers() + ['Content-Type' => 'text/html; charset=utf-8']);
+    }
+
+    /**
+     * The parameters the registered sources declare; none when a source fails to say, so the standard ones still pass.
+     *
+     * @return list<string>
+     */
+    private static function declared(Container $app): array
+    {
+        try {
+            return $app->bound(ConnectionSources::class) ? $app->make(ConnectionSources::class)->redirectParams() : [];
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     private static function plain(string $text, int $status): Response

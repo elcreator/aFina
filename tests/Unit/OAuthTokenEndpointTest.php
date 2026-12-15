@@ -18,12 +18,15 @@ use Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice;
 use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Connections\OAuth\OAuthTokens;
+use Elcreator\aFina\Connections\OAuth\TokenEndpointDeclaringConnectionSource;
 use Elcreator\aFina\Connections\OAuth\TokenEndpointVetoingConnectionSource;
+use Elcreator\aFina\Manager\OAuthBounceController;
+use Illuminate\Http\Request;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Illuminate\Support\Facades\DB;
 
 /** A Zoho-like source: the redirect back names the accounts server of the owner's data centre. */
-final class AfinaDataCentreSource extends AbstractConnectionSource implements TokenEndpointVetoingConnectionSource
+final class AfinaDataCentreSource extends AbstractConnectionSource implements TokenEndpointVetoingConnectionSource, TokenEndpointDeclaringConnectionSource
 {
     public const EU = 'auth.provider.eu';
 
@@ -45,7 +48,17 @@ final class AfinaDataCentreSource extends AbstractConnectionSource implements To
     {
         return new OAuthProfile(authorizeUrl: FakeOAuthServer::AUTHORIZE, tokenUrl: FakeOAuthServer::TOKEN, revokeUrl: FakeOAuthServer::REVOKE,
             pkce: OAuthProfile::PKCE_NONE,
-            tokenEndpoint: new OAuthEndpointChoice('accounts-server', ['auth.provider.test', self::EU], '/oauth/token', '/oauth/revoke'));
+            tokenEndpoint: self::choice());
+    }
+
+    public static function choice(): OAuthEndpointChoice
+    {
+        return new OAuthEndpointChoice('accounts-server', ['auth.provider.test', self::EU], '/oauth/token', '/oauth/revoke');
+    }
+
+    public function tokenEndpointChoices(): array
+    {
+        return [self::choice()];
     }
 
     public function acceptGrantFrom(Connection $connection, array $claims, ?string $tokenUrl): ?string
@@ -184,6 +197,23 @@ it('leaves profiles without the choice as they were: the parameter is ignored an
     expect($done->outcome)->toBe(OAuthConnect::CONNECTED)
         ->and($this->server->calls('/oauth/token')[0]['host'])->toBe('auth.provider.test')
         ->and(afinaOAuthStored($books))->not->toHaveKey(OAuthCredentials::TOKEN_URL);
+});
+
+it('has the public bounce pass on a declared parameter however many others come first, and no undeclared one', function () {
+    $query = ['state' => 's', 'code' => 'c', 'iss' => 'https://auth.provider.test', 'error_uri' => 'https://e.test'];
+
+    for ($i = 0; $i < 12; $i++) {
+        $query['p' . $i] = 'v';
+    }
+
+    $query += ['location' => 'eu', 'accounts-server' => 'https://' . AfinaDataCentreSource::EU];
+    $page = (string) (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?' . http_build_query($query)))->getContent();
+    preg_match('/location\.replace\(("[^"]*")\)/', $page, $m);
+    parse_str((string) parse_url((string) json_decode($m[1] ?? '""'), PHP_URL_QUERY), $forwarded);
+
+    expect(Illuminate\Container\Container::getInstance()->make(ConnectionSources::class)->redirectParams())->toBe(['accounts-server'])
+        ->and($forwarded)->toBe(['state' => 's', 'code' => 'c', 'error_uri' => 'https://e.test', 'iss' => 'https://auth.provider.test',
+            'accounts-server' => 'https://' . AfinaDataCentreSource::EU]);
 });
 
 it('validates the declaration and builds endpoints only from listed hosts', function () {

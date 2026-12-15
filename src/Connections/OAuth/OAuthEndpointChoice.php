@@ -13,6 +13,9 @@ namespace Elcreator\aFina\Connections\OAuth;
  */
 final readonly class OAuthEndpointChoice
 {
+    /** The standard parameters of a redirect back, never a choice (Manager\OAuthCallback::PARAMS). */
+    public const RESERVED = ['state', 'code', 'error', 'error_description', 'error_uri', 'iss'];
+
     /** @var list<string> */
     public array $hosts;
 
@@ -23,7 +26,7 @@ final readonly class OAuthEndpointChoice
         public string $tokenPath,
         public ?string $revokePath = null,
     ) {
-        if (preg_match('/^[a-z][a-z0-9_-]{0,63}$/D', $param) !== 1 || in_array($param, ['state', 'code', 'error', 'error_description'], true)) {
+        if (preg_match('/^[a-z][a-z0-9_-]{0,63}$/D', $param) !== 1 || in_array($param, self::RESERVED, true)) {
             throw new \InvalidArgumentException('OAuthEndpointChoice: param is a short lowercase name other than the OAuth ones.');
         }
 

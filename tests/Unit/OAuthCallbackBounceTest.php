@@ -114,20 +114,19 @@ it('escapes the passed parameters in the attribute, the link and the script', fu
         ->and($page)->not->toContain('"></a>');
 });
 
-it('passes the OAuth parameters first, then a few others with short lowercase names and string values', function () {
+it('passes the OAuth parameters first, then the declared ones with string values, and nothing else', function () {
     $query = ['location' => 'eu', 'state' => 's', 'code' => 'c', 'accounts-server' => 'https://accounts.zoho.eu', 'error' => ['x'],
-        'Upper' => 'u', 'list' => ['a'], str_repeat('n', 65) => 'long', '1st' => 'd'];
+        'iss' => 'https://accounts.zoho.eu', 'Upper' => 'u', 'list' => ['a'], '1st' => 'd'];
 
-    expect(OAuthCallback::forward($query))->toBe(['state' => 's', 'code' => 'c', 'location' => 'eu', 'accounts-server' => 'https://accounts.zoho.eu'])
-        ->and(OAuthCallback::forward($query, ['location']))->toBe(['state' => 's', 'code' => 'c', 'location' => 'eu', 'accounts-server' => 'https://accounts.zoho.eu']);
+    expect(OAuthCallback::forward($query))->toBe(['state' => 's', 'code' => 'c', 'iss' => 'https://accounts.zoho.eu'])
+        ->and(OAuthCallback::forward($query, ['accounts-server', 'list']))->toBe(['state' => 's', 'code' => 'c', 'iss' => 'https://accounts.zoho.eu', 'accounts-server' => 'https://accounts.zoho.eu']);
+});
 
-    $many = ['state' => 's'];
+it('does not pass on a parameter no registered source declares', function () {
+    $bounce = afinaBounce('/afina/oauth/callback?' . http_build_query(['state' => 's', 'code' => 'c', 'accounts-server' => 'https://accounts.zoho.eu']));
+    parse_str((string) parse_url(afinaBounceTarget($bounce), PHP_URL_QUERY), $forwarded);
 
-    for ($i = 0; $i < OAuthCallback::MAX_EXTRA + 3; $i++) {
-        $many['p' . $i] = 'v';
-    }
-
-    expect(OAuthCallback::forward($many))->toHaveCount(1 + OAuthCallback::MAX_EXTRA);
+    expect($forwarded)->toBe(['state' => 's', 'code' => 'c']);
 });
 
 it('builds the public redirect URI from the site URL and keeps the module route among the candidates', function () {

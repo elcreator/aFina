@@ -100,6 +100,29 @@ final class ConnectionSources
         return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
     }
 
+    /**
+     * The redirect-back parameters every registered source declares for its token endpoint choices
+     * (OAuth\TokenEndpointDeclaringConnectionSource), with no connection: what the public bounce passes on.
+     *
+     * @return list<string>
+     */
+    public function redirectParams(): array
+    {
+        $out = [];
+
+        foreach ($this->sources as $source) {
+            if ($source instanceof OAuth\TokenEndpointDeclaringConnectionSource) {
+                foreach ($source->tokenEndpointChoices() as $choice) {
+                    if ($choice instanceof OAuth\OAuthEndpointChoice) {
+                        $out[$choice->param] = true;
+                    }
+                }
+            }
+        }
+
+        return array_keys($out);
+    }
+
     /** Whether this very source answers for the provider. */
     public function answers(ConnectionSource $source, string $provider): bool
     {
