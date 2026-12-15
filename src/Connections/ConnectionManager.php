@@ -64,9 +64,15 @@ final class ConnectionManager
      * The values the provider offers for a field marked `choicesAfterConnect`, read from the service now.
      *
      * @return list<array{value: string, label: string}>
-     * @throws ConnectionRefused invalid (no such field), not_connected (pending_auth or disabled) or choices_unavailable (the provider failed; the message is cut and scrubbed)
+     * @throws ConnectionRefused invalid (no such field), not_connected (pending_auth or disabled) or choices_unavailable (the provider failed or listed too many; the message is cut and scrubbed); the list is cut to MAX_CHOICES
      */
     public function fieldChoices(string $id, string $field): array
+    {
+        return array_slice($this->allChoices($id, $field), 0, ConnectionSources::MAX_CHOICES);
+    }
+
+    /** @return list<array{value: string, label: string}> every choice the provider lists (what a saved value is checked against) */
+    private function allChoices(string $id, string $field): array
     {
         $connection = $this->get($id);
         $declared = $this->schema($connection->provider())->field($field);
@@ -126,7 +132,7 @@ final class ConnectionManager
                 throw ConnectionRefused::invalid('config.' . $field->key, "{$field->key} can be chosen once the connection is authorized: save it after connecting.");
             }
 
-            foreach ($this->fieldChoices($id, $field->key) as $choice) {
+            foreach ($this->allChoices($id, $field->key) as $choice) {
                 if ($choice['value'] === $value) {
                     continue 2;
                 }

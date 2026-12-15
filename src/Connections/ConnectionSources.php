@@ -7,8 +7,11 @@ use Elcreator\aFina\Security\SecretMask;
 /** The registered {@see ConnectionSource}s; the first that declares a provider answers for it. */
 final class ConnectionSources
 {
-    /** Most choices read from a provider for one field. */
+    /** Most choices shown for one field. */
     public const MAX_CHOICES = 500;
+
+    /** Most choices accepted from a provider for one field; a longer answer is refused, not cut. */
+    public const HARD_MAX_CHOICES = 10000;
 
     /** @var list<ConnectionSource> */
     private array $sources = [];
@@ -72,10 +75,10 @@ final class ConnectionSources
 
     /**
      * The values the answering source offers for a field chosen after connect (ChoicesProvidingConnectionSource),
-     * cleaned: a string value and label each, no duplicates, at most MAX_CHOICES.
+     * cleaned: a string value and label each, no duplicates, at most HARD_MAX_CHOICES.
      *
      * @return list<array{value: string, label: string}>
-     * @throws ConnectionException when the source does not list choices; whatever the source throws passes through
+     * @throws ConnectionException when the source does not list choices or lists more than HARD_MAX_CHOICES; whatever the source throws passes through
      */
     public function choices(Connection $connection, string $field): array
     {
@@ -97,8 +100,8 @@ final class ConnectionSources
             $label = is_scalar($choice['label'] ?? null) ? trim((string) $choice['label']) : '';
             $out[$value] = ['value' => $value, 'label' => SecretMask::redact($label === '' ? $value : $label, 200)];
 
-            if (count($out) >= self::MAX_CHOICES) {
-                break;
+            if (count($out) > self::HARD_MAX_CHOICES) {
+                throw new ConnectionException("{$connection->provider()} lists more than " . self::HARD_MAX_CHOICES . " choices for {$field}.");
             }
         }
 

@@ -25,6 +25,8 @@ final class AfinaChoicesSource extends AbstractConnectionSource implements Choic
 
     public static int $calls = 0;
 
+    public static int $many = 0;
+
     public function schemas(): array
     {
         return [new ConnectionSchema('fakechoices', 'erp', ['live'], [
@@ -44,6 +46,10 @@ final class AfinaChoicesSource extends AbstractConnectionSource implements Choic
             throw new RuntimeException('Service down, token=' . AFINA_MCP_MARKER);
         }
 
+        if (self::$many > 0) {
+            return array_map(static fn (int $i) => ['value' => (string) $i, 'label' => 'Org ' . $i], range(1, self::$many));
+        }
+
         return [['value' => '111', 'label' => 'Acme Ltd'], ['value' => '222', 'label' => 'Beta Inc'], ['value' => '111', 'label' => 'dup'], ['value' => '', 'label' => 'empty']];
     }
 }
@@ -53,6 +59,7 @@ beforeEach(function () {
     $this->app->make(ConnectionSources::class)->add(new AfinaChoicesSource());
     AfinaChoicesSource::$down = false;
     AfinaChoicesSource::$calls = 0;
+    AfinaChoicesSource::$many = 0;
     $_SESSION['mgrValidated'] = 1;
 });
 
@@ -206,4 +213,20 @@ it('lists the choices of a connection that is pending only for the required fiel
     $saved = $m->update($required->id(), $required->configRevision(), ['label' => 'x', 'organization_id' => '222']);
 
     expect($saved->connection->config()['organization_id'])->toBe('222');
+});
+
+it('checks a value against every choice but shows a capped list, and refuses an answer too long to hold', function () {
+    $m = afinaConnections();
+    $c = afinaChoicesConnection();
+    AfinaChoicesSource::$many = ConnectionSources::MAX_CHOICES + 100;
+
+    $saved = $m->update($c->id(), $c->configRevision(), ['label' => 'x', 'organization_id' => (string) (ConnectionSources::MAX_CHOICES + 50)])->connection;
+
+    $shown = count($m->fieldChoices($c->id(), 'organization_id'));
+    AfinaChoicesSource::$many = ConnectionSources::HARD_MAX_CHOICES + 1;
+    $refused = afinaChoicesRefusal(fn () => $m->update($c->id(), $saved->configRevision(), ['label' => 'x', 'organization_id' => '5']));
+
+    expect($shown)->toBe(ConnectionSources::MAX_CHOICES)
+        ->and($saved->config()['organization_id'])->toBe('550')
+        ->and($refused->reason)->toBe(ConnectionRefused::CHOICES_UNAVAILABLE)->and($refused->getMessage())->toContain('more than');
 });
