@@ -93,6 +93,14 @@ it('answers the form with a trailing slash the same, and refuses a query no prov
         ->and((string) $long->getContent())->not->toContain('aaaa');
 });
 
+it('passes on an authorization code longer than 4 KiB', function () {
+    $code = str_repeat('c', 8000);
+    $response = afinaBounce('/afina/oauth/callback?state=s-1&code=' . $code);
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and(afinaBounceTarget($response))->toEndWith('/oauth/callback?state=s-1&code=' . $code);
+});
+
 it('escapes the passed parameters in the attribute, the link and the script', function () {
     $hostile = '"></a></script><script>alert(1)</script>&x=\'';
     $response = afinaBounce('/afina/oauth/callback?' . http_build_query(['state' => $hostile, 'error' => 'access_denied', 'error_description' => 'a&b', 'code' => ['x']]));
