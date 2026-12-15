@@ -23,8 +23,8 @@ final class OAuthCallback
 
     /**
      * A longer query string is no OAuth redirect back: the bounce refuses it. OAuth sets no size for the code, and the
-     * state and provider-added parameters count too, so this allows 16 KiB; the forwarded URL still fits the request
-     * line common servers accept by default.
+     * state and provider-added parameters count too, so this allows 16 KiB. The forwarded URL carries no more than
+     * the request the same server already let in, so the server's own request-line limit stays the real bound.
      */
     public const MAX_QUERY = 16384;
 
