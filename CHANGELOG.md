@@ -10,7 +10,8 @@
   optional `TokenEndpointVetoingConnectionSource::acceptGrantFrom()` and may refuse the grant there. The source declares
   its choices without a connection through the new `TokenEndpointDeclaringConnectionSource::tokenEndpointChoices()`,
   so the public callback page passes their parameter on; a profile whose parameter its source does not declare refuses
-  to start the connect as `configuration` (logged). Profiles without the choice work as before.
+  to start the connect as `configuration` (logged). While a source fails to declare its choices, the page refuses
+  (503, logged) a redirect back with any parameter besides the standard ones. Profiles without the choice work as before.
 - Added: a package may check a new OAuth grant against the service before it is stored, through the new optional
   `GrantVerifyingConnectionSource::verifyGrant()`, run after the code exchange and outside the connection's lock. A
   refused grant (or one whose check throws) is revoked at its endpoint, nothing is stored, and the callback ends as

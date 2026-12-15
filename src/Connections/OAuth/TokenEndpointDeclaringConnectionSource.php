@@ -12,7 +12,8 @@ namespace Elcreator\aFina\Connections\OAuth;
 interface TokenEndpointDeclaringConnectionSource extends OAuthConnectionSource
 {
     /**
-     * Every endpoint choice this source's profiles may use, the same for every connection. Local only.
+     * Every endpoint choice this source's profiles may use, the same for every connection. Local only. When it throws,
+     * the bounce refuses every redirect back, of any provider, that has a parameter besides the standard OAuth ones.
      *
      * @return list<OAuthEndpointChoice>
      */

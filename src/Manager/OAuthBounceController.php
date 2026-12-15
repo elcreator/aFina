@@ -2,8 +2,10 @@
 
 namespace Elcreator\aFina\Manager;
 
+use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -34,6 +36,15 @@ final class OAuthBounceController
 
         $declared = self::declared($app);
 
+        if ($declared === null) {
+            // A parameter of unknown meaning may pick the token endpoint: without it the code would go to the default one.
+            if (array_diff(array_keys($request->query->all()), OAuthCallback::PARAMS) !== []) {
+                return self::plain($ui->t('oauth_bounce_unavailable'), 503);
+            }
+
+            $declared = [];
+        }
+
         if (OAuthCallback::malformed($request->query->all(), $declared)) {
             return self::plain($ui->t('oauth_bounce_malformed'), 400);
         }
@@ -58,16 +69,20 @@ final class OAuthBounceController
     }
 
     /**
-     * The parameters the registered sources declare; none when a source fails to say, so the standard ones still pass.
+     * The parameters the registered sources declare, or null (logged) when a source fails to say: then only a redirect
+     * back with nothing but the standard parameters may pass.
      *
-     * @return list<string>
+     * @return list<string>|null
      */
-    private static function declared(Container $app): array
+    private static function declared(Container $app): ?array
     {
         try {
             return $app->bound(ConnectionSources::class) ? $app->make(ConnectionSources::class)->redirectParams() : [];
-        } catch (\Throwable) {
-            return [];
+        } catch (\Throwable $e) {
+            aFinaServiceProvider::logger($app)->warning('aFina OAuth callback: the declared redirect parameters could not be read', [
+                'exception' => (new \ReflectionClass($e))->getShortName(), 'message' => SecretMask::redact($e->getMessage(), 200)]);
+
+            return null;
         }
     }
 

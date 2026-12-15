@@ -111,6 +111,25 @@ final class AfinaUndeclaredChoiceSource extends AbstractConnectionSource impleme
     }
 }
 
+/** Fails to say which redirect-back parameters it declares, with a secret in the message. */
+final class AfinaBrokenChoicesSource extends AbstractConnectionSource implements TokenEndpointDeclaringConnectionSource
+{
+    public function schemas(): array
+    {
+        return [];
+    }
+
+    public function oauthProfile(Connection $connection): ?OAuthProfile
+    {
+        return null;
+    }
+
+    public function tokenEndpointChoices(): array
+    {
+        throw new RuntimeException('No hosts, client_secret=' . AFINA_OAUTH_SECRET);
+    }
+}
+
 beforeEach(function () {
     $this->server = afinaOAuthBoot();
     AfinaDataCentreSource::$asked = [];
@@ -404,6 +423,34 @@ it('has the public bounce ignore an undeclared parameter that arrives as an arra
     $response = (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?state=s&code=c&other[]=x'));
 
     expect($response->getStatusCode())->toBe(200);
+});
+
+it('has the public bounce forward nothing when a source fails to declare its parameters and the redirect back has another one', function () {
+    $app = Illuminate\Container\Container::getInstance();
+    $app->make(ConnectionSources::class)->add(new AfinaBrokenChoicesSource());
+    $log = new AfinaMcpLog();
+    $app->instance(Psr\Log\LoggerInterface::class, $log);
+    $bounce = static fn (array $query) => (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?' . http_build_query($query)));
+
+    $refused = $bounce(['state' => 's', 'code' => 'c-2', 'accounts-server' => 'https://' . AfinaDataCentreSource::EU]);
+    $logged = json_encode($log->records);
+
+    expect($refused->getStatusCode())->toBe(503)
+        ->and($refused->headers->get('Content-Type'))->toStartWith('text/plain')
+        ->and($refused->headers->get('Cache-Control'))->toContain('no-store')
+        ->and((string) $refused->getContent())->toBe((require afinaPath('lang/en/global.php'))['oauth_bounce_unavailable'])
+        ->and($log->records)->toHaveCount(1)
+        ->and($logged)->toContain('RuntimeException')->toContain('No hosts')
+        ->and($logged)->not->toContain(AFINA_OAUTH_SECRET);
+});
+
+it('has the public bounce pass on a redirect back with standard parameters only while a source is broken', function () {
+    Illuminate\Container\Container::getInstance()->make(ConnectionSources::class)->add(new AfinaBrokenChoicesSource());
+
+    $response = (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?state=s&code=c&iss=i'));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and((string) $response->getContent())->toContain('/oauth/callback?state=s\u0026code=c\u0026iss=i');
 });
 
 it('refuses to start a connect whose profile names a token endpoint parameter its source does not declare', function () {
