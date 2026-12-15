@@ -40,3 +40,4 @@ Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnec
 // version, the provider) sends the manager's browser back here with the session cookie
 // (SameSite=Lax), so it runs as the manager who started, and the one-time state must belong to that manager.
 Route::get('/oauth/callback', [ModuleController::class, 'oauthCallback'])->name('afina.manager.oauth_callback');
+Route::get('/oauth/done', [ModuleController::class, 'oauthDone'])->name('afina.manager.oauth_done');

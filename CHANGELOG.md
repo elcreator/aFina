@@ -24,7 +24,10 @@
   is revoked too and the callback ends as `connection_changed`.
 - Changed: Overview no longer lists "Hosted transport: No". The optional transport is shown only while one is enabled,
   as "Events are also sent to an external service"; `afina.health` still reports `remote_transport`.
-- Fixed: Connect with OAuth opens the provider in a new browser tab. The manager shows the module in a frame, where a
+- Fixed: a connect no longer ends on the module page without the manager around it. The provider opens in a window of
+  its own, which closes when done while the connection's card in the manager shows the outcome; if it cannot close, it
+  shows the outcome and a link back into the manager.
+- Fixed: Connect with OAuth opens the provider outside the manager's frame. The manager shows the module in a frame, where a
   provider such as Zoho refuses to be displayed, so the button led to an empty frame.
 - Fixed: Connect with OAuth ended in "Request blocked" on a site with the manager's referer check
   (`validate_referer`, Evolution CMS 3.6): the provider sent the browser back to the module's `oauth/callback` with its

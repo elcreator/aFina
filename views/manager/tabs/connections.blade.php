@@ -106,13 +106,34 @@
                 <h3>{{ $ui->t('ui_oauth_title') }}</h3>
                 <p>{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_connected' : 'ui_oauth_not_connected') }}</p>
                 @if($ec['status'] !== 'disabled')
-                    {{-- A new tab: the module is shown in the manager's frame, and providers refuse to be framed. --}}
-                    <form class="af-form" method="post" target="_blank" action="{{ $ui->action('connections/oauth/connect') }}">
+                    {{-- A window of its own: the module is shown in the manager's frame, and providers refuse to be framed.
+                         With window.open() blocked, the form opens the same target as a tab. --}}
+                    <form class="af-form" id="af-oauth-connect" method="post" target="afina-oauth" action="{{ $ui->action('connections/oauth/connect') }}"
+                        data-connection="{{ $ec['id'] }}" data-card="{{ $ui->url(['tab' => 'connections', 'edit' => $ec['id']]) }}">
                         @include('aFina::manager.partials.form')
                         <input type="hidden" name="connection" value="{{ $ec['id'] }}">
                         <button type="submit" class="af-btn">{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_reconnect' : 'ui_oauth_connect') }}</button>
                     </form>
-                    <p class="af-note">{{ $ui->t('ui_oauth_new_tab') }}</p>
+                    <p class="af-note">{{ $ui->t('ui_oauth_window') }}</p>
+                    <script>
+                        (function () {
+                            var started = false, form = document.getElementById('af-oauth-connect');
+                            form.addEventListener('submit', function () {
+                                started = true;
+                                var opened = window.open('', this.target, 'popup,width=760,height=820');
+                                if (opened) opened.focus();
+                            });
+                            if (!window.BroadcastChannel) return;
+                            // Only the page that started the connect answers: another tab may hold an unsaved form.
+                            var channel = new BroadcastChannel('afina-oauth');
+                            channel.onmessage = function (e) {
+                                var done = e.data || {};
+                                if (!started || done.connection !== form.dataset.connection || !/^[a-z_]+$/.test(done.outcome || '')) return;
+                                channel.postMessage({seen: done.connection});
+                                setTimeout(function () { location.replace(form.dataset.card + '&oauth=' + done.outcome); }, 100);
+                            };
+                        })();
+                    </script>
                 @endif
                 @if(($oauth['callback'] ?? '') !== '')
                     <div class="af-form">

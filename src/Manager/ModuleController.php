@@ -257,7 +257,7 @@ final class ModuleController
         try {
             $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url(), OAuthCallback::managerUrl() ?: null);
         } catch (AdminFailure $e) {
-            return $this->page($request, ['tab' => 'connections'] + self::filters('connections', ['edit' => $id]), $e);
+            return $this->oauthEnd($request, $id, null, $e);
         }
 
         return isset($started['url']) ? self::away($started['url']) : self::oauthBack($request, $started['connection'] ?? $id, $started['outcome']);
@@ -265,7 +265,7 @@ final class ModuleController
 
     /**
      * GET from the public callback page, without the provider's Referer (the browser comes back with the manager session): finishes the connect and always goes
-     * back to the connections tab with an outcome code. Never echoes the query.
+     * on to oauthDone() with an outcome code, so the code and the state leave the address. Never echoes the query.
      */
     public function oauthCallback(Request $request): HttpResponse
     {
@@ -276,6 +276,14 @@ final class ModuleController
         }
 
         return self::oauthBack($request, $done['connection'], $done['outcome']);
+    }
+
+    /** GET: the result of a connect, in the window the Connect button opened. Changes nothing. */
+    public function oauthDone(Request $request): HttpResponse
+    {
+        $outcome = self::scalar($request->query->all()['oauth'] ?? '');
+
+        return $this->oauthEnd($request, self::scalar($request->query->all()['edit'] ?? ''), in_array($outcome, ConnectionAdmin::OAUTH_OUTCOMES, true) ? $outcome : 'failed');
     }
 
     /**
@@ -404,11 +412,28 @@ final class ModuleController
 
     private static function oauthBack(Request $request, ?string $connectionId, string $outcome): HttpResponse
     {
-        $query = ['tab' => 'connections']
-            + ($connectionId !== null && preg_match('/^[0-9a-f-]{36}$/D', $connectionId) === 1 ? ['edit' => $connectionId] : [])
-            + ['oauth' => $outcome];
+        return self::away(self::moduleUrl($request) . '/oauth/done?' . http_build_query(self::oauthQuery($connectionId, $outcome)));
+    }
 
-        return self::away(self::moduleUrl($request) . '?' . http_build_query($query));
+    private function oauthEnd(Request $request, string $connectionId, ?string $outcome, ?AdminFailure $failure = null): Response
+    {
+        $query = self::oauthQuery($connectionId, $outcome);
+
+        return $this->html('aFina::manager.oauth-done', [
+            'ui' => $this->ui($request, 'connections', []),
+            'connection' => $query['edit'] ?? null,
+            'outcome' => $outcome,
+            'failure' => $failure,
+            // The manager opens the module page named in its hash inside its own frame (Evolution CMS 3.6); older ones open their start page.
+            'back' => rtrim($request->getBaseUrl(), '/') . '/#' . self::moduleUrl($request) . '?' . http_build_query(['tab' => 'connections'] + $query),
+        ], $failure?->status ?? 200);
+    }
+
+    /** @return array{edit?: string, oauth?: string} */
+    private static function oauthQuery(?string $connectionId, ?string $outcome): array
+    {
+        return ($connectionId !== null && preg_match('/^[0-9a-f-]{36}$/D', $connectionId) === 1 ? ['edit' => $connectionId] : [])
+            + ($outcome === null ? [] : ['oauth' => $outcome]);
     }
 
     /** A redirect that keeps the authorize URL, or the callback's code, out of caches and of the next site's Referer. */
