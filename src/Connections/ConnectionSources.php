@@ -108,6 +108,12 @@ final class ConnectionSources
         return array_values($out);
     }
 
+    /** Whether connections of the provider may be connected with OAuth, so its app needs aFina's redirect URI. */
+    public function offersOAuth(string $provider): bool
+    {
+        return $this->find($provider)[0] instanceof OAuth\OAuthConnectionSource;
+    }
+
     /**
      * The OAuth profile of the connection from the answering source (OAuth\OAuthConnectionSource), or null.
      *

@@ -43,6 +43,12 @@ final class ConnectionManager
         return $this->sources->schemas();
     }
 
+    /** Whether connections of the provider may be connected with OAuth. */
+    public function offersOAuth(string $provider): bool
+    {
+        return $this->sources->offersOAuth($provider);
+    }
+
     /** @throws ConnectionRefused when no installed package declares the provider */
     public function schema(string $provider): ConnectionSchema
     {
@@ -203,10 +209,23 @@ final class ConnectionManager
      */
     public function create(string $provider, string $type, string $environment, string $accountKey, array $config = [], array $credentials = [], ?string $actorId = null): ConnectionSaved
     {
-        [$schema, $type, $environment, $accountKey] = $this->binding($provider, $type, $environment, $accountKey);
-        $config = $this->normalizeConfig($schema, $config);
+        $accountField = $this->schema(trim($provider))->accountField;
+        $named = $accountField === '' ? '' : trim(is_scalar($config[$accountField] ?? null) ? (string) $config[$accountField] : '');
+
+        if ($accountField !== '' && $named === '') {
+            throw ConnectionRefused::invalid('config.' . $accountField, "The setting {$accountField} is required.");
+        }
+
+        [$schema, $type, $environment, $accountKey] = $this->binding($provider, $type, $environment, trim($accountKey) === '' ? $named : $accountKey);
+        $config = $this->normalizeConfig($schema, $schema->withEnvironment($config, $environment), []);
         $credentials = $this->normalizeCredentials($schema, $credentials);
+
         $this->validateFields($schema, $config, $environment);
+
+        if ($accountField !== '' && $accountKey !== $config[$accountField]) {
+            throw ConnectionRefused::invalid('account', "The account is the {$accountField} of the connection: leave it out or enter the same value.");
+        }
+
         $this->checkChoices($schema, $config, [], null);
         $provisional = self::provisional($schema, $accountKey);
 
@@ -256,8 +275,17 @@ final class ConnectionManager
             }
         }
 
-        $config = $this->normalizeConfig($schema, $config) + $kept;
+        // Left out, the mode stays as stored, even where an earlier version let it differ from the environment.
+        $mode = $connection->config()['environment'] ?? null;
+        $config = $this->normalizeConfig($schema, $schema->withEnvironment($config, is_string($mode) && $mode !== '' ? $mode : $connection->environment()), $connection->config()) + $kept;
         $credentials = $this->normalizeCredentials($schema, $credentials);
+        $account = $schema->accountField === '' ? null : $config[$schema->accountField];
+
+        // One stored unlike the key by an earlier version still saves unchanged.
+        if ($account !== null && $account !== $connection->accountKey() && $account !== ($connection->config()[$schema->accountField] ?? null)) {
+            throw ConnectionRefused::invalid('config.' . $schema->accountField, "The {$schema->accountField} of a connection is fixed ({$connection->accountKey()}); connect another account as a new connection.");
+        }
+
         $this->validateFields($schema, $config, $connection->environment(), $connection);
 
         if ($connection->configRevision() !== $expectedRevision) {
@@ -592,9 +620,10 @@ final class ConnectionManager
     }
 
     /**
+     * @param ?Connection $current the connection a config entry already made
      * @return array{0: ConnectionSchema, 1: string, 2: string, 3: string} schema, type, environment and account key
      */
-    public function binding(string $provider, string $type, string $environment, string $accountKey): array
+    public function binding(string $provider, string $type, string $environment, string $accountKey, ?Connection $current = null): array
     {
         $schema = $this->schema(trim($provider));
         $type = trim($type) === '' ? $schema->type : trim($type);
@@ -613,8 +642,9 @@ final class ConnectionManager
             throw ConnectionRefused::invalid('account', 'The account is at most 191 characters without control characters.');
         }
 
-        // An empty key of a deferred account becomes a provisional one; its package binds the real key later.
-        if (!self::provisional($schema, $accountKey) && !$schema->acceptsAccount($accountKey)) {
+        // An empty key of a deferred account becomes a provisional one; its package binds the real key later. The key
+        // $current has already never changes, so a form declared after it was created does not break its config entry.
+        if (!self::provisional($schema, $accountKey) && $current?->accountKey() !== $accountKey && !$schema->acceptsAccount($accountKey)) {
             throw self::accountForm($schema);
         }
 
@@ -626,9 +656,10 @@ final class ConnectionManager
      * setting, a secret, a wrong type or a missing required setting is refused.
      *
      * @param array<array-key, mixed> $config
+     * @param array<string, mixed> $stored the settings so far; one known only once the connection exists may be missing until it was entered
      * @return array<string, scalar|array<array-key, mixed>>
      */
-    public function normalizeConfig(ConnectionSchema $schema, array $config): array
+    public function normalizeConfig(ConnectionSchema $schema, array $config, array $stored): array
     {
         $out = [];
 
@@ -653,7 +684,7 @@ final class ConnectionManager
 
         foreach ($schema->publicFields() as $field) {
             // Bound after connect: its package fills it in later; until then `missing()` lists it.
-            if ($field->required && !$field->boundAfterConnect && !array_key_exists($field->key, $out)) {
+            if ($field->required && !$field->boundAfterConnect && !($field->entersAfterCreate() && !isset($stored[$field->key])) && !array_key_exists($field->key, $out)) {
                 throw ConnectionRefused::invalid('config.' . $field->key, "The setting {$field->key} is required.");
             }
         }

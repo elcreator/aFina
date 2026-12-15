@@ -2,6 +2,9 @@
 
 namespace Elcreator\aFina\Connectors;
 
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectorConnectionSource;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationDescriptor;
 
@@ -10,7 +13,12 @@ use Elcreator\aFina\Operations\OperationDescriptor;
  * performs no network calls and creates no connection.
  *
  * A settings field is `['key' => string, 'type' => 'string|text|bool|int|select',
- * 'label' => translation key, 'required' => bool]`; secret fields are write-only.
+ * 'label' => translation key, 'required' => bool, 'help' => translation key, 'options' => list<string> (select),
+ * 'pattern' => form of a string value, 'after_create' => bool, 'default' => scalar]`; secret fields are write-only.
+ * The last three are those of {@see ConnectionField}.
+ *
+ * The connector class may have a `public static function validateSettings(array $fields, string $environment): array`
+ * that checks the public settings before they are stored, as ValidatingConnectionSource::validate() does.
  */
 final class ConnectorManifest
 {
@@ -24,6 +32,8 @@ final class ConnectorManifest
      * @param array<string, array{class: string|OperationClass, scopes: list<string>, money?: string}> $operations class is an OperationClass value or case name; money (refund or capture) only on a financial_write operation
      * @param list<string> $environments
      * @param class-string<ConnectorInterface> $connectorClass
+     * @param string $accountPattern the form of the account keys, see ConnectionSchema::$accountPattern
+     * @param string $accountHelp translation key or text that describes it
      */
     public function __construct(
         public readonly string $id,
@@ -38,6 +48,8 @@ final class ConnectorManifest
         public readonly array $environments,
         public readonly string $connectorClass,
         public readonly int $schemaVersion = self::SCHEMA_VERSION,
+        public readonly string $accountPattern = '',
+        public readonly string $accountHelp = '',
     ) {
         $this->validate();
     }
@@ -82,6 +94,12 @@ final class ConnectorManifest
             }
 
             $keys[$key] = true;
+        }
+
+        try {
+            ConnectorConnectionSource::schemaOf($this);
+        } catch (ConnectionException $e) {
+            throw new InvalidManifestException("Connector {$this->id}: {$e->getMessage()}");
         }
 
         foreach ($this->operations as $name => $operation) {

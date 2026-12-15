@@ -54,7 +54,16 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
 - **Account and value forms.** `accountPattern: '[a-z0-9][a-z0-9_\-]{0,63}'` (with `accountHelp`, a translation key
   or text that says it in words) makes aFina refuse an account key of another form on every path; `pattern:` does the
   same for a string field. Write the pattern without delimiters or anchors: it matches the whole value, and the form
-  also gives it to the browser, which reads it as a JavaScript `v`-mode regex, so escape `-` inside a class.
+  also gives it to the browser, which reads it as a JavaScript `v`-mode regex, so escape `-` inside a class. Never
+  make a form stricter than what your package accepts at run time: a stored value out of it can no longer be saved.
+- **Required, later, default.** `required: true` on a secret makes the add form insist on it. Set `afterCreate: true` on
+  a value that exists only once the connection does (a webhook's secret or id), and `default:` to what your package uses
+  while nothing is stored: the form starts with it, so an unchecked box never turns a check off unseen.
+- **Manifests too.** The fields of a `ConnectorManifest` and a `ProviderManifest` take `pattern`, `after_create` and
+  `default`. A connector adds `accountPattern` and `accountHelp`, and its class may have
+  `public static function validateSettings(array $fields, string $environment): array` (a message by field key); a payment
+  provider adds `accountField`. A package that also supports an older aFina asks first, for example with
+  `property_exists(ConnectorManifest::class, 'accountPattern')`.
 - **Validation before the save.** Implement `Connections\ValidatingConnectionSource` (or extend
   `Connections\AbstractConnectionSource`, whose `validate()`, `check()` and `deleteBlockers()` do nothing) to check
   settings before they are stored. `validate(array $fields, ConnectionSchema $schema, string $environment,

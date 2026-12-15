@@ -58,7 +58,7 @@ it('lists connector and payment provider schemas, secrets marked', function () {
         ->and(array_column($schemas['fakeerp']['fields'], 'secret', 'key'))->toBe(['base_url' => false, 'verify_tls' => false, 'timeout' => false, 'mode' => false, 'notes' => false, 'api_key' => true])
         ->and($schemas['fakeerp']['fields'][3])->toMatchArray(['type' => 'enum', 'options' => ['orders', 'invoices']])
         ->and($schemas['mock'])->toMatchArray(['type' => 'payment', 'environments' => ['live', 'test']])
-        ->and($schemas['mock']['fields'])->toBe([['key' => 'webhook_secret', 'type' => 'string', 'required' => true, 'secret' => true, 'options' => [], 'label' => 'webhook_secret', 'help' => '']]);
+        ->and($schemas['mock']['fields'])->toBe([['key' => 'webhook_secret', 'type' => 'string', 'required' => true, 'secret' => true, 'options' => [], 'label' => 'webhook_secret', 'help' => '', 'after_create' => true]]);
 });
 
 it('creates a connection by the schema, typed, with the secret only in the encrypted credentials, and checks it', function () {

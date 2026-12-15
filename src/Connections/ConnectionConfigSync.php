@@ -117,10 +117,10 @@ final class ConnectionConfigSync
         }
 
         $text = static fn (string $name) => is_scalar($entry[$name] ?? null) ? (string) $entry[$name] : '';
-        [$schema, $type, $environment, $account] = $this->manager->binding($text('provider'), $text('type'), $text('environment'), $text('account_key'));
-        $config = $this->manager->normalizeConfig($schema, is_array($entry['config'] ?? null) ? $entry['config'] : []);
-        $secrets = $this->secrets($key, $schema, $entry['credentials_env'] ?? [], $warnings);
         $connection = $this->connections->getByConfigKey($key);
+        [$schema, $type, $environment, $account] = $this->manager->binding($text('provider'), $text('type'), $text('environment'), $text('account_key'), $connection);
+        $config = $this->manager->normalizeConfig($schema, $schema->withEnvironment(is_array($entry['config'] ?? null) ? $entry['config'] : [], $environment), $connection?->config() ?? []);
+        $secrets = $this->secrets($key, $schema, $entry['credentials_env'] ?? [], $warnings);
         // No account in the entry of a provider that learns it from the grant: the connection's provisional or bound key stands.
         $provisional = ConnectionManager::provisional($schema, $account);
 

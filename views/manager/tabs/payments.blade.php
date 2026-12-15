@@ -88,7 +88,7 @@
                                         @include('aFina::manager.partials.form')
                                         <input type="hidden" name="request" value="{{ $q['id'] }}">
                                         <label>{{ $ui->t('ui_refund_request_amount_minor') }}<input type="number" name="amount_minor" min="1" max="{{ $q['amount_minor'] }}" value="{{ $q['amount_minor'] }}" required></label>
-                                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                                        <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                                         <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_refund_request_confirm', ['currency' => $q['currency']]) }}</label>
                                         <button type="submit" class="af-btn">{{ $ui->t('ui_refund_request_approve') }}</button>
                                     </form>

@@ -2,7 +2,10 @@
 
 namespace Elcreator\aFina\Finance\Data;
 
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
 use Elcreator\aFina\Finance\ProviderException;
 
 /**
@@ -11,7 +14,8 @@ use Elcreator\aFina\Finance\ProviderException;
  *
  * A configuration field is `['key' => string, 'type' => string|secret|enum|bool|int,
  * 'label' => translation key, 'required' => bool, 'options' => list<string> (enum),
- * 'help' => translation key]`. Secret fields are write-only.
+ * 'help' => translation key, 'pattern' => form of a string or secret value, 'after_create' => bool, 'default' => scalar]`.
+ * Secret fields are write-only. The last three are those of {@see ConnectionField}.
  */
 final readonly class ProviderManifest
 {
@@ -34,7 +38,7 @@ final readonly class ProviderManifest
     public const WEBHOOK_AUTH = ['none', 'signature', 'status_fetch'];
 
     private const FIELD_TYPES = ['string', 'secret', 'enum', 'bool', 'int'];
-    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help'];
+    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help', 'pattern', 'after_create', 'default'];
 
     /**
      * @param list<array<string, mixed>> $configSchema
@@ -46,6 +50,7 @@ final readonly class ProviderManifest
      * @param list<string> $documentation https links
      * @param array<string, list<string>> $methodCurrencies per method code, the currencies it takes (e.g.
      *        `['sepa_debit' => ['EUR']]`); a method missing here or with an empty list takes those of $currencies
+     * @param string $accountField the setting that names the account, see ConnectionSchema::$accountField
      */
     public function __construct(
         public string $id,
@@ -63,6 +68,7 @@ final readonly class ProviderManifest
         public array $apiVersions = [],
         public array $documentation = [],
         public array $methodCurrencies = [],
+        public string $accountField = '',
     ) {
         $this->validate();
     }
@@ -221,6 +227,12 @@ final readonly class ProviderManifest
             if (($field['type'] === 'enum') !== isset($field['options'])) {
                 $fail("options belong to enum fields only ({$key}).");
             }
+        }
+
+        try {
+            FinanceConnectionSource::schemaOf($this);
+        } catch (ConnectionException $e) {
+            $fail($e->getMessage());
         }
     }
 }

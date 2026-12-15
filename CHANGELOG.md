@@ -22,6 +22,19 @@
   `grant_refused` with the redacted reason: a reconnect whose login cannot reach what the connection is bound to keeps
   the working grant. When the connection's account key, environment or settings change during that check, the grant
   is revoked too and the callback ends as `connection_changed`.
+- Added: the add form marks fields as required or optional, insists on required secrets, starts with the package's
+  defaults and an empty required choice, and disables what is known only once the connection exists (`afterCreate`, such
+  as a webhook's signing secret). It shows the redirect URI of a provider connected with OAuth. The console and the
+  agent tools may still leave secrets for later.
+- Added: connector and payment provider manifests may declare `pattern`, `after_create` and `default` per field;
+  `ConnectorManifest` takes `accountPattern` and `accountHelp`, and a connector class may check its settings before they
+  are stored (`validateSettings()`). Before, only connection sources could, so these forms accepted anything.
+- Added: `accountField` (connection schemas and `ProviderManifest`) names the setting that is the account itself: it
+  becomes the account key, is asked once and stays fixed.
+- Changed: a payment provider's own `environment` setting is no longer asked for next to the connection's environment:
+  it is filled in from it, and a different one is refused.
+- Changed: a failed check of a connector shows what its steps mean, not only their codes.
+- Fixed: a setting that is on by default, such as Dolibarr's TLS certificate check, was shown and saved as off.
 - Changed: Overview no longer lists "Hosted transport: No". The optional transport is shown only while one is enabled,
   as "Events are also sent to an external service"; `afina.health` still reports `remote_transport`.
 - Fixed: a connect no longer ends on the module page without the manager around it. The provider opens in a window of

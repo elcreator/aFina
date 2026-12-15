@@ -32,6 +32,12 @@ final readonly class ConnectionField
     /** Deepest accepted nesting of a structured value. */
     public const MAX_DEPTH = 8;
 
+    /**
+     * Required secrets that exist only once the service knows the connection's webhook address. Payment providers and
+     * connectors released before $afterCreate declare them without it.
+     */
+    private const AFTER_CREATE_SECRETS = ['webhook_secret', 'signing_secret'];
+
     /** Longest accepted value pattern. */
     public const MAX_PATTERN_LENGTH = 500;
 
@@ -43,6 +49,9 @@ final readonly class ConnectionField
      * @param ?ConnectionField $items the items of a list; null takes any scalar
      * @param list<ConnectionField> $fields the keys of an object; empty takes any key
      * @param string $pattern the form a string value must have (see pattern()); '' takes any text
+     * @param bool $afterCreate known only once the connection exists (a webhook's signing secret or id): the add form shows it
+     *        disabled, and creating a connection never insists on it
+     * @param string|int|bool|null $default what the package uses while nothing is stored; the form starts with it
      * @param bool $choicesAfterConnect the package lists the allowed values once the connection is made; string and bound after connect only
      */
     public function __construct(
@@ -58,6 +67,8 @@ final readonly class ConnectionField
         public array $fields = [],
         public string $pattern = '',
         public bool $choicesAfterConnect = false,
+        public bool $afterCreate = false,
+        public string|int|bool|null $default = null,
     ) {
         if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $key)) {
             throw new ConnectionException('A connection field key is lowercase letters, digits and underscores.');
@@ -69,6 +80,16 @@ final readonly class ConnectionField
 
         if (($type === 'enum') !== ($options !== [])) {
             throw new ConnectionException("Options belong to enum fields only ({$key}).");
+        }
+
+        if ($default !== null && ($secret || $boundAfterConnect || !match ($type) {
+            'bool' => is_bool($default),
+            'int' => is_int($default),
+            'enum' => is_string($default) && in_array($default, $options, true),
+            'string', 'text' => is_string($default),
+            default => false,
+        })) {
+            throw new ConnectionException("The default of connection field {$key} does not fit it.");
         }
 
         if ($secret && $boundAfterConnect) {
@@ -108,6 +129,12 @@ final readonly class ConnectionField
 
             $keys[$field->key] = true;
         }
+    }
+
+    /** Whether the value is known only once the connection exists. */
+    public function entersAfterCreate(): bool
+    {
+        return $this->afterCreate || ($this->secret && in_array($this->key, self::AFTER_CREATE_SECRETS, true));
     }
 
     /** Whether a value has the field's form; any value when the field has no pattern. */
@@ -159,6 +186,8 @@ final readonly class ConnectionField
             + ($this->items === null ? [] : ['items' => $this->items->toArray()])
             + ($this->fields === [] ? [] : ['fields' => array_map(static fn (self $f) => $f->toArray(), $this->fields)])
             + ($this->pattern === '' ? [] : ['pattern' => $this->pattern])
-            + ($this->choicesAfterConnect ? ['choices_after_connect' => true] : []);
+            + ($this->choicesAfterConnect ? ['choices_after_connect' => true] : [])
+            + ($this->entersAfterCreate() ? ['after_create' => true] : [])
+            + ($this->default === null ? [] : ['default' => $this->default]);
     }
 }

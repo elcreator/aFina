@@ -37,7 +37,15 @@ so the rules are the same everywhere:
   the form of its value (`pattern`, settings and secrets alike). Every create refuses a key or value out of that form
   (`invalid` with the field `account`, `config.<key>` or `credentials.<key>`; a secret is never echoed), and so does
   `bindAccountKey()`; an empty key of a deferred account stays provisional. The manager form gives the pattern to the
-  browser and shows the help, so a typo is caught before posting.
+  browser and shows the help, so a typo is caught before posting. The key a config entry's connection has already is
+  kept even when the form was declared later.
+- The add form marks every field as required or optional and insists on required secrets as well. A value known only
+  once the connection exists (`afterCreate`, such as the signing secret of a webhook whose address holds the
+  connection's id) is disabled there and entered with *Edit*. The console and the agent tools may leave any secret for
+  later; they answer with what is missing.
+- A schema may name the setting that is the account itself (`accountField`, such as a Stripe account id): a new
+  connection takes its account key from it, the form asks once, another account key is refused, and the setting is
+  fixed afterwards. Likewise a payment provider's own `environment` setting is filled in from the connection's.
 - Every change, create and enable makes the parked deliveries of the connection's consumers due at once, and those of
   consumers bound to no connection in its environment (`DeliveryOperations::wakeParked()`): a fixed connection may be
   what they wait for.

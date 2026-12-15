@@ -248,6 +248,9 @@ return [
     'ui_settings' => 'Settings',
     'ui_secrets' => 'Secrets',
     'ui_required' => 'required',
+    'ui_optional' => 'optional',
+    'ui_after_create' => 'after creating',
+    'ui_after_create_hint' => 'Not known yet: enter it once the connection exists',
     // Last status change made by the connector (reason as it gave it) and its rate-limit window.
     'ui_status_reason' => 'Reason: :reason',
     'ui_status_changed_at' => 'Since :time',

@@ -80,6 +80,8 @@
                     @endif
                     <div class="af-fields">
                         @foreach($edit['fields'] as $field)
+                            {{-- Shown only where an earlier version stored a mode unlike the environment. --}}
+                            @continue(($edit['provider']['repeats_environment'] ?? false) && $field['key'] === 'environment' && ($field['value'] ?? null) === $ec['environment'])
                             @unless($field['secret'])
                                 @include('aFina::manager.partials.connection-field', ['field' => $field])
                             @endunless
@@ -97,7 +99,7 @@
                         </div>
                     @endif
                     <div class="af-form">
-                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                        <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                         <button type="submit" class="af-btn">{{ $ui->t('ui_connection_save') }}</button>
                     </div>
                 </form>
@@ -175,7 +177,7 @@
                         <input type="hidden" name="action" value="delete">
                         <input type="hidden" name="connection" value="{{ $ec['id'] }}">
                         <input type="hidden" name="expected_revision" value="{{ $ec['config_revision'] }}">
-                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                        <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                         <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_connection_confirm_delete') }}</label>
                         <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_connection_delete') }}</button>
                     </form>
@@ -199,16 +201,21 @@
                         $accountPattern = $add['account_pattern'] ?? '';
                         $accountHelp = $add['account_help'] ?? '';
                     @endphp
+                    {{-- A provider whose own setting names the account is not asked twice. --}}
+                    @if(($add['account_field'] ?? '') === '')
                     <label>
-                        <span>{{ $ui->t('ui_account') }}@if($accountPattern !== '' && !($add['deferred_account'] ?? false)) <span class="af-small">({{ $ui->t('ui_required') }})</span>@endif</span>
+                        <span>{{ $ui->t('ui_account') }} <span class="af-small">({{ $ui->t($accountPattern !== '' && !($add['deferred_account'] ?? false) ? 'ui_required' : 'ui_optional') }})</span></span>
                         <input type="text" name="account" maxlength="191"
                             @if($accountPattern !== '') pattern="{{ $accountPattern }}" @unless($add['deferred_account'] ?? false) required @endunless @endif
                             @if($accountHelp !== '') title="{{ $accountHelp }}" @endif>
                         @if($accountHelp !== '')<span class="af-small">{{ $accountHelp }}</span>@endif
                     </label>
+                    @endif
                     @foreach($add['fields'] as $field)
+                        {{-- The Environment above is this setting too. --}}
+                        @continue(($add['repeats_environment'] ?? false) && $field['key'] === 'environment')
                         @unless($field['secret'])
-                            @include('aFina::manager.partials.connection-field', ['field' => $field])
+                            @include('aFina::manager.partials.connection-field', ['field' => $field, 'creating' => true])
                         @endunless
                     @endforeach
                 </div>
@@ -218,13 +225,17 @@
                     <div class="af-fields">
                         @foreach($add['fields'] as $field)
                             @if($field['secret'])
-                                @include('aFina::manager.partials.connection-field', ['field' => $field])
+                                @include('aFina::manager.partials.connection-field', ['field' => $field, 'creating' => true])
                             @endif
                         @endforeach
                     </div>
                 @endif
+                @if(($add['oauth'] ?? false) && ($oauth['callback'] ?? '') !== '')
+                    <label>{{ $ui->t('ui_oauth_redirect_uri') }}<input type="text" class="af-wide" readonly value="{{ $oauth['callback'] }}">
+                        <span class="af-small">{{ $ui->t('ui_oauth_redirect_note') }}</span></label>
+                @endif
                 <div class="af-form">
-                    <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                    <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                     <button type="submit" class="af-btn">{{ $ui->t('ui_connection_create') }}</button>
                     <a href="{{ $ui->url(['tab' => 'connections']) }}">{{ $ui->t('ui_connection_close') }}</a>
                 </div>

@@ -219,6 +219,10 @@ final class ConnectionAdmin
                 $this->confirmed($a);
             }
 
+            if ($action === 'create' && $this->access->channel === Access::MANAGER) {
+                $this->secretsGiven($this->text($a, 'provider', 64), $credentials);
+            }
+
             $result = match ($action) {
                 'create' => $this->answer($this->call(fn (ConnectionManager $m) => $m->create($this->required($a, 'provider', 64), $this->text($a, 'type', 64),
                     $this->text($a, 'environment', 32), $this->text($a, 'account', 191), $config, $credentials, $this->access->actorId()))),
@@ -246,6 +250,23 @@ final class ConnectionAdmin
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
                 'outcome' => $outcome,
             ]);
+        }
+    }
+
+    /**
+     * The form must bring every required secret that can be known by then. The console and the agent tools may leave
+     * them for later: they answer with what is missing, and a package may read a secret from the environment.
+     *
+     * @param array<string, mixed> $credentials
+     */
+    private function secretsGiven(string $provider, array $credentials): void
+    {
+        foreach ($this->manager()->schemas() as $schema) {
+            foreach ($schema->provider === $provider ? $schema->secretFields() : [] as $field) {
+                if ($field->required && !$field->entersAfterCreate() && trim(is_scalar($credentials[$field->key] ?? null) ? (string) $credentials[$field->key] : '') === '') {
+                    throw AdminFailure::invalid('credentials.' . $field->key, 'Enter ' . $this->label($field->label, $field->key) . '.');
+                }
+            }
         }
     }
 
@@ -456,6 +477,9 @@ final class ConnectionAdmin
             'deferred_account' => $s->deferredAccount,
             'account_pattern' => $s->accountPattern,
             'account_help' => $s->accountHelp === '' ? '' : $this->label($s->accountHelp, ''),
+            'account_field' => $s->accountField,
+            'repeats_environment' => $s->repeatsEnvironment(),
+            'oauth' => $this->manager()->offersOAuth($s->provider),
         ];
     }
 
@@ -473,7 +497,9 @@ final class ConnectionAdmin
             + ($f->choicesAfterConnect ? ['choices_after_connect' => true] : [])
             + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
             + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)])
-            + ($f->pattern === '' ? [] : ['pattern' => $f->pattern]);
+            + ($f->pattern === '' ? [] : ['pattern' => $f->pattern])
+            + ($f->entersAfterCreate() ? ['after_create' => true] : [])
+            + ($f->default === null ? [] : ['default' => $f->default]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */
