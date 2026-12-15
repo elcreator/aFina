@@ -146,7 +146,7 @@ the browser to the module route on the manager host the connect was started from
 cannot send the browser to the module route directly: the manager's referer check (`validate_referer`, Evolution CMS
 3.6) refuses a request that comes with the provider's Referer, such as Zoho's. The page carries
 `<meta name="referrer" content="no-referrer">` because a server may override the `Referrer-Policy` header. A query
-string over 4096 bytes is refused with 400. The module route keeps working: a connect started with it before an
+string over 16 KiB (16384 bytes) is refused with 400. The module route keeps working: a connect started with it before an
 upgrade still finishes, since the state remembers which redirect URI it was started with. With aCloudflare, the path is
 announced through `aCloudflare.CollectBypass`. It must be reachable by the browser, and many providers refuse
 `localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
