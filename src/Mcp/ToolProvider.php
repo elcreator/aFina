@@ -21,7 +21,7 @@ final class ToolProvider implements Contract
         Tools\ConsumerPauseTool::class, Tools\ConsumerResumeTool::class, Tools\RedeliverTool::class, Tools\MappingSaveTool::class,
         Tools\OperationRunTool::class, Tools\IgnoreTool::class, Tools\MappingDeleteTool::class,
         Tools\RetryNowTool::class, Tools\RetryCodeTool::class, Tools\WakeTool::class, Tools\WakeParkedTool::class,
-        Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class,
+        Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class, Tools\ConnectionChoicesTool::class,
         Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\PaymentCancelTool::class,
     ];
 

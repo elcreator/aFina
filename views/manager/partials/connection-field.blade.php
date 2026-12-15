@@ -14,6 +14,36 @@
     @if($field['secret'])
         <input type="password" name="{{ $name }}" autocomplete="new-password" @if($pattern !== '') pattern="{{ $pattern }}" @endif
             placeholder="{{ ($field['stored'] ?? false) ? $ui->t('ui_connection_secret_stored') : $ui->t('ui_connection_secret_missing') }}">
+    @elseif($field['choices_after_connect'] ?? false)
+        @if(isset($field['choices']))
+            {{-- Offered by the provider once connected; the stored value stays selectable even when it is no longer listed. --}}
+            @php $listed = array_column($field['choices'], 'label', 'value'); @endphp
+            @if($field['choices_incomplete'] ?? false)
+                {{-- Past the display limit: a text input with suggestions, checked against the full list on save. --}}
+                <input type="text" name="{{ $name }}" value="{{ $value }}" list="{{ $name }}-choices" maxlength="{{ \Elcreator\aFina\Connections\ConnectionField::MAX_LENGTH }}" autocomplete="off">
+                <datalist id="{{ $name }}-choices">
+                    @foreach($field['choices'] as $choice)
+                        <option value="{{ $choice['value'] }}">{{ $choice['label'] }}</option>
+                    @endforeach
+                </datalist>
+                <span class="af-small">{{ $ui->t('ui_connection_choices_incomplete', ['shown' => count($field['choices']), 'total' => $field['choices_total']]) }}</span>
+            @else
+            <select name="{{ $name }}">
+                <option value=""></option>
+                @if($value !== null && $value !== '' && !isset($listed[$value]))
+                    <option value="{{ $value }}" selected>{{ $value }} ({{ $ui->t('ui_connection_choice_unlisted') }})</option>
+                @endif
+                @foreach($field['choices'] as $choice)
+                    <option value="{{ $choice['value'] }}" @if($value === $choice['value']) selected @endif>{{ $choice['label'] }} ({{ $choice['value'] }})</option>
+                @endforeach
+            </select>
+            @endif
+        @else
+            {{-- No list to choose from: the stored value is posted back unchanged, so saving the form does not drop it. --}}
+            @if($value !== null && $value !== '')<input type="hidden" name="{{ $name }}" value="{{ $value }}">@endif
+            <span>{{ $value === null || $value === '' ? '-' : $value }}</span>
+            <span class="af-small">{{ isset($field['choices_error']) ? $ui->t('ui_connection_choices_error', ['error' => $field['choices_error']]) : $ui->t('ui_connection_choices_pending') }}</span>
+        @endif
     @elseif($field['type'] === 'bool')
         <input type="hidden" name="{{ $name }}" value="0">
         <span class="af-check"><input type="checkbox" name="{{ $name }}" value="1" @if($value === true) checked @endif> {{ $ui->t('ui_yes') }}</span>

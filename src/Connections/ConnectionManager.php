@@ -61,6 +61,143 @@ final class ConnectionManager
     }
 
     /**
+     * The values the provider offers for a field marked `choicesAfterConnect`, read from the service now.
+     *
+     * @return list<array{value: string, label: string}>
+     * @throws ConnectionRefused invalid (no such field), not_connected (pending_auth or disabled) or choices_unavailable (the provider failed or listed too many; the message is cut and scrubbed); the list is cut to MAX_CHOICES, see choicePage()
+     */
+    public function fieldChoices(string $id, string $field): array
+    {
+        return $this->choicePage($id, $field)['choices'];
+    }
+
+    /**
+     * One page of the choices, for a list longer than MAX_CHOICES: the ones whose value or label contains the search
+     * term (all when empty), from the offset on.
+     *
+     * @return array{choices: list<array{value: string, label: string}>, total: int, offset: int, incomplete: bool} total counts the matches; incomplete is true when some are not in this page
+     * @throws ConnectionRefused as fieldChoices()
+     */
+    public function choicePage(string $id, string $field, string $search = '', int $offset = 0): array
+    {
+        $all = $this->allChoices($id, $field);
+
+        if ($search !== '') {
+            $all = array_values(array_filter($all, static fn (array $c) => mb_stripos($c['value'], $search) !== false || mb_stripos($c['label'], $search) !== false));
+        }
+
+        $offset = max(0, $offset);
+        $page = array_slice($all, $offset, ConnectionSources::MAX_CHOICES);
+
+        return ['choices' => $page, 'total' => count($all), 'offset' => $offset, 'incomplete' => $offset > 0 || count($all) > count($page)];
+    }
+
+    /** @return list<array{value: string, label: string}> every choice the provider lists (what a saved value is checked against) */
+    private function allChoices(string $id, string $field): array
+    {
+        $connection = $this->get($id);
+        $declared = $this->schema($connection->provider())->field($field);
+
+        if ($declared === null || !$declared->choicesAfterConnect) {
+            throw ConnectionRefused::invalid('config.' . $field, "The setting {$field} takes no choices from the provider.");
+        }
+
+        if ($connection->status() === 'disabled' || ($connection->status() === 'pending_auth' && !$this->pendingOnlyForChoices($connection))) {
+            throw new ConnectionRefused(ConnectionRefused::NOT_CONNECTED, "The choices for {$field} are available once the connection is authorized and enabled.", 'config.' . $field);
+        }
+
+        try {
+            return $this->sources->choices($connection, $field);
+        } catch (\Throwable $e) {
+            $reason = $e->getMessage() === '' ? null : $this->scrub($connection, $e->getMessage());
+
+            throw new ConnectionRefused(ConnectionRefused::CHOICES_UNAVAILABLE, "The choices for {$field} could not be read from {$connection->provider()}: "
+                . SecretMask::redact($reason ?? (new \ReflectionClass($e))->getShortName(), 200), 'config.' . $field);
+        }
+    }
+
+    /**
+     * Masks every stored credential value of the connection in a provider's text; redact() alone misses short plain
+     * secrets. Null when the text must not be shown: it holds a value too short to mask (under 4 characters), or the
+     * stored values cannot be read to check it.
+     */
+    private function scrub(Connection $connection, string $text): ?string
+    {
+        $values = [];
+
+        try {
+            foreach ($connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [] as $value) {
+                $value = is_scalar($value) ? (string) $value : '';
+
+                if ($value === '') {
+                    continue;
+                }
+
+                if (strlen($value) >= 4) {
+                    $values[] = $value;
+                } elseif (str_contains($text, $value)) {
+                    return null;
+                }
+            }
+        } catch (\Throwable) {
+            return null;
+        }
+
+        usort($values, static fn (string $a, string $b) => strlen($b) <=> strlen($a));
+
+        return $values === [] ? $text : str_replace($values, SecretMask::MASK, $text);
+    }
+
+    /**
+     * Whether a pending connection waits only for a required field that takes its choices after connect, so it is
+     * authorized already and the choice is the very thing it needs.
+     */
+    private function pendingOnlyForChoices(Connection $connection): bool
+    {
+        $schema = $this->sources->schema($connection->provider());
+
+        if ($schema === null || $this->oauthConnected($connection->id()) === false) {
+            return false;
+        }
+
+        $secrets = $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [];
+        $missing = $this->missing($schema, $connection->config(), $secrets);
+        $choosable = array_map(static fn (ConnectionField $f) => $f->key, array_filter($schema->fields, static fn (ConnectionField $f) => $f->choicesAfterConnect));
+
+        return $missing !== [] && array_diff($missing, $choosable) === [];
+    }
+
+    /**
+     * A value of a field with choices after connect, changed from the stored one, must be one the provider lists now;
+     * a provider that cannot be asked refuses it rather than store it blind. Unchanged and cleared values pass.
+     *
+     * @param array<string, mixed> $config the typed settings to store
+     * @param array<string, mixed> $stored the stored settings; empty when the connection is being made
+     */
+    private function checkChoices(ConnectionSchema $schema, array $config, array $stored, ?string $id): void
+    {
+        foreach ($schema->publicFields() as $field) {
+            $value = $config[$field->key] ?? null;
+
+            if (!$field->choicesAfterConnect || $value === null || $value === ($stored[$field->key] ?? null)) {
+                continue;
+            }
+
+            if ($id === null) {
+                throw ConnectionRefused::invalid('config.' . $field->key, "{$field->key} can be chosen once the connection is authorized: save it after connecting.");
+            }
+
+            foreach ($this->allChoices($id, $field->key) as $choice) {
+                if ($choice['value'] === $value) {
+                    continue 2;
+                }
+            }
+
+            throw ConnectionRefused::invalid('config.' . $field->key, "{$field->key} is not one of the values {$schema->provider} offers.");
+        }
+    }
+
+    /**
      * @param array<string, mixed> $config public settings
      * @param array<string, mixed> $credentials secret settings
      */
@@ -70,6 +207,7 @@ final class ConnectionManager
         $config = $this->normalizeConfig($schema, $config);
         $credentials = $this->normalizeCredentials($schema, $credentials);
         $this->validateFields($schema, $config, $environment);
+        $this->checkChoices($schema, $config, [], null);
         $provisional = self::provisional($schema, $accountKey);
 
         if (!$provisional && ($existing = $this->connections->find($schema->provider, $accountKey, $environment)) !== null) {
@@ -126,6 +264,7 @@ final class ConnectionManager
             throw $this->conflict($connection);
         }
 
+        $this->checkChoices($schema, $config, $connection->config(), $id);
         $changed = !ConfigEquality::same($config, $connection->config());
 
         if ($changed || $credentials !== []) {

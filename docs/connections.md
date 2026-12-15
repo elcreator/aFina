@@ -26,6 +26,13 @@ so the rules are the same everywhere:
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
   package later, so it is never required up front; config sync never overwrites a stored value of it.
+- A string field bound after connect may also set `choicesAfterConnect`: the package's source implements
+  `ChoicesProvidingConnectionSource::fieldChoices()` and aFina lists the provider's values in the edit form (a select;
+  the stored value stays selectable, marked when unlisted) once the connection is not `pending_auth` or `disabled`.
+  A failing provider shows the reason as text instead and breaks nothing. A changed value saved from the screen, the
+  console or the agent tools must be one of them; a provider that cannot be asked refuses the change, and creating
+  a connection takes no such value. An unchanged value is saved without asking, and config sync never asks.
+  `afina:connection:choices <id> <field>` and the `afina.connection.choices` tool list the values read only.
 - A schema may declare the form of its account keys (`accountPattern`, described by `accountHelp`) and a string field
   the form of its value (`pattern`, settings and secrets alike). Every create refuses a key or value out of that form
   (`invalid` with the field `account`, `config.<key>` or `credentials.<key>`; a secret is never echoed), and so does

@@ -10,7 +10,9 @@ namespace Elcreator\aFina\Connections;
  * when null), or an object whose keys follow $fields (any keys when empty). Neither may be secret,
  * nor may anything inside them. A field bound after connect is one the provider's package fills
  * in after the connection is made (an organization chosen after OAuth): config sync leaves a
- * stored value alone, and it is never required up front.
+ * stored value alone, and it is never required up front. Such a string field may also take its values from the
+ * provider once connected ($choicesAfterConnect, see ChoicesProvidingConnectionSource): the form offers them and a
+ * saved value must be one of them.
  */
 final readonly class ConnectionField
 {
@@ -41,6 +43,7 @@ final readonly class ConnectionField
      * @param ?ConnectionField $items the items of a list; null takes any scalar
      * @param list<ConnectionField> $fields the keys of an object; empty takes any key
      * @param string $pattern the form a string value must have (see pattern()); '' takes any text
+     * @param bool $choicesAfterConnect the package lists the allowed values once the connection is made; string and bound after connect only
      */
     public function __construct(
         public string $key,
@@ -54,6 +57,7 @@ final readonly class ConnectionField
         public ?ConnectionField $items = null,
         public array $fields = [],
         public string $pattern = '',
+        public bool $choicesAfterConnect = false,
     ) {
         if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $key)) {
             throw new ConnectionException('A connection field key is lowercase letters, digits and underscores.');
@@ -75,6 +79,10 @@ final readonly class ConnectionField
             throw new ConnectionException("Items belong to list fields only and are never secret ({$key}).");
         }
 
+        if ($items?->choicesAfterConnect) {
+            throw new ConnectionException("Choices after connect belong to top-level fields only ({$key}).");
+        }
+
         if ($fields !== [] && $type !== 'object') {
             throw new ConnectionException("Fields belong to object fields only ({$key}).");
         }
@@ -83,11 +91,19 @@ final readonly class ConnectionField
             throw new ConnectionException("A pattern belongs to string fields only and must compile ({$key}).");
         }
 
+        if ($choicesAfterConnect && ($type !== 'string' || !$boundAfterConnect)) {
+            throw new ConnectionException("Choices after connect belong to string fields bound after connect only ({$key}).");
+        }
+
         $keys = [];
 
         foreach ($fields as $field) {
             if (!$field instanceof self || $field->secret || isset($keys[$field->key])) {
                 throw new ConnectionException("Object field {$key}: invalid, secret or duplicate field.");
+            }
+
+            if ($field->choicesAfterConnect) {
+                throw new ConnectionException("Choices after connect belong to top-level fields only ({$key}).");
             }
 
             $keys[$field->key] = true;
@@ -142,6 +158,7 @@ final readonly class ConnectionField
         ] + ($this->boundAfterConnect ? ['bound_after_connect' => true] : [])
             + ($this->items === null ? [] : ['items' => $this->items->toArray()])
             + ($this->fields === [] ? [] : ['fields' => array_map(static fn (self $f) => $f->toArray(), $this->fields)])
-            + ($this->pattern === '' ? [] : ['pattern' => $this->pattern]);
+            + ($this->pattern === '' ? [] : ['pattern' => $this->pattern])
+            + ($this->choicesAfterConnect ? ['choices_after_connect' => true] : []);
     }
 }

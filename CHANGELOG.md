@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: a field bound after connect may take its values from the provider (`ConnectionField` `choicesAfterConnect`,
+  `ChoicesProvidingConnectionSource::fieldChoices()`). The connection form shows them as a select once connected, or the
+  reason when the provider fails; a changed value must be listed, a provider that cannot be asked refuses it, and config
+  sync never asks. `afina:connection:choices` and the `afina.connection.choices` tool list the values read only.
 - Added: an OAuth profile may let the provider's redirect back pick the token endpoint among listed hosts
   (`OAuthProfile::$tokenEndpoint`, `OAuthEndpointChoice`), as Zoho names the accounts server of the owner's data
   centre in `accounts-server`. Only `https://` and a listed host is accepted, else the callback ends as

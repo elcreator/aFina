@@ -190,6 +190,10 @@ return [
     'ui_connection_not_checked' => 'This provider offers no check; the required settings and secrets are present.',
     'ui_connection_managed_config' => 'Managed in config (:key): change it in cms.settings.aFina.connections and run afina:connections:sync. Read only here.',
     'ui_connection_secrets_note' => 'A stored secret is never shown. Typing a value replaces it; an empty field keeps it.',
+    'ui_connection_choices_pending' => 'The choices are available after the connection is authorized.',
+    'ui_connection_choices_error' => 'Choices unavailable. :error',
+    'ui_connection_choices_incomplete' => 'Showing :shown of :total choices; type a value or the start of a name. The value is checked against the full list when saved.',
+    'ui_connection_choice_unlisted' => 'not in the provider\'s list',
     'ui_connection_secret_stored' => 'Stored; leave empty to keep it',
     'ui_connection_secret_missing' => 'Not set',
     // Connecting with OAuth (packages that declare an OAuth profile).
