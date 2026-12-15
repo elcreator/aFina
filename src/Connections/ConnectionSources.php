@@ -101,6 +101,18 @@ final class ConnectionSources
     }
 
     /**
+     * Null when the answering source accepts a new grant after checking it against the service or does not check
+     * (OAuth\GrantVerifyingConnectionSource), else its reason. May call the service; exceptions pass through.
+     */
+    public function verifyGrant(Connection $connection, OAuth\OAuthGrant $grant, ?string $tokenUrl = null): ?string
+    {
+        [$source] = $this->find($connection->provider());
+        $reason = $source instanceof OAuth\GrantVerifyingConnectionSource ? $source->verifyGrant($connection, $grant, $tokenUrl) : null;
+
+        return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
+    }
+
+    /**
      * The redirect-back parameters every registered source declares for its token endpoint choices
      * (OAuth\TokenEndpointDeclaringConnectionSource), with no connection: what the public bounce passes on.
      *

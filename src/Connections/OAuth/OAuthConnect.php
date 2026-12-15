@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Security\CryptException;
+use Elcreator\aFina\Security\SecretMask;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -21,8 +22,9 @@ use Psr\Log\NullLogger;
  * - `complete()`: consumes the state, requires the manager of the session to be the one who started and the redirect
  *   URI and the client to be the same, picks the token endpoint where the profile lets the redirect back choose one
  *   among listed hosts ({@see OAuthEndpointChoice}; a value off the list refuses the callback before the code goes
- *   anywhere), exchanges the code, and stores the grant under the row lock only while that
- *   state is still the connection's latest and the connection is not disabled. A refusal or a failure stores nothing,
+ *   anywhere), exchanges the code, lets the source check the new grant against the service outside the lock
+ *   ({@see GrantVerifyingConnectionSource}; a refused grant is revoked and dropped), and stores the grant under the
+ *   row lock only while that state is still the connection's latest and the connection is not disabled. A refusal or a failure stores nothing,
  *   so a late or denied callback never takes a working connection back. After the write is committed, the
  *   connection is checked through ConnectionManager::test(), which moves it out of `pending_auth` or `needs_reauth`.
  *
@@ -237,6 +239,15 @@ final class OAuthConnect
             });
         }
 
+        // Outside the lock, since the source may call the service with the new grant; a refusal keeps the stored one.
+        $verdict = $this->verify($connection, $grant, $tokenUrl);
+
+        if ($verdict !== null) {
+            $this->revokeNew($profile, $clientId, $secret, $grant);
+
+            return new OAuthOutcome(self::GRANT_REFUSED, $id, $connection->status(), detail: $verdict);
+        }
+
         $expiresAt = $grant->expiresIn === null ? null : Carbon::now()->getTimestamp() + $grant->expiresIn;
 
         // Every check runs again on the connection under the lock the grant is stored under: a newer connect, a disable,
@@ -287,6 +298,48 @@ final class OAuthConnect
         $this->manager->wakeParked($tested->connection, 'connection_authorized');
 
         return new OAuthOutcome(self::CONNECTED, $id, $tested->connection->status());
+    }
+
+    /** The source's refusal of a new grant (redacted), an exception counting as one; null when it accepts. */
+    private function verify(Connection $connection, OAuthGrant $grant, ?string $tokenUrl): ?string
+    {
+        try {
+            $reason = $this->manager->verifyGrant($connection, $grant, $tokenUrl);
+        } catch (\Throwable $e) {
+            $this->logger->warning('aFina OAuth grant verification failed', ['connection_id' => $connection->id(),
+                'exception' => (new \ReflectionClass($e))->getShortName(), 'message' => SecretMask::redact($e->getMessage(), 200)]);
+
+            return 'verification_failed';
+        }
+
+        if ($reason === null) {
+            return null;
+        }
+
+        $reason = SecretMask::redact($reason, 200);
+        $this->logger->warning('aFina OAuth grant refused', ['connection_id' => $connection->id(), 'reason' => $reason]);
+
+        return $reason;
+    }
+
+    /** Revokes a grant that is not stored at the endpoint it came from, best effort: the refresh token, else the access token. */
+    private function revokeNew(OAuthProfile $profile, string $clientId, string $secret, OAuthGrant $grant): void
+    {
+        if ($profile->revokeUrl === null) {
+            return;
+        }
+
+        foreach ([OAuthCredentials::REFRESH_TOKEN => $grant->refreshToken, OAuthCredentials::ACCESS_TOKEN => $grant->accessToken] as $hint => $token) {
+            if (is_string($token) && $token !== '') {
+                try {
+                    $this->client->revoke($profile, $clientId, $secret, $token, $hint);
+
+                    return;
+                } catch (\Throwable) {
+                    // Best effort: the grant is dropped anyway.
+                }
+            }
+        }
     }
 
     /**

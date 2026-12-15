@@ -108,5 +108,6 @@ it('judges the grant against the connection as it is when the grant is stored, n
 
 it('never asks a plain OAuth source about a grant', function () {
     expect(Illuminate\Container\Container::getInstance()->make(ConnectionSources::class)->acceptGrant(afinaBooksConnection(), ['org_id' => 'x']))->toBeNull()
+        ->and(Illuminate\Container\Container::getInstance()->make(ConnectionSources::class)->verifyGrant(afinaBooksConnection('shop-books-2'), new Elcreator\aFina\Connections\OAuth\OAuthGrant('t')))->toBeNull()
         ->and(AfinaVetoSource::$asked)->toBe([]);
 });

@@ -14,7 +14,9 @@ use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\ConnectorConnectionSource;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
+use Elcreator\aFina\Connections\OAuth\GrantVerifyingConnectionSource;
 use Elcreator\aFina\Connections\OAuth\OAuthEndpointChoice;
+use Elcreator\aFina\Connections\OAuth\OAuthGrant;
 use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
 use Elcreator\aFina\Connections\OAuth\OAuthTokens;
@@ -26,8 +28,17 @@ use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Illuminate\Support\Facades\DB;
 
 /** A Zoho-like source: the redirect back names the accounts server of the owner's data centre. */
-final class AfinaDataCentreSource extends AbstractConnectionSource implements TokenEndpointVetoingConnectionSource, TokenEndpointDeclaringConnectionSource
+final class AfinaDataCentreSource extends AbstractConnectionSource implements TokenEndpointVetoingConnectionSource, TokenEndpointDeclaringConnectionSource, GrantVerifyingConnectionSource
 {
+    /** Answers verifyGrant() when set (a reason, null, or throws); unset accepts every grant. */
+    public static ?\Closure $verify = null;
+
+    /** @var list<array{grant: OAuthGrant, tokenUrl: ?string, level: int}> what verifyGrant() was asked, with the transaction level */
+    public static array $verified = [];
+
+    /** @var list<int> the transaction level acceptGrantFrom() ran at */
+    public static array $acceptLevels = [];
+
     public const EU = 'auth.provider.eu';
 
     /** @var list<?string> token URLs it was asked about */
@@ -64,8 +75,16 @@ final class AfinaDataCentreSource extends AbstractConnectionSource implements To
     public function acceptGrantFrom(Connection $connection, array $claims, ?string $tokenUrl): ?string
     {
         self::$asked[] = $tokenUrl;
+        self::$acceptLevels[] = DB::transactionLevel();
 
         return self::$only === null || self::$only === $tokenUrl ? null : 'other_data_centre';
+    }
+
+    public function verifyGrant(Connection $connection, OAuthGrant $grant, ?string $tokenUrl): ?string
+    {
+        self::$verified[] = ['grant' => $grant, 'tokenUrl' => $tokenUrl, 'level' => DB::transactionLevel()];
+
+        return self::$verify === null ? null : (self::$verify)($connection, $grant, $tokenUrl);
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
@@ -78,6 +97,9 @@ beforeEach(function () {
     $this->server = afinaOAuthBoot();
     AfinaDataCentreSource::$asked = [];
     AfinaDataCentreSource::$only = null;
+    AfinaDataCentreSource::$verify = null;
+    AfinaDataCentreSource::$verified = [];
+    AfinaDataCentreSource::$acceptLevels = [];
     $sources = new ConnectionSources();
     $sources->add(new ConnectorConnectionSource(Illuminate\Container\Container::getInstance()->make(ConnectorRegistry::class)));
     $sources->add(new FakeOAuthSource());
@@ -179,6 +201,52 @@ it('lets the package refuse a grant of another token endpoint, keeping the old g
         ->and(end($this->server->journal)['host'])->toBe(AfinaDataCentreSource::EU)
         ->and(end($this->server->journal)['body']['refresh_token'])->toBe($before[OAuthCredentials::REFRESH_TOKEN])
         ->and(afinaOAuthStored($this->dc)[OAuthCredentials::TOKEN_URL])->toBe(AFINA_DC_EU_TOKEN);
+});
+
+it('keeps the working grant when the package finds that the new login cannot reach the connection, and revokes the new one', function () {
+    expect(afinaDcConnect($this->dc, ['accounts-server' => 'https://' . AfinaDataCentreSource::EU])->outcome)->toBe(OAuthConnect::CONNECTED);
+    $before = afinaOAuthStored($this->dc);
+    $status = afinaOAuthRepo()->get($this->dc->id())->status();
+    AfinaDataCentreSource::$verify = static fn () => 'org_unreachable token=sk_' . 'live_abcdefghijklmnopqrstuvwx';
+
+    $refused = afinaDcConnect($this->dc, ['accounts-server' => 'https://auth.provider.test']);
+    $new = AfinaDataCentreSource::$verified[1]['grant'];
+    $revoke = $this->server->calls('/oauth/revoke');
+
+    expect($refused->outcome)->toBe(OAuthConnect::GRANT_REFUSED)
+        ->and($refused->detail)->toStartWith('org_unreachable')
+        ->and($refused->detail)->not->toContain('sk_' . 'live_abcdefghijklmnopqrstuvwx')
+        ->and($refused->status)->toBe($status)
+        ->and(AfinaDataCentreSource::$verified[1]['tokenUrl'])->toBe('https://auth.provider.test/oauth/token')
+        ->and(AfinaDataCentreSource::$asked)->toBe([AFINA_DC_EU_TOKEN])
+        ->and($revoke)->toHaveCount(1)
+        ->and($revoke[0]['host'])->toBe('auth.provider.test')
+        ->and($revoke[0]['body']['token'])->toBe($new->refreshToken ?? $new->accessToken)
+        ->and($revoke[0]['body']['token'])->not->toBe($before[OAuthCredentials::REFRESH_TOKEN])
+        ->and(afinaOAuthStored($this->dc))->toBe($before)
+        ->and(afinaOAuthRepo()->get($this->dc->id())->status())->toBe($status);
+});
+
+it('counts an exception from the verification as a refusal, without its message', function () {
+    AfinaDataCentreSource::$verify = static fn () => throw new RuntimeException('secret sk_' . 'live_abcdefghijklmnopqrstuvwx');
+
+    $refused = afinaDcConnect($this->dc, []);
+
+    expect($refused->outcome)->toBe(OAuthConnect::GRANT_REFUSED)
+        ->and($refused->detail)->toBe('verification_failed')
+        ->and(array_intersect(array_keys(afinaOAuthStored($this->dc)), OAuthCredentials::GRANT))->toBe([])
+        ->and($this->server->calls('/oauth/revoke'))->toHaveCount(1);
+});
+
+it('stores a grant the verification accepts, checked outside the lock the grant is stored under', function () {
+    $done = afinaDcConnect($this->dc, ['accounts-server' => 'https://' . AfinaDataCentreSource::EU]);
+
+    expect($done->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and(AfinaDataCentreSource::$verified)->toHaveCount(1)
+        ->and(AfinaDataCentreSource::$verified[0]['tokenUrl'])->toBe(AFINA_DC_EU_TOKEN)
+        ->and(afinaOAuthStored($this->dc)[OAuthCredentials::ACCESS_TOKEN])->toBe(AfinaDataCentreSource::$verified[0]['grant']->accessToken)
+        ->and(AfinaDataCentreSource::$verified[0]['level'])->toBeLessThan(AfinaDataCentreSource::$acceptLevels[0])
+        ->and($this->server->calls('/oauth/revoke'))->toBe([]);
 });
 
 it('ignores a stored token URL that is no longer one of the listed hosts', function () {
