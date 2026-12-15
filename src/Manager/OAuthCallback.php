@@ -6,42 +6,108 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Illuminate\Container\Container;
 
 /**
- * aFina's one OAuth redirect URI for every package: the module's `oauth/callback` route, which sits behind the
- * manager session, the module ACL and afina_manage like every other module page. Built from `oauth.callback_url` or
- * the site's EVO_MANAGER_URL, never from the request's Host header: a forged host must not become the redirect URI
- * a client is registered for.
+ * aFina's one OAuth redirect URI for every package. By default the public `afina/oauth/callback` under the site URL:
+ * it only bounces the browser, without a Referer, to the module's `oauth/callback` route, which sits behind the
+ * manager session, the module ACL and afina_manage like every other module page and finishes the connect. The
+ * provider cannot be sent to the manager route directly, because the manager's referer check (`validate_referer`)
+ * refuses a request that comes with the provider's Referer. Built from `oauth.callback_url` or the site's constants,
+ * never from the request's Host header: a forged host must not become the redirect URI a client is registered for.
  */
 final class OAuthCallback
 {
     public const PATH = 'oauth/callback';
+    public const PUBLIC_PATH = 'afina/oauth/callback';
 
-    /** The absolute redirect URI, or '' when the site has no absolute manager URL to build it from. */
+    /** The parameters of an OAuth redirect back (RFC 6749 §4.1.2) the public bounce passes on; nothing else. */
+    public const PARAMS = ['state', 'code', 'error', 'error_description'];
+
+    /**
+     * A longer query string is no OAuth redirect back: the bounce refuses it. OAuth sets no size for the code, and the
+     * state and provider-added parameters count too, so this allows 16 KiB. The forwarded URL carries no more than
+     * the request the same server already let in, so the server's own request-line limit stays the real bound.
+     */
+    public const MAX_QUERY = 16384;
+
+    /** The absolute redirect URI, or '' when the site has no absolute URL to build it from. */
     public static function url(): string
     {
+        return self::configured() ?: self::publicUrl();
+    }
+
+    /** `oauth.callback_url`, or '' when not set. */
+    public static function configured(): string
+    {
         $app = Container::getInstance();
-        $configured = $app->bound('config') ? trim((string) $app['config']->get('cms.settings.' . aFinaServiceProvider::NAME . '.oauth.callback_url', '')) : '';
 
-        if ($configured !== '') {
-            return $configured;
-        }
+        return $app->bound('config') ? trim((string) $app['config']->get('cms.settings.' . aFinaServiceProvider::NAME . '.oauth.callback_url', '')) : '';
+    }
 
-        $base = self::moduleBase();
+    /** The public bounce under the site's EVO_SITE_URL (never from a request), or ''. */
+    public static function publicUrl(?string $siteUrl = null): string
+    {
+        $site = $siteUrl ?? self::constant(['EVO_SITE_URL', 'MODX_SITE_URL']);
+
+        return preg_match('~^https?://~i', $site) === 1 ? rtrim($site, '/') . '/' . self::PUBLIC_PATH : '';
+    }
+
+    /** The module's callback route, where the bounce sends the browser and where redirect URIs of earlier versions point. */
+    public static function managerUrl(?string $managerUrl = null): string
+    {
+        $base = self::moduleBase($managerUrl);
 
         return $base === '' ? '' : $base . '/' . self::PATH;
     }
 
-    /** The module's absolute root URL from the site's EVO_MANAGER_URL (never from a request), or ''. */
-    public static function moduleBase(): string
+    /**
+     * Every redirect URI a callback on the module route may have been started with: the current one, the public
+     * bounce and the module route itself (connects started before an upgrade). The state's hash picks one of them.
+     *
+     * @return list<string>
+     */
+    public static function candidates(?string $siteUrl = null, ?string $managerUrl = null): array
     {
-        foreach (['EVO_MANAGER_URL', 'MODX_MANAGER_URL'] as $name) {
-            $manager = defined($name) ? constant($name) : null;
+        $urls = [self::configured() ?: self::publicUrl($siteUrl), self::publicUrl($siteUrl), self::managerUrl($managerUrl)];
 
-            if (is_string($manager) && preg_match('~^https?://~i', $manager) === 1) {
-                return rtrim($manager, '/') . '/modules/' . md5(aFinaServiceProvider::NAME);
+        return array_values(array_unique(array_filter($urls, static fn (string $url) => $url !== '')));
+    }
+
+    /**
+     * The query the bounce passes on: the known parameters with a string value, in a fixed order.
+     *
+     * @param array<string, mixed> $query
+     * @param list<string> $extra parameters a provider is known to add to its redirect back
+     * @return array<string, string>
+     */
+    public static function forward(array $query, array $extra = []): array
+    {
+        $out = [];
+
+        foreach (array_unique([...self::PARAMS, ...$extra]) as $name) {
+            if (isset($query[$name]) && is_string($query[$name])) {
+                $out[$name] = $query[$name];
             }
         }
 
-        return '';
+        return $out;
+    }
+
+    /** The module's absolute root URL from the site's EVO_MANAGER_URL (never from a request), or ''. */
+    public static function moduleBase(?string $managerUrl = null): string
+    {
+        $manager = $managerUrl ?? self::constant(['EVO_MANAGER_URL', 'MODX_MANAGER_URL']);
+
+        return preg_match('~^https?://~i', $manager) === 1 ? rtrim($manager, '/') . '/modules/' . md5(aFinaServiceProvider::NAME) : '';
+    }
+
+    /** Whether the URL is an http(s) address of this module's callback route, with no query, fragment or credentials. */
+    public static function isModuleCallback(string $url): bool
+    {
+        $parts = parse_url($url);
+
+        return is_array($parts) && preg_match('~^https?$~i', (string) ($parts['scheme'] ?? '')) === 1 && ($parts['host'] ?? '') !== ''
+            && !isset($parts['user']) && !isset($parts['pass']) && !isset($parts['query']) && !isset($parts['fragment'])
+            && str_ends_with((string) ($parts['path'] ?? ''), '/modules/' . md5(aFinaServiceProvider::NAME) . '/' . self::PATH)
+            && strpbrk($url, "\0\r\n\t \\") === false;
     }
 
     /** Whether the URL points at this machine by a name many providers refuse (localhost, 127.x, ::1). */
@@ -51,5 +117,19 @@ final class OAuthCallback
 
         return $host === 'localhost' || str_ends_with($host, '.localhost') || $host === '::1' || $host === '0.0.0.0'
             || preg_match('/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/D', $host) === 1;
+    }
+
+    /** @param list<string> $names */
+    private static function constant(array $names): string
+    {
+        foreach ($names as $name) {
+            $value = defined($name) ? constant($name) : null;
+
+            if (is_string($value) && preg_match('~^https?://~i', $value) === 1) {
+                return $value;
+            }
+        }
+
+        return '';
     }
 }

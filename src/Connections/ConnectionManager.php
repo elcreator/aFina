@@ -214,6 +214,23 @@ final class ConnectionManager
     }
 
     /**
+     * For a connected OAuth connection whose client the manager registered at the provider by hand: the hash of the
+     * redirect URI its last connect used, '' for a connect that stored none (before aFina kept it). Null otherwise:
+     * not OAuth, not connected, or a client aFina registers itself and registers again when the redirect URI moves.
+     */
+    public function oauthRedirectHash(string $id): ?string
+    {
+        $connection = $this->get($id);
+        $profile = $this->oauthProfile($connection);
+
+        if ($profile === null || $profile->registration !== null || $this->oauthConnected($id) !== true) {
+            return null;
+        }
+
+        return (string) ($this->connections->credentials($id)[OAuth\OAuthCredentials::CLIENT_REDIRECT] ?? '');
+    }
+
+    /**
      * Stops the connection's use; disabling a disabled connection changes nothing. A status move
      * only: the config revision stays, and the reason (scrubbed of secrets) is shown with the status.
      * An expected revision is compared under the row lock of the move.

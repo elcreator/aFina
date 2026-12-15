@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Manager;
 
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
+use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 
 /**
  * What each tab of the module shows: the shared reads of {@see Operations}, called with the tab's
@@ -28,6 +29,10 @@ final class Tabs
         $list = $this->operations->connections([]);
         // Only for afina_manage: a viewer's refusal leaves the form out.
         [$edit, $failure] = isset($filters['edit']) ? self::attempt(fn () => $this->operations->connectionAdmin()->edit(['connection' => $filters['edit']])) : [null, null];
+        if (isset($edit['oauth'])) {
+            $edit['oauth']['redirect_moved'] = self::redirectMoved($edit['oauth']['redirect_hash'] ?? null);
+        }
+
         $add = array_values(array_filter($list['providers'], static fn (array $p) => $p['provider'] === ($filters['add'] ?? null)))[0] ?? null;
 
         return [
@@ -132,6 +137,21 @@ final class Tabs
             : [null, null];
 
         return ['active' => true, 'backfill' => $status['backfill'], 'statuses' => $status['statuses'], 'preview' => $preview, 'preview_failure' => $failure];
+    }
+
+    /**
+     * Whether a client registered at the provider by hand was last connected with another redirect URI than the one
+     * shown now. A connect that stored none used the default of its day, the module route, unless one was configured.
+     */
+    private static function redirectMoved(?string $hash): bool
+    {
+        $current = OAuthCallback::url();
+
+        if ($hash === null || $current === '') {
+            return false;
+        }
+
+        return $hash === '' ? OAuthCallback::configured() === '' : !hash_equals($hash, OAuthCredentials::redirectHash($current));
     }
 
     /**

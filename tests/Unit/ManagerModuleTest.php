@@ -444,7 +444,8 @@ it('has an English string for every key the module uses', function () {
         ...array_map(static fn ($s) => 'ui_stage_' . $s, ['awaiting_customer', 'processing']),
         ...array_map(static fn ($d) => 'ui_document_dimension_' . $d, \Elcreator\aFina\Documents\DocumentStatus::DIMENSIONS),
     ];
-    $missing = array_values(array_diff(array_unique([...$m[1], ...$dynamic]), array_keys($lang)));
+    // The OAuth parameter names the callback bounce passes on are no strings of the module.
+    $missing = array_values(array_diff(array_unique([...array_diff($m[1], \Elcreator\aFina\Manager\OAuthCallback::PARAMS), ...$dynamic]), array_keys($lang)));
 
     expect($missing)->toBe([])->and(count($m[1]))->toBeGreaterThan(100);
 });

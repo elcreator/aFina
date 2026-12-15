@@ -118,6 +118,9 @@
                         <button type="button" class="af-btn is-plain" onclick="navigator.clipboard.writeText(document.getElementById('af-oauth-callback').value)">{{ $ui->t('ui_oauth_copy') }}</button>
                     </div>
                     <p class="af-note">{{ $ui->t('ui_oauth_redirect_note') }}</p>
+                    @if($edit['oauth']['redirect_moved'] ?? false)
+                        <p class="af-note">{{ $ui->t('ui_oauth_redirect_moved') }}</p>
+                    @endif
                     @if($oauth['local'])
                         <p class="af-note">{{ $ui->t('ui_oauth_localhost') }}</p>
                     @endif
