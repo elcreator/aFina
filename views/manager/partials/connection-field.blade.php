@@ -20,7 +20,7 @@
             @php $listed = array_column($field['choices'], 'label', 'value'); @endphp
             @if($field['choices_incomplete'] ?? false)
                 {{-- Past the display limit: a text input with suggestions, checked against the full list on save. --}}
-                <input type="text" name="{{ $name }}" value="{{ $value }}" list="{{ $name }}-choices" maxlength="191" autocomplete="off">
+                <input type="text" name="{{ $name }}" value="{{ $value }}" list="{{ $name }}-choices" maxlength="{{ \Elcreator\aFina\Connections\ConnectionField::MAX_LENGTH }}" autocomplete="off">
                 <datalist id="{{ $name }}-choices">
                     @foreach($field['choices'] as $choice)
                         <option value="{{ $choice['value'] }}">{{ $choice['label'] }}</option>

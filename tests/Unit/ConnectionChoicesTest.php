@@ -306,6 +306,8 @@ it('offers a text input and says so when the list is longer than the display lim
     [, $all] = afinaRunCommand(new ConnectionChoicesCommand(), ['connection' => $c->id(), 'field' => 'organization_id'], afinaConnections());
     $tool = afinaMcpCall(ConnectionChoicesTool::class, ['connection' => $c->id(), 'field' => 'organization_id', 'offset' => 500]);
 
+    expect(preg_match('/<input type="text" name="config\[organization_id\]"[^>]* maxlength="(\d+)"/', $form, $input))->toBe(1)
+        ->and((int) $input[1])->toBe(ConnectionField::MAX_LENGTH);
     expect($form)->toContain('<input type="text" name="config[organization_id]" value="550"')->toContain('Showing 500 of 600 choices')
         ->not->toContain('not in the provider')
         ->and($out)->toContain("590\tOrg 590")->not->toContain('Incomplete list')
