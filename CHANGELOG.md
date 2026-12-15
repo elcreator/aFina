@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: a package may link the manager into its service's web app through the new optional
+  `LinkingConnectionSource` (`connectionLinks()`, `documentLinks()`). The Connections tab shows the links of a connection and
+  the Documents tab those of a document, in a new browser tab. Only `https://` addresses without credentials are shown; a
+  source that fails shows none. The agent tools and the console do not return them.
 - Added: a field bound after connect may take its values from the provider (`ConnectionField` `choicesAfterConnect`,
   `ChoicesProvidingConnectionSource::fieldChoices()`). The connection form shows them as a select once connected, or the
   reason when the provider fails; a changed value must be listed, a provider that cannot be asked refuses it, and config

@@ -7,6 +7,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Connectors\MappingCheck;
 use Elcreator\aFina\Connectors\MappingCheckFailed;
@@ -343,11 +344,25 @@ final class Operations
         $admin = $this->connectionAdmin();
 
         return [
-            'connections' => array_map(static fn (Connection $c) => $admin->view($c),
+            'connections' => array_map(fn (Connection $c) => $admin->view($c) + $this->links($c),
                 $this->connectionRepository()->list($provider === '' ? null : $provider, $status === '' ? null : $status)),
             // What afina.connection.save can create: provider, type, environments and fields (secret ones marked).
             'providers' => $admin->providers(),
         ];
+    }
+
+    /**
+     * For the manager's screens only: links to the connection, or to a document of it, in the service's web app.
+     *
+     * @return array{links?: list<array{label: string, url: string}>}
+     */
+    private function links(?Connection $connection, ?LegalDocument $document = null): array
+    {
+        if ($this->access->channel !== Access::MANAGER) {
+            return [];
+        }
+
+        return ['links' => $connection === null || !$this->app->bound(ConnectionSources::class) ? [] : $this->app->make(ConnectionSources::class)->links($connection, $document)];
     }
 
     /** Creating, changing and checking connections, with this manager, channel and gate. */
@@ -945,6 +960,13 @@ final class Operations
         $ids = array_flip($uuids);
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
         $queries = $this->app->make(DocumentQueries::class);
+        $connections = [];
+
+        if ($this->access->channel === Access::MANAGER && array_filter($documents, static fn (LegalDocument $d) => (string) $d->connectionId !== '') !== []) {
+            foreach ($this->connectionRepository()->list() as $connection) {
+                $connections[$connection->id()] = $connection;
+            }
+        }
 
         return [
             'total' => $total,
@@ -953,11 +975,11 @@ final class Operations
             'has_more' => $page * $limit < $total,
             'can_download' => $this->access->can(Permissions::DOCUMENTS),
             'deadlines' => $this->deadlineCounts(),
-            'documents' => array_map(static fn (LegalDocument $d) => [
+            'documents' => array_map(fn (LegalDocument $d) => [
                 // Where each deadline stands; the declared ones when the watch table is missing.
                 'deadlines' => $watch ? array_map(static fn (WatchedDeadline $w) => $w->toArray($personal), $watched[$ids[$d->id]] ?? [])
                     : array_map(static fn (DocumentDeadline $x) => $x->toArray(), $d->deadlines),
-            ] + $d->toArray($personal) + [
+            ] + $d->toArray($personal) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,

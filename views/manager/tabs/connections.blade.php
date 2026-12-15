@@ -35,7 +35,8 @@
                 <td>{{ $c['managed_by'] }}</td>
                 <td>{{ $ui->t($c['has_credentials'] ? 'ui_credentials_present' : 'ui_credentials_missing') }}</td>
                 <td><a href="{{ $ui->url(['tab' => 'mappings', 'connection' => $c['id']]) }}">{{ $ui->t('tab_mappings') }}</a>
-                    @if($canManage)<div><a href="{{ $ui->url(['tab' => 'connections', 'edit' => $c['id']]) }}">{{ $ui->t('ui_connection_edit') }}</a></div>@endif</td>
+                    @if($canManage)<div><a href="{{ $ui->url(['tab' => 'connections', 'edit' => $c['id']]) }}">{{ $ui->t('ui_connection_edit') }}</a></div>@endif
+                    @if(($c['links'] ?? []) !== [])<div>@include('aFina::manager.partials.links', ['links' => $c['links']])</div>@endif</td>
             </tr>
         @endforeach
         </tbody>
