@@ -21,8 +21,12 @@ final class OAuthCallback
     /** The parameters of an OAuth redirect back (RFC 6749 §4.1.2) the public bounce passes on; nothing else. */
     public const PARAMS = ['state', 'code', 'error', 'error_description'];
 
-    /** A longer query string is no OAuth redirect back: the bounce refuses it. */
-    public const MAX_QUERY = 4096;
+    /**
+     * A longer query string is no OAuth redirect back: the bounce refuses it. OAuth sets no size for the code, and the
+     * state and provider-added parameters count too, so this allows 16 KiB; the forwarded URL still fits the request
+     * line common servers accept by default.
+     */
+    public const MAX_QUERY = 16384;
 
     /** The absolute redirect URI, or '' when the site has no absolute URL to build it from. */
     public static function url(): string
