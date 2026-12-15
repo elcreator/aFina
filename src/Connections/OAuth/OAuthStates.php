@@ -39,14 +39,17 @@ final class OAuthStates
     }
 
     /** Stores the state with what it is bound to and uses up the connection's earlier states. */
-    /** @param ?array{0: string, 1: string} $pendingClient id and secret of a client registered for this connect */
-    public function issue(string $state, string $connectionId, int $userId, string $redirectUri, string $clientHash, ?string $verifier, ?array $pendingClient = null): void
+    /**
+     * @param ?array{0: string, 1: string} $pendingClient id and secret of a client registered for this connect
+     * @param ?string $returnUrl the module callback URL on the manager host the connect started from
+     */
+    public function issue(string $state, string $connectionId, int $userId, string $redirectUri, string $clientHash, ?string $verifier, ?array $pendingClient = null, ?string $returnUrl = null): void
     {
         $now = Carbon::now()->utc();
         $hash = hash('sha256', $state);
         $pending = $pendingClient === null ? null : $this->crypt->encrypt((string) json_encode(array_values($pendingClient)), self::pendingContext($connectionId, $redirectUri));
 
-        $this->db()->transaction(function (ConnectionInterface $db) use ($hash, $now, $connectionId, $userId, $redirectUri, $clientHash, $verifier, $pending) {
+        $this->db()->transaction(function (ConnectionInterface $db) use ($hash, $now, $connectionId, $userId, $redirectUri, $clientHash, $verifier, $pending, $returnUrl) {
             $db->table(self::TABLE)->where('created_at', '<', $now->copy()->subDay()->format(self::FORMAT))->delete();
             $db->table(self::TABLE)->where('connection_id', $connectionId)->whereNull('consumed_at')->update(['consumed_at' => $now->format(self::FORMAT)]);
             $db->table(self::TABLE)->insert([
@@ -57,6 +60,7 @@ final class OAuthStates
                 'client_hash' => $clientHash,
                 'verifier' => $verifier === null ? null : $this->crypt->encrypt($verifier, 'oauth-state:' . $hash),
                 'pending_client' => $pending,
+                'return_url' => $returnUrl === null || $returnUrl === '' || strlen($returnUrl) > 2048 ? null : $returnUrl,
                 'expires_at' => $now->copy()->addSeconds(self::TTL)->format(self::FORMAT),
                 'created_at' => $now->format(self::FORMAT),
             ]);
@@ -101,6 +105,22 @@ final class OAuthStates
             'verifier' => $row->verifier === null ? null : $this->crypt->decrypt((string) $row->verifier, 'oauth-state:' . $hash),
             'pending_client' => $this->pending($row),
         ];
+    }
+
+    /**
+     * The return URL stored with a state that is still open (not used up, not expired), without using it up; null
+     * otherwise. The caller checks the URL before following it.
+     */
+    public function returnUrl(string $state): ?string
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{43}$/D', $state) !== 1) {
+            return null;
+        }
+
+        $row = $this->db()->table(self::TABLE)->where('state_hash', hash('sha256', $state))->whereNull('consumed_at')
+            ->where('expires_at', '>', Carbon::now()->utc()->format(self::FORMAT))->first(['return_url']);
+
+        return $row === null || $row->return_url === null ? null : (string) $row->return_url;
     }
 
     /**

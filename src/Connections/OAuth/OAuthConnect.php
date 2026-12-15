@@ -69,10 +69,14 @@ final class OAuthConnect
         $this->logger = $logger ?? new NullLogger();
     }
 
-    /** The authorize URL to send the manager's browser to (outcome `redirect`), or why not. */
-    public function start(string $connectionId, int $userId, string $redirectUri): OAuthOutcome
+    /**
+     * The authorize URL to send the manager's browser to (outcome `redirect`), or why not.
+     *
+     * @param ?string $returnUrl the module callback URL on the manager host the connect starts from, for the bounce
+     */
+    public function start(string $connectionId, int $userId, string $redirectUri, ?string $returnUrl = null): OAuthOutcome
     {
-        return $this->guard($connectionId, function () use ($connectionId, $userId, $redirectUri): OAuthOutcome {
+        return $this->guard($connectionId, function () use ($connectionId, $userId, $redirectUri, $returnUrl): OAuthOutcome {
             if ($userId <= 0) {
                 return new OAuthOutcome(self::NO_SESSION, $connectionId);
             }
@@ -119,7 +123,7 @@ final class OAuthConnect
             $request = $this->client->authorizationRequest($profile, $clientId, $secret, $redirectUri, $state);
             // Under the row lock the callback writes under: a start is ordered before or after a callback's check and write.
             $this->connections->withLock($connection->id(), fn () => $this->states->issue(
-                $state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier'], $pending,
+                $state, $connection->id(), $userId, $redirectUri, OAuthCredentials::clientHash($clientId), $request['verifier'], $pending, $returnUrl,
             ));
 
             return new OAuthOutcome(self::REDIRECT, $connection->id(), $connection->status(), $request['url']);

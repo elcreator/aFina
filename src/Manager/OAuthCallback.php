@@ -99,6 +99,17 @@ final class OAuthCallback
         return preg_match('~^https?://~i', $manager) === 1 ? rtrim($manager, '/') . '/modules/' . md5(aFinaServiceProvider::NAME) : '';
     }
 
+    /** Whether the URL is an http(s) address of this module's callback route, with no query, fragment or credentials. */
+    public static function isModuleCallback(string $url): bool
+    {
+        $parts = parse_url($url);
+
+        return is_array($parts) && preg_match('~^https?$~i', (string) ($parts['scheme'] ?? '')) === 1 && ($parts['host'] ?? '') !== ''
+            && !isset($parts['user']) && !isset($parts['pass']) && !isset($parts['query']) && !isset($parts['fragment'])
+            && str_ends_with((string) ($parts['path'] ?? ''), '/modules/' . md5(aFinaServiceProvider::NAME) . '/' . self::PATH)
+            && strpbrk($url, "\0\r\n\t \\") === false;
+    }
+
     /** Whether the URL points at this machine by a name many providers refuse (localhost, 127.x, ::1). */
     public static function local(string $url): bool
     {

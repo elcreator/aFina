@@ -140,7 +140,9 @@ package binds the real key once, typically in its check after the connect:
 The redirect URI is the public `afina/oauth/callback` under the site URL (built from the site's constants, never from
 the request), or `oauth.callback_url` when set. That page exchanges nothing and reads no session: it answers with a
 page (`Cache-Control: no-store`, no Referrer) that sends the browser on to the module's `oauth/callback` with only
-`state`, `code`, `error` and `error_description`, where the manager's session and the state are checked. The provider
+`state`, `code`, `error` and `error_description`, where the manager's session and the state are checked. It sends
+the browser to the module route on the manager host the connect was started from (stored with the state), so a
+`oauth.callback_url` on another host still lands where the manager's session is. The provider
 cannot send the browser to the module route directly: the manager's referer check (`validate_referer`, Evolution CMS
 3.6) refuses a request that comes with the provider's Referer, such as Zoho's. The page carries
 `<meta name="referrer" content="no-referrer">` because a server may override the `Referrer-Policy` header. A query

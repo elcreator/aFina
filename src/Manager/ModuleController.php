@@ -255,7 +255,7 @@ final class ModuleController
         $id = self::scalar($in['connection'] ?? '');
 
         try {
-            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url());
+            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url(), OAuthCallback::managerUrl() ?: null);
         } catch (AdminFailure $e) {
             return $this->page($request, ['tab' => 'connections'] + self::filters('connections', ['edit' => $id]), $e);
         }
