@@ -11,9 +11,10 @@ use Carbon\Carbon;
  * listed as stored secrets of the connection. A package's schema must not declare any of them.
  *
  * - the grant: `access_token`, `refresh_token`, `expires_at` (unix seconds, empty when the provider said nothing),
- *   `oauth_issued_at` (unix seconds the access token was stored, to know its lifetime),
+ *   `oauth_issued_at` (unix seconds the provider issued the access token, to know its lifetime),
  *   `grant_client` (a short hash of the client the grant was issued to: a grant of another client counts as none),
- *   `oauth_scope` and `oauth_claims` (JSON of the claims and fields the profile asks for);
+ *   `oauth_scope` and `oauth_claims` (JSON of the claims and fields the profile asks for), `oauth_token_url` (the
+ *   token endpoint the redirect back picked, {@see OAuthProfile::$tokenEndpoint}; absent for the profile's own);
  * - the registered client (dynamic client registration only): `oauth_client_id`, `oauth_client_secret` and
  *   `oauth_client_redirect` (a hash of the redirect URI it was registered for; for a declared client, of the redirect
  *   URI its last connect used).
@@ -27,6 +28,7 @@ final class OAuthCredentials
     public const SCOPE = 'oauth_scope';
     public const CLAIMS = 'oauth_claims';
     public const ISSUED_AT = 'oauth_issued_at';
+    public const TOKEN_URL = 'oauth_token_url';
 
     public const CLIENT_ID = 'oauth_client_id';
     public const CLIENT_SECRET = 'oauth_client_secret';
@@ -36,7 +38,7 @@ final class OAuthCredentials
     public const DECLARED_CLIENT_ID = 'client_id';
     public const DECLARED_CLIENT_SECRET = 'client_secret';
 
-    public const GRANT = [self::ACCESS_TOKEN, self::REFRESH_TOKEN, self::EXPIRES_AT, self::GRANT_CLIENT, self::SCOPE, self::CLAIMS, self::ISSUED_AT];
+    public const GRANT = [self::ACCESS_TOKEN, self::REFRESH_TOKEN, self::EXPIRES_AT, self::GRANT_CLIENT, self::SCOPE, self::CLAIMS, self::ISSUED_AT, self::TOKEN_URL];
 
     public const KEYS = [...self::GRANT, self::CLIENT_ID, self::CLIENT_SECRET, self::CLIENT_REDIRECT];
 
@@ -82,15 +84,16 @@ final class OAuthCredentials
 
     /**
      * The credentials update that stores a grant; a missing refresh token keeps the stored one when $keepRefresh.
+     * $issuedAt is when the provider answered (unix seconds), now when null.
      *
      * @return array<string, ?string>
      */
-    public static function grantUpdate(OAuthGrant $grant, string $clientId, ?int $expiresAt, bool $keepRefresh): array
+    public static function grantUpdate(OAuthGrant $grant, string $clientId, ?int $expiresAt, bool $keepRefresh, ?int $issuedAt = null): array
     {
         $update = [
             self::ACCESS_TOKEN => $grant->accessToken,
             self::EXPIRES_AT => $expiresAt === null ? null : (string) $expiresAt,
-            self::ISSUED_AT => $expiresAt === null ? null : (string) Carbon::now()->getTimestamp(),
+            self::ISSUED_AT => $expiresAt === null ? null : (string) ($issuedAt ?? Carbon::now()->getTimestamp()),
             self::GRANT_CLIENT => self::clientHash($clientId),
             self::SCOPE => $grant->scope === '' ? null : $grant->scope,
             self::CLAIMS => $grant->claims === [] ? null : json_encode($grant->claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),

@@ -195,9 +195,21 @@ final class ConnectionManager
      *
      * @param array<string, string> $claims
      */
-    public function acceptGrant(Connection $connection, array $claims): ?string
+    public function acceptGrant(Connection $connection, array $claims, ?string $tokenUrl = null): ?string
     {
-        return $this->sources->acceptGrant($connection, $claims);
+        return $this->sources->acceptGrant($connection, $claims, $tokenUrl);
+    }
+
+    /** Null when the connection's source accepts a new grant after checking it with the service, else its reason (OAuth\GrantVerifyingConnectionSource). */
+    public function verifyGrant(Connection $connection, OAuth\OAuthGrant $grant, ?string $tokenUrl = null): ?string
+    {
+        return $this->sources->verifyGrant($connection, $grant, $tokenUrl);
+    }
+
+    /** Whether the connection's source declares the redirect-back parameter of a token endpoint choice (OAuth\TokenEndpointDeclaringConnectionSource). */
+    public function declaresTokenEndpoint(Connection $connection, string $param): bool
+    {
+        return $this->sources->declaresTokenEndpoint($connection, $param);
     }
 
     /** Whether an OAuth connection holds a grant of its current client; null when it is not authorized with OAuth. */

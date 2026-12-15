@@ -2,7 +2,10 @@
 
 namespace Elcreator\aFina\Manager;
 
+use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\OAuth\OAuthStates;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -31,13 +34,28 @@ final class OAuthBounceController
             return self::plain($ui->t('oauth_bounce_too_long'), 400);
         }
 
+        $declared = self::declared($app);
+
+        if ($declared === null) {
+            // A parameter of unknown meaning may pick the token endpoint: without it the code would go to the default one.
+            if (array_diff(array_keys($request->query->all()), OAuthCallback::PARAMS) !== []) {
+                return self::plain($ui->t('oauth_bounce_unavailable'), 503);
+            }
+
+            $declared = [];
+        }
+
+        if (OAuthCallback::malformed($request->query->all(), $declared)) {
+            return self::plain($ui->t('oauth_bounce_malformed'), 400);
+        }
+
         $target = self::started($app, $request->query->get('state')) ?? OAuthCallback::managerUrl($this->managerUrl);
 
         if ($target === '') {
             return self::plain($ui->t('oauth_bounce_no_manager'), 404);
         }
 
-        $query = OAuthCallback::forward($request->query->all());
+        $query = OAuthCallback::forward($request->query->all(), $declared);
         $url = $query === [] ? $target : $target . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
         $attr = htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $json = json_encode($url, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -48,6 +66,24 @@ final class OAuthBounceController
             . '<script>location.replace(' . $json . ');</script></body></html>';
 
         return new Response($html, 200, self::headers() + ['Content-Type' => 'text/html; charset=utf-8']);
+    }
+
+    /**
+     * The parameters the registered sources declare, or null (logged) when a source fails to say: then only a redirect
+     * back with nothing but the standard parameters may pass.
+     *
+     * @return list<string>|null
+     */
+    private static function declared(Container $app): ?array
+    {
+        try {
+            return $app->bound(ConnectionSources::class) ? $app->make(ConnectionSources::class)->redirectParams() : [];
+        } catch (\Throwable $e) {
+            aFinaServiceProvider::logger($app)->warning('aFina OAuth callback: the declared redirect parameters could not be read', [
+                'exception' => (new \ReflectionClass($e))->getShortName(), 'message' => SecretMask::redact($e->getMessage(), 200)]);
+
+            return null;
+        }
     }
 
     /** The module callback URL stored with the open state, when it is one. */

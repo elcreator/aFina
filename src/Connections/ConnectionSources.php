@@ -84,13 +84,73 @@ final class ConnectionSources
         return $profile;
     }
 
-    /** Null when the answering source accepts a new grant or does not judge grants (OAuth\GrantVetoingConnectionSource), else its reason. */
-    public function acceptGrant(Connection $connection, array $claims): ?string
+    /**
+     * Null when the answering source accepts a new grant or does not judge grants (OAuth\TokenEndpointVetoingConnectionSource,
+     * else OAuth\GrantVetoingConnectionSource), else its reason. $tokenUrl is the token URL the redirect back picked, if any.
+     */
+    public function acceptGrant(Connection $connection, array $claims, ?string $tokenUrl = null): ?string
     {
         [$source] = $this->find($connection->provider());
-        $reason = $source instanceof OAuth\GrantVetoingConnectionSource ? $source->acceptGrant($connection, $claims) : null;
+        $reason = match (true) {
+            $source instanceof OAuth\TokenEndpointVetoingConnectionSource => $source->acceptGrantFrom($connection, $claims, $tokenUrl),
+            $source instanceof OAuth\GrantVetoingConnectionSource => $source->acceptGrant($connection, $claims),
+            default => null,
+        };
 
         return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
+    }
+
+    /**
+     * Null when the answering source accepts a new grant after checking it against the service or does not check
+     * (OAuth\GrantVerifyingConnectionSource), else its reason. May call the service; exceptions pass through.
+     */
+    public function verifyGrant(Connection $connection, OAuth\OAuthGrant $grant, ?string $tokenUrl = null): ?string
+    {
+        [$source] = $this->find($connection->provider());
+        $reason = $source instanceof OAuth\GrantVerifyingConnectionSource ? $source->verifyGrant($connection, $grant, $tokenUrl) : null;
+
+        return $reason === null ? null : (trim($reason) === '' ? 'refused' : trim($reason));
+    }
+
+    /** Whether the connection's own source declares a token endpoint choice with this redirect-back parameter. */
+    public function declaresTokenEndpoint(Connection $connection, string $param): bool
+    {
+        [$source] = $this->find($connection->provider());
+
+        if (!$source instanceof OAuth\TokenEndpointDeclaringConnectionSource) {
+            return false;
+        }
+
+        foreach ($source->tokenEndpointChoices() as $choice) {
+            if ($choice instanceof OAuth\OAuthEndpointChoice && $choice->param === $param) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The redirect-back parameters every registered source declares for its token endpoint choices
+     * (OAuth\TokenEndpointDeclaringConnectionSource), with no connection: what the public bounce passes on.
+     *
+     * @return list<string>
+     */
+    public function redirectParams(): array
+    {
+        $out = [];
+
+        foreach ($this->sources as $source) {
+            if ($source instanceof OAuth\TokenEndpointDeclaringConnectionSource) {
+                foreach ($source->tokenEndpointChoices() as $choice) {
+                    if ($choice instanceof OAuth\OAuthEndpointChoice) {
+                        $out[$choice->param] = true;
+                    }
+                }
+            }
+        }
+
+        return array_keys($out);
     }
 
     /** Whether this very source answers for the provider. */

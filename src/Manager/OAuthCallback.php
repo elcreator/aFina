@@ -18,8 +18,11 @@ final class OAuthCallback
     public const PATH = 'oauth/callback';
     public const PUBLIC_PATH = 'afina/oauth/callback';
 
-    /** The parameters of an OAuth redirect back (RFC 6749 §4.1.2) the public bounce passes on; nothing else. */
-    public const PARAMS = ['state', 'code', 'error', 'error_description'];
+    /**
+     * The parameters of an OAuth redirect back (RFC 6749 §4.1.2, RFC 9207 `iss`) the public bounce passes on, besides
+     * those the registered sources declare (OAuth\TokenEndpointDeclaringConnectionSource); nothing else.
+     */
+    public const PARAMS = ['state', 'code', 'error', 'error_description', 'error_uri', 'iss'];
 
     /**
      * A longer query string is no OAuth redirect back: the bounce refuses it. OAuth sets no size for the code, and the
@@ -72,17 +75,37 @@ final class OAuthCallback
     }
 
     /**
-     * The query the bounce passes on: the known parameters with a string value, in a fixed order.
+     * Whether a parameter the bounce would pass on came as something else than a string (`code[]=�`): dropping it
+     * would let the module route finish without it, such as at the default token endpoint.
      *
      * @param array<string, mixed> $query
-     * @param list<string> $extra parameters a provider is known to add to its redirect back
+     * @param list<string> $declared
+     */
+    public static function malformed(array $query, array $declared = []): bool
+    {
+        foreach (array_unique([...self::PARAMS, ...$declared]) as $name) {
+            if (array_key_exists($name, $query) && !is_string($query[$name])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The query the bounce passes on: PARAMS and the declared parameters with a string value, in a fixed order, and
+     * nothing else. The bounce knows no connection before the state is checked, so the declared ones are those of
+     * every registered source; the module route reads only those the connection's profile declares.
+     *
+     * @param array<string, mixed> $query
+     * @param list<string> $declared parameters registered sources declare (OAuthEndpointChoice::$param)
      * @return array<string, string>
      */
-    public static function forward(array $query, array $extra = []): array
+    public static function forward(array $query, array $declared = []): array
     {
         $out = [];
 
-        foreach (array_unique([...self::PARAMS, ...$extra]) as $name) {
+        foreach (array_unique([...self::PARAMS, ...$declared]) as $name) {
             if (isset($query[$name]) && is_string($query[$name])) {
                 $out[$name] = $query[$name];
             }
