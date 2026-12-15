@@ -106,11 +106,13 @@
                 <h3>{{ $ui->t('ui_oauth_title') }}</h3>
                 <p>{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_connected' : 'ui_oauth_not_connected') }}</p>
                 @if($ec['status'] !== 'disabled')
-                    <form class="af-form" method="post" action="{{ $ui->action('connections/oauth/connect') }}">
+                    {{-- A new tab: the module is shown in the manager's frame, and providers refuse to be framed. --}}
+                    <form class="af-form" method="post" target="_blank" action="{{ $ui->action('connections/oauth/connect') }}">
                         @include('aFina::manager.partials.form')
                         <input type="hidden" name="connection" value="{{ $ec['id'] }}">
                         <button type="submit" class="af-btn">{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_reconnect' : 'ui_oauth_connect') }}</button>
                     </form>
+                    <p class="af-note">{{ $ui->t('ui_oauth_new_tab') }}</p>
                 @endif
                 @if(($oauth['callback'] ?? '') !== '')
                     <div class="af-form">

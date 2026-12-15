@@ -199,7 +199,8 @@ return [
     // Connecting with OAuth (packages that declare an OAuth profile).
     'ui_oauth_title' => 'Connect with OAuth',
     'ui_oauth_connected' => 'Connected: aFina holds an authorization for this connection and renews its access token by itself.',
-    'ui_oauth_not_connected' => 'Not connected yet. Connect opens the provider\'s page, where you approve access; then you come back here.',
+    'ui_oauth_not_connected' => 'Not connected yet. Connect opens the provider\'s page, where you approve access.',
+    'ui_oauth_new_tab' => 'The provider\'s page opens in a new browser tab and the result is shown there. Reload this page afterwards.',
     'ui_oauth_connect' => 'Connect',
     'ui_oauth_reconnect' => 'Connect again',
     'ui_oauth_redirect_uri' => 'Redirect URI',

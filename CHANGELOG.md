@@ -22,6 +22,8 @@
   `grant_refused` with the redacted reason: a reconnect whose login cannot reach what the connection is bound to keeps
   the working grant. When the connection's account key, environment or settings change during that check, the grant
   is revoked too and the callback ends as `connection_changed`.
+- Fixed: Connect with OAuth opens the provider in a new browser tab. The manager shows the module in a frame, where a
+  provider such as Zoho refuses to be displayed, so the button led to an empty frame.
 - Fixed: Connect with OAuth ended in "Request blocked" on a site with the manager's referer check
   (`validate_referer`, Evolution CMS 3.6): the provider sent the browser back to the module's `oauth/callback` with its
   own Referer (Zoho: `accounts.zoho.eu`), which the manager refuses, so the connection stayed not connected. The

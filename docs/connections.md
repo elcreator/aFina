@@ -104,9 +104,9 @@ A connection kind whose package declares an OAuth profile (see
    developer console with the **redirect URI** shown on the connection's card (*Copy* puts it on the clipboard), and
    enter its client id and client secret in the connection's form. A provider with dynamic client registration
    (RFC 7591) needs nothing: aFina registers itself on the first connect.
-2. *Connect* sends the browser to the provider, where the owner approves access. The provider sends the browser
-   back to the redirect URI; aFina exchanges the code for tokens, checks the connection and shows the outcome on the
-   card. The connection moves from `pending_auth` to `active` (or what the check says).
+2. *Connect* opens the provider in a new browser tab (providers refuse to be shown inside the manager's frame), where
+   the owner approves access. The provider sends the browser back to the redirect URI; aFina exchanges the code for
+   tokens, checks the connection and shows the outcome on the card in that tab. The connection moves from `pending_auth` to `active` (or what the check says).
 3. *Connect again* repeats it at any time, such as after the owner revoked access at the provider and the connection
    went to `needs_reauth`. A denied or failed approval changes nothing: a working connection keeps its tokens.
 4. A package can refuse a new grant before it is stored by implementing

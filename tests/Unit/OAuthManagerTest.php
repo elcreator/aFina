@@ -45,6 +45,17 @@ it('shows Connect and the redirect URI to copy on the card of an OAuth connectio
         ->and($plain)->not->toContain('connections/oauth/connect');
 });
 
+it('opens the provider in a new tab, since the module sits in the manager frame and providers refuse framing', function () {
+    $form = '~<form[^>]*target="_blank"[^>]*action="[^"]*/connections/oauth/connect"~';
+    $page = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $this->books->id()])->getContent();
+    afinaOAuthConnected($this->books);
+    $connected = (string) afinaManagerGet(['tab' => 'connections', 'edit' => $this->books->id()])->getContent();
+
+    expect($page)->toMatch($form)->toContain('opens in a new browser tab')
+        ->and($connected)->toMatch($form)->toContain('opens in a new browser tab')
+        ->and(substr_count($connected, 'target="_blank"'))->toBe(1);
+});
+
 it('suggests a nip.io host while the redirect URI is on localhost, and names the setting without one', function () {
     $this->app = Container::getInstance();
     $this->app['config']->set('cms.settings.aFina.oauth.callback_url', 'http://localhost:8080/manager/modules/x/oauth/callback');
