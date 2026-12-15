@@ -93,6 +93,24 @@ final class AfinaDataCentreSource extends AbstractConnectionSource implements To
     }
 }
 
+/** Names the token endpoint choice in its profile without declaring it: a configuration error. */
+final class AfinaUndeclaredChoiceSource extends AbstractConnectionSource implements Elcreator\aFina\Connections\OAuth\OAuthConnectionSource
+{
+    public function schemas(): array
+    {
+        return [new ConnectionSchema('fakeundeclared', 'accounting', ['live'], [
+            new ConnectionField('client_id', 'string', true, true, label: 'Client id'),
+            new ConnectionField('client_secret', 'string', true, true, label: 'Client secret'),
+        ], 'Fake undeclared')];
+    }
+
+    public function oauthProfile(Connection $connection): ?OAuthProfile
+    {
+        return new OAuthProfile(authorizeUrl: FakeOAuthServer::AUTHORIZE, tokenUrl: FakeOAuthServer::TOKEN, pkce: OAuthProfile::PKCE_NONE,
+            tokenEndpoint: new OAuthEndpointChoice('data-centre', ['auth.provider.test'], '/oauth/token'));
+    }
+}
+
 beforeEach(function () {
     $this->server = afinaOAuthBoot();
     AfinaDataCentreSource::$asked = [];
@@ -373,4 +391,26 @@ it('has the public bounce ignore an undeclared parameter that arrives as an arra
     $response = (new OAuthBounceController('https://shop.test/manager/'))(Request::create('/afina/oauth/callback?state=s&code=c&other[]=x'));
 
     expect($response->getStatusCode())->toBe(200);
+});
+
+it('refuses to start a connect whose profile names a token endpoint parameter its source does not declare', function () {
+    Illuminate\Container\Container::getInstance()->make(ConnectionSources::class)->add(new AfinaUndeclaredChoiceSource());
+    $connection = afinaConnections()->create('fakeundeclared', '', 'live', 'u-1', [], ['client_id' => AFINA_OAUTH_CLIENT, 'client_secret' => AFINA_OAUTH_SECRET])->connection;
+    $log = new class () extends Psr\Log\AbstractLogger {
+        public array $records = [];
+
+        public function log($level, string|\Stringable $message, array $context = []): void
+        {
+            $this->records[] = [(string) $level, (string) $message, $context];
+        }
+    };
+    Illuminate\Container\Container::getInstance()->instance(Psr\Log\LoggerInterface::class, $log);
+
+    $done = afinaOAuthConnect()->start($connection->id(), AFINA_MCP_MANAGER, AFINA_OAUTH_CALLBACK);
+
+    expect($done->outcome)->toBe(OAuthConnect::CONFIGURATION)
+        ->and($done->url)->toBeNull()
+        ->and(DB::table(OAuthStates::TABLE)->count())->toBe(0)
+        ->and($log->records[0][0] ?? null)->toBe('warning')
+        ->and(json_encode($log->records))->toContain('data-centre');
 });

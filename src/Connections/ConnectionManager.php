@@ -206,6 +206,12 @@ final class ConnectionManager
         return $this->sources->verifyGrant($connection, $grant, $tokenUrl);
     }
 
+    /** Whether the connection's source declares the redirect-back parameter of a token endpoint choice (OAuth\TokenEndpointDeclaringConnectionSource). */
+    public function declaresTokenEndpoint(Connection $connection, string $param): bool
+    {
+        return $this->sources->declaresTokenEndpoint($connection, $param);
+    }
+
     /** Whether an OAuth connection holds a grant of its current client; null when it is not authorized with OAuth. */
     public function oauthConnected(string $id): ?bool
     {

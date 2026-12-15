@@ -61,7 +61,8 @@ does not use OAuth, such as one with a static API key):
   `OAuthEndpointChoice` its profiles may use. The page passes on the standard OAuth parameters (`state`, `code`,
   `error`, `error_description`, `error_uri`, `iss`) and the parameters registered sources declare there, nothing
   else; the module route reads only the one the connection's profile declares. A parameter that is not declared
-  never arrives, and the connect falls back to the profile's own `tokenUrl`.
+  never arrives, so a profile whose `tokenEndpoint` parameter its source does not declare refuses to start the
+  connect as `configuration` (logged).
 - To check a new grant against the service before it replaces a working one (a reconnect whose login cannot reach
   the organization the connection is bound to), implement `GrantVerifyingConnectionSource::verifyGrant(Connection
   $connection, OAuthGrant $grant, ?string $tokenUrl): ?string`. It runs right after the code exchange, outside the

@@ -106,6 +106,12 @@ final class OAuthConnect
                 return $fail(self::NOT_OAUTH);
             }
 
+            // The public bounce would drop an undeclared parameter, so the choice would silently never apply.
+            if ($profile->tokenEndpoint !== null && !$this->manager->declaresTokenEndpoint($connection, $profile->tokenEndpoint->param)) {
+                throw new ConnectionException("OAuth profile of {$connection->provider()}: the token endpoint parameter "
+                    . "'{$profile->tokenEndpoint->param}' is not declared through TokenEndpointDeclaringConnectionSource.");
+            }
+
             if (!OAuthProfile::isUrl($redirectUri)) {
                 return $fail(self::NO_SITE_URL);
             }
@@ -415,7 +421,9 @@ final class OAuthConnect
         } catch (OAuthException $e) {
             return new OAuthOutcome($e->reason === OAuthException::UNREACHABLE ? self::UNREACHABLE : self::CONFIGURATION, $connectionId);
         } catch (\Throwable $e) {
-            $this->logger->warning('aFina OAuth connect failed', ['connection_id' => $connectionId, 'exception' => (new \ReflectionClass($e))->getShortName()]);
+            // A ConnectionException is a configuration error with a message for the developer; others may carry secrets.
+            $this->logger->warning('aFina OAuth connect failed', ['connection_id' => $connectionId, 'exception' => (new \ReflectionClass($e))->getShortName()]
+                + ($e instanceof ConnectionException ? ['message' => SecretMask::redact($e->getMessage(), 300)] : []));
 
             return new OAuthOutcome($e instanceof ConnectionException ? self::CONFIGURATION : self::FAILED, $connectionId);
         }
