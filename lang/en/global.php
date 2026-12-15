@@ -614,6 +614,7 @@ return [
     'receipt_error_method' => 'Choose how it was paid.',
     'receipt_error_order' => 'The order does not exist any more.',
     'receipt_error_form' => 'Reload the order and try again.',
+    'receipt_error_repeated' => 'This form has already recorded a payment with another amount or method. Reload the order and look at its payments.',
     'manual_method_cash' => 'Cash',
     'manual_method_card' => 'Card',
     'manual_method_cheque' => 'Cheque',

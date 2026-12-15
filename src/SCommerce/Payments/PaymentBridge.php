@@ -87,7 +87,7 @@ final class PaymentBridge
         $app->singleton(ManualReceipts::class, static fn ($app) => new ManualReceipts(
             $app->make(SCommerceAdapter::class),
             $app->make(ProviderRegistry::class),
-            (array) $app->make('config')->get('cms.settings.aFina.scommerce.manual_methods', []),
+            (array) $app->make('config')->get('cms.settings.aFina.scommerce.manual_methods', ManualReceipts::EXTRA),
             static function (string $code) use ($app): ?string {
                 $key = 'aFina::global.manual_method_' . $code;
                 $text = $app->bound('translator') ? $app->make('translator')->get($key) : $key;

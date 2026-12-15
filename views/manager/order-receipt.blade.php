@@ -4,14 +4,14 @@
     <div class="col-12">
         <h3>{{ $ui->t('receipt_title') }}</h3>
         <p class="text-muted">{{ $ui->t('receipt_intro') }}</p>
-        <div class="d-flex flex-wrap align-items-center" style="gap:.5rem">
-            <label>{{ $ui->t('receipt_amount') }} <input type="text" inputmode="decimal" size="8" value="{{ $amount }}" data-afina-amount> {{ $currency }}</label>
-            <label>{{ $ui->t('receipt_method') }}
+        <div class="d-flex flex-wrap align-items-end" style="gap:.5rem">
+            <label class="mb-0">{{ $ui->t('receipt_amount') }} ({{ $currency }}) <input type="text" inputmode="decimal" size="8" value="{{ $amount }}" data-afina-amount></label>
+            <label class="mb-0">{{ $ui->t('receipt_method') }}
                 <select data-afina-method>
                     @foreach($methods as $code => $method)<option value="{{ $code }}">{{ $method }}</option>@endforeach
                 </select>
             </label>
-            <label>{{ $ui->t('receipt_note') }} <input type="text" size="24" maxlength="255" data-afina-note></label>
+            <label class="mb-0">{{ $ui->t('receipt_note') }} <input type="text" size="24" maxlength="255" data-afina-note></label>
             <button type="button" class="btn btn-sm btn-success" data-afina-record>{{ $ui->t('receipt_record') }}</button>
         </div>
         <p data-afina-message role="status" hidden></p>

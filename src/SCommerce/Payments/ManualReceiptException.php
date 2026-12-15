@@ -10,6 +10,7 @@ final class ManualReceiptException extends \RuntimeException
     public const METHOD = 'method';
     public const ORDER = 'order';
     public const FORM = 'form';
+    public const REPEATED = 'repeated';
 
     public function __construct(public readonly string $reason)
     {

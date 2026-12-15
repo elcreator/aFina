@@ -78,6 +78,7 @@ use Elcreator\aFina\Webhooks\WebhookRegistry;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Elcreator\aFina\Manager\OrderReceiptForm;
+use Illuminate\Support\Facades\Route;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -389,19 +390,23 @@ class aFinaServiceProvider extends ServiceProvider
     private function registerManagerModule(): void
     {
         if ($this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
-            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', $this->moduleIcon());
-            $this->registerOrderReceiptForm();
+            $id = $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', $this->moduleIcon());
+
+            if ($id) {
+                $this->registerOrderReceiptForm((string) $id);
+            }
         }
     }
 
-    /** The form on sCommerce's order page posts to the module's routes, so it comes with them. */
-    private function registerOrderReceiptForm(): void
+    /** "How was it paid?" on sCommerce's order page, with its route. */
+    private function registerOrderReceiptForm(string $moduleId): void
     {
         // Once per container, however often the provider boots.
         if (!$this->app->bound('events') || $this->app->bound(OrderReceiptForm::class)) {
             return;
         }
 
+        Route::middleware('mgr')->prefix('modules/' . $moduleId)->group(dirname(__DIR__) . '/routes/receipts.php');
         $this->app->singleton(OrderReceiptForm::class, static fn ($app) => new OrderReceiptForm($app));
         $app = $this->app;
         $app->make('events')->listen(OrderReceiptForm::EVENT, static function (array $params = []) use ($app): ?array {

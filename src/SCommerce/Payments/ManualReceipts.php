@@ -24,6 +24,9 @@ final class ManualReceipts
 
     public const MAX_NOTE = 255;
 
+    /** Extra methods when the site's own `scommerce` settings do not name any. */
+    public const EXTRA = ['cash', 'card', 'cheque'];
+
     private const CODE = '/\A[a-z0-9][a-z0-9_.-]{0,31}\z/';
 
     /**
@@ -137,14 +140,20 @@ final class ManualReceipts
             // The lock PaymentFlow takes too: two managers cannot receive the same balance twice.
             /** @var Model $order */
             $order = $this->adapter->orders()->whereKey($orderId)->lockForUpdate()->first() ?? throw new ManualReceiptException(ManualReceiptException::ORDER);
-            $chosen = $this->methods($order)[$method] ?? throw new ManualReceiptException(ManualReceiptException::METHOD);
             $flow = new PaymentFlow();
             $reference = "receive/{$orderId}/" . substr(hash('sha256', $nonce), 0, 24);
-            $existing = $flow->findByProviderRef($chosen['provider'], $reference);
+            // By the form alone: after a lost answer the manager may send it again with another method.
+            $existing = DB::table('s_order_payments')->where('order_id', $orderId)->where('provider_ref', $reference)->first();
 
             if ($existing !== null) {
+                if (PaymentFlow::toMinor($existing->amount) !== $minor || (OrderMapper::json($existing->metadata)[self::METHOD] ?? null) !== $method) {
+                    throw new ManualReceiptException(ManualReceiptException::REPEATED);
+                }
+
                 return ['payment' => (int) $existing->id, 'created' => false];
             }
+
+            $chosen = $this->methods($order)[$method] ?? throw new ManualReceiptException(ManualReceiptException::METHOD);
 
             if ($minor > $this->outstanding($order)) {
                 throw new ManualReceiptException(ManualReceiptException::TOO_MUCH);

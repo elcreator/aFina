@@ -1589,6 +1589,12 @@ it('offers the methods of the shop, the own one of the order first, then the ext
     ])->and($receipts->methods(afinaBridgeOrder()))->not->toHaveKey('bank_invoice');
 });
 
+it('offers cash, card and cheque when the own settings of the site name no methods', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce', ['enabled' => true]);
+
+    expect(array_keys($this->app->make(ManualReceipts::class)->methods(afinaBridgeOrder())))->toBe(['cash', 'card', 'cheque']);
+});
+
 it('records money by the chosen method and reports that one to the connectors', function (string $method, string $provider) {
     afinaShopMethod('bank_invoice');
     afinaShopMethod('cash', '_courier');
@@ -1612,9 +1618,14 @@ it('records a form once, and never more than is left to pay', function () {
     $order = afinaBridgeOrder();
     $first = afinaManualReceipt($order, '20.00', 'cash');
     $again = afinaManualReceipt($order, '20.00', 'cash');
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash', 'cheque']);
+    $this->app->forgetInstance(ManualReceipts::class);
     $other = str_repeat('a', 32);
 
     expect([$again['payment'], $again['created']])->toBe([$first['payment'], false])
+        // The same form with other details: the first answer was lost, so the manager must look at the order.
+        ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '20.00', 'cheque')))->toBe('repeated')
+        ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '5.00', 'cash')))->toBe('repeated')
         ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '29.91', 'cash', $other)))->toBe('too_much')
         ->and(afinaManualReceipt($order, '29.90', 'cash', $other)['created'])->toBeTrue()
         ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '0.01', 'cash', str_repeat('b', 32))))->toBe('too_much')
