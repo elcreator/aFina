@@ -68,7 +68,9 @@ does not use OAuth, such as one with a static API key):
   connection's lock, and may call the service with the new grant. A reason (or an exception, logged redacted)
   refuses it: the new grant is revoked at the endpoint it came from (best effort), nothing is stored, the card shows
   `grant_refused` with the redacted reason in `OAuthOutcome::$detail`, and the stored grant and the status stay as
-  they were. Null accepts it; the local vetoes above still run under the lock when it is stored.
+  they were. Null accepts it; the local vetoes above still run under the lock when it is stored. A grant whose
+  connection's account key, environment or settings changed while it was checked is revoked and dropped too
+  (`connection_changed`), so a selection kept in the settings is always the one the grant was checked against.
 
 The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
 `refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the

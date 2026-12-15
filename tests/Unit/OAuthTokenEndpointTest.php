@@ -307,3 +307,38 @@ it('validates the declaration and builds endpoints only from listed hosts', func
         expect(afinaOAuthCatch($bad))->toBeInstanceOf(InvalidArgumentException::class);
     }
 });
+
+it('refuses a grant when the connection\'s binding or config changes while the grant is verified, and revokes it', function (Closure $change) {
+    expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED);
+    $before = afinaOAuthStored($this->dc);
+    AfinaDataCentreSource::$verify = function () use ($change) {
+        $change($this->dc->id());
+
+        return null;
+    };
+
+    $done = afinaDcConnect($this->dc, []);
+    $new = AfinaDataCentreSource::$verified[1]['grant'];
+    $revoke = $this->server->calls('/oauth/revoke');
+
+    expect($done->outcome)->toBe(OAuthConnect::CONNECTION_CHANGED)
+        ->and(OAuthConnect::OUTCOMES)->toContain(OAuthConnect::CONNECTION_CHANGED)
+        ->and(afinaOAuthStored($this->dc))->toBe($before)
+        ->and($revoke)->toHaveCount(1)
+        ->and($revoke[0]['body']['token'])->toBe($new->refreshToken ?? $new->accessToken);
+})->with([
+    'account key' => [static fn (string $id) => DB::table('afina_connections')->where('id', $id)->update(['account_key' => 'dc-2'])],
+    'environment' => [static fn (string $id) => DB::table('afina_connections')->where('id', $id)->update(['environment' => 'test'])],
+    'config' => [static fn (string $id) => DB::table('afina_connections')->where('id', $id)->update(['config' => json_encode(['organization' => '42'])])],
+]);
+
+it('still stores a grant when only the status changed while it was verified', function () {
+    AfinaDataCentreSource::$verify = function () {
+        DB::table('afina_connections')->where('id', $this->dc->id())->update(['status' => 'needs_reauth']);
+
+        return null;
+    };
+
+    expect(afinaDcConnect($this->dc, [])->outcome)->toBe(OAuthConnect::CONNECTED)
+        ->and($this->server->calls('/oauth/revoke'))->toBe([]);
+});

@@ -225,6 +225,7 @@ return [
     'oauth_outcome_client_refused' => 'The provider refused the OAuth app: check its client id and secret.',
     'oauth_outcome_client_changed' => 'The OAuth app of the connection changed while you were at the provider. Connect again.',
     'oauth_outcome_token_endpoint_refused' => 'The provider sent the browser back naming a server this connection does not trust for tokens. Nothing changed; connect again.',
+    'oauth_outcome_connection_changed' => 'The connection\'s account or settings changed while the new authorization was being checked. Nothing changed; connect again.',
     'oauth_outcome_grant_refused' => 'The provider authorized something this connection does not accept, such as another company. The previous authorization is kept.',
     'connection_refused_account_bound' => 'This connection is bound to another account already. Connect that account as a new connection.',
     'connection_refused_account_taken' => 'Another connection of this provider and environment has this account. Use that connection and delete this one.',

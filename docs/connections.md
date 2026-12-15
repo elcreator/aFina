@@ -107,7 +107,8 @@ A connection kind whose package declares an OAuth profile (see
    the owner approved another company than the connection is bound to. The card shows `grant_refused`, the stored
    grant keeps working, and `OAuthOutcome::$detail` carries the package's reason. A package that has to ask the
    service implements `GrantVerifyingConnectionSource::verifyGrant()` instead: it runs outside the lock, and a
-   grant it refuses is also revoked.
+   grant it refuses is also revoked. When the connection's account key, environment or settings change while it
+   runs, the grant is revoked as well and the callback ends as `connection_changed`.
 
 **Account key bound after connect.** Some providers (Stripe Connect, Fakturoid) tell the account id only after the
 grant. Their schema sets `deferredAccount: true`; a connection created without an account key (in the manager, the

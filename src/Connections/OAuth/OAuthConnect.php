@@ -23,7 +23,8 @@ use Psr\Log\NullLogger;
  *   URI and the client to be the same, picks the token endpoint where the profile lets the redirect back choose one
  *   among listed hosts ({@see OAuthEndpointChoice}; a value off the list refuses the callback before the code goes
  *   anywhere), exchanges the code, lets the source check the new grant against the service outside the lock
- *   ({@see GrantVerifyingConnectionSource}; a refused grant is revoked and dropped), and stores the grant under the
+ *   ({@see GrantVerifyingConnectionSource}; a refused grant is revoked and dropped, and so is one whose connection's
+ *   binding or settings changed meanwhile), and stores the grant under the
  *   row lock only while that state is still the connection's latest and the connection is not disabled. A refusal or a failure stores nothing,
  *   so a late or denied callback never takes a working connection back. After the write is committed, the
  *   connection is checked through ConnectionManager::test(), which moves it out of `pending_auth` or `needs_reauth`.
@@ -52,13 +53,14 @@ final class OAuthConnect
     public const CLIENT_CHANGED = 'client_changed';
     public const GRANT_REFUSED = 'grant_refused';
     public const TOKEN_ENDPOINT_REFUSED = 'token_endpoint_refused';
+    public const CONNECTION_CHANGED = 'connection_changed';
     public const FAILED = 'failed';
 
     /** Every outcome but the redirect, for pages that explain them. */
     public const OUTCOMES = [
         self::CONNECTED, self::NOT_FOUND, self::DISABLED, self::NOT_OAUTH, self::NO_SITE_URL, self::MISSING_CLIENT, self::REGISTRATION_FAILED,
         self::UNREACHABLE, self::CONFIGURATION, self::NO_SESSION, self::USER_MISMATCH, self::REDIRECT_CHANGED, self::ACCESS_DENIED,
-        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::GRANT_REFUSED, self::TOKEN_ENDPOINT_REFUSED, self::FAILED,
+        self::AUTHORIZATION_FAILED, self::CODE_REFUSED, self::CLIENT_REFUSED, self::CLIENT_CHANGED, self::GRANT_REFUSED, self::TOKEN_ENDPOINT_REFUSED, self::CONNECTION_CHANGED, self::FAILED,
         OAuthStates::INVALID, OAuthStates::USED, OAuthStates::EXPIRED,
     ];
 
@@ -256,7 +258,7 @@ final class OAuthConnect
 
         // Every check runs again on the connection under the lock the grant is stored under: a newer connect, a disable,
         // another client or a changed binding while the code was exchanged wins over this callback.
-        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $profile, $grant, $expiresAt, $pending, $redirectUri, $id, $tokenUrl): ?OAuthOutcome {
+        $refused = $this->connections->withLock($id, function (Connection $current) use ($bound, $connection, $profile, $grant, $expiresAt, $pending, $redirectUri, $id, $tokenUrl): ?OAuthOutcome {
             if (!$this->states->latest($bound['id'], $current->id())) {
                 return new OAuthOutcome(OAuthStates::USED, $id);
             }
@@ -269,6 +271,11 @@ final class OAuthConnect
 
             if (!hash_equals($bound['client_hash'], OAuthCredentials::clientHash($clientId))) {
                 return new OAuthOutcome(self::CLIENT_CHANGED, $id);
+            }
+
+            // The grant was verified against $connection; a binding or config changed since then was not checked.
+            if (self::verified($connection) !== self::verified($current)) {
+                return new OAuthOutcome(self::CONNECTION_CHANGED, $id, $current->status());
             }
 
             // Before anything is written: a refused grant leaves the stored one working.
@@ -295,6 +302,10 @@ final class OAuthConnect
         });
 
         if ($refused !== null) {
+            if ($refused->outcome === self::CONNECTION_CHANGED) {
+                $this->revokeNew($profile, $clientId, $secret, $grant);
+            }
+
             return $refused;
         }
 
@@ -324,6 +335,24 @@ final class OAuthConnect
         $this->logger->warning('aFina OAuth grant refused', ['connection_id' => $connection->id(), 'reason' => $reason]);
 
         return $reason;
+    }
+
+    /** What verifyGrant() judged a grant against, comparable as a string: not the status and not the credentials. */
+    private static function verified(Connection $connection): string
+    {
+        $sort = static function (mixed $value) use (&$sort): mixed {
+            if (!is_array($value)) {
+                return $value;
+            }
+
+            if (!array_is_list($value)) {
+                ksort($value);
+            }
+
+            return array_map($sort, $value);
+        };
+
+        return json_encode([$connection->provider(), $connection->environment(), $connection->accountKey(), $sort($connection->config())], JSON_THROW_ON_ERROR);
     }
 
     /** Revokes a grant that is not stored at the endpoint it came from, best effort: the refresh token, else the access token. */
