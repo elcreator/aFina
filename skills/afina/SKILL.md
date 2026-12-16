@@ -2,7 +2,7 @@
 name: afina
 description: Diagnoses and operates an Evolution CMS shop's integrations (ERP, accounting, payments) through aFina eMCP tools. Use when orders do not reach the ERP, webhooks stop, a payment gateway fails or deliveries are dead. Do NOT use for editing orders or content.
 version: "1.0.0"
-license: GPL-3.0-or-later
+license: MIT
 compatibility: Evolution CMS 3.5.2+ with evolution-cms/emcp and elcreator/afina installed; an MCP client connected to the site's eMCP server
 metadata:
   tags:
