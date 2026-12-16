@@ -1213,7 +1213,7 @@ final class Operations
         $reason = $this->reason($a);
 
         if (preg_match(self::UUID, $document) !== 1) {
-            throw AdminFailure::invalid('document', 'document is a document id (uuid) from afina.documents.');
+            throw AdminFailure::invalid('document', 'document is a document id (uuid) from afina.document.list.');
         }
 
         if (!Schema::hasTable('afina_documents') || !DeadlineStore::installed($this->db())) {
@@ -1345,12 +1345,12 @@ final class Operations
     }
 
     /**
-     * Runs one waiting (queued, retry, parked) delivery at the next claim; a dead one is queued again.
-     * Idempotent: `changed` is false when it was due already.
+     * Runs one waiting (queued, retry, parked) delivery at the next claim; a dead one is queued again, and
+     * with $reopenIgnored an ignored one too. Idempotent: `changed` is false when it was due already.
      *
      * @param array<string, mixed> $a
      */
-    public function deliveryRetryNow(array $a): array
+    public function deliveryRetryNow(array $a, bool $reopenIgnored = false): array
     {
         $this->writeGate();
         $this->access->require(Permissions::MANAGE);
@@ -1358,8 +1358,8 @@ final class Operations
         $reason = $this->reason($a);
         $changed = false;
 
-        $this->deliveryAction(function (DeliveryOperations $ops) use ($id, $reason, &$changed) {
-            $changed = $ops->retryNow($id, $this->access->actorId(), $reason);
+        $this->deliveryAction(function (DeliveryOperations $ops) use ($id, $reason, $reopenIgnored, &$changed) {
+            $changed = $ops->retryNow($id, $this->access->actorId(), $reason, $reopenIgnored);
         });
 
         return ['delivery' => $id, 'changed' => $changed, 'status' => (string) $this->db()->table('afina_deliveries')->where('id', $id)->value('status')];
@@ -1446,6 +1446,32 @@ final class Operations
             'more' => $count === DeliveryOperations::WAKE_PARKED_BATCH];
     }
 
+    /**
+     * The agent tool's wake: by `subject` (deliveriesWake()), or every parked delivery of a `consumer`
+     * (deliveriesWakeParked()). The answer has the fields of the one that ran.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function deliveryWake(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+
+        if ($this->wakeSubject($a, false) === null) {
+            if ($this->text($a, 'consumer', 128) === '') {
+                throw AdminFailure::invalid('subject', 'Pass subject (source:entity_type:entity_id, such as scommerce:order:42), or consumer to wake all its parked deliveries.');
+            }
+
+            return $this->deliveriesWakeParked($a);
+        }
+
+        if ($this->text($a, 'connection', 64) !== '') {
+            throw AdminFailure::invalid('connection', 'connection narrows a wake by consumer only; leave it out when subject is given.');
+        }
+
+        return $this->deliveriesWake($a);
+    }
+
     /** @param array<string, mixed> $a */
     public function mappingSave(array $a): array
     {
@@ -1459,7 +1485,7 @@ final class Operations
         $this->requireKnownSource($source);
 
         if (!array_key_exists('value', $a) || $a['value'] === null || $a['value'] === '' || $a['value'] === []) {
-            throw AdminFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mappings.');
+            throw AdminFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mapping.list.');
         }
 
         $value = $a['value'];
@@ -1510,7 +1536,7 @@ final class Operations
             // Listeners run after the commit: the mapping may be saved although one of them failed.
             if ($now !== null && $now->revision !== ($current?->revision ?? 0)) {
                 throw new AdminFailure('afina.requeue_failed', "The mapping {$domain}:{$key} was saved (revision {$now->revision}), but requeueing its deliveries failed ("
-                    . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries and redeliver by hand.', 500);
+                    . (new \ReflectionClass($e))->getShortName() . '); check afina.delivery.list and retry by hand (afina.delivery.retry).', 500);
             }
 
             throw $e;
@@ -1607,7 +1633,7 @@ final class Operations
         $expected = Input::revision($a, 'expected_revision');
 
         if ($expected === null) {
-            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
+            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mapping.list.');
         }
 
         $this->confirmed($a);
@@ -1620,7 +1646,7 @@ final class Operations
             $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             throw match (true) {
-                $e->reason === MappingException::MISSING => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
+                $e->reason === MappingException::MISSING => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mapping.list."),
                 $e->reason === MappingException::REVISION => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
                 default => AdminFailure::refused($e->getMessage()),
             };
@@ -1630,7 +1656,7 @@ final class Operations
             // Listeners run after the commit: the mapping may be deleted although one of them failed.
             if ($now !== null && $now->tombstone && $now->revision === $expected + 1) {
                 throw new AdminFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
-                    . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries.', 500);
+                    . (new \ReflectionClass($e))->getShortName() . '); check afina.delivery.list.', 500);
             }
 
             throw $e;
@@ -1737,7 +1763,7 @@ final class Operations
         $id = strtolower($this->required($a, 'payment', 36));
 
         if (preg_match(self::UUID, $id) !== 1) {
-            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payments.');
+            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payment.list.');
         }
 
         $reason = $this->reason($a);
@@ -1860,7 +1886,7 @@ final class Operations
         $value = strtolower($this->required($a, 'request', 36));
 
         if (preg_match(self::UUID, $value) !== 1) {
-            throw AdminFailure::invalid('request', 'request is a refund request id (uuid) from afina.refund_requests.');
+            throw AdminFailure::invalid('request', 'request is a refund request id (uuid) from afina.refund_request.list.');
         }
 
         return $value;
@@ -2071,7 +2097,7 @@ final class Operations
      */
     public function subjectReview(array $a): array
     {
-        return $this->subject('afina.subject.review', $a, function (SubjectSelector|string $s) use ($a) {
+        return $this->subject('afina.subject.review.list', $a, function (SubjectSelector|string $s) use ($a) {
             $location = $this->required($a, 'location', 32);
             $after = $this->text($a, 'after', 64);
 
@@ -2091,7 +2117,7 @@ final class Operations
         $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
             'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : ''];
 
-        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector|string $s) use ($a) {
+        return $this->subject('afina.subject.review.get', $a, function (SubjectSelector|string $s) use ($a) {
             $row = $this->subjects()->reviewRow($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64));
 
             if ($row === null) {
@@ -2613,7 +2639,7 @@ final class Operations
         $value = strtolower($this->required($a, $key, 36));
 
         if (preg_match(self::UUID, $value) !== 1) {
-            throw AdminFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.deliveries.");
+            throw AdminFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.delivery.list.");
         }
 
         return $value;

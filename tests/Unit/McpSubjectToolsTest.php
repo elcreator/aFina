@@ -161,7 +161,7 @@ it('pages through the rows to review of one location, audited with the location'
         ->and(json_encode([$first, $second]))->not->toContain('Secret Person')
         ->and($bad['error'])->toBe('invalid')
         ->and($found['needs_review']['webhook_receipts'])->toHaveKey('next')
-        ->and(afinaMcpLog()->records[0]['context'])->toMatchArray(['tool' => 'afina.subject.review', 'location' => 'webhook_receipts', 'outcome' => 'ok']);
+        ->and(afinaMcpLog()->records[0]['context'])->toMatchArray(['tool' => 'afina.subject.review.list', 'location' => 'webhook_receipts', 'outcome' => 'ok']);
 });
 
 it('reads the stored content of a row on the subject\'s review list for an assistant to decide, audited without the data', function () {
@@ -184,7 +184,7 @@ it('reads the stored content of a row on the subject\'s review list for an assis
         ->and($other['error'])->toBe('refused')
         ->and(json_encode([$typed, $other]))->not->toContain('Person')
         ->and($noReason['error'])->toBe('invalid')
-        ->and($log[0]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'actor_id' => 'mcp:5', 'subject' => $listed['subject'],
+        ->and($log[0]['context'])->toMatchArray(['tool' => 'afina.subject.review.get', 'actor_id' => 'mcp:5', 'subject' => $listed['subject'],
             'location' => 'webhook_receipts', 'id' => afinaRowId('u1'), 'outcome' => 'ok'])
         ->and($log[1]['context'])->toMatchArray(['id' => afinaRowId('t1'), 'outcome' => 'refused'])
         ->and(json_encode($log))->not->toContain('Secret Person')
@@ -206,7 +206,7 @@ it('lists and reads the review rows of an erasure by its id, audited with the er
         ->and($read['row']['content']['body']['name'])->toBe('Secret Person')
         ->and($unknown['error'])->toBe('invalid')
         ->and($findByErasure['error'])->toBe('invalid')
-        ->and(afinaMcpLog()->records[2]['context'])->toMatchArray(['tool' => 'afina.subject.review.row', 'subject' => null, 'erasure' => $erasure, 'id' => afinaRowId('u1'), 'outcome' => 'ok']);
+        ->and(afinaMcpLog()->records[2]['context'])->toMatchArray(['tool' => 'afina.subject.review.get', 'subject' => null, 'erasure' => $erasure, 'id' => afinaRowId('u1'), 'outcome' => 'ok']);
 });
 
 it('records review decisions via MCP: keep with a reason, erase only confirmed behind the destructive gate', function () {
@@ -237,7 +237,7 @@ it('records review decisions via MCP: keep with a reason, erase only confirmed b
         ->and(DB::table('afina_webhook_receipts')->where('id', afinaRowId('u2'))->value('body'))->toContain('Other Person')
         ->and(DB::table('afina_erasure_review')->where('row_id', afinaRowId('u1'))->value('decided_by'))->toBe('mcp:5')
         ->and($left['rows'])->toBe([])
-        ->and(collect(afinaMcpLog()->records)->last()['context'])->toMatchArray(['tool' => 'afina.subject.review', 'erasure' => $erasure])
+        ->and(collect(afinaMcpLog()->records)->last()['context'])->toMatchArray(['tool' => 'afina.subject.review.list', 'erasure' => $erasure])
         ->and(collect(afinaMcpLog()->records)->firstWhere('context.tool', 'afina.subject.review.erase')['context'])->toMatchArray(['decision' => 'erase', 'id' => afinaRowId('u1')])
         ->and(Tools\SubjectReviewEraseTool::reversible())->toBeFalse()
         ->and(new Tools\SubjectReviewEraseTool())->toBeInstanceOf(\EvolutionCMS\eMCP\Contracts\DestructiveSite::class)

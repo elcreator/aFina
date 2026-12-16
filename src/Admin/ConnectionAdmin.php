@@ -329,7 +329,7 @@ final class ConnectionAdmin
         $revision = $this->revision($a, 'expected_revision');
 
         if ($revision === null) {
-            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the config_revision from afina.connections.');
+            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the config_revision from afina.connection.list.');
         }
 
         // The form sends every setting; an agent names only those it changes (null removes one).

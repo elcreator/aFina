@@ -76,7 +76,7 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   the code in `afina_payments.capture_error` and opens a `capture_error` review. Payment status never moves back, except that a provider failure fails a `pending` payment.
   `php artisan afina:finance-receipts` retries receipts that are due; the CMS scheduler runs it every minute.
 - **Pending stage.** A `pending` payment also has `pending_stage` (`afina_payments.pending_stage`, in
-  `afina.payments` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
+  `afina.payment.list` and on the Payments tab). It is `awaiting_customer` once the provider opened the payment: the
   customer may only have seen the payment page. A provider fact of kind `FactKind::PENDING` moves it to `processing`:
   the customer finished on the provider's side and the money is on its way, such as a submitted SEPA mandate. A
   provider sends that fact only then, never for a page that was merely opened. The stage never goes back, a replayed
@@ -254,7 +254,7 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   `finance.recover_max_minutes` (360); any change of status starts over (`afina_refunds.recover_attempts` and
   `recover_next_at`). Refunds never looked at come first, then those due longest, so refunds that stay unclear for
   days cannot keep others from being checked. A repeat of the refund with the same key asks the provider at once,
-  whatever the pause. The Payments tab and `afina.payments` show when an unsettled refund is checked next.
+  whatever the pause. The Payments tab and `afina.payment.list` show when an unsettled refund is checked next.
 - **Payments.** An `unknown` payment create is looked up on the checkout's next attempt with the same intent (see
   **Payments** above). `afina:finance:recover` also looks up pending payments (see **Pending payments** below) and
   runs the captures approved payments owe (see **Capture after approval** below).
@@ -294,7 +294,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
 - **Late success.** Money for a failed or replaced attempt that arrives after all is recorded like any capture, with
   its `PaymentCaptured`, and fires `afina.PaymentCapturedAfterFailure` (`replaced: true` when a newer attempt of the
   intent exists). The order may now be paid twice, so the capture also stamps `afina_payments.late_captured_at` and
-  opens a review of the source `late_capture` (Reviews tab, `afina.reviews`, the daily digest and health): code
+  opens a review of the source `late_capture` (Reviews tab, `afina.review.list`, the daily digest and health): code
   `captured_after_replace` when a newer attempt exists, else `captured_after_failure`, with the payment, order,
   provider, remote id, failure outcome and the captured and refunded amounts. Check the order at the provider, refund
   one payment if it is paid twice, then resolve the review with what you did, or dismiss it when the second payment
@@ -303,7 +303,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
   capture) clears `late_capture_reviewed_at` and so opens the review again; the last decision stays shown. The review
   id is `<payment uuid>@<captured_minor>`, so a decision on an id listed before a later capture is refused as a
   conflict and the operator reloads the review. Late captures stored before this column are backfilled from the payment's last
-  change. `afina.payments` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
+  change. `afina.payment.list` and the Payments tab show the mark (`late_capture`: when, outcome, `replaced`, `open`
   and the review) and, for a pending or partially captured payment, its lookups (`poll`: `attempts` in a row that
   changed nothing and `next_at`).
 - **Operator cancel.** A payment still open at a provider that implements the optional
@@ -325,7 +325,7 @@ payment of such a provider would wait for ever, and the order could not be paid 
   looks it up with `ReportsPaymentStatus` (if the provider has it) and never sends the cancel again; status lookups
   and notifications settle it as usual. A capture notified after the cancel goes to the late capture review above.
   The first request's operator, time and reason stay on the payment (`cancel_requested_by`, `cancel_requested_at`,
-  `cancel_reason`; `cancel` in `afina.payments`, which also gives `can_cancel`); every call is logged. aFina never
+  `cancel_reason`; `cancel` in `afina.payment.list`, which also gives `can_cancel`); every call is logged. aFina never
   cancels on its own, also not when a checkout replaces an attempt.
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
@@ -362,7 +362,7 @@ PayPal order is one. Such a provider implements the optional `Finance\Contracts\
   (see **Capture errors** below). A capture or failure recorded otherwise (by a notification) takes the payment off
   the queue.
 - **Capture errors.** Every payment with a `capture_error` is listed by the review source `capture_error`
-  (`Finance\Payments\CaptureErrors`: Reviews tab, `afina.reviews`, health and the daily digest) with its connection,
+  (`Finance\Payments\CaptureErrors`: Reviews tab, `afina.review.list`, health and the daily digest) with its connection,
   provider, environment, remote id, status, amounts, the code and since when (`capture_error_at`). The codes:
   - `capture_fact_conflict`: the capture id is already journaled for another payment of the provider account;
   - `capture_mismatch`: the capture id is already journaled with another amount or currency;

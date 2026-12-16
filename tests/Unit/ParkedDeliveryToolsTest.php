@@ -96,7 +96,7 @@ it('lets only a manager with afina_manage retry now, retry by code and wake by s
     afinaMcpAs(7, [Permissions::VIEW]);
 
     foreach ([
-        [Tools\RetryNowTool::class, ['delivery' => $this->parked, 'reason' => 'x']],
+        [Tools\RetryTool::class, ['delivery' => $this->parked, 'reason' => 'x']],
         [Tools\RetryCodeTool::class, ['code' => 'AWAITING_PAYMENT_RECORD', 'reason' => 'x']],
         [Tools\WakeTool::class, ['subject' => 'scommerce:payment:p-1', 'reason' => 'x']],
     ] as [$tool, $args]) {
@@ -110,7 +110,7 @@ it('lets only a manager with afina_manage retry now, retry by code and wake by s
 
     expect(afinaMcpCall(Tools\WakeTool::class, ['subject' => 'scommerce:payment:p-1', 'consumer' => 'adolibarr.erp', 'reason' => 'payment recorded'])['data'])
         ->toBe(['subject' => 'scommerce/payment/p-1', 'consumer' => 'adolibarr.erp', 'woken' => 1])
-        ->and(afinaMcpCall(Tools\RetryNowTool::class, ['delivery' => $this->parked, 'reason' => 'again'])['data'])
+        ->and(afinaMcpCall(Tools\RetryTool::class, ['delivery' => $this->parked, 'reason' => 'again'])['data'])
         ->toBe(['delivery' => $this->parked, 'changed' => false, 'status' => 'parked'])
         ->and(afinaMcpCall(Tools\RetryCodeTool::class, ['code' => 'AWAITING_PAYMENT_RECORD', 'subject' => 'scommerce:order:813', 'reason' => 'bulk'])['data'])
         ->toBe(['code' => 'AWAITING_PAYMENT_RECORD', 'consumers' => null, 'subject' => 'scommerce/order/813', 'retried' => 0])
@@ -134,6 +134,37 @@ it('resolves the environment of a bulk retry to the consumers registered for it,
 
     DB::table('afina_deliveries')->where('id', $this->parked)->update(['status' => DeliveryStatus::SUCCEEDED]);
     expect(afinaParkedError('deliveryRetryNow', ['delivery' => $this->parked, 'reason' => 'x'])->error)->toBe('afina.conflict');
+});
+
+it('retries an ignored delivery for an agent with a fresh budget, while retry now elsewhere still refuses it', function () {
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $row = fn () => DB::table('afina_deliveries')->where('id', $this->parked)->first();
+    DB::table('afina_deliveries')->where('id', $this->parked)->update(['status' => DeliveryStatus::IGNORED, 'attempts' => 4, 'completed_at' => Carbon::now()]);
+
+    expect(afinaParkedError('deliveryRetryNow', ['delivery' => $this->parked, 'reason' => 'x'])->error)->toBe('afina.conflict')
+        ->and(afinaMcpCall(Tools\RetryTool::class, ['delivery' => $this->parked, 'reason' => 'not a duplicate'])['data'])
+        ->toBe(['delivery' => $this->parked, 'changed' => true, 'status' => 'queued'])
+        ->and((int) $row()->attempts)->toBe(0)
+        ->and($row()->completed_at)->toBeNull()
+        ->and(DB::table('afina_delivery_actions')->get(['action', 'from_status'])->map(fn ($r) => (array) $r)->all())->toBe([['action' => 'retry_now', 'from_status' => 'ignored']]);
+
+    foreach ([DeliveryStatus::SUCCEEDED, DeliveryStatus::RUNNING] as $status) {
+        DB::table('afina_deliveries')->where('id', $this->parked)->update(['status' => $status]);
+        expect(afinaMcpCall(Tools\RetryTool::class, ['delivery' => $this->parked, 'reason' => 'x'])['data']['error'])->toBe('afina.conflict', $status);
+    }
+});
+
+it('wakes by subject or by consumer, and refuses neither and a connection next to a subject', function () {
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $wake = fn (array $a) => afinaMcpCall(Tools\WakeTool::class, $a + ['reason' => 'x'])['data'];
+
+    expect($wake([])['errors'])->toHaveKey('subject')
+        ->and($wake(['connection' => 'c'])['errors'])->toHaveKey('subject')
+        ->and($wake(['subject' => 'scommerce:payment:p-1', 'connection' => 'c'])['errors'])->toHaveKey('connection')
+        ->and($wake(['subject' => 'scommerce:payment', 'consumer' => 'adolibarr.erp'])['errors'])->toHaveKey('subject')
+        ->and(DB::table('afina_delivery_actions')->count())->toBe(0)
+        ->and($wake(['consumer' => 'adolibarr.erp']))->toBe(['consumer' => 'adolibarr.erp', 'connection' => null, 'woken' => 1, 'more' => false])
+        ->and(DB::table('afina_delivery_actions')->pluck('action')->all())->toBe(['wake_parked']);
 });
 
 it('shows parked deliveries on the Deliveries tab with retry now, and posts the three actions audited as the manager', function () {

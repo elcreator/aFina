@@ -235,7 +235,7 @@ it('lists the providers and their fields to agents, with no setting or secret of
         ->and($answer['data']['connections'][0])->toMatchArray(['provider' => 'fakeerp', 'status' => 'active', 'config_revision' => 0, 'has_credentials' => true])
         ->and($answer['json'])->not->toContain('erp.example.test');
 
-    afinaNoMarker($answer['json'], 'afina.connections');
+    afinaNoMarker($answer['json'], 'afina.connection.list');
 });
 
 it('shows a provider name that is a plain word as written, and an untranslated key as the fallback', function (string $name, string $fallback, string $shown) {

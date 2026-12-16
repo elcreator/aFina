@@ -47,7 +47,7 @@ aFina does not flood consumers with the shop's history. The first run of its ord
 publishes nothing; orders created or changed after that are sent as usual. An old order is sent when it changes,
 as `OrderCreated`, because aFina has not seen it before. The rest of the history goes out only when the owner loads
 it: the sCommerce tab of the manager module, `php artisan afina:scommerce:backfill` or the
-`afina.scommerce.backfill` tool, with a dry run that counts the orders and lists the consumers that would get them.
+`afina.scommerce.backfill.run` tool, with a dry run that counts the orders and lists the consumers that would get them.
 
 Your consumer gets one `OrderCreated` per old order, with the usual snapshot and `"backfill": true` at the top level
 of the payload, on the live lane, if it takes `OrderCreated` in that order's environment. Orders aFina already sent

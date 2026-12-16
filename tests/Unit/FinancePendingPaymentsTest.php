@@ -773,7 +773,7 @@ it('opens a reviewed late capture again on a later capture in the same second', 
         ->and(array_column(array_map(static fn ($i) => $i->toArray(), $reviews->open(1, [])), 'id'))->toBe([afinaLateReview($payment)]);
 });
 
-it('shows lookups of pending payments and late captures with their review in afina.payments', function () {
+it('shows lookups of pending payments and late captures with their review in afina.payment.list', function () {
     $pending = afinaPolledPay('901');
     $late = afinaPolledPay('902');
     afinaPolledLateCapture($late);

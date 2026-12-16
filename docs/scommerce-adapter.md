@@ -35,7 +35,7 @@ To send the history, load it explicitly. `OrderBackfill` publishes `OrderCreated
 `baseline_id` that has no revision in aFina (without a baseline: up to the highest id when the run starts);
 soft-deleted orders are left out. Filters: creation period (`from`/`to`, whole days), status codes and order ids.
 A dry run only counts the orders and lists the consumers that would get them (by the environments of those orders). A run is one background job
-(`afina.scommerce.backfill`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
+(`afina.scommerce.backfill.run`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
 continues in the next drain run after about 50 seconds. Only one run at a time: a second start is refused until
 the first ends or is cancelled. A cancel stops it between two batches. An order already sent has a revision and is
 skipped, so a repeated run sends nothing twice; an order that fails is counted as an error and left for the next run.
@@ -46,8 +46,8 @@ skipped, so a repeated run sends nothing twice; an order that fails is counted a
 - **CLI**: `php artisan afina:scommerce:backfill --from=2025-01-01 --to=2025-12-31 --status=1 --status=2 --dry-run`;
   without `--dry-run` it asks and starts (`--force` skips the question, `--reason` is kept with the run), `--show`
   reports progress, `--cancel` stops it, `--id=` limits it to order ids.
-- **AI agents**: `afina.scommerce.backfill` (destructive: `dry_run=true` counts; a start needs `reason` and
-  `confirm=true`; `cancel=true` stops) and `afina.scommerce.backfill_status`.
+- **AI agents**: `afina.scommerce.backfill.run` (destructive: `dry_run=true` counts; a start needs `reason` and
+  `confirm=true`; `cancel=true` stops) and `afina.scommerce.backfill.get`.
 
 What a consumer gets: one `OrderCreated` per order, with the usual snapshot payload plus `"backfill": true` at the
 top level of the payload, so it can treat history apart (an ERP connector may skip customer emails or stock moves,

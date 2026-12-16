@@ -29,7 +29,7 @@ class ConsumerPauseTool extends AfinaTool implements WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'consumer' => $schema->string()->description('Consumer id from afina.consumers')->required(),
+            'consumer' => $schema->string()->description('Consumer id from afina.consumer.list')->required(),
             'lane' => $schema->string()->enum(['history'])->description('history (the only lane an operator pauses)'),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),
         ];

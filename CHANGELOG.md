@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
+  every single read in `.get`.
+
+  | Before | Now |
+  |---|---|
+  | `afina.connections`, `afina.connection.choices` | `afina.connection.list`, `afina.connection.list_choices` |
+  | `afina.consumers` | `afina.consumer.list` |
+  | `afina.deliveries`, `afina.delivery.show` | `afina.delivery.list`, `afina.delivery.get` |
+  | `afina.documents`, `afina.mappings`, `afina.operations` | `afina.document.list`, `afina.mapping.list`, `afina.operation.list` |
+  | `afina.payments`, `afina.refund_requests`, `afina.reviews` | `afina.payment.list`, `afina.refund_request.list`, `afina.review.list` |
+  | `afina.scommerce.payment_methods` | `afina.scommerce.payment_method.list` |
+  | `afina.scommerce.backfill`, `afina.scommerce.backfill_status` | `afina.scommerce.backfill.run`, `afina.scommerce.backfill.get` |
+  | `afina.subject.review`, `afina.subject.review.row` | `afina.subject.review.list`, `afina.subject.review.get` |
+  | `afina.delivery.redeliver`, `afina.delivery.retry_now` | `afina.delivery.retry` |
+  | `afina.deliveries.retry` | `afina.delivery.retry_by_code` |
+  | `afina.deliveries.wake`, `afina.deliveries.wake_parked` | `afina.delivery.wake` |
+
+- Changed: five overlapping agent tools that run deliveries again are three. `afina.delivery.retry` takes one delivery,
+  waiting, dead or ignored; a repeat answers `changed: false` where `redeliver` answered a conflict, and the audit trail
+  records `retry_now`. `afina.delivery.wake` takes a `subject`, or a `consumer` alone for its parked ones. The manager module
+  and the console commands are unchanged.
 - Added: *How was it paid?* on sCommerce's order page. A manager records money received by another method than the
   customer chose, such as cash or a cheque for an order to be paid by transfer, and the connectors get that method. The
   list has the shop's methods and `scommerce.manual_methods`; map new codes such as `cheque` in your connectors.

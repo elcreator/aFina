@@ -106,7 +106,7 @@ tested in the ordinary suite. See [Manager module](../manager.md#manager-module)
 A case that needs a person (a possible duplicate refund, a refund without an invoice) should not sit unseen in your
 own table. Implement `Review\ReviewSource` and register it; aFina then lists the open items in the module's
 **Reviews** tab, mails the operator a daily digest and reports them in `afina.health` (`reviews_open`) and
-`afina.reviews`. The source is optional: a package without one works as before, and aFina never touches your tables.
+`afina.review.list`. The source is optional: a package without one works as before, and aFina never touches your tables.
 
 ```php
 $this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->add(new MyReviewSource());

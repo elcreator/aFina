@@ -138,17 +138,19 @@ final class DeliveryOperations
 
     /**
      * Runs a waiting delivery (queued, retry or parked) at its next claim instead of its next_at,
-     * without touching its attempts or its park; a dead one is queued again like redeliver().
+     * without touching its attempts or its park; a dead one is queued again like redeliver(), and an
+     * ignored one only with $reopenIgnored.
      *
      * @return bool whether it changed: false when it was due already
      */
-    public function retryNow(string $deliveryId, string $actorId, string $reason): bool
+    public function retryNow(string $deliveryId, string $actorId, string $reason, bool $reopenIgnored = false): bool
     {
         [$actorId, $reason] = self::operator($actorId, $reason);
         $db = $this->db();
-        $from = [...self::WAITING, DeliveryStatus::DEAD];
+        $settled = $reopenIgnored ? [DeliveryStatus::DEAD, DeliveryStatus::IGNORED] : [DeliveryStatus::DEAD];
+        $from = [...self::WAITING, ...$settled];
 
-        return $db->transaction(function () use ($db, $deliveryId, $actorId, $reason, $from) {
+        return $db->transaction(function () use ($db, $deliveryId, $actorId, $reason, $from, $settled) {
             // Wake rows first, like a publisher: a dead one drops them below.
             Parking::lock($db, $deliveryId);
             $row = $db->table('afina_deliveries')->where('id', $deliveryId)->lockForUpdate()->first();
@@ -162,12 +164,13 @@ final class DeliveryOperations
             }
 
             $now = Carbon::now();
-            $values = $row->status === DeliveryStatus::DEAD ? self::requeued($now) : ['next_at' => $now];
-            $changed = ($row->status === DeliveryStatus::DEAD || ($row->next_at !== null && Carbon::parse($row->next_at)->greaterThan($now)))
+            $requeue = in_array($row->status, $settled, true);
+            $values = $requeue ? self::requeued($now) : ['next_at' => $now];
+            $changed = ($requeue || ($row->next_at !== null && Carbon::parse($row->next_at)->greaterThan($now)))
                 && $db->table('afina_deliveries')->where('id', $deliveryId)->where('status', $row->status)
                     ->update($values + ['lease_token' => null, 'lease_until' => null, 'updated_at' => $now]) === 1;
 
-            if ($changed && $row->status === DeliveryStatus::DEAD) {
+            if ($changed && $requeue) {
                 Parking::forget($db, $deliveryId);
             }
 

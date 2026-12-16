@@ -116,7 +116,7 @@ return [
         // A refund the provider reported pending that aFina did not send (e.g. one started in the provider's dashboard)
         // is never looked up; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
         'provider_pending_max_days' => 30,
-        // A refund request waiting longer than this many days is marked old in the Payments tab and afina.refund_requests:
+        // A refund request waiting longer than this many days is marked old in the Payments tab and afina.refund_request.list:
         // a customer kept waiting may open a chargeback instead.
         'refund_request_old_days' => 7,
         // Business days a refund usually takes to reach the buyer's account after it is sent (bank and card practice,

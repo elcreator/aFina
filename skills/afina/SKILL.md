@@ -1,7 +1,7 @@
 ---
 name: afina
 description: Diagnoses and operates an Evolution CMS shop's integrations (ERP, accounting, payments) through aFina eMCP tools. Use when orders do not reach the ERP, webhooks stop, a payment gateway fails or deliveries are dead. Do NOT use for editing orders or content.
-version: "1.0.0"
+version: "1.1.0"
 license: MIT
 compatibility: Evolution CMS 3.5.2+ with evolution-cms/emcp and elcreator/afina installed; an MCP client connected to the site's eMCP server
 metadata:
@@ -43,7 +43,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
   the manager lacks `afina_view`.
 - Reading needs `afina_view` and the `mcp:read` / `mcp:call` scopes. Changes need
   `afina_manage`, eMCP write tools enabled and `mcp:write`; `afina.delivery.ignore`,
-  `afina.mapping.delete`, `afina.scommerce.backfill`, `afina.review.act`, `afina.subject.erase` and `afina.subject.review.erase` also destructive tools and
+  `afina.mapping.delete`, `afina.scommerce.backfill.run`, `afina.review.act`, `afina.subject.erase` and `afina.subject.review.erase` also destructive tools and
   `mcp:destructive`, and so do `afina.connection.save` calls that delete or carry
   secrets.
 - Refunds and captures need the separate `afina_refund` / `afina_capture` keys; so do
@@ -58,23 +58,23 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 1. **Start with `afina.health`.** Old or missing worker heartbeat: deliveries are
    not processed at all; tell the owner to start `afina:deliver`. Note paused
    consumers and dead deliveries by code.
-2. **Narrow down with `afina.deliveries`** (by `order`, `status=dead`, `code`),
-   then `afina.delivery.show` for one. Read `error_code` and `remedy`: the remedy
+2. **Narrow down with `afina.delivery.list`** (by `order`, `status=dead`, `code`),
+   then `afina.delivery.get` for one. Read `error_code` and `remedy`: the remedy
    is already translated for the owner; quote it.
-3. **Fix the cause, then redeliver.** A missing mapping (`UNMAPPED_*`, `[domain:key]`
-   in the error): `afina.mappings` lists the failing keys; ask the owner for the
+3. **Fix the cause, then retry.** A missing mapping (`UNMAPPED_*`, `[domain:key]`
+   in the error): `afina.mapping.list` lists the failing keys; ask the owner for the
    target value, save it with `afina.mapping.save`. Connectors redeliver deliveries
    that failed on that key by themselves (`requeued` in the answer); otherwise
-   `afina.delivery.redeliver`. A connection problem is fixed on the site first.
+   `afina.delivery.retry`. A connection problem is fixed on the site first.
 4. **Every change needs `reason`**: the owner's words, kept in the audit trail.
 5. **Never ignore a delivery on your own.** `afina.delivery.ignore` drops the data
    for that service for good. Explain what is lost, wait for the owner's explicit
    yes, then call with `confirm=true`. The same for `afina.mapping.delete`: a wrong
    mapping is usually replaced with `afina.mapping.save`; delete only when the owner
-   wants the key unmapped, with `expected_revision` from `afina.mappings`.
+   wants the key unmapped, with `expected_revision` from `afina.mapping.list`.
 6. **Money only on request.** `afina.operation.run` for a refund or capture only
    when the owner asked for exactly that amount and order; say what will happen first.
-   The same for a refund request: list waiting ones with `afina.refund_requests` (oldest first,
+   The same for a refund request: list waiting ones with `afina.refund_request.list` (oldest first,
    `old` ones risk a chargeback), then approve or reject only on the owner's decision.
 7. **Do not ask for secrets.** Never ask the owner for API keys, webhook secrets or
    passwords, and never put them into a mapping or reason. Credentials are entered
@@ -84,19 +84,19 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 
 ### "The order is paid but not in Dolibarr"
 
-1. `afina.deliveries` `{"order": "813"}`: find the delivery of the `PaymentCaptured`
+1. `afina.delivery.list` `{"order": "813"}`: find the delivery of the `PaymentCaptured`
    event to the ERP consumer.
-2. `dead` with `UNMAPPED_PRODUCT` and `[product_sku:A-1]`: `afina.mappings`
+2. `dead` with `UNMAPPED_PRODUCT` and `[product_sku:A-1]`: `afina.mapping.list`
    `{"connection": "<id>"}` confirms the missing key; ask the owner for the ERP
    product id; `afina.mapping.save` with `domain`, `key`, `value`, `reason`.
-3. Check `requeued`, then `afina.deliveries` `{"order": "813"}` again after a
+3. Check `requeued`, then `afina.delivery.list` `{"order": "813"}` again after a
    minute; `succeeded` means it is in the ERP.
 4. Other codes: follow the `remedy` text; after the owner fixed it,
-   `afina.delivery.redeliver`.
+   `afina.delivery.retry`.
 
 ### "Webhooks do not arrive"
 
-1. `afina.health`, then `afina.connections`: the provider's connection should be
+1. `afina.health`, then `afina.connection.list`: the provider's connection should be
    `active` with `has_credentials: true` in the right environment (test or live).
 2. `needs_reauth`, `degraded` or no credentials: the owner enters new credentials
    (Modules > aFina > Connections > Edit) and checks the webhook URL and secret in
@@ -108,11 +108,11 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 
 ### "The payment gateway is down"
 
-1. `afina.scommerce.payment_methods` shows each aFina method with `available`
+1. `afina.scommerce.payment_method.list` shows each aFina method with `available`
    and the reason. Suggest the owner switch the method off in sCommerce until
    the provider is back (there is no tool for that switch); other methods keep working.
 2. A consumer whose service reports itself down pauses by itself
-   (`afina.consumers`: `paused`, `next_probe_at`) and resumes once a probe gets
+   (`afina.consumer.list`: `paused`, `next_probe_at`) and resumes once a probe gets
    any other answer, even an error of that one event (which then retries on its
    own). Once the owner confirms the service is back, `afina.consumer.resume`
    resumes it at once. Other errors only retry with backoff (`live_retrying`),
@@ -121,13 +121,13 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    the working service keeps deferring (or answers without a receipt) is
    limited by `delivery.wait_limit`; past it, it uses up attempts and goes
    dead, its error ending in `Gave up after … waits.`. Fix the cause, then
-   `afina.delivery.redeliver`.
+   `afina.delivery.retry`.
 3. A long catch-up of past events slowing a service: `afina.consumer.pause` with
    `lane=history`, and `afina.consumer.resume` `lane=history` later.
 
 ### "The order waits in the ERP" (parked deliveries)
 
-1. `afina.deliveries` `{"status": "parked"}` (or `{"order": "813"}`): a `parked`
+1. `afina.delivery.list` `{"status": "parked"}` (or `{"order": "813"}`): a `parked`
    delivery waits for a known condition, not an error. `park` says the `code`
    (such as `AWAITING_PAYMENT_RECORD`), the `reason`, what it wakes on
    (`waits_for`, such as `scommerce/payment/p-1`), `since` and `until`. It costs
@@ -135,20 +135,20 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 2. It wakes by itself when an event of a `waits_for` subject is published, and it
    is rechecked every few hours. Tell the owner what it waits for. Usually the
    fix is to make that happen, for example record the payment in the shop.
-3. If the condition is met without a new event, `afina.deliveries.wake`
-   `{"subject": "scommerce:payment:p-1"}` or `afina.delivery.retry_now` runs it at
+3. If the condition is met without a new event, `afina.delivery.wake`
+   `{"subject": "scommerce:payment:p-1"}` or `afina.delivery.retry` runs it at
    the next pass. Past `until` it goes `dead` as `PARKED_EXPIRED`. Once the cause
-   is fixed, `afina.deliveries.retry` `{"code": "PARKED_EXPIRED"}` (or its park
+   is fixed, `afina.delivery.retry_by_code` `{"code": "PARKED_EXPIRED"}` (or its park
    code) retries all of them.
 4. If the owner fixed a mapping or a connection by hand and parked deliveries of
-   one consumer should look again, `afina.deliveries.wake_parked`
+   one consumer should look again, `afina.delivery.wake`
    `{"consumer": "azoho.orders"}` runs them at the next pass (500 per call; call
    again while `more` is true). Saving a mapping or changing a connection does
    this by itself for that connection's consumers.
 
 ### "The customer could not pay"
 
-1. `afina.payments` `{"order": "813"}`: a `failed` payment has `failure` with a
+1. `afina.payment.list` `{"order": "813"}`: a `failed` payment has `failure` with a
    `reason` code and a `source`: `create` means the provider refused to open it
    (e.g. `invalid_return_url`: the shop's return pages in `scommerce.return_urls`
    or its site URL need fixing), `fact` means the provider reported the failure
@@ -166,40 +166,38 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 ### "Old orders are not in the ERP"
 
 1. aFina sends only orders created or changed after it was installed; older ones
-   are sent only on request. `afina.scommerce.backfill_status` shows whether a
+   are sent only on request. `afina.scommerce.backfill.get` shows whether a
    backfill ran and the status codes of the orders it can reach.
-2. `afina.scommerce.backfill` with `dry_run=true` and the owner's period or
+2. `afina.scommerce.backfill.run` with `dry_run=true` and the owner's period or
    status codes (`from`, `to`, `status`) counts the orders and lists the services
    that would get them. Tell the owner both; every listed service receives them
    and that cannot be taken back.
 3. Only after the owner's explicit yes: the same call without `dry_run`, with
    `reason` and `confirm=true`. It runs in the background; check progress with
-   `afina.scommerce.backfill_status`, stop it with `cancel=true` and a `reason`.
+   `afina.scommerce.backfill.get`, stop it with `cancel=true` and a `reason`.
 
 ## Tools
 
 | Tool | Kind | Key arguments |
 |---|---|---|
 | `afina.health` | read | `hours` |
-| `afina.connections` | read | `provider`, `status` |
-| `afina.deliveries` | read | `order`, `status`, `consumer`, `code`, `event`, `lane`, `page`, `limit` (max 50) |
-| `afina.delivery.show` | read | `delivery`* |
-| `afina.consumers` | read | none |
-| `afina.mappings` | read | `connection`* |
-| `afina.payments` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
-| `afina.reviews` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
-| `afina.refund_requests` | read | `status`, `payment`, `page`, `limit` |
-| `afina.documents` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
-| `afina.operations` | read | none |
-| `afina.scommerce.payment_methods` | read | none (sCommerce only) |
-| `afina.scommerce.backfill_status` | read | none (sCommerce only) |
+| `afina.connection.list` | read | `provider`, `status` |
+| `afina.delivery.list` | read | `order`, `status`, `consumer`, `code`, `event`, `lane`, `page`, `limit` (max 50) |
+| `afina.delivery.get` | read | `delivery`* |
+| `afina.consumer.list` | read | none |
+| `afina.mapping.list` | read | `connection`* |
+| `afina.payment.list` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
+| `afina.review.list` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
+| `afina.refund_request.list` | read | `status`, `payment`, `page`, `limit` |
+| `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
+| `afina.operation.list` | read | none |
+| `afina.scommerce.payment_method.list` | read | none (sCommerce only) |
+| `afina.scommerce.backfill.get` | read | none (sCommerce only) |
 | `afina.consumer.pause` | write | `consumer`*, `lane` (`history`), `reason`* |
 | `afina.consumer.resume` | write | `consumer`*, `lane` (`live` or `history`), `reason`* |
-| `afina.delivery.redeliver` | write | `delivery`*, `reason`* |
-| `afina.delivery.retry_now` | write | `delivery`*, `reason`* |
-| `afina.deliveries.retry` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
-| `afina.deliveries.wake` | write | `subject`* (`source:entity_type:entity_id`), `consumer`, `reason`* |
-| `afina.deliveries.wake_parked` | write | `consumer`*, `connection`, `reason`* |
+| `afina.delivery.retry` | write | `delivery`*, `reason`* |
+| `afina.delivery.retry_by_code` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
+| `afina.delivery.wake` | write | `subject` (`source:entity_type:entity_id`) with optional `consumer`, or `consumer` with optional `connection`; `reason`* |
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
@@ -210,12 +208,12 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
 | `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `reason` (optional; never invent one), `confirm`* (`afina_manage`) |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
-| `afina.scommerce.backfill` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
+| `afina.scommerce.backfill.run` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |
 | `afina.subject.export` | personal data | same, `reason`* (off by default) |
 | `afina.subject.erase` | destructive, personal data | same, `reason`*, `confirm`* (off by default) |
-| `afina.subject.review` | personal data | same or `erasure`, `location`*, `after`, `limit` (off by default) |
-| `afina.subject.review.row` | personal data | same or `erasure`, `location`*, `id`*, `reason`* (off by default) |
+| `afina.subject.review.list` | personal data | same or `erasure`, `location`*, `after`, `limit` (off by default) |
+| `afina.subject.review.get` | personal data | same or `erasure`, `location`*, `id`*, `reason`* (off by default) |
 | `afina.subject.review.keep` | write, personal data | `erasure`*, `location`*, `id`*, `reason`* (off by default) |
 | `afina.subject.review.erase` | destructive, personal data | `erasure`*, `location`*, `id`*, `reason`*, `confirm`* (off by default) |
 
@@ -233,10 +231,10 @@ typed match and are not erased.
 
 Reviewing them, only when the owner asks:
 
-1. List one page per location with `afina.subject.review`. After an erasure, pass its
+1. List one page per location with `afina.subject.review.list`. After an erasure, pass its
    `erasure` id, because the person's refs are gone. Continue with `after` = `next` until
    `next` is null.
-2. Read a listed row with `afina.subject.review.row`. Its content is personal data and goes
+2. Read a listed row with `afina.subject.review.get`. Its content is personal data and goes
    to the AI provider. Decide whether it is about this person: the id under another key,
    or a quantity, price or another person's id that happens to be equal.
 3. Record each decision on the erasure. Use `afina.subject.review.keep` with a reason when

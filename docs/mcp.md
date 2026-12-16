@@ -18,34 +18,32 @@ explicit even for it.
 | Tool | Kind | Permission | Gate |
 |---|---|---|---|
 | `afina.health` | read | `afina_view` | |
-| `afina.connections` | read | `afina_view` | credentials only as yes/no |
-| `afina.deliveries` | read | `afina_view` | filters: order, status, consumer, code, event, lane; 50 per page |
-| `afina.delivery.show` | read | `afina_view` | observe view of the event only |
-| `afina.consumers` | read | `afina_view` | |
-| `afina.mappings` | read | `afina_view` | with the keys deliveries failed on |
-| `afina.payments` | read | `afina_view` | Finance tables; 50 per page |
-| `afina.refund_requests` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
-| `afina.documents` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
-| `afina.reviews` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`; resolve and dismiss are manager-only |
-| `afina.operations` | read | `afina_view` | |
-| `afina.scommerce.payment_methods` | read | `afina_view` | sCommerce payment bridge active |
+| `afina.connection.list` | read | `afina_view` | credentials only as yes/no |
+| `afina.delivery.list` | read | `afina_view` | filters: order, status, consumer, code, event, lane; 50 per page |
+| `afina.delivery.get` | read | `afina_view` | observe view of the event only |
+| `afina.consumer.list` | read | `afina_view` | |
+| `afina.mapping.list` | read | `afina_view` | with the keys deliveries failed on |
+| `afina.payment.list` | read | `afina_view` | Finance tables; 50 per page |
+| `afina.refund_request.list` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
+| `afina.document.list` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
+| `afina.review.list` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`; resolve and dismiss are manager-only |
+| `afina.operation.list` | read | `afina_view` | |
+| `afina.scommerce.payment_method.list` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |
 | `afina.consumer.resume` | write | `afina_manage` | |
-| `afina.delivery.redeliver` | write | `afina_manage` | |
-| `afina.delivery.retry_now` | write | `afina_manage` | idempotent |
-| `afina.deliveries.retry` | write | `afina_manage` | by error or park code; consumer, environment, subject |
-| `afina.deliveries.wake` | write | `afina_manage` | by subject; consumer |
-| `afina.deliveries.wake_parked` | write | `afina_manage` | parked of one consumer; connection; 500 per call |
+| `afina.delivery.retry` | write | `afina_manage` | one delivery: waiting, dead or ignored; idempotent |
+| `afina.delivery.retry_by_code` | write | `afina_manage` | by error or park code; consumer, environment, subject |
+| `afina.delivery.wake` | write | `afina_manage` | by `subject` (and `consumer`), or the parked ones of one `consumer` (and `connection`), 500 per call |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture`, the destructive scope and `confirm=true` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
 | `afina.connection.test` | write (status) | `afina_manage` | |
-| `afina.connection.choices` | read | `afina_manage` | values the provider offers for a field with `choices_after_connect`; connection not pending_auth or disabled |
-| `afina.scommerce.backfill_status` | read | `afina_view` | sCommerce order adapter active |
+| `afina.connection.list_choices` | read | `afina_manage` | values the provider offers for a field with `choices_after_connect`; connection not pending_auth or disabled |
+| `afina.scommerce.backfill.get` | read | `afina_view` | sCommerce order adapter active |
 | `afina.delivery.ignore` | destructive | `afina_manage` | `confirm=true` |
 | `afina.mapping.delete` | destructive | `afina_manage` | `expected_revision`, `confirm=true` |
-| `afina.scommerce.backfill` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
+| `afina.scommerce.backfill.run` | destructive | `afina_manage` | sCommerce order adapter active; `reason`, `confirm=true` (not for `dry_run`) |
 | `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
 | `afina.payment.cancel` | destructive, money | `afina_manage` | pending payment, provider with `CancelsPayment`; `reason`, `confirm=true`; repeats the same cancel |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
@@ -53,8 +51,8 @@ explicit even for it.
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |
-| `afina.subject.review` | read, personal data | `afina_manage` | `mcp.subject_tools`; one page of review rows (id and reason) |
-| `afina.subject.review.row` | read, personal data | `afina_manage` | `mcp.subject_tools`, `reason`; only a listed row; its content goes to the AI provider; returns its `version`, none when the content is cut (`truncated`) or partly masked (`masked`) |
+| `afina.subject.review.list` | read, personal data | `afina_manage` | `mcp.subject_tools`; one page of review rows (id and reason) |
+| `afina.subject.review.get` | read, personal data | `afina_manage` | `mcp.subject_tools`, `reason`; only a listed row; its content goes to the AI provider; returns its `version`, none when the content is cut (`truncated`) or partly masked (`masked`) |
 | `afina.subject.review.keep` | write, personal data | `afina_manage` | `mcp.subject_tools`, `erasure`, `reason` |
 | `afina.subject.review.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `erasure`, `version` (refused if the row changed since it was read, or is cut over MCP: decide it in the console), `reason`, `confirm=true` |
 

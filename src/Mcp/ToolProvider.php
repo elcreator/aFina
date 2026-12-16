@@ -18,9 +18,9 @@ final class ToolProvider implements Contract
     public const CORE = [
         Tools\HealthTool::class, Tools\ConnectionsTool::class, Tools\DeliveriesTool::class, Tools\DeliveryShowTool::class,
         Tools\ConsumersTool::class, Tools\MappingsTool::class, Tools\PaymentsTool::class, Tools\RefundRequestsTool::class, Tools\DocumentsTool::class, Tools\ReviewsTool::class, Tools\OperationsTool::class,
-        Tools\ConsumerPauseTool::class, Tools\ConsumerResumeTool::class, Tools\RedeliverTool::class, Tools\MappingSaveTool::class,
+        Tools\ConsumerPauseTool::class, Tools\ConsumerResumeTool::class, Tools\MappingSaveTool::class,
         Tools\OperationRunTool::class, Tools\IgnoreTool::class, Tools\MappingDeleteTool::class,
-        Tools\RetryNowTool::class, Tools\RetryCodeTool::class, Tools\WakeTool::class, Tools\WakeParkedTool::class,
+        Tools\RetryTool::class, Tools\RetryCodeTool::class, Tools\WakeTool::class,
         Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class, Tools\ConnectionChoicesTool::class,
         Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\PaymentCancelTool::class,
     ];

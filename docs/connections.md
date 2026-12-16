@@ -35,7 +35,7 @@ so the rules are the same everywhere:
   A failing provider shows the reason as text instead and breaks nothing. A changed value saved from the screen, the
   console or the agent tools must be one of them; a provider that cannot be asked refuses the change, and creating
   a connection takes no such value. An unchanged value is saved without asking, and config sync never asks.
-  `afina:connection:choices <id> <field>` and the `afina.connection.choices` tool list the values read only.
+  `afina:connection:choices <id> <field>` and the `afina.connection.list_choices` tool list the values read only.
 - A schema may declare the form of its account keys (`accountPattern`, described by `accountHelp`) and a string field
   the form of its value (`pattern`, settings and secrets alike). Every create refuses a key or value out of that form
   (`invalid` with the field `account`, `config.<key>` or `credentials.<key>`; a secret is never echoed), and so does
@@ -103,7 +103,7 @@ binding: for another account or environment give the entry a new key.
 `--stdin` reads a JSON object or `key=value` lines from standard input, `--secret-env` / `--env=field=ENV_NAME`
 reads an environment variable (`printf 'api_key=%s' "$KEY" | php artisan afina:connection:credentials <id> --stdin`).
 
-**AI agents.** `afina.connections` lists the providers with their fields; `afina.connection.save` creates, updates,
+**AI agents.** `afina.connection.list` lists the providers with their fields; `afina.connection.save` creates, updates,
 disables, enables or deletes, `afina.connection.test` checks (see **AI agents (MCP)**).
 
 ### Connecting with OAuth
@@ -217,7 +217,7 @@ owner who saves the connection form at the same time.
   `active`, the sCommerce checkout hides its payment methods, and Finance provider webhooks to a `disabled`
   connection are not processed. Connector webhooks (`afina/webhooks/...`) are answered 404 unless the connection is
   `active` or `degraded`, so a connection in `needs_reauth` or `paused` takes none. The status, its reason and a
-  throttle window still in the future are shown on the Connections tab and in `afina.connections`.
+  throttle window still in the future are shown on the Connections tab and in `afina.connection.list`.
 
 ## Secrets
 

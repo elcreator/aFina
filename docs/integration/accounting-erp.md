@@ -293,9 +293,9 @@ if ($ledger !== null && !in_array($ledger, DeliveryStatus::SETTLED, true)) {
 - **Remedy.** `$remedy`, a translation key of your package or plain text, tells the operator what to do meanwhile.
   It is kept while the delivery stays parked.
 - **Operators.** The Deliveries tab of the manager module, the MCP tools and `php artisan afina:deliveries` run a
-  waiting delivery now (`afina.delivery.retry_now`, `retry-now`), retry every delivery with an error or park code
-  (`afina.deliveries.retry`, `retry --code=AWAITING_PAYMENT_RECORD`) and wake the deliveries of a subject
-  (`afina.deliveries.wake`, `wake --subject=scommerce:order:42`). Your package can do the same through
+  waiting delivery now (`afina.delivery.retry`, `retry-now`), retry every delivery with an error or park code
+  (`afina.delivery.retry_by_code`, `retry --code=AWAITING_PAYMENT_RECORD`) and wake the deliveries of a subject
+  (`afina.delivery.wake`, `wake --subject=scommerce:order:42`). Your package can do the same through
   `DeliveryOperations::retryNow()`, `retryCode()` and `wake()`, with an actor and a reason, for example after it fixed
   the cause itself.
 

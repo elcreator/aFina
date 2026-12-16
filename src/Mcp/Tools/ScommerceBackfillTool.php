@@ -11,8 +11,8 @@ use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
-#[Name('afina.scommerce.backfill')]
-#[Description('DESTRUCTIVE: send sCommerce orders that existed before aFina (by default they are never sent) as OrderCreated with backfill=true to every consumer of OrderCreated, such as the ERP. Cannot be taken back. First call with dry_run=true: it counts the orders and lists the consumers; tell the owner, and start only after their explicit yes, with confirm=true. One run at a time, in the background; read progress with afina.scommerce.backfill_status. cancel=true stops a running one. retry_failed=true (with reason and confirm) sends again only the orders the last run could not send; the status lists them.')]
+#[Name('afina.scommerce.backfill.run')]
+#[Description('DESTRUCTIVE: send sCommerce orders that existed before aFina (by default they are never sent) as OrderCreated with backfill=true to every consumer of OrderCreated, such as the ERP. Cannot be taken back. First call with dry_run=true: it counts the orders and lists the consumers; tell the owner, and start only after their explicit yes, with confirm=true. One run at a time, in the background; read progress with afina.scommerce.backfill.get. cancel=true stops a running one. retry_failed=true (with reason and confirm) sends again only the orders the last run could not send; the status lists them.')]
 class ScommerceBackfillTool extends AfinaTool implements DestructiveSite, WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
@@ -45,7 +45,7 @@ class ScommerceBackfillTool extends AfinaTool implements DestructiveSite, Writes
         return [
             'from' => $schema->string()->description('First creation day of the orders, YYYY-MM-DD'),
             'to' => $schema->string()->description('Last creation day of the orders, YYYY-MM-DD'),
-            'status' => $schema->string()->description('Only these sCommerce status codes, comma-separated (afina.scommerce.backfill_status lists them)'),
+            'status' => $schema->string()->description('Only these sCommerce status codes, comma-separated (afina.scommerce.backfill.get lists them)'),
             'ids' => $schema->string()->description('Only these order ids, comma-separated'),
             'dry_run' => $schema->boolean()->description('Only count the orders and list the consumers; sends nothing'),
             'cancel' => $schema->boolean()->description('Stop the running backfill between two batches instead of starting one'),

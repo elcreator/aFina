@@ -9,7 +9,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.scommerce.payment_methods')]
+#[Name('afina.scommerce.payment_method.list')]
 #[Description('Read-only. sCommerce payment methods backed by aFina connections: method code, provider, connection, position, the admin switch (active) and whether checkout can use it now, with the reason when not (method_disabled, connection_needs_reauth, connection_without_credentials, provider_unavailable...).')]
 #[IsReadOnly]
 class PaymentMethodsTool extends AfinaTool

@@ -9,7 +9,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.documents')]
+#[Name('afina.document.list')]
 #[Description('Read-only. Legal documents (invoices, credit notes, receipts) that packages recorded, newest first, at most 50 per page: issuer, jurisdiction, series and legal number, kind, format, legal dates with their time zone, totals with the VAT breakdown, the status of each dimension (lifecycle: draft, issued, cancelled; submission; delivery; response, the buyer\'s answer; reporting to the tax authority) with its history, linked orders, payments and documents, provider identifiers, deadlines with their state (open, warned, overdue, fulfilled, waived; the date and basis come from the issuing package, aFina does not check them legally), the retention end and file metadata (role, type, SHA-256, size). `deadlines` in the answer counts the documents with an approaching and an overdue deadline. No recipient data, no reason texts and no file content; files are downloaded in the manager.')]
 #[IsReadOnly]
 class DocumentsTool extends AfinaTool
