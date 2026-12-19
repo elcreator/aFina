@@ -1379,7 +1379,7 @@ final class Operations
         foreach ($action->inputs as $input) {
             $value = $given[$input->key] ?? null;
 
-            if ($value === null || $value === '') {
+            if ($value === null || (is_string($value) && trim($value) === '')) {
                 if ($input->required) {
                     throw AdminFailure::invalid('inputs.' . $input->key, $input->key . ' is required.');
                 }

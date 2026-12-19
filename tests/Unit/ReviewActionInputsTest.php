@@ -252,3 +252,22 @@ it('draws an empty first option for a required enum so nothing is preselected', 
 
     expect($page)->toMatch('/<select name="inputs\[channel\]" required>\s*<option value=""><\/option>\s*<option value="email">/');
 });
+
+it('lets the manager choose yes, no or nothing for a boolean field', function () {
+    $page = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'inputs'])->getContent();
+
+    expect($page)->toMatch('/<select name="inputs\[consent\]"\s*>\s*<option value=""><\/option>\s*<option value="1">Yes<\/option>\s*<option value="0">No<\/option>/');
+});
+
+it('passes a submitted false through and omits an optional field of only spaces', function () {
+    $ops = afinaMcpOps();
+    $ops->reviewAct(['inputs' => $this->good + ['consent' => '0', 'note' => "  \t "]] + $this->base);
+
+    expect($this->source->calls[0][4])->toBe(['channel' => 'post', 'agreed_on' => '2026-12-10', 'consent' => false]);
+});
+
+it('still refuses a required field of only spaces', function () {
+    $e = afinaInputFailure(fn () => afinaMcpOps()->reviewAct(['inputs' => ['channel' => '   ', 'agreed_on' => '2026-12-10']] + $this->base));
+
+    expect($e?->extra['errors'])->toHaveKey('inputs.channel');
+});

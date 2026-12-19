@@ -50,7 +50,13 @@
                                             @if($act['confirm'] !== '')<p class="af-small af-warn">{{ $ui->label($act['confirm']) }}</p>@endif
                                             @foreach($act['inputs'] ?? [] as $in)
                                                 @if($in['type'] === 'bool')
-                                                    <label class="af-check"><input type="checkbox" name="inputs[{{ $in['key'] }}]" value="1" @required($in['required'])> {{ $ui->label($in['label']) }}</label>
+                                                    <label>{{ $ui->label($in['label']) }}
+                                                        <select name="inputs[{{ $in['key'] }}]" @required($in['required'])>
+                                                            <option value=""></option>
+                                                            <option value="1">{{ $ui->t('ui_yes') }}</option>
+                                                            <option value="0">{{ $ui->t('ui_no') }}</option>
+                                                        </select>
+                                                    </label>
                                                 @else
                                                     <label>{{ $ui->label($in['label']) }}
                                                         @if($in['type'] === 'enum')
