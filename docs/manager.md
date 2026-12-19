@@ -42,6 +42,11 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
   `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
   its hash).
+- **Invoicing**: which service issues the invoice of an order when several can: the services, the rules of live and
+  test orders (add, change, move, delete, copy from the config file), with their mistakes, the buyers without a rule
+  and the last changes; "Check an order" says who issues for it and why, and gives it to another service. The tab and
+  the overview warn while new orders get no invoice because rules are missing or wrong. See
+  [One invoicing service per order](document-issuers.md).
 - **Reviews**: the open cases packages hand over through `Review\ReviewSource` (a possible duplicate refund, say),
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
   need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked

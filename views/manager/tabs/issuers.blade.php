@@ -110,7 +110,7 @@
     </table></div>
 @endif
 @if($data['gaps'] !== [])
-    <div class="af-alert af-warn">
+    <div class="af-alert af-warn" style="margin-top:.75rem">
         @include('aFina::manager.partials.issuer-gaps', ['gaps' => $data['gaps']])
     </div>
 @endif
