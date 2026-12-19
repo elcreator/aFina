@@ -101,6 +101,38 @@ final class PaymentOperations
         };
     }
 
+    /**
+     * Hundredths of a ledger row that refunds hold and the ledger does not show yet: sCommerce takes them off what it lets
+     * a manager return. $exceptKey leaves out the request being repeated.
+     */
+    public function reservedRefundMinor(object $row, ?string $exceptKey = null): int
+    {
+        $ref = self::captureRef($row);
+
+        if ($ref === '') {
+            return 0;
+        }
+
+        $refunds = DB::table('afina_refunds as r')
+            ->join('afina_transactions as t', 't.fact_id', '=', 'r.parent_fact_id')
+            ->join('afina_payments as p', 'p.id', '=', 'r.payment_id')
+            ->where('t.type', FactKind::CAPTURE->value)
+            ->where('t.provider_fact_id', $ref)
+            ->where('p.connection_id', '!=', '')
+            ->where('p.commerce_source', OrderMapper::SOURCE)
+            ->where('p.order_local_id', (string) $row->order_id)
+            ->whereIn('r.status', RefundStatus::RESERVING)
+            ->get(['r.amount_minor', 'r.currency', 'r.provider_refund_id', 'r.request_key', 't.provider', 't.environment'])
+            ->filter(static fn (object $r) => $r->provider . '-' . $r->environment === (string) $row->provider
+                && ($exceptKey === null || $r->request_key !== $exceptKey));
+        $shown = DB::table('s_order_payments')->where('provider', (string) $row->provider)->where('kind', 'refund')
+            ->whereIn('status', ['pending', 'refunded', 'partially_refunded'])
+            ->whereIn('provider_ref', $refunds->pluck('provider_refund_id')->filter()->values()->all())->pluck('provider_ref')->all();
+
+        return (int) $refunds->reject(static fn (object $r) => in_array((string) $r->provider_refund_id, $shown, true))
+            ->sum(static fn (object $r) => SCommerceLedger::hundredths((int) $r->amount_minor, (string) $r->currency));
+    }
+
     /** The confirmed refund as a ledger row now, as the contract of `succeeded` asks; if that fails, the consumer writes it later. */
     private function project(PaymentOperationRequest $request, RefundOutcome $outcome, string $paymentUuid): PaymentOperationResult
     {
@@ -111,7 +143,7 @@ final class PaymentOperations
             'afina_payment_id' => $paymentUuid,
             'afina_fact_id' => (string) DB::table('afina_refunds')->where('uuid', $outcome->refundId)->value('fact_id'),
             'afina_refund_id' => $outcome->refundId,
-        ], static fn ($v) => $v !== '');
+        ], static fn ($v) => $v !== '') + SCommerceLedger::orderScreenRequest($outcome->refundId);
 
         try {
             $this->ledger->refunded($request->order, new Money($outcome->amountMinor, $outcome->currency), (string) $row->provider,
@@ -133,7 +165,7 @@ final class PaymentOperations
      */
     private function capture(Model $order, object $row): ?object
     {
-        $ref = preg_replace('/#\d+$/D', '', trim((string) $row->provider_ref));
+        $ref = self::captureRef($row);
 
         if ($ref === '') {
             return null;
@@ -162,6 +194,11 @@ final class PaymentOperations
         }
 
         return null;
+    }
+
+    private static function captureRef(object $row): string
+    {
+        return (string) preg_replace('/#\d+$/D', '', trim((string) $row->provider_ref));
     }
 
     private static function failed(string $key, array $replace = []): PaymentOperationResult

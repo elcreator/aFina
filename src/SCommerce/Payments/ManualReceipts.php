@@ -109,10 +109,15 @@ final class ManualReceipts
         ];
     }
 
-    /** What is left to receive, in hundredths as the ledger counts: the balance due less payments in progress. */
+    /** What is left to receive, in hundredths as the ledger counts: the balance sCommerce would collect less payments in progress. */
     public function outstanding(Model $order): int
     {
         $summary = (new PaymentFlow())->summary($order);
+
+        // sCommerce after 1.4.2 takes no more money for a cancelled, returned or deleted order; 1.4.2 has no such rule.
+        if (is_callable([$summary, 'receivableMinor'])) {
+            return $summary->receivableMinor();
+        }
 
         return max(0, $summary->outstandingMinor() - $summary->authorizedMinor - $summary->pendingMinor);
     }
@@ -164,7 +169,7 @@ final class ManualReceipts
             $kind = $next !== null && $next['kind'] === 'deposit' && $minor <= $next['amountMinor'] ? 'deposit' : 'final';
             $note = mb_substr(trim($note), 0, self::MAX_NOTE);
             $result = $flow->record($order, new LedgerEntry($kind, 'captured', $minor / 100, $summary->currency, $chosen['provider'], $reference, null,
-                [self::METHOD => $method] + ($note === '' ? [] : ['note' => $note])));
+                [self::METHOD => $method] + ($note === '' ? [] : ['note' => $note]), null, ...LedgerMethods::named($method)));
 
             return ['payment' => (int) $result->payment->id, 'created' => $result->created];
         });
