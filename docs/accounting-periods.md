@@ -70,7 +70,8 @@ periods* (`periods`). They close with a named decision only, never with Resolve 
 
 - **Post on the original day** is for a period the accountant has opened. It is refused while the newest report says locked.
 - **Adjust on a later day** is offered only when the connector can do it and the rules of the ledger permit it. The
-  person chooses the day; a day in a locked period is refused. The source's dates stay.
+  person chooses the day. aFina takes a later day than the original one only, and none in a locked period; the
+  accountant enters and links anything else. The source's dates stay.
 - **Link the accountant's entry** records its number and finishes the posting.
 
 Each decision keeps who took it, the reason when one was given, and its evidence. Write no customer names in them.

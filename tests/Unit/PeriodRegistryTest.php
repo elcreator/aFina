@@ -306,7 +306,8 @@ it('clears a reported lock by a newer report only, and wakes nothing that is set
     $items = $this->reviews->open(1);
 
     expect(fn () => $this->reviews->resolveWithInputs($items[0]->id, PeriodReviews::POST_ORIGINAL, 'manager:7', 'x', ['evidence' => 'x']))->toThrow(ReviewException::class)
-        ->and(fn () => $this->reviews->resolveWithInputs($items[1]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'x', ['reference' => '']))->toThrow(ReviewException::class);
+        ->and(fn () => $this->reviews->resolveWithInputs($items[1]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'x', ['reference' => '']))->toThrow(ReviewException::class)
+        ->and(fn () => $this->reviews->resolveWithInputs($items[1]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'x', ['reference' => 'JE-1', 'date' => '2027-02-30']))->toThrow(ReviewException::class);
 
     $this->reviews->resolveWithInputs($items[1]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'booked by hand', ['reference' => 'JE-2027-5', 'date' => '2027-01-18']);
 
@@ -387,7 +388,7 @@ it('keeps the deadlines in sight and running while a posting waits', function ()
     $details = $this->reviews->open(1)[0]->toArray()['details'];
 
     expect(array_slice($details, 0, 2))->toBe(['deadline_report_by' => '2027-01-19 Europe/Bratislava (demo rule) - review_periods_overdue', 'deadline_correct_by' => '2027-01-25 Europe/Bratislava'])
-        ->and(count($details))->toBeLessThanOrEqual(20)->and($this->queries->forDocument($document->id)[0]->id)->toBe($posting->id);
+        ->and($this->queries->forDocument($document->id)[0]->id)->toBe($posting->id);
 
     $this->app->make(DeadlineWatcher::class)->run();
     expect(afinaDocQueries()->deadlines($document->id)[0]->state)->toBe(WatchedDeadline::OVERDUE);
@@ -396,6 +397,19 @@ it('keeps the deadlines in sight and running while a posting waits', function ()
     $this->periods->plan(afinaPosting(['deadlines' => [new DocumentDeadline('correct_by', '2027-01-27', 'Europe/Bratislava')]]));
     expect($this->queries->find($posting->id)->deadlines[0]->due)->toBe('2027-01-27')->and($this->queries->find($posting->id)->documentId)->toBe($document->id)
         ->and(afinaPeriodReason(fn () => $this->periods->plan(afinaPosting(['eventKey' => 'x', 'documentId' => 'no-such'])))) ->toBe(PeriodException::UNKNOWN);
+});
+
+it('shows every fact of a refused posting, however many deadlines it has', function () {
+    $document = afinaDocRegistry()->record(afinaDocInvoice())->document;
+    $this->periods->report($this->ledger, [new Period(Period::OPEN)], 'Europe/Bratislava', 'x');
+    $deadlines = array_map(fn (int $n) => new DocumentDeadline("deadline_{$n}", "2027-02-0{$n}", 'Europe/Bratislava'), [6, 5, 4, 3, 2, 1]);
+    $posting = $this->periods->begin($this->periods->plan(afinaPosting(['documentId' => $document->id, 'deadlines' => $deadlines]))->id);
+    $this->periods->rejected($posting->id, $posting->key, 'locked');
+    $details = $this->reviews->open(1)[0]->toArray()['details'];
+
+    expect(array_keys($details)[0])->toBe('deadline_deadline_1')
+        ->and($details)->toHaveKeys(['refusal', 'issue_date', 'supply_date', 'tax_date', 'payment_date', 'correction_date', 'event', 'ledger', 'period', 'checked_at', 'document'])
+        ->and($details['original_posting_date'])->toBe('2026-12-31 (zoho_credit_note)')->and($details['posting_date'])->toBe('2026-12-31');
 });
 
 it('wakes the parked deliveries of the order when the period opens', function () {

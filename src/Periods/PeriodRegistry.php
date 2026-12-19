@@ -351,6 +351,10 @@ final class PeriodRegistry
             return null;
         }
 
+        if (!DocumentDates::date($day)) {
+            throw new ReviewException('The posting date of the entry is a calendar date YYYY-MM-DD.');
+        }
+
         $zone = AccountingDates::fromArray(PeriodQueries::decode($row->dates))->posting->timeZone
             ?? ($ledger->report_id === null ? null : $db->table(PeriodQueries::REPORTS)->where('id', $ledger->report_id)->lockForUpdate()->value('time_zone'));
 

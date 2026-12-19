@@ -31,8 +31,8 @@ final class PeriodReviews implements ResolvesWithActionInputs
     /** The accountant entered it in the accounting system: link that entry and post nothing. */
     public const LINK_EXTERNAL = 'link_external';
 
-    /** More would push the facts out of what the Reviews tab shows. */
-    private const MAX_DEADLINES = 6;
+    /** More would push the facts out of the 20 details ReviewItem::toArray() keeps. */
+    private const MAX_DEADLINES = 4;
 
     public function __construct(private PeriodRegistry $registry, private PeriodQueries $queries, private DocumentQueries $documents, private ?Translator $translator = null)
     {
@@ -131,16 +131,14 @@ final class PeriodReviews implements ResolvesWithActionInputs
         $findings = PeriodQueries::decode($row->findings);
         $ledger = $posting->ledger;
         // Deadlines first: waiting for a person does not move them.
-        $details = $this->deadlines($posting) + $findings + [
-            'posting' => $posting->id, 'event' => "{$ledger->provider} {$posting->eventKey}", 'purpose' => $posting->purpose,
-            'ledger' => trim("{$ledger->entity} {$ledger->ledger}"), 'environment' => $ledger->environment,
-        ];
+        $details = $this->deadlines($posting) + $findings;
 
         foreach ($posting->dates->toArray() as $kind => $date) {
-            $details += ["{$kind}_date" => "{$date['date']} ({$date['source']})"];
+            $details += [($kind === AccountingDates::POSTING ? 'original_posting_date' : "{$kind}_date") => "{$date['date']} ({$date['source']})"];
         }
 
-        $details += ['period' => $posting->period->state, 'checked_at' => $posting->period->checkedAt, 'document' => $posting->documentId];
+        $details += ['event' => "{$ledger->provider} {$posting->eventKey}", 'ledger' => trim("{$ledger->entity} {$ledger->ledger}"), 'period' => $posting->period->state,
+            'checked_at' => $posting->period->checkedAt, 'document' => $posting->documentId, 'environment' => $ledger->environment, 'posting' => $posting->id, 'purpose' => $posting->purpose];
         $order = $posting->orders[0] ?? null;
 
         return new ReviewItem(
