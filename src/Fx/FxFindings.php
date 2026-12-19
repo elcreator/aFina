@@ -62,7 +62,7 @@ final class FxFindings
         }
 
         if ($target !== null && $entry->settles !== null) {
-            $out += $this->settlement($entry, $target, $open);
+            $out += $this->settlement($entry, $target, $before, $open);
         }
 
         if ($entry->net !== null && $value !== null) {
@@ -138,7 +138,7 @@ final class FxFindings
     }
 
     /** @return array<string, array<string, string>> */
-    private function settlement(FxRecord $entry, FxRecord $target, int $open): array
+    private function settlement(FxRecord $entry, FxRecord $target, int $before, int $open): array
     {
         $out = [];
         $value = $entry->valued();
@@ -161,8 +161,13 @@ final class FxFindings
             }
         }
 
-        if ($entry->applied->amount_minor > $open) {
-            $out[self::OVERSETTLED] = ['applied' => self::text($entry->applied), 'open_before' => self::text(new Money(max(0, $open), $target->original->currency))];
+        $limit = $target->original->amount_minor;
+        $after = $before + ($entry->direction === FxEntry::OUT ? -1 : 1) * $entry->applied->amount_minor;
+
+        // Beyond the whole amount the carrying value is cut off, so the part that brings the total back is in question too.
+        if ($entry->applied->amount_minor > $open || abs($before) > $limit || abs($after) > $limit) {
+            $out[self::OVERSETTLED] = ['applied' => self::text($entry->applied), 'open_before' => self::text(new Money(max(0, $open), $target->original->currency)),
+                'settled_for' => self::text($target->original), 'balance_before' => self::text(new Money($before, $target->original->currency))];
         }
 
         return $out;

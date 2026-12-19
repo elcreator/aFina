@@ -22,9 +22,8 @@ the source reports the rate, or an operator approves one.
 - **The realized difference** is the value of a payment or settlement against the value of what it settles: USD 100
   booked at EUR 90 and settled at EUR 92 is a gain of EUR 2, whatever the fee was. A partial settlement releases its share of
   the booked value, cut from the running total, so the shares add up to the whole to the cent. Money paid out turns the sign.
-  A refund or chargeback that settles the invoice itself takes its share back, so a payment after it settles anew, and
-  the order in which a payment and its refund become known does not matter. For a credit note, money out settles and
-  money in takes back.
+  A refund or chargeback that settles the invoice itself takes its share back, so a payment after it settles anew.
+  A refund may become known before its payment. For a credit note, money out settles and money in takes back.
 - **One party posts it.** An entry says whether the accounting system calculates and posts the difference itself
   (`erp`) or the connector does (`connector`). For `erp`, and while nobody said, aFina gives the inputs and never an
   amount to post.
@@ -53,7 +52,7 @@ Open questions appear in the **Reviews** tab, the daily digest and `afina.review
 | `FX_VALUE_VARIANCE` | the value does not match its rate | explain it, or the accountant handles it |
 | `FX_CORRECTION_RATE` | a correction uses another rate than what it corrects | the same |
 | `FX_RATE_SUSPECT` | a settlement is valued more than `fx.max_drift_percent` away from what it settles | the same |
-| `FX_OVERSETTLED` | more was settled than the original amount, or more paid back than was settled | the same |
+| `FX_OVERSETTLED` | more was settled than the original amount, or more paid back than was settled; also the part that brings such a total back | the same |
 | `FX_NET_VARIANCE` | value less fees (for money paid out, plus fees) is not the net amount, by any cent, or the fees are unknown | the same |
 | `FX_DIFFERENCE_VARIANCE` | the reported difference is not the calculated one | the same |
 
