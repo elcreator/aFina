@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
+  caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
+  and this limit.
 - Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
   every single read in `.get`.
 

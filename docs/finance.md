@@ -282,7 +282,8 @@ payment of such a provider would wait for ever, and the order could not be paid 
   old, and about partially captured ones until the rest is captured (also after a failure; an expiry or
   cancel reported for one leaves it partially captured and changes nothing, so it is asked ever more rarely), no more than `--limit` per run, those never
   asked first. A lookup that changed nothing waits 1 minute, then 2,
-  4 and so on up to `finance.recover_max_minutes` (360); a change starts over (`afina_payments.poll_attempts`,
+  4 and so on up to the smaller of `finance.recover_max_minutes` (360) and the provider's manifest limit `poll_max_minutes`
+  (a new limit applies from the next scheduling; lookups already scheduled keep their time); a change starts over (`afina_payments.poll_attempts`,
   `poll_next_at`). The next lookup is scheduled before the provider is called, so of a poll and a checkout retry
   that read the same payment due only one asks. A provider that throws or a connection no longer active and bound as the payment was is asked
   again after the pause.
