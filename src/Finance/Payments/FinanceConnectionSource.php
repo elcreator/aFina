@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Guidance\SettingHelp;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -50,6 +51,7 @@ final class FinanceConnectionSource implements ValidatingConnectionSource
             pattern: (string) ($f['pattern'] ?? ''),
             afterCreate: (bool) ($f['after_create'] ?? false),
             default: $f['default'] ?? null,
+            guide: SettingHelp::from($f['guide'] ?? null),
         ), $manifest->configSchema);
 
         return new ConnectionSchema($manifest->id, self::TYPE, $manifest->sandbox ? ['live', 'test'] : ['live'], array_values($fields), $manifest->name,

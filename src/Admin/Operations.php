@@ -35,6 +35,7 @@ use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Documents\WatchedDeadline;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\JobStatus;
 use Elcreator\aFina\Jobs\JobWorker;
@@ -369,6 +370,11 @@ final class Operations
         }
     }
 
+    public function settingHelps(): SettingHelps
+    {
+        return $this->app->make(SettingHelps::class);
+    }
+
     private function reviewSources(): ReviewSources
     {
         return $this->app->make(ReviewSources::class);
@@ -409,6 +415,12 @@ final class Operations
     public function connectionAdmin(): ConnectionAdmin
     {
         return new ConnectionAdmin($this->app, $this->access, $this->gate);
+    }
+
+    /** Who issues the invoices of an order: rules, check and decisions, with this manager, channel and gate. */
+    public function issuerAdmin(): IssuerAdmin
+    {
+        return new IssuerAdmin($this->app, $this->access, $this->gate);
     }
 
     /** @param array<string, mixed> $a */

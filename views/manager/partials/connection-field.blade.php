@@ -19,7 +19,15 @@
         $field['required'] => 'ui_required',
         default => 'ui_optional',
     };
+    // The help stays outside the label, which would pass a click on it to the input. A structured field brings its inner fields' help.
+    $inner = $field['items']['fields'] ?? $field['fields'] ?? [];
+    $guides = [];
+    foreach (array_filter([$field['guide'] ?? null, $field['items']['guide'] ?? null, ...array_column($inner, 'guide')]) as $candidate) {
+        $guides[$candidate['anchor'] ?? count($guides)] ??= $candidate;
+    }
+    $guides = array_values($guides);
 @endphp
+@if($guides !== [])<div>@endif
 <label>
     <span>{{ $field['label'] }}@if($mark !== null) <span class="af-small">({{ $ui->t($mark) }})</span>@endif</span>
     @if($later)
@@ -81,3 +89,9 @@
     @endif
     @if($field['help'] !== '')<span class="af-small">{{ $field['help'] }}</span>@endif
 </label>
+@if($guides !== [])
+    @foreach($guides as $guide)
+        @include('aFina::manager.partials.setting-help')
+    @endforeach
+</div>
+@endif

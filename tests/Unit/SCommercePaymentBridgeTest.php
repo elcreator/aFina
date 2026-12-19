@@ -12,6 +12,10 @@ require_once __DIR__ . '/../manager.php';
 use AfinaTests\Fake\FakeOrder;
 use AfinaTests\Fake\FakeOrderPayment;
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\AddressRequests;
+use Elcreator\aFina\Addresses\AddressRule;
+use Elcreator\aFina\Addresses\OrderAddressWriter;
+use Elcreator\aFina\Addresses\PaymentAddresses;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Connections\ConnectionChange;
@@ -235,6 +239,8 @@ final class AfinaBridgeLog extends AbstractLogger
     }
 }
 
+const AFINA_BRIDGE_ADDRESS = ['country' => 'SK', 'street' => 'Hlavna 1', 'city' => 'Kosice', 'zip' => '04001'];
+
 function afinaBridgeTables(): void
 {
     Schema::create('s_orders', function (Blueprint $t) {
@@ -296,7 +302,7 @@ function afinaBridgeOrder(string $environment = 'live', int $actorId = 42, strin
         'uuid' => (string) \Illuminate\Support\Str::uuid(),
         'identifier' => 'id' . bin2hex(random_bytes(12)),
         'user_id' => $actorId,
-        'user_info' => ['name' => 'Ann Buyer', 'email' => 'ann@example.com'],
+        'user_info' => ['name' => 'Ann Buyer', 'email' => 'ann@example.com', 'address' => AFINA_BRIDGE_ADDRESS],
         'delivery_info' => [],
         'payment_info' => [],
         'products' => [],
@@ -403,6 +409,7 @@ beforeEach(function () {
     $this->app->instance('translator', new Translator(new ArrayLoader(), 'en'));
     $this->log = new AfinaBridgeLog();
     $this->app->instance(LoggerInterface::class, $this->log);
+    $this->app->singleton(PaymentAddresses::class, static fn ($app) => new PaymentAddresses($app->make(AddressRule::class), $app->make(AddressRequests::class), static fn () => null));
     $this->app->singleton(PaymentInitiator::class);
     $this->app->make(ProviderRegistry::class)->registerProvider(AfinaBridgePalProvider::manifestDefinition(), AfinaBridgePalProvider::class);
     $pal = $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('mockpal', 'payment', 'live', 'pal_demo', 'active'));
@@ -601,9 +608,9 @@ it('passes the order\'s contact only to a provider that asks for it, without sto
     $card = afinaBridgeAdd('live', 'card');
 
     $paid = afinaCheckoutPay($contact['key'], afinaBridgeOrder());
-    $refused = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => ['email' => 'bob@example.com']]));
-    afinaCheckoutPay($card['key'], afinaBridgeOrder(extra: ['user_info' => ['name' => 'Cy', 'email' => 'cy@example.com']]));
-    $anonymous = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => []]));
+    $refused = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => ['email' => 'bob@example.com', 'address' => AFINA_BRIDGE_ADDRESS]]));
+    afinaCheckoutPay($card['key'], afinaBridgeOrder(extra: ['user_info' => ['name' => 'Cy', 'email' => 'cy@example.com', 'address' => AFINA_BRIDGE_ADDRESS]]));
+    $anonymous = afinaCheckoutPay($contact['key'], afinaBridgeOrder(extra: ['user_info' => ['address' => AFINA_BRIDGE_ADDRESS]]));
 
     // Order ingest keeps the order snapshot by design (privacy.md); every other row and every payment event must not.
     $rows = json_encode(DB::table('afina_events')->where('source', '<>', 'scommerce')->get()->all());
@@ -700,6 +707,46 @@ it('records a capture as one captured ledger row and marks the order paid', func
     expect(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->count())->toBe(1)
         ->and($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(afinaBridgeLedger($order->id))->toHaveCount(1);
+});
+
+it('opens no payment for an order without an address, however it was made, and opens it once the address is there', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder(extra: ['user_info' => ['email' => 'ann@example.com', 'address' => ['country' => 'SK']]]);
+    $refused = afinaCheckoutPay($card['key'], $order);
+
+    expect($refused)->toMatchArray(['success' => false, 'error_code' => CheckoutPayments::ADDRESS_REQUIRED, 'message' => 'aFina::global.scommerce_address_required'])
+        ->and(DB::table('afina_payments')->count())->toBe(0)
+        ->and(afinaFinanceMock()->created)->toBe([])
+        ->and(DB::table('afina_order_addresses')->first())->toMatchObject(['local_id' => (string) $order->id, 'state' => 'open', 'missing' => 'street,city,postcode']);
+
+    $this->app->make(OrderAddressWriter::class)->write((string) $order->id, ['street' => 'Hlavna 1', 'city' => 'Kosice', 'postcode' => '04001'], 'manager:5');
+
+    expect(afinaCheckoutPay($card['key'], $order)['success'])->toBeTrue()
+        ->and(DB::table('afina_order_addresses')->value('state'))->toBe('done');
+});
+
+it('opens payments as before while the address rule is off', function () {
+    DB::table('afina_order_address_rule')->update(['enforced_at' => null, 'enforced_by' => null]);
+    $card = afinaBridgeAdd('live', 'card');
+
+    expect(afinaCheckoutPay($card['key'], afinaBridgeOrder(extra: ['user_info' => ['email' => 'ann@example.com']]))['success'])->toBeTrue();
+});
+
+it('goes on with a payment opened before the rule, and records the money of an order without an address', function () {
+    DB::table('afina_order_address_rule')->update(['enforced_at' => null, 'enforced_by' => null]);
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder('test', extra: ['user_info' => ['email' => 'ann@example.com']]);
+    $first = afinaCheckoutPay($card['key'], $order);
+    (new AddressRule())->switchOn('manager:5');
+    $again = afinaCheckoutPay($card['key'], $order);
+
+    expect($first['success'])->toBeTrue()->and($again)->toBe($first);
+
+    afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $first['afina_payment_id']));
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'mock-test', 'cap_1']])
+        ->and((int) $order->fresh()->payment_status)->toBe(3);
 });
 
 it('keeps one ledger row for a gift card capture whose source wrote the row itself', function () {

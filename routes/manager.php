@@ -35,6 +35,8 @@ Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWai
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
 Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
+Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
+Route::post('/issuers/assign', [ModuleController::class, 'issuerAssign'])->name('afina.manager.issuer_assign');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
 // The one GET that changes something: the public afina/oauth/callback page (or, for a redirect URI of an earlier
 // version, the provider) sends the manager's browser back here with the session cookie

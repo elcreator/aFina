@@ -42,6 +42,12 @@ final readonly class IssuerAssignment
         return $this->state === self::ASSIGNED;
     }
 
+    /** Why the owner has to issue by law; '' when no duty chose it. */
+    public function duty(): string
+    {
+        return $this->isAssigned() && $this->rule === IssuerDecision::REQUIRED ? $this->reason : '';
+    }
+
     /** @internal */
     public static function fromRow(object $r): self
     {

@@ -8,6 +8,7 @@ use Elcreator\aFina\Admin\ConnectionAdmin;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
+use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
@@ -30,7 +31,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'reviews', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'reviews', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
@@ -40,6 +41,7 @@ final class ModuleController
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'page'],
+        'issuers' => ['environment', 'edit', 'order'],
         'reviews' => ['source', 'code', 'page'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
@@ -49,7 +51,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -224,6 +226,24 @@ final class ModuleController
         ]);
     }
 
+    /** Every change of the rules for who issues invoices. */
+    public function issuerRules(Request $request): HttpResponse
+    {
+        return $this->change($request, 'issuers', static function (Operations $o, array $in) {
+            $saved = $o->issuerAdmin()->save(self::pick($in, ['environment', 'action', 'rule', 'position', 'provider', ...IssuerRules::FIELDS,
+                'expected_revision', 'reason', 'confirm', 'accept_warnings']));
+
+            return [$saved, 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
+        });
+    }
+
+    public function issuerAssign(Request $request): HttpResponse
+    {
+        return $this->change($request, 'issuers', static fn (Operations $o, array $in) => [
+            $o->issuerAdmin()->assign(self::pick($in, ['order', 'provider', 'reason', 'against_duty'])), 'issuer_assigned',
+        ]);
+    }
+
     public function refundRequestApprove(Request $request): HttpResponse
     {
         return $this->change($request, 'payments', static function (Operations $o, array $in) {
@@ -350,7 +370,7 @@ final class ModuleController
         try {
             $result = $call($this->operations(), $request->request->all());
         } catch (AdminFailure $e) {
-            return $this->page($request, $query, $e);
+            return $this->page($request, $query, $e, $request->request->all());
         }
 
         $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);
@@ -359,8 +379,11 @@ final class ModuleController
         return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query($query + $notice), 303, ['Cache-Control' => 'no-store']);
     }
 
-    /** @param array<string, mixed> $query */
-    private function page(Request $request, array $query, ?AdminFailure $failure = null): Response
+    /**
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $old the form of a refused change, for a tab that fills it in again
+     */
+    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = []): Response
     {
         $access = Access::current(Access::MANAGER);
 
@@ -408,6 +431,14 @@ final class ModuleController
             $badges = []; // a badge never breaks the page
         }
 
+        try {
+            $issuerProblems = $operations->issuerAdmin()->problems();
+        } catch (\Throwable) {
+            $issuerProblems = [];
+        }
+
+        $badges['issuers'] = count($issuerProblems);
+
         return $this->html('aFina::manager.page', [
             'ui' => $this->ui($request, $tab, $filters),
             'tab' => $tab,
@@ -419,6 +450,8 @@ final class ModuleController
             'notice' => $notice,
             'count' => isset($query['n']) && is_numeric($query['n']) ? (int) $query['n'] : null,
             'failure' => $failure,
+            'old' => array_map('strval', array_filter($old, 'is_scalar')),
+            'issuerProblems' => $issuerProblems,
             'oauth' => $oauth,
             'packageTabs' => array_values($packageTabs),
             'package' => $package,

@@ -29,6 +29,8 @@ final readonly class IssuerDecision
     public const RULES_INVALID = 'ISSUER_RULES_INVALID';
     public const NO_RULE = 'ISSUER_NO_RULE';
     public const NO_COUNTRY = 'ISSUER_NO_COUNTRY';
+    /** Every order needs the payer's complete address, and this one lacks a part other than the country. */
+    public const NO_ADDRESS = 'ISSUER_NO_ADDRESS';
     public const FACT_MISSING = 'ISSUER_FACT_MISSING';
     public const UNCLEAR = 'ISSUER_UNCLEAR';
     /** Several services have to issue by law. */

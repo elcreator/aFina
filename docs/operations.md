@@ -121,6 +121,10 @@ They run only if the server's cron calls the CMS scheduler every minute, for exa
 * * * * * cd /path/to/site/core && php artisan schedule:run >> /dev/null 2>&1
 ```
 
+Run by hand: `php artisan afina:orders:address-rule` shows whether every order needs the payer's address and what the
+newest orders lack; `--on --actor=jana --reason="checkout tested"` switches the rule on for good (see
+[The address every order needs](scommerce-adapter.md#the-address-every-order-needs)).
+
 `afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](delivery.md)).
 
 While no encryption key is configured, or its file cannot be read by the cron user, `afina:finance-receipts` and
