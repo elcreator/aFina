@@ -89,13 +89,27 @@ it('registers afina:deliver with artisan and a configured delivery worker', func
     Artisan::forgetBootstrappers();
     $backoff = (new ReflectionProperty(DeliveryWorker::class, 'backoff'))->getValue($this->app->make(DeliveryWorker::class));
 
-    expect($artisan->commands)->toHaveCount(24)->and(array_slice($artisan->commands, 0, 2))->toBe([DeliverCommand::class, JobsDrainCommand::class])
+    expect($artisan->commands)->toHaveCount(25)->and(array_slice($artisan->commands, 0, 2))->toBe([DeliverCommand::class, JobsDrainCommand::class])
         ->and($artisan->commands)->toContain('Elcreator'.chr(92).'aFina'.chr(92).'Console'.chr(92).'SubjectEraseCommand')
         ->and($artisan->commands)->toContain(Elcreator\aFina\Console\WebhookBodiesPurgeCommand::class)
         ->and($artisan->commands)->toContain(Elcreator\aFina\Console\SecretCreateCommand::class)
         ->and($artisan->commands)->toContain('Elcreator'.chr(92).'aFina'.chr(92).'Console'.chr(92).'DeliveriesCommand')
         ->and($backoff->maxAttempts)->toBe(3)
         ->and($backoff->baseSeconds)->toBe(30);
+});
+
+it('records versions of settings written through the bound repositories and knows its kinds', function () {
+    (new aFinaServiceProvider($this->app))->register();
+    $this->app->make(\Elcreator\aFina\Mappings\MappingRepository::class)->put(new \Elcreator\aFina\Mappings\MappingChange('tax', 'SK-23', 'S23'));
+    $this->app->instance(\Elcreator\aFina\Security\Crypt::class, new \Elcreator\aFina\Security\Crypt(\Elcreator\aFina\Security\Crypt::generateKey()));
+    $connection = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class)->upsert(new \Elcreator\aFina\Connections\ConnectionChange('erp', 'erp', 'live', 'acme', config: ['a' => 1]));
+    $history = $this->app->make(\Elcreator\aFina\Settings\SettingHistory::class);
+
+    expect($history->latest(\Elcreator\aFina\Settings\Kinds\MappingSettingKind::key('tax', 'SK-23'))->value)->toBe('S23')
+        ->and($history->latest(\Elcreator\aFina\Settings\Kinds\ConnectionSettingKind::key($connection))->value)->toBe(['a' => 1])
+        ->and(array_map(static fn ($kind) => $kind->kind(), $this->app->make(\Elcreator\aFina\Settings\SettingKinds::class)->all()))->toBe(['connection', 'mapping'])
+        ->and($this->app->make(\Elcreator\aFina\Settings\SettingUses::class))->toBeInstanceOf(\Elcreator\aFina\Settings\SettingUses::class)
+        ->and($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('settings'))->not->toBeNull();
 });
 
 it('binds the operation runner with the configured lease', function () {
