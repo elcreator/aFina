@@ -20,6 +20,8 @@ final readonly class InternalCapture
      * @param string $methodCode payment method code consumers map; empty means the source id
      * @param string|null $occurredAt RFC 3339 UTC with milliseconds; null means now
      * @param string|null $correlationId lowercase UUID; null starts a new correlation
+     * @param bool $shopRecorded the capture is made from the order source's own ledger, which shows the money already:
+     *        it takes no lock on the order's money (PaymentQueries::onItsWay())
      */
     public function __construct(
         public string $source,
@@ -35,6 +37,7 @@ final readonly class InternalCapture
         public ?string $correlationId = null,
         public ?string $actorId = null,
         public ?string $causationId = null,
+        public bool $shopRecorded = false,
     ) {
         if ($reference === '' || strlen($reference) > 191) {
             throw new FinanceException('An internal capture reference is 1 to 191 bytes.');

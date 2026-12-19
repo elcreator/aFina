@@ -17,10 +17,12 @@ use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\ProviderFact;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\Payments\TransactionJournal;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -48,8 +50,9 @@ use Illuminate\Support\Str;
  *   remote id differs from the fact's is quarantined (remote_payment_mismatch), so every key names one payment.
  * - SubscriptionInvoicePaid is published once per invoice, for the first capture linked to it.
  *
- * Every path locks the invoice row before its payment, so an allocation and the first paid notification serialize
- * on that row: either the capture sees the reserved order or the allocation sees the payment. Before it looks a
+ * Every path locks the invoice row, then the money of its order (OrderMoneyLock), before its payment, so an
+ * allocation and the first paid notification serialize on that row: either the capture sees the reserved order or the
+ * allocation sees the payment. Before it looks a
  * payment up by remote id or opens one, a capture also locks a row keyed by connection and remote payment id
  * (afina_payment_remote_locks), so captures of different invoices with one remote id serialize as well.
  *
@@ -100,6 +103,12 @@ final class SubscriptionInvoices
 
         return DB::transaction(function () use ($connectionId, $invoiceRef, $commerceSource, $orderLocalType, $orderLocalId) {
             $row = $this->row($connectionId, $invoiceRef);
+            $environment = $this->paymentQuery($row, $connectionId, $invoiceRef)->value('environment');
+
+            if ($environment !== null) {
+                OrderMoneyLock::take((string) $environment, $commerceSource, $orderLocalType, $orderLocalId);
+            }
+
             $payment = $this->lockedPayment($row, $connectionId, $invoiceRef);
 
             if ($row->allocated_at !== null) {
@@ -192,6 +201,11 @@ final class SubscriptionInvoices
         $capture = $fact->kind === FactKind::CAPTURE;
         $row = $capture ? $this->row($connection->id(), $invoice->invoiceRef, $invoice->subscriptionRef)
             : $this->lockedRow($connection->id(), $invoice->invoiceRef);
+
+        if ($row !== null) {
+            OrderMoneyLock::take($connection->environment(), (string) $row->commerce_source, (string) $row->order_local_type, (string) $row->order_local_id);
+        }
+
         $payment = $this->lockedPayment($row, $connection->id(), $invoice->invoiceRef);
 
         if ($payment !== null && $payment->remote_payment_id !== null && $payment->remote_payment_id !== $fact->remotePaymentId) {
@@ -257,11 +271,15 @@ final class SubscriptionInvoices
 
     /**
      * @internal For PaymentJournal, before it locks a payment it found by a provider reference: locks the
-     * invoice row of the payment, if it pays one, first, in the order allocate() locks them.
+     * invoice row of the payment, if it pays one, then the money of its order, in the order allocate() locks them.
      */
     public function lockFor(object $payment): void
     {
-        DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
+        $row = DB::table(self::TABLE)->where('payment_id', $payment->id)->lockForUpdate()->first();
+        // A held payment gets the order reserved for its invoice, if any, when a refund releases it.
+        $order = (string) $payment->order_local_id === '' && $row !== null ? $row : $payment;
+
+        OrderMoneyLock::take((string) $payment->environment, (string) $order->commerce_source, (string) $order->order_local_type, (string) $order->order_local_id);
     }
 
     /**
@@ -389,10 +407,14 @@ final class SubscriptionInvoices
     /** The invoice's payment, locked, or null; lock its invoice row first. */
     private function lockedPayment(?object $row, string $connectionId, string $invoiceRef): ?object
     {
+        return $this->paymentQuery($row, $connectionId, $invoiceRef)->lockForUpdate()->first();
+    }
+
+    private function paymentQuery(?object $row, string $connectionId, string $invoiceRef): Builder
+    {
         $payments = DB::table('afina_payments');
 
-        return ($row?->payment_id !== null ? $payments->where('id', $row->payment_id) : $payments->where('create_operation_key', self::key($connectionId, $invoiceRef)))
-            ->lockForUpdate()->first();
+        return $row?->payment_id !== null ? $payments->where('id', $row->payment_id) : $payments->where('create_operation_key', self::key($connectionId, $invoiceRef));
     }
 
     /**
@@ -488,8 +510,10 @@ final class SubscriptionInvoices
         $payment = DB::table('afina_payments')->where('id', $payment->id)->first();
         $context = ExecutionContext::fromArray(json_decode($payment->context, true, 512, JSON_THROW_ON_ERROR));
         $events = [];
+        $captures = DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', FactKind::CAPTURE->value)->orderBy('id')->get();
+        OrderMoneyLock::note($payment, $captures->map(static fn (object $c) => (string) $c->fact_id)->all());
 
-        foreach (DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', FactKind::CAPTURE->value)->orderBy('id')->get() as $capture) {
+        foreach ($captures as $capture) {
             $metadata = json_decode((string) $capture->metadata, true) ?: [];
             $capturedAt = Timestamp::format(Carbon::parse((string) $capture->occurred_at, 'UTC'));
             $transaction = (object) [

@@ -105,6 +105,10 @@ final class ReceiptProcessor
             $normalized = $provider->normalize($notification);
 
             return DB::transaction(function () use ($id, $token, $connection, $normalized) {
+                if (count($normalized->facts) > 1) {
+                    $this->journal->lockOrders($connection, $normalized->facts);
+                }
+
                 foreach ($normalized->facts as $fact) {
                     $this->journal->apply($connection, $fact, 'finance-receipt:' . $id);
                 }
