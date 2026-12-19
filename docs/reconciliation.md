@@ -134,6 +134,13 @@ shop's side did not change either. After the list it reads the entities that are
 each request; a run it ends inside a page lists that page again, so let it allow at least one page with its readings.
 Failed readings wait 5 minutes, then twice as long each time, up to a day.
 
+An entity without a local link is not read and opens no review: it may be the accountant's own, or its link is about to
+be stored. aFina keeps its identity for 7 days after a list last named it, asks `links()` for it 5 minutes later and then
+after twice as long each time, and reads the entity once the link is there. One run asks for at most 2000 of them, in
+batches of 200, the longest waiting first. A package that links an entity later than that, such as when a person matches
+old invoices, calls `Reconciliation::requestRecheck()` with the local entity right after it stored the link; otherwise
+the entity is compared when the service lists it again.
+
 For one entity there are two ways: `Reconciliation::requestRecheck()` asks for a reading at the next poll and fits a
 webhook; `ReconciliationPoller::recheck()` reads it now.
 
@@ -166,7 +173,7 @@ ever added to.
 Hidden texts are stored as fingerprints under the encryption key, also under the previous keys while they are configured;
 see [Data minimisation and data subjects](privacy.md). Erasing a subject deletes the records of its own entities, such as
 its customer in the service, and they are not recorded again while the source still reports the link, whatever form their
-ids have. The same id in another organization, environment, connection or entity type is another entity and is recorded.
+ids have. Nor do they wait for a link. The same id in another organization, environment, connection or entity type is another entity and is recorded.
 
 Where an erasure cannot tell them apart, it keeps the erased person out, and other entities with the same id too:
 

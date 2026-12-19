@@ -14,7 +14,7 @@ final class PollResult
     public int $reads = 0;
     /** Readings that gave nothing; they are repeated later. */
     public int $failed = 0;
-    /** Listed entities without a local link: left alone. */
+    /** Listed entities without a local link: not read, and their link is asked for again for some days. */
     public int $unlinked = 0;
     /** Why the run ended early: cancelled, max_pages, incomplete, other_run or failing; null when all was listed. */
     public ?string $stopped = null;

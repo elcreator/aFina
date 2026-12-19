@@ -242,6 +242,42 @@ it('keeps out an id whose erasure did not know the entity, in the whole connecti
     }],
 ]);
 
+it('forgets an erased entity that waited for its link, and does not let it wait again', function (bool $referenced) {
+    putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
+    $waiting = static fn () => DB::table('afina_reconciliation_unlinked')->orderBy('id')->get()->map(static fn ($row) => "{$row->entity_type} {$row->stable_id}")->all();
+    $poll = function () {
+        foreach (['contact', 'invoice'] as $type) {
+            $this->poller->poll(new ScanRequest('zoho', 'live', $type, 'c1', 'org-1'));
+        }
+    };
+
+    try {
+        $this->source->links = [];
+        $this->source->invoices = ['777' => afinaInvoice(), '888' => afinaInvoice()];
+        $this->source->pages = [['777', '888']];
+        $poll();
+        expect($waiting())->toBe(['contact 777', 'contact 888', 'invoice 777', 'invoice 888']);
+
+        if ($referenced) {
+            (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'contact', 'customer', '42', connectionId: 'c1'), '777'));
+        }
+
+        // An id the person names is one of any type.
+        $left = $referenced ? ['contact 888', 'invoice 777', 'invoice 888'] : ['contact 888', 'invoice 888'];
+        (new SubjectData())->erase($referenced ? new SubjectSelector([['type' => 'customer', 'id' => '42']]) : new SubjectSelector([], ['777']), 'dpo', 'request');
+        expect($waiting())->toBe($left);
+
+        $poll();
+        expect($waiting())->toBe($left);
+
+        $this->source->links = ['777' => '42'];
+        $poll();
+        expect($this->queries->find(new EntityIdentity('zoho', 'live', 'contact', '777', 'c1', 'org-1')))->toBeNull();
+    } finally {
+        putenv('AFINA_ERASURE_PEPPER');
+    }
+})->with(['by its reference' => true, 'by its id' => false]);
+
 it('is decided from the manager, by a manager who may, and not dismissed', function () {
     $this->app = afinaManagerBoot();
     $this->app->singleton(ReviewSources::class);

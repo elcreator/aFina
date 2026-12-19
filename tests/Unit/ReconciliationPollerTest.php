@@ -264,6 +264,113 @@ it('does not clear the failure of another link by reading the entity with the ol
     expect($this->poller->recheck(afinaZohoInvoice('1'))->outcome)->toBe(ObserveResult::SAME);
 });
 
+it('reads an entity whose link came after its listing, also when no list names it again', function (int $minutes) {
+    ($this->have)(['1' => ['total' => '130']]);
+    $this->source->links = [];
+    $this->source->pages = [['1']];
+    expect($this->poller->poll($this->scope)->unlinked)->toBe(1);
+
+    $this->source->pages = [[]];
+    $this->source->calls = [];
+    $this->source->links = ['1' => '1'];
+    Carbon::setTestNow(Carbon::now()->addMinutes($minutes));
+
+    // A run that may read nothing leaves it to the next one.
+    expect($this->poller->poll($this->scope, maxReads: 0)->reads)->toBe(0)->and(($this->record)('1')->recheckAt)->not->toBeNull()
+        ->and(DB::table('afina_reconciliation_unlinked')->count())->toBe(0)
+        ->and($this->poller->poll($this->scope)->reads)->toBe(1)->and(($this->record)('1')->reviewCode)->toBe(Reconciliation::NO_BASELINE)
+        ->and($this->poller->poll($this->scope)->reads)->toBe(0);
+})->with(['minutes later' => 6, 'a day later' => 1440, 'after the last day, when nothing asked since' => 60 * 24 * 10]);
+
+it('reads nothing for an entity that never gets a link, asks less and less for it and stops after a week', function () {
+    ($this->have)(['1' => [], '2' => []]);
+    $this->source->links = [];
+    $this->source->pages = [['1', '2']];
+    $this->poller->poll($this->scope);
+    $this->source->pages = [[]];
+    $this->source->calls = [];
+    $this->source->asked = 0;
+
+    foreach (range(1, 7 * 96) as $quarter) {
+        Carbon::setTestNow(Carbon::parse('2027-01-20 10:00:00')->addMinutes(15 * $quarter));
+        $this->poller->poll($this->scope);
+
+        if ($quarter === 7 * 96 - 1) {
+            expect(DB::table('afina_reconciliation_unlinked')->count())->toBe(2);
+        }
+    }
+
+    expect(DB::table('afina_reconciliation_unlinked')->count())->toBe(0)->and($this->source->asked)->toBeLessThan(13)
+        ->and(array_unique($this->source->calls))->toBe(['scan 0'])
+        ->and(DB::table('afina_reconciliations')->count())->toBe(0)->and(DB::table('afina_reconciliation_reviews')->count())->toBe(0);
+});
+
+it('waits again from the day an unlinked entity is listed again', function () {
+    ($this->have)(['1' => []]);
+    $this->source->links = [];
+    $this->source->pages = [['1']];
+    $this->poller->poll($this->scope);
+    Carbon::setTestNow('2027-01-26 10:00:00');
+    $this->poller->poll($this->scope);
+    expect(DB::table('afina_reconciliation_unlinked')->count())->toBe(1);
+
+    $this->source->pages = [[]];
+    Carbon::setTestNow('2027-01-28 10:00:00');
+    $this->poller->poll($this->scope);
+    $this->source->links = ['1' => '1'];
+    Carbon::setTestNow('2027-02-02 10:00:00');
+    expect($this->poller->poll($this->scope)->reads)->toBe(1);
+});
+
+it('asks for a bounded number of unlinked entities in a run, the longest waiting first, and for its own scope only', function () {
+    $ids = array_map(static fn (int $n) => "x{$n}", range(1, 2100));
+    ($this->have)(array_fill_keys($ids, []));
+    $this->source->links = [];
+    $this->source->pages = array_chunk($ids, 700);
+    $this->poller->poll($this->scope);
+    expect(DB::table('afina_reconciliation_unlinked')->count())->toBe(2100);
+
+    $this->source->pages = [[]];
+    Carbon::setTestNow('2027-01-20 10:06:00');
+    $this->source->links = array_fill_keys($ids, '1');
+    $this->source->asked = 0;
+    $this->poller->poll(new ScanRequest('zoho', 'live', 'invoice', 'c1', 'org-2'), maxReads: 0);
+    expect($this->source->asked)->toBe(0);
+
+    $this->source->links = [];
+    $this->poller->poll($this->scope, maxReads: 0);
+    expect($this->source->asked)->toBe(10);
+
+    $this->source->links = ['x1' => '1', 'x2100' => '1'];
+    $this->poller->poll($this->scope, maxReads: 0);
+    expect($this->source->asked)->toBe(11)->and(($this->record)('x2100'))->not->toBeNull()->and(($this->record)('x1'))->toBeNull();
+});
+
+it('asks for no unlinked entity when the run was cancelled, and keeps it when the links cannot be told', function () {
+    ($this->have)(['1' => []]);
+    $this->source->links = [];
+    $this->source->pages = [['1']];
+    $this->poller->poll($this->scope);
+    $this->source->pages = [[]];
+    $this->source->asked = 0;
+    Carbon::setTestNow('2027-01-20 10:06:00');
+    expect($this->poller->poll($this->scope, goOn: static fn () => false)->stopped)->toBe('cancelled')->and($this->source->asked)->toBe(0);
+
+    $this->source->links = ['1' => ''];
+    expect(fn () => $this->poller->poll($this->scope))->toThrow(InvalidArgumentException::class)->and(DB::table('afina_reconciliation_unlinked')->count())->toBe(1);
+});
+
+it('forgets unlinked entities of a scope nobody polls any more', function () {
+    ($this->have)(['1' => []]);
+    $this->source->links = [];
+    $this->source->pages = [['1']];
+    $this->poller->poll($this->scope);
+    $this->source->pages = [[]];
+    Carbon::setTestNow('2027-02-20 10:00:00');
+    $this->poller->poll(new ScanRequest('zoho', 'live', 'invoice', 'c1', 'org-2'));
+    expect(DB::table('afina_reconciliation_unlinked')->count())->toBe(0);
+});
+
 it('only records: a comparison and a decision make no event, delivery, job, operation or call that writes', function () {
     $counts = static fn () => array_map(static fn (string $table) => DB::table($table)->count(), ['afina_events', 'afina_deliveries', 'afina_operations', 'afina_jobs', 'afina_wake_signals']);
     $before = $counts();

@@ -91,6 +91,8 @@ class AfinaFakeReconciliationSource implements ReconciliationSource
     /** Whether the list has the whole invoice, or its revision and total only. */
     public bool $detailed = true;
     public bool $cutShort = false;
+    /** How often links() was asked. */
+    public int $asked = 0;
     /** Runs between the reading of the service and the recording of it. */
     public ?Closure $meanwhile = null;
     /** @var list<string> */
@@ -124,6 +126,7 @@ class AfinaFakeReconciliationSource implements ReconciliationSource
 
     public function links(array $identities): array
     {
+        $this->asked++;
         $out = [];
 
         foreach ($identities as $identity) {

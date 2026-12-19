@@ -17,7 +17,7 @@ use Psr\Log\LoggerInterface;
  *
  * A page whose entities were handled is not listed again; one that a crash interrupted is, and comparing the same
  * reading twice changes nothing. An entity a list does not name is not deleted, it is read by its id once it was
- * not checked for long.
+ * not checked for long. One without a local link yet is kept for some days, see UnlinkedEntities.
  */
 final class ReconciliationPoller
 {
@@ -66,6 +66,11 @@ final class ReconciliationPoller
         };
 
         $this->list($source, $scope, $maxPages, $result, $run, $go);
+
+        if (!in_array($result->stopped, ['cancelled', 'failing'], true)) {
+            // An entity whose link came is due, so it is read below within $maxReads.
+            (new UnlinkedEntities())->ask($scope, $source->links(...), fn (EntityIdentity $identity, Subject $local) => $this->later($source, $identity, $local, $result));
+        }
 
         $due = $run->readsLeft > 0 ? $this->due($scope, $staleDays, $run->readsLeft) : [];
         $links = null;
@@ -163,6 +168,7 @@ final class ReconciliationPoller
 
         $links = $identities === [] ? [] : $source->links(array_values($identities));
         $schema = $source->schema($scope->entityType);
+        (new UnlinkedEntities())->wait(array_values(array_diff_key($identities, $links)));
 
         foreach ($identities as $stableId => $identity) {
             $seen = $page->entities[$stableId];
@@ -187,12 +193,17 @@ final class ReconciliationPoller
                 $this->read($source, $identity, $links[$stableId], $result, $run);
             } else {
                 // Left for the next run, so that the cursor can go on.
-                $refused = $this->guarded($source, $identity, $links[$stableId], fn () => $this->reconciliation->requestRecheck($identity, $links[$stableId]));
-                $result->failed += $refused === null ? 0 : 1;
+                $this->later($source, $identity, $links[$stableId], $result);
             }
         }
 
         return true;
+    }
+
+    private function later(ReconciliationSource $source, EntityIdentity $identity, Subject $local, PollResult $result): void
+    {
+        $refused = $this->guarded($source, $identity, $local, fn () => $this->reconciliation->requestRecheck($identity, $local));
+        $result->failed += $refused === null ? 0 : 1;
     }
 
     private function read(ReconciliationSource $source, EntityIdentity $identity, Subject $local, PollResult $result, object $run): void

@@ -13,6 +13,7 @@ use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
+use Elcreator\aFina\Reconciliation\UnlinkedEntities;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
@@ -522,6 +523,12 @@ final class SubjectData
                 $summary['reconciliations'] += $db->table(ReconciliationQueries::RECORDS)->where('id', $id)->delete();
             }
 
+            $rows['unlinked'] = $this->unlinked($db, $subject, $rows);
+
+            if ($rows['unlinked'] !== []) {
+                $db->table(UnlinkedEntities::TABLE)->whereIn('id', array_column($rows['unlinked'], 'id'))->delete();
+            }
+
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
                 'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($review, JSON_THROW_ON_ERROR), 'created_at' => $now,
@@ -777,7 +784,7 @@ final class SubjectData
 
         $known = [
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $own),
-            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['stable_id']], $rows['reconciliations']),
+            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['stable_id']], [...$rows['reconciliations'], ...$rows['unlinked']]),
         ];
         $receipts = array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
             array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true)));
@@ -798,7 +805,7 @@ final class SubjectData
             ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['external_id'],
                 in_array($r['environment'], ['live', 'test'], true) ? $r['environment'] : null), $this->ownRefs($subject, $rows)),
             ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['stable_id'],
-                (string) $r['environment'], (string) $r['organization']), $rows['reconciliations']),
+                (string) $r['environment'], (string) $r['organization']), [...$rows['reconciliations'], ...$rows['unlinked']]),
         ];
     }
 
@@ -869,6 +876,32 @@ final class SubjectData
                 $q->orWhere(fn (Builder $q) => $q->where('stable_id', $id)->when($type !== null, fn (Builder $q) => $q->where('entity_type', $type)));
             }
         })->when($subject->provider !== '', fn (Builder $q) => $q->where('provider', $subject->provider))->get()->map(static fn ($r) => (array) $r)->all();
+    }
+
+    /**
+     * Entities of the subject itself that wait for their local link: those it names, and those of its references.
+     *
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function unlinked(DbConnection $db, SubjectSelector $subject, array $rows): array
+    {
+        $own = $this->ownRefs($subject, $rows);
+        $records = array_column($rows['reconciliations'], 'identity_hash');
+
+        if (($own === [] && $records === [] && $subject->externals === []) || !$db->getSchemaBuilder()->hasTable(UnlinkedEntities::TABLE)) {
+            return [];
+        }
+
+        return $db->table(UnlinkedEntities::TABLE)->where(function (Builder $q) use ($subject, $own, $records) {
+            $q->whereIn('identity_hash', $records)->orWhere(fn (Builder $q) => $q->whereIn('stable_id', $subject->externals)
+                ->when($subject->provider !== '', fn (Builder $q) => $q->where('provider', $subject->provider)));
+
+            foreach ($own as $r) {
+                $q->orWhere(fn (Builder $q) => $q->where(['provider' => $r['provider'], 'connection_id' => $r['connection_id'], 'entity_type' => $r['entity_type'], 'stable_id' => $r['external_id']])
+                    ->when(in_array($r['environment'], ['live', 'test'], true), fn (Builder $q) => $q->where('environment', $r['environment'])));
+            }
+        })->get()->map(static fn ($r) => (array) $r)->all();
     }
 
     /**

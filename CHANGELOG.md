@@ -106,7 +106,7 @@
   request, and a reading that an export overtook is dropped. aFina only reads and records here, it never writes to a
   service. Personal texts are stored as keyed fingerprints, and erasing a subject deletes its own records. Optional:
   connectors that do not use it work as before, and no event, payload or hash changes. See
-  [Reconciliation](docs/reconciliation.md). Upgrade note: run the migrations (five new, empty tables).
+  [Reconciliation](docs/reconciliation.md). Upgrade note: run the migrations (six new, empty tables).
 - Added: the **Invoicing** tab in the manager. It shows the services that issue invoices and the rules of live and test
   orders, and lets a manager with `afina_manage` add, change, move and delete them. Rules saved there replace those of
   the config file for that environment; until then the config file counts, and one button copies its rules. A wrong rule
