@@ -29,6 +29,48 @@ use Illuminate\Support\Facades\DB;
 
 /** ACC-18: the time a service is supplied in, kept as its source stated it and apart from invoice and payment dates. */
 
+/** A disk with room for that many bytes. */
+final class AfinaFullDisk
+{
+    public static int $room = 0;
+    public static bool $there = false;
+    public $context;
+
+    public function stream_open(): bool
+    {
+        return self::$there = true;
+    }
+
+    public function stream_write(string $data): int
+    {
+        $written = min(strlen($data), self::$room);
+        self::$room -= $written;
+
+        return $written;
+    }
+
+    public function stream_flush(): bool
+    {
+        return true;
+    }
+
+    public function stream_close(): void
+    {
+    }
+
+    public function unlink(): bool
+    {
+        self::$there = false;
+
+        return true;
+    }
+
+    public function url_stat(): array|false
+    {
+        return self::$there ? ['size' => 0] : false;
+    }
+}
+
 /** An annual plan sold on 1 October 2026 for 120.00, midnight to midnight in Bratislava. */
 function afinaAnnual(mixed ...$override): ServicePeriod
 {
@@ -397,6 +439,18 @@ it('writes the export to a new file only', function () {
         ->and([$row(2)['subscription'], $row(2)['amount']])->toBe(["'@x", '-10.00'])
         ->and($run(['file' => $file])[1])->toContain('exists already');
 });
+
+it('fails and leaves no file when a line cannot be written in full', function (int $room) {
+    (new aFinaServiceProvider(afinaDocumentsBoot()))->register();
+    (new ServicePeriodRegistry())->record('live', [afinaAnnual()]);
+    $export = \Illuminate\Container\Container::getInstance()->make(ServicePeriodExport::class);
+    AfinaFullDisk::$room = $room;
+    in_array('afina-full', stream_get_wrappers(), true) || stream_wrapper_register('afina-full', AfinaFullDisk::class);
+    $run = static fn () => afinaRunCommand(new ServicePeriodsExportCommand(), ['file' => 'afina-full://disk/periods.csv'], $export);
+
+    expect($run)->toThrow(RuntimeException::class, 'could not be written in full')
+        ->and(AfinaFullDisk::$there)->toBeFalse();
+})->with(['nothing' => [0], 'a part of the header' => [20], 'the header and a part of the entry' => [400]]);
 
 it('names every period a connector cannot pass on, with the manual route', function () {
     $support = new ServicePeriodSupport('aDemo::global.remedy_period');

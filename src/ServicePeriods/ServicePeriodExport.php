@@ -16,6 +16,8 @@ final class ServicePeriodExport
     public const COLUMNS = ['period', 'kind', 'reason', 'original', 'subscription', 'billing_period', 'order', 'line', 'start', 'end', 'end_included', 'time_zone',
         'first_day', 'last_day', 'amount', 'currency', 'amount_includes_tax', 'proration', 'part', 'whole', 'full_price', 'proof', 'documents', 'connection', 'environment'];
 
+    private const INCOMPLETE = 'The export could not be written in full.';
+
     public function __construct(private ServicePeriodQueries $queries, private DocumentQueries $documents)
     {
     }
@@ -51,11 +53,12 @@ final class ServicePeriodExport
      *
      * @param resource $stream
      * @return int the number of entries
+     * @throws \RuntimeException when not everything could be written: what is there is no export
      */
     public function csv($stream, string $environment, ?string $from = null, ?string $to = null): int
     {
         $count = 0;
-        fputcsv($stream, self::COLUMNS, ',', '"', '');
+        self::write($stream, self::COLUMNS);
 
         foreach ($this->rows($environment, $from, $to) as $row) {
             foreach ($row as $column => $value) {
@@ -63,11 +66,34 @@ final class ServicePeriodExport
                 $row[$column] = !in_array($column, ['amount', 'full_price'], true) && preg_match('/^[=+\-@\t\r]/', $value) === 1 ? "'" . $value : $value;
             }
 
-            fputcsv($stream, $row, ',', '"', '');
+            self::write($stream, $row);
             $count++;
         }
 
+        if (!fflush($stream)) {
+            throw new \RuntimeException(self::INCOMPLETE);
+        }
+
         return $count;
+    }
+
+    /**
+     * fputcsv() on the target tells of no line that was written in part, so the line is made first.
+     *
+     * @param resource $stream
+     * @param array<array-key, string> $fields
+     */
+    private static function write($stream, array $fields): void
+    {
+        $memory = fopen('php://memory', 'w+');
+        fputcsv($memory, $fields, ',', '"', '');
+        rewind($memory);
+        $line = (string) stream_get_contents($memory);
+        fclose($memory);
+
+        if (@fwrite($stream, $line) !== strlen($line)) {
+            throw new \RuntimeException(self::INCOMPLETE);
+        }
     }
 
     /** Kind and legal number of the documents of the order, oldest first. Their dates are in the document register. */
