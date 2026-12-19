@@ -246,3 +246,9 @@ it('translates the field labels and help for an agent', function () {
 
     expect($input['label'])->toBe('Legal basis')->and($input['help'])->toBe('Why the buyer agrees');
 });
+
+it('draws an empty first option for a required enum so nothing is preselected', function () {
+    $page = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'inputs'])->getContent();
+
+    expect($page)->toMatch('/<select name="inputs\[channel\]" required>\s*<option value=""><\/option>\s*<option value="email">/');
+});

@@ -55,7 +55,7 @@
                                                     <label>{{ $ui->label($in['label']) }}
                                                         @if($in['type'] === 'enum')
                                                             <select name="inputs[{{ $in['key'] }}]" @required($in['required'])>
-                                                                @if(!$in['required'])<option value=""></option>@endif
+                                                                <option value=""></option>
                                                                 @foreach($in['options'] as $option)<option value="{{ $option }}">{{ $option }}</option>@endforeach
                                                             </select>
                                                         @else
