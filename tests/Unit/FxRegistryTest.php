@@ -257,6 +257,22 @@ it('keeps what a changed amount does not concern', function (string $original, ?
     'all of it, not told' => ['USD', null, '101.00 USD'],
 ]);
 
+it('refuses an amount changed to another currency without what it covers of the invoice', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $settled = $this->fx->record(afinaFxSettlement($invoice->id));
+    $euros = ['original' => afinaFxMoney('92'), 'value' => null];
+
+    expect(afinaFxReasonOf(fn () => $this->fx->record(afinaFxSettlement($invoice->id, $euros))))->toBe(FxException::CURRENCY)
+        ->and(count($this->queries->history($settled->id)))->toBe(1);
+
+    // Once told, it stays known while the change waits.
+    $this->fx->record(afinaFxSettlement($invoice->id, $euros + ['applied' => afinaFxMoney('100', 'USD')]));
+    $this->fx->record(afinaFxSettlement($invoice->id, $euros + ['date' => '2027-01-31']));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+
+    expect(FxFindings::text($this->queries->find($settled->id)->applied))->toBe('100.00 USD')->and($this->queries->find($settled->id)->ready())->toBeTrue();
+});
+
 it('keeps a rate required that only a refused or replaced report asked for', function (bool $refused) {
     $this->fx->record(afinaFxInvoice(['rate' => null]));
     $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => null, 'rateRequired' => true]));

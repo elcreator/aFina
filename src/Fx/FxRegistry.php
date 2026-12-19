@@ -170,9 +170,7 @@ final class FxRegistry
                 throw new FxException(FxException::CURRENCY, "The linked entry is valued in {$content->currency}, this one in {$entry->currency}.");
             }
 
-            if ($counted->currency !== $content->original->currency) {
-                throw new FxException(FxException::CURRENCY, "The linked entry is in {$content->original->currency}: say with `applied` how much of it this one covers.");
-            }
+            self::assertCovers($counted, $content);
 
             if ($head->{$column} === null) {
                 $this->assertNoCycle($db, $head, $target);
@@ -221,6 +219,13 @@ final class FxRegistry
         }
 
         return $linked;
+    }
+
+    private static function assertCovers(Money $counted, FxRecord $target): void
+    {
+        if ($counted->currency !== $target->original->currency) {
+            throw new FxException(FxException::CURRENCY, "The linked entry is in {$target->original->currency}: say with `applied` how much of it this one covers.");
+        }
     }
 
     private function assertNoCycle(DbConnection $db, object $head, object $target): void
@@ -276,6 +281,11 @@ final class FxRegistry
             $this->insert($db, $head, $data, $row + ['status' => FxRecord::SUPERSEDED]);
 
             return false;
+        }
+
+        if ($target !== null) {
+            // Again, now for a changed original whose covered part was never told.
+            self::assertCovers(Money::fromArray($data['applied'] ?? $data['original']), $this->queries->current($db, $target, true));
         }
 
         if ($entry->purpose === FxEntry::CORRECTION && $target !== null) {
