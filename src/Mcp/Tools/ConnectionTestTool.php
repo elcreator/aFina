@@ -29,7 +29,7 @@ class ConnectionTestTool extends AfinaTool implements WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'connection' => $schema->string()->description('Connection id from afina.connections')->required(),
+            'connection' => $schema->string()->description('Connection id from afina.connection.list')->required(),
         ];
     }
 }

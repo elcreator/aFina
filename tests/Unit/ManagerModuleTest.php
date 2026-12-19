@@ -11,8 +11,14 @@ use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Manager\ModuleController;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Transport\EventBatch;
+use Elcreator\aFina\Transport\RemoteTransportInterface;
+use Elcreator\aFina\Transport\TransportAcknowledgement;
+use Elcreator\aFina\Transport\TransportCapabilities;
+use Elcreator\aFina\Transport\TransportHealth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -77,6 +83,34 @@ it('renders every tab for a viewer without a secret or personal data on any of t
         ->and($pages['payments'])->toContain('49.90 EUR')->toContain('4711')->toContain('pi_demo_1')
         ->and($pages['consumers'])->toContain('adolibarr.erp')
         ->and($pages['overview'])->toContain('UNMAPPED_PRODUCT');
+});
+
+it('names the external event service on the overview only while one is enabled', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $without = (string) afinaManagerGet(['tab' => 'overview'])->getContent();
+
+    $this->app->instance(RemoteTransportInterface::class, new class () implements RemoteTransportInterface {
+        public function capabilities(): TransportCapabilities
+        {
+            return new TransportCapabilities(true);
+        }
+
+        public function push(EventBatch $batch): TransportAcknowledgement
+        {
+            return TransportAcknowledgement::inactive();
+        }
+
+        public function health(): TransportHealth
+        {
+            return TransportHealth::disabled();
+        }
+    });
+    $with = (string) afinaManagerGet(['tab' => 'overview'])->getContent();
+
+    expect($without)->toContain('Encryption key')
+        ->not->toContain('external service')
+        ->not->toContain('Hosted transport')
+        ->and($with)->toContain('Events are also sent to an external service');
 });
 
 it('shows a viewer no action and refuses every change from them with nothing changed', function () {
@@ -342,6 +376,29 @@ it('tells the owner how to start the workers until both report in', function () 
         ->and($stale['workers'][0]['stale'])->toBeTrue();
 });
 
+it('warns on Overview and in health while no encryption key is configured, and names only its source', function () {
+    $file = Crypt::defaultFile();
+    $key = trim((string) file_get_contents($file));
+    $fine = (string) afinaManagerGet()->getContent();
+    rename($file, $file . '.aside');
+
+    try {
+        $missing = (string) afinaManagerGet()->getContent();
+        $health = afinaMcpOps()->health([]);
+        file_put_contents($file, 'short');
+        $invalid = (string) afinaManagerGet()->getContent();
+    } finally {
+        unlink($file);
+        rename($file . '.aside', $file);
+    }
+
+    expect($fine)->toContain('Set (core/custom/afina.secret)')->not->toContain('No encryption key is configured')->not->toContain($key)
+        ->and($missing)->toContain('No encryption key is configured')->toContain('php artisan afina:secret:create')
+        ->and($health['secret'])->toBe('missing')
+        ->and($invalid)->toContain('The encryption key is not valid.')->not->toContain('short')
+        ->and(afinaMcpOps()->health([])['secret'])->toBe('file');
+});
+
 it('puts the CSRF token in every change form and lets the core refuse a change without it', function () {
     $pages = implode('', array_map(static fn (array $q) => (string) afinaManagerGet($q)->getContent(), afinaManagerTabs()));
     preg_match_all('#<form[^>]*method="post"[^>]*>(.*?)</form>#s', $pages, $forms);
@@ -386,7 +443,7 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
         'reviewAct' => 'post',
-        'oauthConnect' => 'post', 'oauthCallback' => 'get',
+        'oauthConnect' => 'post', 'oauthCallback' => 'get', 'oauthDone' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
 
@@ -413,11 +470,15 @@ it('has an English string for every key the module uses', function () {
         ...array_map(static fn ($e) => 'error_' . $e, ['forbidden', 'not_found', 'invalid', 'refused', 'conflict', 'failed']),
         ...array_map(static fn ($s) => 'status_' . $s, ['queued', 'running', 'retry', 'succeeded', 'dead', 'ignored', 'cancelled']),
         ...array_map(static fn ($s) => 'ui_worker_' . $s, ['running', 'stale', 'never']),
+        ...array_map(static fn ($s) => 'ui_secret_' . $s, ['env', 'file', 'missing', 'unreadable', 'invalid']),
+        ...array_map(static fn ($s) => 'ui_secret_' . $s . '_title', ['missing', 'unreadable', 'invalid']),
+        ...array_map(static fn ($s) => 'ui_secret_' . $s . '_hint', ['missing', 'unreadable', 'invalid']),
         ...array_map(static fn ($s) => 'ui_queue_' . $s, ['queued', 'retry', 'running', 'dead', 'history_pending']),
         ...array_map(static fn ($s) => 'ui_stage_' . $s, ['awaiting_customer', 'processing']),
         ...array_map(static fn ($d) => 'ui_document_dimension_' . $d, \Elcreator\aFina\Documents\DocumentStatus::DIMENSIONS),
     ];
-    $missing = array_values(array_diff(array_unique([...$m[1], ...$dynamic]), array_keys($lang)));
+    // The OAuth parameter names the callback bounce passes on are no strings of the module.
+    $missing = array_values(array_diff(array_unique([...array_diff($m[1], \Elcreator\aFina\Manager\OAuthCallback::PARAMS), ...$dynamic]), array_keys($lang)));
 
     expect($missing)->toBe([])->and(count($m[1]))->toBeGreaterThan(100);
 });
@@ -525,6 +586,41 @@ it('explains on the payments tab a refund whose provider answer was recorded as 
         ->toContain('pending at the provider for too long; check it there, the amount stays reserved');
 });
 
+it('picks the banknote icon the installed Tabler set has, else Font Awesome', function (array $svgs, string $icon) {
+    $dir = sys_get_temp_dir() . '/afina-tabler-' . bin2hex(random_bytes(4));
+    mkdir($dir);
+    foreach ($svgs as $svg) {
+        file_put_contents($dir . '/' . $svg . '.svg', '<svg/>');
+    }
+    $provider = new class(new Illuminate\Container\Container(), $dir) extends Elcreator\aFina\aFinaServiceProvider {
+        public function __construct($app, private string $dir)
+        {
+            parent::__construct($app);
+        }
+
+        public function icon(): string
+        {
+            return $this->moduleIcon();
+        }
+
+        protected function tablerSvgDir(): ?string
+        {
+            return $this->dir;
+        }
+    };
+
+    try {
+        expect($provider->icon())->toBe($icon);
+    } finally {
+        array_map('unlink', glob($dir . '/*.svg') ?: []);
+        rmdir($dir);
+    }
+})->with([
+    'blade-tabler-icons 3.54+' => [['cash-banknote-code', 'cash-banknote'], 'tabler-cash-banknote-code'],
+    'older Tabler set' => [['cash-banknote'], 'tabler-cash-banknote'],
+    'no Tabler SVG' => [[], 'fa fa-money-bill'],
+]);
+
 it('registers the module under Modules where the core offers routing modules, unless turned off', function () {
     $app = new class extends Illuminate\Container\Container {
         public array $modules = [];
@@ -538,9 +634,33 @@ it('registers the module under Modules where the core offers routing modules, un
     };
     $app->instance('config', new Illuminate\Config\Repository([]));
     $register = new ReflectionMethod(Elcreator\aFina\aFinaServiceProvider::class, 'registerManagerModule');
-    $register->invoke(new Elcreator\aFina\aFinaServiceProvider($app));
+    $provider = new Elcreator\aFina\aFinaServiceProvider($app);
+    $icon = (new ReflectionMethod($provider, 'moduleIcon'))->invoke($provider);
+    $register->invoke($provider);
 
-    expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), 'fa fa-exchange-alt']]);
+    expect($app->modules)->toBe([['aFina', realpath(afinaPath('routes/manager.php')), $icon]])
+        ->and(Elcreator\aFina\aFinaServiceProvider::MODULE_ICONS)->toContain($icon);
+
+    // The form on sCommerce's order page comes with the module, once however often the provider boots. Its route
+    // needs a manager session, not access to the module.
+    $app->instance('events', new Illuminate\Events\Dispatcher($app));
+    $router = new Illuminate\Routing\Router($app['events'], $app);
+    $facades = Illuminate\Support\Facades\Facade::getFacadeApplication();
+    $app->instance('router', $router);
+    Illuminate\Support\Facades\Facade::clearResolvedInstances();
+    Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+
+    try {
+        $register->invoke($provider);
+        $register->invoke($provider);
+    } finally {
+        Illuminate\Support\Facades\Facade::clearResolvedInstances();
+        Illuminate\Support\Facades\Facade::setFacadeApplication($facades);
+    }
+
+    $routes = $router->getRoutes()->getRoutes();
+    expect($app['events']->getListeners('evolution.sCommerceManagerAddTabEvent'))->toHaveCount(1)
+        ->and(array_map(fn ($r) => [$r->methods(), $r->uri(), $r->gatherMiddleware()], $routes))->toBe([[['POST'], 'modules/' . md5('aFina') . '/scommerce/receipts', ['mgr']]]);
 
     $app->modules = [];
     $app['config']->set('cms.settings.aFina.manager.enabled', false);

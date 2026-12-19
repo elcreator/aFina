@@ -2,6 +2,129 @@
 
 ## Unreleased
 
+- Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
+  payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
+  capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
+  `finance.refund_scan_first_hours`, `finance.refund_scan_max_days`. Run the migrations after updating.
+- Added: a payment fee has a direction. A provider package reports a fee the provider gave back, e.g. on a refund, as
+  `new PaymentFee($money, direction: PaymentFee::RETURNED)`; the event's `fees` item then has `direction: returned`. A
+  charged fee has no `direction`, so existing events and hashes do not change and the payment contract stays version 1.
+  An older aFina refuses the new member, so a package that reports returned fees must require this release.
+- Changed: `PaymentFact::feesIn()` is the net cost, charged minus returned, and can be negative; the new
+  `chargedFeesIn()` and `returnedFeesIn()` give the two sums. The result is the same for events without returned fees.
+- Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
+  caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
+  and this limit.
+- Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
+  every single read in `.get`.
+
+  | Before | Now |
+  |---|---|
+  | `afina.connections`, `afina.connection.choices` | `afina.connection.list`, `afina.connection.list_choices` |
+  | `afina.consumers` | `afina.consumer.list` |
+  | `afina.deliveries`, `afina.delivery.show` | `afina.delivery.list`, `afina.delivery.get` |
+  | `afina.documents`, `afina.mappings`, `afina.operations` | `afina.document.list`, `afina.mapping.list`, `afina.operation.list` |
+  | `afina.payments`, `afina.refund_requests`, `afina.reviews` | `afina.payment.list`, `afina.refund_request.list`, `afina.review.list` |
+  | `afina.scommerce.payment_methods` | `afina.scommerce.payment_method.list` |
+  | `afina.scommerce.backfill`, `afina.scommerce.backfill_status` | `afina.scommerce.backfill.run`, `afina.scommerce.backfill.get` |
+  | `afina.subject.review`, `afina.subject.review.row` | `afina.subject.review.list`, `afina.subject.review.get` |
+  | `afina.delivery.redeliver`, `afina.delivery.retry_now` | `afina.delivery.retry` |
+  | `afina.deliveries.retry` | `afina.delivery.retry_by_code` |
+  | `afina.deliveries.wake`, `afina.deliveries.wake_parked` | `afina.delivery.wake` |
+
+- Changed: five overlapping agent tools that run deliveries again are three. `afina.delivery.retry` takes one delivery,
+  waiting, dead or ignored; a repeat answers `changed: false` where `redeliver` answered a conflict, and the audit trail
+  records `retry_now`. `afina.delivery.wake` takes a `subject`, or a `consumer` alone for its parked ones. The manager module
+  and the console commands are unchanged.
+- Added: *How was it paid?* on sCommerce's order page. A manager records money received by another method than the
+  customer chose, such as cash or a cheque for an order to be paid by transfer, and the connectors get that method. The
+  list has the shop's methods and `scommerce.manual_methods`; map new codes such as `cheque` in your connectors.
+- Added: payments sCommerce takes without aFina (an order marked paid, "Record payment", a settlement on a status, its
+  own gateways) now make a `PaymentCaptured` with the method key of sCommerce, so accounting and ERP connectors get
+  orders paid in cash or by transfer too. Payments from before the update are not sent. After updating run
+  `php artisan afina:scommerce:scan` once and map the methods you use in your connectors; `scommerce.shop_payments`
+  switches it off.
+- Added: a package may link the manager into its service's web app through the new optional
+  `LinkingConnectionSource` (`connectionLinks()`, `documentLinks()`). The Connections tab shows the links of a connection and
+  the Documents tab those of a document, in a new browser tab. Only `https://` addresses without credentials are shown; a
+  source that fails shows none. The agent tools and the console do not return them.
+- Added: a field bound after connect may take its values from the provider (`ConnectionField` `choicesAfterConnect`,
+  `ChoicesProvidingConnectionSource::fieldChoices()`). The connection form shows them as a select once connected, or the
+  reason when the provider fails; a changed value must be listed, a provider that cannot be asked refuses it, and config
+  sync never asks. `afina:connection:choices` and the `afina.connection.choices` tool list the values read only.
+- Added: an OAuth profile may let the provider's redirect back pick the token endpoint among listed hosts
+  (`OAuthProfile::$tokenEndpoint`, `OAuthEndpointChoice`), as Zoho names the accounts server of the owner's data
+  centre in `accounts-server`. Only `https://` and a listed host is accepted, else the callback ends as
+  `token_endpoint_refused` before the code is sent. The chosen token URL is stored with the grant (`oauth_token_url`)
+  and used for every refresh and the revocation. A package learns it before the grant is stored through the new
+  optional `TokenEndpointVetoingConnectionSource::acceptGrantFrom()` and may refuse the grant there. The source declares
+  its choices without a connection through the new `TokenEndpointDeclaringConnectionSource::tokenEndpointChoices()`,
+  so the public callback page passes their parameter on; a profile whose parameter its source does not declare refuses
+  to start the connect as `configuration` (logged). While a source fails to declare its choices, the page refuses
+  (503, logged) a redirect back with any parameter besides the standard ones. Profiles without the choice work as before.
+- Added: a package may check a new OAuth grant against the service before it is stored, through the new optional
+  `GrantVerifyingConnectionSource::verifyGrant()`, run after the code exchange and outside the connection's lock. A
+  refused grant (or one whose check throws) is revoked at its endpoint, nothing is stored, and the callback ends as
+  `grant_refused` with the redacted reason: a reconnect whose login cannot reach what the connection is bound to keeps
+  the working grant. When the connection's account key, environment or settings change during that check, the grant
+  is revoked too and the callback ends as `connection_changed`.
+- Added: the add form marks fields as required or optional, insists on required secrets, starts with the package's
+  defaults and an empty required choice, and disables what is known only once the connection exists (`afterCreate`, such
+  as a webhook's signing secret). It shows the redirect URI of a provider connected with OAuth. The console and the
+  agent tools may still leave secrets for later.
+- Added: connector and payment provider manifests may declare `pattern`, `after_create` and `default` per field;
+  `ConnectorManifest` takes `accountPattern` and `accountHelp`, and a connector class may check its settings before they
+  are stored (`validateSettings()`). Before, only connection sources could, so these forms accepted anything.
+- Added: `accountField` (connection schemas and `ProviderManifest`) names the setting that is the account itself: it
+  becomes the account key, is asked once and stays fixed.
+- Changed: a payment provider's own `environment` setting is no longer asked for next to the connection's environment:
+  it is filled in from it, and a different one is refused.
+- Changed: a failed check of a connector shows what its steps mean, not only their codes.
+- Fixed: a setting that is on by default, such as Dolibarr's TLS certificate check, was shown and saved as off.
+- Changed: Overview no longer lists "Hosted transport: No". The optional transport is shown only while one is enabled,
+  as "Events are also sent to an external service"; `afina.health` still reports `remote_transport`.
+- Fixed: a connect no longer ends on the module page without the manager around it. The provider opens in a window of
+  its own, which closes when done while the connection's card in the manager shows the outcome; if it cannot close, it
+  shows the outcome and a link back into the manager.
+- Fixed: Connect with OAuth opens the provider outside the manager's frame. The manager shows the module in a frame, where a
+  provider such as Zoho refuses to be displayed, so the button led to an empty frame.
+- Fixed: Connect with OAuth ended in "Request blocked" on a site with the manager's referer check
+  (`validate_referer`, Evolution CMS 3.6): the provider sent the browser back to the module's `oauth/callback` with its
+  own Referer (Zoho: `accounts.zoho.eu`), which the manager refuses, so the connection stayed not connected. The
+  redirect URI is now the public `afina/oauth/callback` under the site URL: a page without a Referer (meta tag, since a
+  server may override the header) that passes the standard OAuth parameters and those registered sources declare
+  (nothing else, and a page with one of them sent as an array is refused) on to the module route, which checks the
+  manager's session and the state as before. A connect started with the module route still finishes, a client from
+  dynamic registration is registered again on the next connect, and `aCloudflare.CollectBypass` lists the path.
+  `oauth.callback_url` still overrides the default; the page returns the browser to the manager host the connect
+  was started from, even when that URL is on another host.
+- Upgrade note: for a provider whose OAuth app you registered by hand (client id and secret entered on the
+  connection), add the new redirect URI shown on the connection's card to that app before you connect again; the card
+  says so when the app was last connected with another one.
+- Added: a provider may declare the form of its account keys (`ConnectionSchema` `accountPattern`, described by
+  `accountHelp`) and of a string setting or secret (`ConnectionField` `pattern`). Create, config sync and
+  `bindAccountKey()` refuse a value out of that form as `invalid` (the provisional key of a deferred account
+  excepted), and the Add connection form gives the pattern to the browser and shows the help, so a key such as
+  `Zoho Books` for a provider that takes `zoho-books` is caught before it is saved.
+- Changed: a form opened from a table row (Retry now, Retry, Close without delivery, the refund decisions) gives its
+  Reason field the full width of the cell and puts its button on a line of its own.
+- Fixed: the Payments tab failed with "Unknown column 'q.status' in 'order clause'" on a site with a table prefix
+  (Evolution CMS: `evo_`), and so did the Deliveries error-text filter (`d.last_error`): raw SQL named the table alias
+  without the prefix the query builder gives it. `afinaWithTablePrefix()` runs a test with a prefix.
+- Changed: the module's menu icon is the Tabler `cash-banknote-code` where the installed blade-tabler-icons has it
+  (3.54+), else `cash-banknote`, else Font Awesome `fa-money-bill`; it was `fa-exchange-alt`, which the 3.6 manager does
+  not draw. The SVG is checked on disk because `svg()` throws on a name the installed set lacks.
+- Fixed: Add connection lists a provider whose name is a plain word (Stripe) by that name, not by its id (`stripe`):
+  only a name with `::`, `.` or `_` is read as a translation key.
+- Fixed: `php artisan migrate` creates `core/custom/afina.secret` with a fresh key (mode 0600 where the system has
+  file modes) when neither `AFINA_SECRET` nor the key file is set and no encrypted values are stored; it never
+  overwrites or prints a key. `php artisan afina:secret:create` does the same where the migration could not. Without a
+  key, or with a key file the cron user cannot read, `afina:finance-receipts` and `afina:finance:recover` skip their
+  scheduled run with one line instead of failing every minute with "No encryption key is configured"; a malformed key
+  still fails. `afina.health` and the Overview tab report the key's state (`secret`: `env`, `file`, `missing`,
+  `unreadable` or `invalid`), never the key. Packages name columns they encrypt in `Security\EncryptedColumns`.
+- Fixed: jobs of a type without a registered handler (a switched-off package) no longer spend attempts or go dead;
+  they wait and run once the handler is back. Health and the Manager overview show them as `jobs_unhandled`.
 - Fixed: with `webhooks.store_body`, a verified webhook whose body is not valid UTF-8 no longer fails the receipt insert
   on PostgreSQL and MySQL (and so the provider's endless retries). The receipt is recorded without a stored body
   (hash and size as usual) and the event is accepted; the inline processor still gets the raw bytes, while a queued

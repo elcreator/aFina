@@ -235,8 +235,21 @@ it('lists the providers and their fields to agents, with no setting or secret of
         ->and($answer['data']['connections'][0])->toMatchArray(['provider' => 'fakeerp', 'status' => 'active', 'config_revision' => 0, 'has_credentials' => true])
         ->and($answer['json'])->not->toContain('erp.example.test');
 
-    afinaNoMarker($answer['json'], 'afina.connections');
+    afinaNoMarker($answer['json'], 'afina.connection.list');
 });
+
+it('shows a provider name that is a plain word as written, and an untranslated key as the fallback', function (string $name, string $fallback, string $shown) {
+    $admin = new Elcreator\aFina\Admin\ConnectionAdmin(new Illuminate\Container\Container(), new Elcreator\aFina\Admin\Access(1));
+    $label = new ReflectionMethod($admin, 'label');
+
+    expect($label->invoke($admin, $name, $fallback))->toBe($shown);
+})->with([
+    'manifest name' => ['Stripe', 'stripe', 'Stripe'],
+    'name with spaces' => ['Fake ERP', 'fakeerp', 'Fake ERP'],
+    'field key' => ['webhook_secret', 'webhook_secret', 'webhook_secret'],
+    'missing translation' => ['aFinaStripe::global.field_x', 'secret_key', 'secret_key'],
+    'no name' => ['', 'stripe', 'stripe'],
+]);
 
 it('lets an agent create a connection without secrets and tells it where the owner enters them', function () {
     $answer = afinaMcpCall(ConnectionSaveTool::class, ['action' => 'create', 'provider' => 'fakeerp', 'account' => 'acme',

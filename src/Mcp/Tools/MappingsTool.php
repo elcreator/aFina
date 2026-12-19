@@ -9,7 +9,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.mappings')]
+#[Name('afina.mapping.list')]
 #[Description('Read-only. Mappings of one connection (domain, key, value, revision) and the keys deliveries failed on because a mapping is missing, with how many deliveries wait for each and sample delivery ids. Use before afina.mapping.save.')]
 #[IsReadOnly]
 class MappingsTool extends AfinaTool
@@ -25,7 +25,7 @@ class MappingsTool extends AfinaTool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'connection' => $schema->string()->description('Connection id from afina.connections')->required(),
+            'connection' => $schema->string()->description('Connection id from afina.connection.list')->required(),
         ];
     }
 }

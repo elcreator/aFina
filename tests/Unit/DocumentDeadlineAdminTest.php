@@ -109,7 +109,7 @@ it('waives from the manager page and comes back to the documents tab', function 
         ->and(afinaDocQueries()->deadlines($this->late)[0]->state)->toBe('waived');
 });
 
-it('filters afina.documents by deadline for agents', function () {
+it('filters afina.document.list by deadline for agents', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
 
     $overdue = afinaMcpCall(DocumentsTool::class, ['deadline' => 'overdue']);

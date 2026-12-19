@@ -9,7 +9,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.operations')]
+#[Name('afina.operation.list')]
 #[Description('Read-only. Operations connectors registered (connector, operation, scope, class), the manager permission an agent run needs, whether this site can run it on request and whether the current manager may.')]
 #[IsReadOnly]
 class OperationsTool extends AfinaTool

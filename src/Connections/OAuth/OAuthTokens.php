@@ -156,6 +156,7 @@ final class OAuthTokens
         $this->connections->withLock($this->connectionId, function (Connection $connection): void {
             $profile = $this->sources->oauthProfile($connection) ?? throw new OAuthException(OAuthException::NOT_OAUTH);
             $credentials = $this->connections->credentials($connection->id());
+            $profile = $profile->forGrant($credentials);
             [$clientId, $secret] = OAuthCredentials::client($profile, $credentials);
 
             foreach ([OAuthCredentials::REFRESH_TOKEN, OAuthCredentials::ACCESS_TOKEN] as $hint) {
@@ -199,6 +200,7 @@ final class OAuthTokens
             }
 
             $credentials = $this->connections->credentials($connection->id());
+            $profile = $profile->forGrant($credentials);
             [$clientId, $secret] = OAuthCredentials::client($profile, $credentials);
 
             if ($clientId === '' || $secret === '') {

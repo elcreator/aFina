@@ -17,7 +17,7 @@ anything, with an `InvalidEventException` that names every offending member (`/p
 | `provider_ref` | string | Required. The provider's id of this money movement; null only in a `PaymentFailed` whose create the provider refused. |
 | `environment` | `live` or `test` | Required. Fan-out follows it. |
 | `allocations` | list | Required, empty when the money pays no order (a donation). Items: `commerce_source`, `order_local_id`, optional `amount_minor` and `allocation_id`; together never more than `amount_minor`. |
-| `fees` | list | Required, empty when the provider reported none. Items: `amount_minor`, `currency` (may differ from the payment's) and `kind` (`processing`, `platform` or another lowercase code). |
+| `fees` | list | Required, empty when the provider reported none. Items: `amount_minor`, `currency` (may differ from the payment's), `kind` (`processing`, `platform` or another lowercase code) and optional `direction`: `returned` for a fee the provider gave back, absent (or `charged`) for one it charged. Amounts are never negative, so do not add up items without looking at `direction`. |
 | `method_code` | string | Optional. |
 | `fact_id` | string | Optional. The canonical fact of this money movement. |
 | `refund_of` | object | `PaymentRefunded` only: the capture by `fact_id`, `provider_ref` or both. |
@@ -40,16 +40,16 @@ goes into `extras`.
   id is in `extras.unallocated_order` (`order_local_id`, `reason: no_commerce_source`), so no consumer acts on an
   order of an unknown system.
 - **Typed reading.** `PaymentFact::fromEvent()` returns the typed payload (`money()`, `allocations`, `fees`,
-  `feesIn()`, `refundOf`, `lines`, `extras`, and the type's other members in `details`) and refuses a payload that
-  breaks the contract. With `lenient: true` it never throws: use it for a minimised view and for history stored
-  before the contract. Missing members get neutral defaults (no `environment` reads as live), unreadable items are
+  `feesIn()`, `chargedFeesIn()`, `returnedFeesIn()`, `refundOf`, `lines`, `extras`, and the type's other members in
+  `details`) and refuses a payload that breaks the contract. With `lenient: true` it never throws: use it for a
+  minimised view and for history stored before the contract. Missing members get neutral defaults (no `environment` reads as live), unreadable items are
   skipped, unknown members land in `extras` under their own name and every problem is listed in `violations`.
 
   ```php
   use Elcreator\aFina\Events\Payments\PaymentFact;
 
   $fact = PaymentFact::fromEvent($event, lenient: true);
-  $fee = $fact->feesIn($fact->currency);  // fees reported in the payment's currency
+  $fee = $fact->feesIn($fact->currency);  // net cost in the payment's currency: charged minus returned, may be negative
   $orders = array_map(static fn ($a) => $a->orderLocalId, $fact->allocations);
   ```
 

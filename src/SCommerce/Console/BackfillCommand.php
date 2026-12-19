@@ -9,7 +9,7 @@ use Illuminate\Console\Command;
 
 /**
  * Sends orders that existed before aFina (OrderBackfill), the same service the manager module and
- * the `afina.scommerce.backfill` tool use. The run itself is a background job of `afina:jobs:drain`.
+ * the `afina.scommerce.backfill.run` tool use. The run itself is a background job of `afina:jobs:drain`.
  */
 class BackfillCommand extends Command
 {

@@ -35,6 +35,17 @@
         </div>
     </section>
 
+    @if(!empty($h['jobs_unhandled']))
+        <div class="af-alert af-warn" style="margin-top:1rem">
+            <strong>{{ $ui->t('ui_jobs_unhandled_title') }}</strong>
+            <ul>
+                @foreach($h['jobs_unhandled'] as $type => $n)
+                    <li>{{ $ui->t('ui_jobs_unhandled', ['type' => $type, 'n' => $n]) }}</li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
     @if($state['deliver'] !== 'running' || $state['jobs'] !== 'running')
         <div class="af-alert af-warn" style="margin-top:1rem">
             <strong>{{ $ui->t('ui_worker_hint_title') }}</strong>
@@ -46,6 +57,13 @@
                 <p>{{ $ui->t('ui_worker_hint_jobs') }}</p>
                 <pre>* * * * * cd /path/to/site/core &amp;&amp; php artisan schedule:run</pre>
             @endif
+        </div>
+    @endif
+
+    @if(in_array($h['secret'], ['missing', 'unreadable', 'invalid'], true))
+        <div class="af-alert af-warn" style="margin-top:1rem">
+            <strong>{{ $ui->t('ui_secret_' . $h['secret'] . '_title') }}</strong>
+            <p>{{ $ui->t('ui_secret_' . $h['secret'] . '_hint') }}</p>
         </div>
     @endif
 
@@ -97,7 +115,10 @@
             <tr><th>{{ $ui->t('ui_component_finance') }}</th><td>{{ $ui->t($h['finance'] ? 'ui_yes' : 'ui_no') }}</td></tr>
             <tr><th>{{ $ui->t('ui_component_scommerce') }}</th><td>{{ $ui->t($h['scommerce']['adapter'] ? 'ui_yes' : 'ui_no') }}</td></tr>
             <tr><th>{{ $ui->t('ui_component_payment_methods') }}</th><td>{{ $ui->t($h['scommerce']['payment_methods'] ? 'ui_yes' : 'ui_no') }}</td></tr>
-            <tr><th>{{ $ui->t('ui_component_remote') }}</th><td>{{ $ui->t($h['remote_transport'] ? 'ui_yes' : 'ui_no') }}</td></tr>
+            @if($h['remote_transport'])
+                <tr><th>{{ $ui->t('ui_component_remote') }}</th><td>{{ $ui->t('ui_yes') }}</td></tr>
+            @endif
+            <tr><th>{{ $ui->t('ui_component_secret') }}</th><td>{{ $ui->t('ui_secret_' . $h['secret']) }}</td></tr>
         </tbody>
     </table></div>
 @endif

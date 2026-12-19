@@ -219,7 +219,7 @@ it('never puts a secret, raw payload, payment context or customer data into any 
         afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100], 'confirm' => true]),
         afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'customer asked', 'arguments' => ['amount_minor' => 100, 'api_key' => AFINA_MCP_MARKER]]),
         afinaMcpCall(Tools\MappingsTool::class, ['connection' => 'missing']),
-        afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed']),
+        afinaMcpCall(Tools\RetryTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed']),
     ];
 
     expect($answers[2]['ok'])->toBeTrue()
@@ -258,22 +258,23 @@ it('lists the reason of the last status change and a live throttle window, never
         ->and($passed['data']['connections'][0]['status_reason'])->toBe('invalid_grant');
 });
 
-it('redelivers and ignores for the manager, recorded with the identity and reason', function () {
+it('retries and ignores for the manager, recorded with the identity and reason', function () {
     $dead = afinaMcpDelivery(afinaMcpEvent('813'), 'adolibarr.erp', ['status' => DeliveryStatus::DEAD]);
     $queued = afinaMcpDelivery(afinaMcpEvent('814'), 'adolibarr.erp', ['status' => DeliveryStatus::QUEUED]);
 
-    $redelivered = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed'])['data'];
-    $again = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'again'])['data'];
+    $retried = afinaMcpCall(Tools\RetryTool::class, ['delivery' => $dead, 'reason' => 'mapping fixed'])['data'];
+    $again = afinaMcpCall(Tools\RetryTool::class, ['delivery' => $dead, 'reason' => 'again'])['data'];
     $unconfirmed = afinaMcpError('ignore', ['delivery' => $queued, 'reason' => 'duplicate order']);
     $ignored = afinaMcpCall(Tools\IgnoreTool::class, ['delivery' => $queued, 'reason' => 'duplicate order', 'confirm' => true])['data'];
 
-    expect($redelivered)->toBe(['delivery' => $dead, 'status' => 'queued'])
-        ->and($again)->toMatchArray(['error' => 'afina.conflict', 'status' => 409])
+    expect($retried)->toBe(['delivery' => $dead, 'changed' => true, 'status' => 'queued'])
+        ->and($again)->toBe(['delivery' => $dead, 'changed' => false, 'status' => 'queued'])
         ->and($unconfirmed->extra['errors'])->toHaveKey('confirm')
         ->and($ignored['status'])->toBe('ignored')
-        ->and(DB::table('afina_delivery_actions')->orderBy('action')->get(['action', 'actor_id', 'reason'])->map(fn ($r) => (array) $r)->all())->toBe([
+        ->and(DB::table('afina_delivery_actions')->orderBy('reason')->get(['action', 'actor_id', 'reason'])->map(fn ($r) => (array) $r)->all())->toBe([
+            ['action' => 'retry_now', 'actor_id' => 'mcp:5', 'reason' => 'again'],
             ['action' => 'ignore', 'actor_id' => 'mcp:5', 'reason' => 'duplicate order'],
-            ['action' => 'redeliver', 'actor_id' => 'mcp:5', 'reason' => 'mapping fixed'],
+            ['action' => 'retry_now', 'actor_id' => 'mcp:5', 'reason' => 'mapping fixed'],
         ]);
 });
 
@@ -379,7 +380,7 @@ it('lets the Administrator role through the view and manage checks like the eMCP
 
     afinaMcpAs(9, [], 1);
     $health = afinaMcpCall(Tools\HealthTool::class);
-    $redeliver = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => $dead, 'reason' => 'admin retry']);
+    $retry = afinaMcpCall(Tools\RetryTool::class, ['delivery' => $dead, 'reason' => 'admin retry']);
     $refund = afinaMcpCall(Tools\OperationRunTool::class, ['connector' => 'mock', 'operation' => 'refund', 'reason' => 'x'])['data'];
     $listed = collect(afinaMcpOps()->operations([])['operations'])->keyBy('operation');
     afinaMcpAs(9, [], 2);
@@ -388,7 +389,7 @@ it('lets the Administrator role through the view and manage checks like the eMCP
     $nobody = afinaMcpCall(Tools\HealthTool::class)['data'];
 
     expect($health['ok'])->toBeTrue()
-        ->and($redeliver['data'])->toBe(['delivery' => $dead, 'status' => 'queued'])
+        ->and($retry['data'])->toBe(['delivery' => $dead, 'changed' => true, 'status' => 'queued'])
         ->and($refund['error'])->toBe('forbidden')
         ->and($listed['refund']['allowed_for_you'])->toBeFalse()
         ->and($otherRole['error'])->toBe('forbidden')
@@ -581,7 +582,8 @@ it('reports health: workers, queue, lag, pauses, recent errors and optional part
         ->and($health['scommerce'])->toBe(['adapter' => false, 'payment_methods' => false])
         ->and($health['finance'])->toBeTrue()
         ->and($health['version'])->toBeString()
-        ->and($health['remote_transport'])->toBeFalse();
+        ->and($health['remote_transport'])->toBeFalse()
+        ->and($health['secret'])->toBe('file');
 });
 
 // ---------------------------------------------------------------------------
@@ -653,14 +655,14 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 });
 
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
-    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool', 'SubjectReviewKeepTool', 'SubjectReviewEraseTool',
-        'MappingDeleteTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool',
+    $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool', 'SubjectReviewKeepTool', 'SubjectReviewEraseTool',
+        'MappingDeleteTool', 'RetryTool', 'RetryCodeTool', 'WakeTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool',
         'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool', 'PaymentCancelTool'];
     $destructive = ['IgnoreTool', 'SubjectEraseTool', 'SubjectReviewEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool',
         'PaymentCancelTool'];
     $refund = ['RefundRequestApproveTool', 'RefundRequestRejectTool'];
-    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'RedeliverTool', 'PaymentMethodAddTool', 'RetryNowTool', 'RetryCodeTool', 'WakeTool', 'WakeParkedTool', 'ConnectionTestTool'];
-    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool', 'SubjectReviewTool', 'SubjectReviewRowTool'];
+    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'PaymentMethodAddTool', 'RetryTool', 'RetryCodeTool', 'WakeTool', 'ConnectionTestTool'];
+    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool', 'SubjectReviewTool', 'SubjectReviewRowTool', 'ConnectionChoicesTool'];
     $names = [];
 
     foreach (afinaMcpToolClasses() as $class => $reflection) {
@@ -670,7 +672,8 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         $names[] = $name;
         $annotations = $tool->annotations();
 
-        expect($name)->toMatch('/^afina\.[a-z_]+(\.[a-z_]+)*$/')
+        expect($name)->toMatch('/^afina\.(health|([a-z_]+\.)+(list|list_choices|get|find|export|add|save|delete|erase|keep|test|run|pause|resume|retry|retry_by_code|wake|ignore|approve|reject|cancel|act))$/')
+            ->and(array_intersect(explode('.', $name), ['connections', 'consumers', 'deliveries', 'documents', 'mappings', 'operations', 'payments', 'refund_requests', 'reviews']))->toBe([], $name)
             ->and($tool)->toBeInstanceOf(AfinaTool::class)
             ->and($class::permission())->toBe(in_array($short, $refund, true) ? Permissions::REFUND : (in_array($short, $manage, true) ? Permissions::MANAGE : Permissions::VIEW), $short)
             ->and($tool instanceof WritesSite)->toBe(in_array($short, $writes, true), $short)
@@ -695,7 +698,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(39)
+    expect(count(array_unique($names)))->toBe(38)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 
@@ -709,10 +712,38 @@ it('documents confirm on the operation run tool as an optional flag for money op
 it('answers a refusal as a ToolError result an agent can branch on', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
 
-    $result = afinaMcpCall(Tools\RedeliverTool::class, ['delivery' => '00000000-0000-4000-8000-000000000000', 'reason' => 'x']);
+    $result = afinaMcpCall(Tools\RetryTool::class, ['delivery' => '00000000-0000-4000-8000-000000000000', 'reason' => 'x']);
     $missing = afinaMcpCall(Tools\MappingsTool::class, ['connection' => 'nope']);
 
     expect($result['ok'])->toBeFalse()
         ->and($result['data'])->toBe(['ok' => false, 'error' => 'forbidden', 'message' => 'The manager lacks the permission afina_manage.', 'status' => 403])
         ->and($missing['data']['candidates'])->toBe([['id' => $this->connection->id(), 'title' => 'dolibarr live acct_dolibarr']]);
+});
+
+it('lists queued jobs of types without a handler in health', function () {
+    $registry = new \Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $registry->register('test.sync', new class implements \Elcreator\aFina\Jobs\JobHandlerInterface {
+        public function execute(\Elcreator\aFina\Jobs\JobRequest $request, \Elcreator\aFina\Jobs\JobRuntime $runtime): \Elcreator\aFina\Jobs\JobOutcome
+        {
+            return \Elcreator\aFina\Jobs\JobOutcome::succeeded();
+        }
+    });
+    (new \Elcreator\aFina\Jobs\DatabaseTaskQueue($registry))->enqueue(new \Elcreator\aFina\Jobs\JobRequest(
+        'test.sync', 1, ['v' => 1], new \Elcreator\aFina\Jobs\ExecutionContext('shop', '', 'live'), 'k', '', new \Elcreator\aFina\Jobs\RetryPolicy(3, 10, 100),
+    ));
+
+    // The app registry does not know the type: its package is off.
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe(['test.sync' => 1]);
+
+    // A job stuck running on an expired lease counts too; a live lease does not.
+    $table = \Illuminate\Support\Facades\DB::table('afina_jobs');
+    $table->update(['status' => 'running', 'lease_until' => \Carbon\Carbon::now()->addMinutes(5)]);
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe([]);
+    $table->update(['lease_until' => \Carbon\Carbon::now()->subMinute()]);
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe(['test.sync' => 1]);
+    $table->update(['status' => 'queued', 'lease_until' => null]);
+
+    Container::getInstance()->instance(\Elcreator\aFina\Jobs\JobHandlerRegistry::class, $registry);
+
+    expect(afinaMcpOps()->health([])['jobs_unhandled'])->toBe([]);
 });

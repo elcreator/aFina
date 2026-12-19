@@ -33,7 +33,7 @@ class IgnoreTool extends AfinaTool implements DestructiveSite, WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'delivery' => $schema->string()->description('Delivery id from afina.deliveries')->required(),
+            'delivery' => $schema->string()->description('Delivery id from afina.delivery.list')->required(),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),
             'confirm' => $schema->boolean()->description('Must be true, set only after the owner agreed to exactly this')->required(),
         ];

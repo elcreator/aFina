@@ -46,8 +46,8 @@ Reviewing the rows:
   an id. Nothing is erased without a decision.
 - The admin operations `subjectReview`, `subjectReviewRow` and `subjectReviewDecide` do the same.
 
-An assistant can run the review via MCP (opt-in, as below): `afina.subject.review` lists a page,
-`afina.subject.review.row` returns one listed row's stored content (the reviewed columns, an event's payload only)
+An assistant can run the review via MCP (opt-in, as below): `afina.subject.review.list` lists a page,
+`afina.subject.review.get` returns one listed row's stored content (the reviewed columns, an event's payload only)
 and its `version`; a row with a string over 20,000 bytes is shown cut, marked `truncated`, and a row with a value
 masked there (under a secret-like key such as `author`, or a long opaque token) is marked `masked`; neither has a
 version, and its MCP erase is refused: decide it in the console with `--show=`, which prints it whole.

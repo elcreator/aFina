@@ -37,7 +37,7 @@ class PaymentMethodAddTool extends AfinaTool implements WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'connection' => $schema->string()->description('Live payment connection id from afina.connections')->required(),
+            'connection' => $schema->string()->description('Live payment connection id from afina.connection.list')->required(),
             'method' => $schema->string()->description('Method code the provider offers, such as card')->required(),
             'active' => $schema->boolean()->description('Offer it at checkout right away (default true)'),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),

@@ -2,7 +2,10 @@
 
 namespace Elcreator\aFina\Finance\Data;
 
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
 use Elcreator\aFina\Finance\ProviderException;
 
 /**
@@ -11,7 +14,8 @@ use Elcreator\aFina\Finance\ProviderException;
  *
  * A configuration field is `['key' => string, 'type' => string|secret|enum|bool|int,
  * 'label' => translation key, 'required' => bool, 'options' => list<string> (enum),
- * 'help' => translation key]`. Secret fields are write-only.
+ * 'help' => translation key, 'pattern' => form of a string or secret value, 'after_create' => bool, 'default' => scalar]`.
+ * Secret fields are write-only. The last three are those of {@see ConnectionField}.
  */
 final readonly class ProviderManifest
 {
@@ -31,10 +35,13 @@ final readonly class ProviderManifest
     /** Limit flag: a refund may return less than the capture, and several refunds may follow one capture. */
     public const LIMIT_PARTIAL_REFUND = 'partial_refund';
 
+    /** Limit int >= 1: the longest pause in minutes between status lookups of a pending payment (the provider drops it itself). */
+    public const LIMIT_POLL_MAX_MINUTES = 'poll_max_minutes';
+
     public const WEBHOOK_AUTH = ['none', 'signature', 'status_fetch'];
 
     private const FIELD_TYPES = ['string', 'secret', 'enum', 'bool', 'int'];
-    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help'];
+    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help', 'pattern', 'after_create', 'default'];
 
     /**
      * @param list<array<string, mixed>> $configSchema
@@ -46,6 +53,7 @@ final readonly class ProviderManifest
      * @param list<string> $documentation https links
      * @param array<string, list<string>> $methodCurrencies per method code, the currencies it takes (e.g.
      *        `['sepa_debit' => ['EUR']]`); a method missing here or with an empty list takes those of $currencies
+     * @param string $accountField the setting that names the account, see ConnectionSchema::$accountField
      */
     public function __construct(
         public string $id,
@@ -63,6 +71,7 @@ final readonly class ProviderManifest
         public array $apiVersions = [],
         public array $documentation = [],
         public array $methodCurrencies = [],
+        public string $accountField = '',
     ) {
         $this->validate();
     }
@@ -163,6 +172,11 @@ final readonly class ProviderManifest
             $fail('partial_refund needs the refund capability.');
         }
 
+        if (array_key_exists(self::LIMIT_POLL_MAX_MINUTES, $this->limits)
+            && (!is_int($this->limits[self::LIMIT_POLL_MAX_MINUTES]) || $this->limits[self::LIMIT_POLL_MAX_MINUTES] < 1)) {
+            $fail('poll_max_minutes is a whole number of minutes, 1 or more.');
+        }
+
         // Renewals, failed attempts and state changes reach Finance only by notification.
         if ($this->has(self::CAPABILITY_RECURRING) && !$this->has(self::CAPABILITY_WEBHOOKS)) {
             $fail('recurring needs the webhooks capability.');
@@ -221,6 +235,12 @@ final readonly class ProviderManifest
             if (($field['type'] === 'enum') !== isset($field['options'])) {
                 $fail("options belong to enum fields only ({$key}).");
             }
+        }
+
+        try {
+            FinanceConnectionSource::schemaOf($this);
+        } catch (ConnectionException $e) {
+            $fail($e->getMessage());
         }
     }
 }

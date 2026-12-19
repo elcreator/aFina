@@ -63,6 +63,10 @@
     .af-btn.is-danger { background: var(--af-danger); border-color: var(--af-danger); color: #fff; }
     details.af-act { margin: .2rem 0; }
     details.af-act > summary { cursor: pointer; color: var(--af-accent); }
+    /* An action opened in a table row: its fields take the full width, the button its own line below them. */
+    td details.af-act > .af-form { flex-direction: column; align-items: stretch; }
+    td details.af-act > .af-form > label:not(.af-check) > :is(input, select, textarea) { width: 100%; box-sizing: border-box; }
+    td details.af-act > .af-form > .af-btn { align-self: flex-start; }
     .af-pager { display: flex; gap: .75rem; align-items: center; margin: .6rem 0; }
     .af-small { font-size: .82rem; }
     .af-panel { background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 6px; padding: .75rem 1rem; margin: 1rem 0; }

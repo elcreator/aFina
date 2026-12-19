@@ -1,6 +1,6 @@
 # Videos
 
-Clips recorded on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand: a shop with sCommerce, aFina and a local Stripe mock; no real money moves. Click a clip for the MP4. The full set is in [elcreator/videoassets](https://github.com/elcreator/videoassets/tree/main/evo-shop-demo).
+Clips recorded on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand: a shop with sCommerce, aFina and a local Stripe mock; no real money moves. Click a clip for the MP4. The full set is in [elcreator/videoassets](https://github.com/elcreator/videoassets/tree/main/evo-shop-demo). Clips of the agent tools were recorded before the tools were renamed and show their former names.
 
 ## Payment methods at checkout
 
@@ -106,7 +106,7 @@ The manager's token lists the tools of the module.
 
 ## Payments of an order (MCP)
 
-`afina.payments`: captured payments, no customer data.
+`afina.payment.list`: captured payments, no customer data.
 
 [![Payments of an order (MCP)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/29-mcp-payments-by-order.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/29-mcp-payments-by-order.mp4)
 
@@ -136,7 +136,7 @@ The module answers with `ORDER_SOURCE_MISSING` and the remedy.
 
 ## Payment methods (MCP)
 
-`afina.scommerce.payment_methods`: added methods and their availability.
+`afina.scommerce.payment_method.list`: added methods and their availability.
 
 [![Payment methods (MCP)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/30-mcp-payment-methods.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/30-mcp-payment-methods.mp4)
 

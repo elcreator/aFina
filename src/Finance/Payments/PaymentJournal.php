@@ -112,7 +112,7 @@ final class PaymentJournal
     }
 
     /**
-     * @internal For PendingPayments: locks a payment as apply() does, in the same order, so what a lookup reads next
+     * @internal For PendingPayments and RefundReconciliation: locks a payment as apply() does, in the same order, so what a lookup reads next
      * includes every fact a concurrent notification committed for it.
      */
     public function lock(object $payment): void
@@ -738,7 +738,7 @@ final class PaymentJournal
         return $capture ?? throw new QuarantineException('refund_parent_unknown');
     }
 
-    /** @return array{fees?: list<array{amount_minor: int, currency: string, kind: string}>} journal metadata of the reported fees */
+    /** @return array{fees?: list<array{amount_minor: int, currency: string, kind: string, direction?: string}>} journal metadata of the reported fees */
     private static function fees(ProviderFact $fact): array
     {
         return $fact->fees === [] ? [] : ['fees' => array_map(static fn ($fee) => $fee->toArray(), $fact->fees)];

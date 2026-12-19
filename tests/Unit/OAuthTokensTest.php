@@ -256,7 +256,7 @@ it('lists only the declared secrets as stored and refuses OAuth keys from anyone
     $edit = (new ConnectionAdmin(Container::getInstance(), Access::current(Access::MANAGER)))->edit(['connection' => $this->books->id()]);
 
     expect($keys)->toBe(['client_id', 'client_secret'])
-        ->and($edit['oauth'])->toBe(['connected' => true])
+        ->and($edit['oauth'])->toBe(['connected' => true, 'redirect_hash' => OAuthCredentials::redirectHash(AFINA_OAUTH_CALLBACK)])
         ->and(json_encode($edit))->not->toContain(afinaOAuthStored($this->books)[OAuthCredentials::ACCESS_TOKEN])
         ->and(afinaOAuthCatch(fn () => afinaOAuthRepo()->replaceOAuthCredentials($this->books->id(), ['client_secret' => 'x'])))->toBeInstanceOf(InvalidArgumentException::class)
         ->and(afinaOAuthCatch(fn () => afinaConnections()->setCredentials($this->books->id(), ['access_token' => 'forged'])))->not->toBeNull();

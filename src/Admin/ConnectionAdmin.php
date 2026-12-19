@@ -79,13 +79,50 @@ final class ConnectionAdmin
                 // Raw: the form posts it back, so a masked value would be saved. Public settings only, for afina_manage.
                 'value' => $value,
                 'stored' => $field->secret ? in_array($field->key, $stored, true) : null,
-            ];
+            ] + ($field->choicesAfterConnect && $connection->managedBy() !== 'config' ? $this->choicesState($connection->id(), $field->key) : []);
         }
 
         $oauth = $this->call(fn (ConnectionManager $m) => $m->oauthConnected($connection->id()));
+        $redirect = $oauth === true ? $this->call(fn (ConnectionManager $m) => $m->oauthRedirectHash($connection->id())) : null;
 
         return ['connection' => $this->view($connection), 'provider' => $schema === null ? null : $this->schemaView($schema), 'fields' => $fields]
-            + ['oauth' => $oauth === null ? null : ['connected' => $oauth]];
+            + ['oauth' => $oauth === null ? null : ['connected' => $oauth, 'redirect_hash' => $redirect]];
+    }
+
+    /**
+     * The values the provider offers for a field chosen after connect, read from the service now. Read only; needs afina_manage.
+     *
+     * @param array<string, mixed> $a `connection`, `field`, optional `search` and `offset` to reach choices past the display limit
+     * @return array{connection: string, field: string, choices: list<array{value: string, label: string}>, total: int, offset: int, incomplete: bool}
+     */
+    public function choices(array $a): array
+    {
+        $this->access->require(Permissions::MANAGE);
+        $id = $this->required($a, 'connection', 64);
+        $field = $this->required($a, 'field', 64);
+
+        $search = is_string($a['search'] ?? null) ? mb_substr($a['search'], 0, 100) : '';
+        $page = $this->call(fn (ConnectionManager $m) => $m->choicePage($id, $field, $search, is_numeric($a['offset'] ?? null) ? (int) $a['offset'] : 0));
+
+        return ['connection' => $id, 'field' => $field] + $page;
+    }
+
+    /**
+     * What the edit form shows for a field with choices: the list, or why there is none (not connected yet, provider failed).
+     *
+     * @return array<string, mixed>
+     */
+    private function choicesState(string $id, string $field): array
+    {
+        try {
+            $page = $this->manager()->choicePage($id, $field);
+
+            return ['choices' => $page['choices'], 'choices_total' => $page['total'], 'choices_incomplete' => $page['incomplete']];
+        } catch (ConnectionRefused $e) {
+            return $e->reason === ConnectionRefused::NOT_CONNECTED
+                ? ['choices_pending' => true]
+                : ['choices_error' => SecretMask::redact($e->getMessage(), 500)];
+        }
     }
 
     /**
@@ -93,13 +130,14 @@ final class ConnectionAdmin
      * code why not. Manager pages only (the URL carries the one-time state); needs afina_manage.
      *
      * @param array<string, mixed> $a `connection`
+     * @param ?string $returnUrl the module callback URL on the manager host the connect starts from
      * @return array{outcome: string, connection: ?string, url?: string}
      */
-    public function oauthStart(array $a, string $redirectUri): array
+    public function oauthStart(array $a, string $redirectUri, ?string $returnUrl = null): array
     {
         $this->oauthAllowed();
         $id = $this->required($a, 'connection', 64);
-        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri);
+        $started = $this->app->make(OAuthConnect::class)->start($id, $this->access->userId, $redirectUri, $returnUrl);
         $this->oauthAudit('oauth_connect', $started->connectionId ?? $id, $started->outcome);
 
         return ['outcome' => $started->outcome, 'connection' => $started->connectionId] + ($started->url === null ? [] : ['url' => $started->url]);
@@ -110,9 +148,10 @@ final class ConnectionAdmin
      * Never echoes the query. Needs afina_manage.
      *
      * @param array<string, mixed> $query
+     * @param string|list<string> $redirectUri the redirect URI, or each one the connect may have been started with
      * @return array{outcome: string, connection: ?string, status: ?string}
      */
-    public function oauthCallback(array $query, string $redirectUri): array
+    public function oauthCallback(array $query, string|array $redirectUri): array
     {
         $this->oauthAllowed();
         $done = $this->app->make(OAuthConnect::class)->complete($query, $this->access->userId, $redirectUri, $this->access->actorId());
@@ -180,6 +219,10 @@ final class ConnectionAdmin
                 $this->confirmed($a);
             }
 
+            if ($action === 'create' && $this->access->channel === Access::MANAGER) {
+                $this->secretsGiven($this->text($a, 'provider', 64), $credentials);
+            }
+
             $result = match ($action) {
                 'create' => $this->answer($this->call(fn (ConnectionManager $m) => $m->create($this->required($a, 'provider', 64), $this->text($a, 'type', 64),
                     $this->text($a, 'environment', 32), $this->text($a, 'account', 191), $config, $credentials, $this->access->actorId()))),
@@ -207,6 +250,23 @@ final class ConnectionAdmin
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 200),
                 'outcome' => $outcome,
             ]);
+        }
+    }
+
+    /**
+     * The form must bring every required secret that can be known by then. The console and the agent tools may leave
+     * them for later: they answer with what is missing, and a package may read a secret from the environment.
+     *
+     * @param array<string, mixed> $credentials
+     */
+    private function secretsGiven(string $provider, array $credentials): void
+    {
+        foreach ($this->manager()->schemas() as $schema) {
+            foreach ($schema->provider === $provider ? $schema->secretFields() : [] as $field) {
+                if ($field->required && !$field->entersAfterCreate() && trim(is_scalar($credentials[$field->key] ?? null) ? (string) $credentials[$field->key] : '') === '') {
+                    throw AdminFailure::invalid('credentials.' . $field->key, 'Enter ' . $this->label($field->label, $field->key) . '.');
+                }
+            }
         }
     }
 
@@ -269,7 +329,7 @@ final class ConnectionAdmin
         $revision = $this->revision($a, 'expected_revision');
 
         if ($revision === null) {
-            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the config_revision from afina.connections.');
+            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the config_revision from afina.connection.list.');
         }
 
         // The form sends every setting; an agent names only those it changes (null removes one).
@@ -414,6 +474,12 @@ final class ConnectionAdmin
             'type' => $s->type,
             'environments' => $s->environments,
             'fields' => array_map(fn (ConnectionField $f) => $this->fieldView($f), $s->fields),
+            'deferred_account' => $s->deferredAccount,
+            'account_pattern' => $s->accountPattern,
+            'account_help' => $s->accountHelp === '' ? '' : $this->label($s->accountHelp, ''),
+            'account_field' => $s->accountField,
+            'repeats_environment' => $s->repeatsEnvironment(),
+            'oauth' => $this->manager()->offersOAuth($s->provider),
         ];
     }
 
@@ -428,8 +494,12 @@ final class ConnectionAdmin
             'secret' => $f->secret,
             'options' => $f->options,
         ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
+            + ($f->choicesAfterConnect ? ['choices_after_connect' => true] : [])
             + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
-            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)]);
+            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)])
+            + ($f->pattern === '' ? [] : ['pattern' => $f->pattern])
+            + ($f->entersAfterCreate() ? ['after_create' => true] : [])
+            + ($f->default === null ? [] : ['default' => $f->default]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */
@@ -451,8 +521,9 @@ final class ConnectionAdmin
             // Untranslated: decided below.
         }
 
-        // A bare key like `webhook_secret` or `aDolibarr::global.field_x` without its file reads as the fallback.
-        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 ? $fallback : $key;
+        // A bare key like `webhook_secret` or `aDolibarr::global.field_x` without its file reads as the fallback;
+        // a plain word such as a manifest's `Stripe` is already the name.
+        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 && strpbrk($key, '_.:') !== false ? $fallback : $key;
     }
 
     private function manager(): ConnectionManager

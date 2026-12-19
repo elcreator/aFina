@@ -491,6 +491,44 @@ it('carries the fees of the refund answer into the PaymentRefunded', function ()
         ->and(\Elcreator\aFina\Finance\Data\RefundResult::fromArray(end($this->mock->remoteRefunds))->fees[0]->money->amount_minor)->toBe(30);
 });
 
+it('carries a fee the provider returned with a refund into the event and the journal, once', function () {
+    $payment = afinaRefundsCaptured();
+    $item = ['amount_minor' => 25, 'currency' => 'EUR', 'kind' => 'processing', 'direction' => 'returned'];
+    $data = ['refund_id' => 're_dash_back', 'amount_minor' => 7000, 'fees' => [$item]];
+
+    afinaFinanceDeliver(afinaRefundBody('evt_back_1', 'refund.succeeded', $payment, $data));
+
+    $journal = afinaRefundJournal($payment);
+    $metadata = json_decode($journal[0]->metadata, true);
+    $fact = \Elcreator\aFina\Events\Payments\PaymentFact::fromEvent(afinaRefundEvents()[0]);
+    $provider = new ProviderFact(FactKind::REFUND, 're_dash_back', (string) afinaFinancePayment($payment)->remote_payment_id, $payment,
+        new Money(7000, 'EUR'), $fact->details['refunded_at'], fees: $fact->fees);
+
+    expect(afinaRefundEvents()[0]->payload['fees'])->toEqual([$item])
+        ->and(afinaCanon($metadata['fees']))->toBe(afinaCanon([$item]))
+        ->and($fact->feesIn('EUR'))->toBe(-25)
+        ->and(ProviderFact::fromArray($provider->toArray()))->toEqual($provider);
+
+    $connection = afinaFinanceConnectionFor('test');
+    $again = DB::transaction(fn () => Container::getInstance()->make(PaymentJournal::class)->apply($connection, $provider, 'finance-receipt:1'));
+    afinaFinanceDeliver(afinaRefundBody('evt_back_2', 'refund.succeeded', $payment, $data));
+
+    expect($again)->toBe(PaymentJournal::DUPLICATE)
+        ->and(afinaRefundJournal($payment))->toHaveCount(1)
+        ->and(afinaRefundEvents())->toHaveCount(1);
+});
+
+it('carries a returned fee of the refund answer into the PaymentRefunded', function () {
+    $payment = afinaRefundsCaptured();
+    $this->mock->refundFees = [new \Elcreator\aFina\Events\Payments\PaymentFee(new Money(30, 'EUR'), direction: 'returned')];
+    $item = ['amount_minor' => 30, 'currency' => 'EUR', 'kind' => 'processing', 'direction' => 'returned'];
+
+    expect(afinaRefund($payment, 5000)->status)->toBe(RefundStatus::CONFIRMED)
+        ->and(afinaRefundEvents()[0]->payload['fees'])->toEqual([$item])
+        ->and(afinaCanon(json_decode(afinaRefundJournal($payment)[0]->metadata, true)['fees']))->toBe(afinaCanon([$item]))
+        ->and(RefundResult::fromArray(end($this->mock->remoteRefunds))->fees[0]->direction)->toBe('returned');
+});
+
 it('quarantines a refund fact that would return more than was captured', function () {
     $payment = afinaRefundsCaptured();
 

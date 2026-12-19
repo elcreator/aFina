@@ -35,7 +35,8 @@
                 <td>{{ $c['managed_by'] }}</td>
                 <td>{{ $ui->t($c['has_credentials'] ? 'ui_credentials_present' : 'ui_credentials_missing') }}</td>
                 <td><a href="{{ $ui->url(['tab' => 'mappings', 'connection' => $c['id']]) }}">{{ $ui->t('tab_mappings') }}</a>
-                    @if($canManage)<div><a href="{{ $ui->url(['tab' => 'connections', 'edit' => $c['id']]) }}">{{ $ui->t('ui_connection_edit') }}</a></div>@endif</td>
+                    @if($canManage)<div><a href="{{ $ui->url(['tab' => 'connections', 'edit' => $c['id']]) }}">{{ $ui->t('ui_connection_edit') }}</a></div>@endif
+                    @if(($c['links'] ?? []) !== [])<div>@include('aFina::manager.partials.links', ['links' => $c['links']])</div>@endif</td>
             </tr>
         @endforeach
         </tbody>
@@ -80,6 +81,8 @@
                     @endif
                     <div class="af-fields">
                         @foreach($edit['fields'] as $field)
+                            {{-- Shown only where an earlier version stored a mode unlike the environment. --}}
+                            @continue(($edit['provider']['repeats_environment'] ?? false) && $field['key'] === 'environment' && ($field['value'] ?? null) === $ec['environment'])
                             @unless($field['secret'])
                                 @include('aFina::manager.partials.connection-field', ['field' => $field])
                             @endunless
@@ -97,7 +100,7 @@
                         </div>
                     @endif
                     <div class="af-form">
-                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                        <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                         <button type="submit" class="af-btn">{{ $ui->t('ui_connection_save') }}</button>
                     </div>
                 </form>
@@ -106,11 +109,34 @@
                 <h3>{{ $ui->t('ui_oauth_title') }}</h3>
                 <p>{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_connected' : 'ui_oauth_not_connected') }}</p>
                 @if($ec['status'] !== 'disabled')
-                    <form class="af-form" method="post" action="{{ $ui->action('connections/oauth/connect') }}">
+                    {{-- A window of its own: the module is shown in the manager's frame, and providers refuse to be framed.
+                         With window.open() blocked, the form opens the same target as a tab. --}}
+                    <form class="af-form" id="af-oauth-connect" method="post" target="afina-oauth" action="{{ $ui->action('connections/oauth/connect') }}"
+                        data-connection="{{ $ec['id'] }}" data-card="{{ $ui->url(['tab' => 'connections', 'edit' => $ec['id']]) }}">
                         @include('aFina::manager.partials.form')
                         <input type="hidden" name="connection" value="{{ $ec['id'] }}">
                         <button type="submit" class="af-btn">{{ $ui->t($edit['oauth']['connected'] ? 'ui_oauth_reconnect' : 'ui_oauth_connect') }}</button>
                     </form>
+                    <p class="af-note">{{ $ui->t('ui_oauth_window') }}</p>
+                    <script>
+                        (function () {
+                            var started = false, form = document.getElementById('af-oauth-connect');
+                            form.addEventListener('submit', function () {
+                                started = true;
+                                var opened = window.open('', this.target, 'popup,width=760,height=820');
+                                if (opened) opened.focus();
+                            });
+                            if (!window.BroadcastChannel) return;
+                            // Only the page that started the connect answers: another tab may hold an unsaved form.
+                            var channel = new BroadcastChannel('afina-oauth');
+                            channel.onmessage = function (e) {
+                                var done = e.data || {};
+                                if (!started || done.connection !== form.dataset.connection || !/^[a-z_]+$/.test(done.outcome || '')) return;
+                                channel.postMessage({seen: done.connection});
+                                setTimeout(function () { location.replace(form.dataset.card + '&oauth=' + done.outcome); }, 100);
+                            };
+                        })();
+                    </script>
                 @endif
                 @if(($oauth['callback'] ?? '') !== '')
                     <div class="af-form">
@@ -118,6 +144,9 @@
                         <button type="button" class="af-btn is-plain" onclick="navigator.clipboard.writeText(document.getElementById('af-oauth-callback').value)">{{ $ui->t('ui_oauth_copy') }}</button>
                     </div>
                     <p class="af-note">{{ $ui->t('ui_oauth_redirect_note') }}</p>
+                    @if($edit['oauth']['redirect_moved'] ?? false)
+                        <p class="af-note">{{ $ui->t('ui_oauth_redirect_moved') }}</p>
+                    @endif
                     @if($oauth['local'])
                         <p class="af-note">{{ $ui->t('ui_oauth_localhost') }}</p>
                     @endif
@@ -149,7 +178,7 @@
                         <input type="hidden" name="action" value="delete">
                         <input type="hidden" name="connection" value="{{ $ec['id'] }}">
                         <input type="hidden" name="expected_revision" value="{{ $ec['config_revision'] }}">
-                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                        <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                         <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_connection_confirm_delete') }}</label>
                         <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_connection_delete') }}</button>
                     </form>
@@ -168,10 +197,26 @@
                     <label>{{ $ui->t('ui_environment') }}
                         <select name="environment">@foreach($add['environments'] as $environment)<option value="{{ $environment }}">{{ $environment }}</option>@endforeach</select>
                     </label>
-                    <label>{{ $ui->t('ui_account') }}<input type="text" name="account" maxlength="191"></label>
+                    @php
+                        // The browser checks the provider's account form before posting; the server checks it again.
+                        $accountPattern = $add['account_pattern'] ?? '';
+                        $accountHelp = $add['account_help'] ?? '';
+                    @endphp
+                    {{-- A provider whose own setting names the account is not asked twice. --}}
+                    @if(($add['account_field'] ?? '') === '')
+                    <label>
+                        <span>{{ $ui->t('ui_account') }} <span class="af-small">({{ $ui->t($accountPattern !== '' && !($add['deferred_account'] ?? false) ? 'ui_required' : 'ui_optional') }})</span></span>
+                        <input type="text" name="account" maxlength="191"
+                            @if($accountPattern !== '') pattern="{{ $accountPattern }}" @unless($add['deferred_account'] ?? false) required @endunless @endif
+                            @if($accountHelp !== '') title="{{ $accountHelp }}" @endif>
+                        @if($accountHelp !== '')<span class="af-small">{{ $accountHelp }}</span>@endif
+                    </label>
+                    @endif
                     @foreach($add['fields'] as $field)
+                        {{-- The Environment above is this setting too. --}}
+                        @continue(($add['repeats_environment'] ?? false) && $field['key'] === 'environment')
                         @unless($field['secret'])
-                            @include('aFina::manager.partials.connection-field', ['field' => $field])
+                            @include('aFina::manager.partials.connection-field', ['field' => $field, 'creating' => true])
                         @endunless
                     @endforeach
                 </div>
@@ -181,13 +226,17 @@
                     <div class="af-fields">
                         @foreach($add['fields'] as $field)
                             @if($field['secret'])
-                                @include('aFina::manager.partials.connection-field', ['field' => $field])
+                                @include('aFina::manager.partials.connection-field', ['field' => $field, 'creating' => true])
                             @endif
                         @endforeach
                     </div>
                 @endif
+                @if(($add['oauth'] ?? false) && ($oauth['callback'] ?? '') !== '')
+                    <label>{{ $ui->t('ui_oauth_redirect_uri') }}<input type="text" class="af-wide" readonly value="{{ $oauth['callback'] }}">
+                        <span class="af-small">{{ $ui->t('ui_oauth_redirect_note') }}</span></label>
+                @endif
                 <div class="af-form">
-                    <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" maxlength="500"></label>
+                    <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
                     <button type="submit" class="af-btn">{{ $ui->t('ui_connection_create') }}</button>
                     <a href="{{ $ui->url(['tab' => 'connections']) }}">{{ $ui->t('ui_connection_close') }}</a>
                 </div>

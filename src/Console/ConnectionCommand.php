@@ -21,6 +21,7 @@ abstract class ConnectionCommand extends Command
     public const COMMANDS = [
         ConnectionCreateCommand::class, ConnectionUpdateCommand::class, ConnectionCredentialsCommand::class, ConnectionDisableCommand::class,
         ConnectionEnableCommand::class, ConnectionDeleteCommand::class, ConnectionTestCommand::class,
+        ConnectionChoicesCommand::class,
     ];
 
     /** @var resource|null where secrets are read from; standard input when null */

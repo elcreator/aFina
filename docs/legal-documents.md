@@ -47,7 +47,7 @@ issuing package reports and refuses to let issued evidence change. See
   restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status actors and
   reasons, and removes visual renderings.
 - **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
-  and reasons on the manager pages and the downloads. Agents (`afina.documents`) never get recipient data or files.
+  and reasons on the manager pages and the downloads. Agents (`afina.document.list`) never get recipient data or files.
 
 ## Deadlines
 
@@ -77,7 +77,7 @@ that knows them, and so does the responsibility for the date. aFina keeps it, wa
   UTC, basis), never a person, the legal number or the waiver's reason. aFina sends no e-mail: subscribers decide what
   an event means for them.
 - **Where to look.** The Documents tab filters by approaching or overdue deadlines and shows each document's
-  deadlines with their state; its tab carries the number of documents with an overdue one. `afina.documents` takes
+  deadlines with their state; its tab carries the number of documents with an overdue one. `afina.document.list` takes
   `deadline=approaching|overdue`. Both lists go by the clock, so they are right even before the watcher ran.
 - **Privacy.** An erasure removes the reason of a waiver, and a waiver of a restricted document keeps none; the
   manager who waived (`manager:<id>`) stays. The reason and the manager show on the manager pages only, never to

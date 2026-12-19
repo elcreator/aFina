@@ -9,7 +9,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.delivery.show')]
+#[Name('afina.delivery.get')]
 #[Description('Read-only. One delivery in detail: attempts, timings, error, error code, translated remedy, operator actions so far, and the event in its minimised observe view (id, status, amount, currency, time). Raw payloads and receipts are never shown.')]
 #[IsReadOnly]
 class DeliveryShowTool extends AfinaTool
@@ -25,7 +25,7 @@ class DeliveryShowTool extends AfinaTool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'delivery' => $schema->string()->description('Delivery id from afina.deliveries')->required(),
+            'delivery' => $schema->string()->description('Delivery id from afina.delivery.list')->required(),
         ];
     }
 }

@@ -35,7 +35,7 @@ To send the history, load it explicitly. `OrderBackfill` publishes `OrderCreated
 `baseline_id` that has no revision in aFina (without a baseline: up to the highest id when the run starts);
 soft-deleted orders are left out. Filters: creation period (`from`/`to`, whole days), status codes and order ids.
 A dry run only counts the orders and lists the consumers that would get them (by the environments of those orders). A run is one background job
-(`afina.scommerce.backfill`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
+(`afina.scommerce.backfill.run`, run by `afina:jobs:drain`) that works in batches of 200 with its progress stored; it
 continues in the next drain run after about 50 seconds. Only one run at a time: a second start is refused until
 the first ends or is cancelled. A cancel stops it between two batches. An order already sent has a revision and is
 skipped, so a repeated run sends nothing twice; an order that fails is counted as an error and left for the next run.
@@ -46,8 +46,8 @@ skipped, so a repeated run sends nothing twice; an order that fails is counted a
 - **CLI**: `php artisan afina:scommerce:backfill --from=2025-01-01 --to=2025-12-31 --status=1 --status=2 --dry-run`;
   without `--dry-run` it asks and starts (`--force` skips the question, `--reason` is kept with the run), `--show`
   reports progress, `--cancel` stops it, `--id=` limits it to order ids.
-- **AI agents**: `afina.scommerce.backfill` (destructive: `dry_run=true` counts; a start needs `reason` and
-  `confirm=true`; `cancel=true` stops) and `afina.scommerce.backfill_status`.
+- **AI agents**: `afina.scommerce.backfill.run` (destructive: `dry_run=true` counts; a start needs `reason` and
+  `confirm=true`; `cancel=true` stops) and `afina.scommerce.backfill.get`.
 
 What a consumer gets: one `OrderCreated` per order, with the usual snapshot payload plus `"backfill": true` at the
 top level of the payload, so it can treat history apart (an ERP connector may skip customer emails or stock moves,
@@ -320,6 +320,49 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   card, are refused. Known limit: sCommerce picks the
   order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
   button.
+
+## Payments the shop takes itself
+
+sCommerce has payment methods of its own, such as cash, bank transfer or its own gateways, and they work without aFina.
+aFina turns the money they bring into the same `PaymentCaptured` a payment through aFina makes, so accounting and ERP
+connectors see every paid order. It needs no setup; `scommerce.shop_payments` in `config/aFina.php` switches it off.
+
+**What counts.** Every captured row of the sCommerce payments ledger that aFina did not write:
+
+| In sCommerce | The ledger row |
+| --- | --- |
+| The order's payment status set to Paid, or "Paid" for several orders | provider `manual` |
+| "Record payment" on the order, also for a part of the total | provider is the method's name |
+| A method that settles the order on a status (`settle_on_statuses`) | provider is the method's name |
+| A gateway of sCommerce | provider is the gateway's key |
+
+It is an [internal payment](finance.md#internal-payment-sources) of the source `scommerce` with the reference
+`ledger:<row id>`. The sCommerce ledger gets no second row. A refund, a payment marked unpaid again and returned
+packaging (`container_deposit`) make no event; the order's new payment status still arrives as `OrderUpdated`.
+
+**How it was paid.** `method_code` is the checkout key sCommerce has, the same as `payment_method.code` of the order
+snapshot, so one mapping serves both:
+
+- An order marked paid has the method the customer chose, because sCommerce stores nothing else. When a customer who
+  chose a transfer paid in cash, record the money with the form below instead of setting the status.
+- A row of another sCommerce method than the order's has that method.
+- An order without a method, or with an aFina method but paid past aFina, has the code `manual`. Map it, or the
+  connectors that need a mapping wait for it.
+- A sale on credit is not a payment: the order stays unpaid and nothing is sent until the money arrives. A connector
+  may act on the order itself, as aZoho does with the trigger `on_order` for the method.
+
+**Choosing how it was paid.** On an order with something left to pay, aFina adds the form *How was it paid?* below the
+payments: an amount (the balance due at first), *Paid with* and a note. It is for managers with sCommerce's permission
+`scommerce_payment_record`. The list has the order's own method first, then the other active methods of the shop, then
+`scommerce.manual_methods` from `config/aFina.php` (`cash`, `card`, `cheque`). aFina's methods and gift cards are not in
+it, because they record their money themselves. The payment gets the chosen code as `method_code`; map `cheque` and the
+others in your connectors like any method. The money becomes a normal row of the sCommerce ledger, with the method's name
+as its provider. Known limits: how money already recorded was paid cannot be changed, and sCommerce's own
+"Record return" counts only money received by the order's own method.
+
+**When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
+run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a
+payment made in the first minute is not taken for an old one. What is paid while the option is off is not sent later.
 
 ## Video
 
