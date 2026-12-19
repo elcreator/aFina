@@ -1,0 +1,173 @@
+# Provider settlements
+
+A shop sells for €120 and the bank gets €116.22, often together with the money of other sales and weeks later. The payment
+provider keeps the account in between: fees, refunds, chargebacks, reserves and conversions move its balance, and a payout
+empties it. aFina records these movements and checks, per balance and currency:
+
+    opening balance + movements = closing balance
+
+There is no tolerance. A cent nobody explains is shown for review.
+
+It is optional. A payment package registers a `SettlementSource`; without one everything works as before. aFina has no
+source of its own yet, see [What is not covered](#what-is-not-covered).
+
+aFina only reads here. No movement becomes a payment, a sale or an event: a payout is money that was sold already.
+
+## Movements
+
+A `SettlementEntry` is one movement of one balance, found again by provider, connection, environment, account and the
+provider's id.
+
+- **Amounts** are `Money` in minor units, signed: into the balance is positive, out of it negative. `amount` is gross,
+  `net` is by how much the balance moved, when the provider says so.
+- **Fees** are a list of `PaymentFee`, as for payments. `[]` says that there are none. A fee nobody told is
+  `Unavailable`, and no total is made of it. A fee given back has the direction `returned`. A fee that is a movement by
+  itself has the kind `fee`.
+- **Dates.** `postedAt` is the moment the balance moved and says which period it belongs to. `date` is the calendar day of
+  the event and `availableOn` the day the money can be paid out.
+- **Kinds**: `charge`, `refund`, `refund_reversal`, `dispute`, `dispute_reversal`, `fee`, `reserve_hold`,
+  `reserve_release`, `conversion`, `payout`, `payout_reversal`, `topup`, `adjustment`, `other`. `providerType` keeps the
+  provider's own code. What has no kind is `other`: it counts, and the accountant says what it is.
+- **Payout.** An id says which payout carried the movement, `null` that none did yet, `Unavailable` that the provider does
+  not tell. A payout is checked against its movements only when it is `itemized`, so that all of them are reported.
+- **Transfers.** Both sides of a conversion have one `transfer` key and their own currency, and each currency adds up by
+  itself. The same goes for a reserve that is a balance of its own; give it a `balance` code. When the provider shows
+  one balance only, its holds and releases are movements without a key.
+- **Reversals** name what they take back with `reverses`, in whatever order both arrive.
+- **References** are ids such as `charge`, `refund` or `dispute`. No names, addresses or texts of customers.
+
+For the value of a conversion in the books, record it with `Fx\FxRegistry` too, with the movement's id as its event key;
+see [Foreign exchange](foreign-exchange.md). Here `original` and `rate` are kept as the provider quoted them and not
+compared.
+
+```php
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentFee;
+use Elcreator\aFina\Settlement\SettlementEntry;
+
+$entry = new SettlementEntry(
+    sourceId: 'txn_1',
+    kind: SettlementEntry::CHARGE,
+    amount: new Money(12000, 'EUR'),
+    postedAt: '2027-01-05T12:00:00.000Z',
+    fees: [new PaymentFee(new Money(378, 'EUR'))],
+    net: new Money(11622, 'EUR'),
+    payout: 'po_1',
+    references: ['charge' => 'ch_1'],
+);
+```
+
+## The source
+
+```php
+use Elcreator\aFina\Settlement\SettlementSources;
+
+$this->app->afterResolving(SettlementSources::class, static fn (SettlementSources $sources) => $sources->get('example') === null
+    && $sources->add(new ExampleSettlementSource()));
+```
+
+`movements(SettlementRequest $request)` answers with a `SettlementPage`: the movements, `asOf`, the cursor of the next page
+and, on any page, a `SettlementBalance` per balance and currency. The package uses its own connection and credentials.
+
+- Report every movement posted in the period, whatever its kind. One of another period may be reported too, such as one a
+  payout carried.
+- `asOf` is up to when the provider's data was complete. A reading from before the end of the period is partial.
+- Set `complete: false` when a row or an amount cannot be read. Throw when the provider cannot be asked.
+- A balance the provider does not tell is `Unavailable`. Do not calculate it from the movements: it would always fit.
+
+```php
+use Elcreator\aFina\Settlement\SettlementImporter;
+use Elcreator\aFina\Settlement\SettlementScope;
+
+$statement = $this->app->make(SettlementImporter::class)->import(
+    new SettlementScope('example', 'live', $connectionId, $merchantId), '2027-01-01T00:00:00.000Z', '2027-02-01T00:00:00.000Z');
+
+$statement->line('EUR')?->state; // balanced, difference or unknown
+```
+
+Run it from a task of the package, outside a database transaction. Choose periods that follow each other, such as days or
+months in the time zone of the provider's statement, and read each one again for a while. Every distinct period is a statement with its own
+reviews, so a window that moves every day makes many.
+
+## Reading again
+
+- The same movement again changes nothing, in a repeated page as in another period.
+- What was unknown and is told now is added. What a report leaves out stays known.
+- A report that contradicts what is recorded takes effect at once, since the provider keeps its own balance. The old values
+  stay in the history and a person is told. Amount, fees and net go together: a new amount never keeps the old fee.
+- A report older than the newest one is kept as evidence only.
+- A movement that a newer complete reading lacks is not deleted. It counts until a person says that the provider took it
+  back.
+- Each reading is recorded with its balances. The newest complete one applies, and a partial one after it does not undo it.
+
+`SettlementQueries` reads statements, movements, payouts, reversals and the history. A statement is calculated from the
+recorded movements every time.
+
+## Reviews
+
+Open questions are in the **Reviews** tab as *Settlements of payment providers* (`settlement`), one per balance and
+currency of a period. They close by themselves once nothing is open, or by a decision.
+
+| Code | Meaning | Decisions |
+| --- | --- | --- |
+| `SETTLEMENT_PARTIAL` | no reading got the whole period | the accountant handles it |
+| `SETTLEMENT_BALANCE_UNKNOWN` | the opening or closing balance was not told | the same |
+| `SETTLEMENT_MOVEMENT_UNKNOWN` | neither fees nor net of a movement are known | the same |
+| `SETTLEMENT_DIFFERENCE` | the closing balance is not what the movements make | explain it, or the accountant handles it |
+| `SETTLEMENT_OPENING_GAP` | the period does not begin where the one before ended | the same |
+| `SETTLEMENT_NET_VARIANCE` | gross less fees is not the net | the same |
+| `SETTLEMENT_FEE_UNKNOWN` | the fees of a movement are not known, its net is | the accountant handles it |
+| `SETTLEMENT_PAYOUT_VARIANCE` | an itemized payout is not what it carried | explain it, or the accountant handles it |
+| `SETTLEMENT_TRANSFER_OPEN` | a conversion or move lacks a side, or a move within one currency does not add up | the same |
+| `SETTLEMENT_NOT_LISTED` | a newer reading lacks a movement | the same, or the provider took it back |
+| `SETTLEMENT_CORRECTED` | a movement was reported with other values | explain it, or the accountant handles it |
+
+A decision changes no amount: an explained difference stays a difference in the statement. It holds as long as the numbers
+do. Only *The provider took them back* makes movements count no more, until they are reported again. A reading that was killed
+is reported with the next reading of the account.
+
+## What the providers document
+
+Read on 2026-12-20. The Stripe and PayPal packages read none of these reports yet. They keep
+the fee of a capture or refund where the notification or lookup has one.
+
+**Stripe**
+
+- A [balance transaction](https://docs.stripe.com/api/balance_transactions/object) has `amount`, `fee`, `fee_details` and
+  `net` in minor units of the balance's currency, with `net` = `amount` - `fee`. `created`, `available_on`, `source`,
+  `exchange_rate`, `type` and `reporting_category` fit `postedAt`, `availableOn`, `references`, `rate`, `kind` and
+  `providerType`; `balance_type` fits `balance`. `exchange_rate` applies to minor units, so it has to be quoted anew for
+  currencies with different decimals.
+- The [type](https://docs.stripe.com/reports/balance-transaction-types) `adjustment` covers disputes, dispute reversals and
+  failed refunds, so the [reporting category](https://docs.stripe.com/reports/reporting-categories) decides the kind.
+  A reserve is a debit (`reserved_funds`) and a credit of the reserve balance (`reserve_hold`).
+- The [list](https://docs.stripe.com/api/balance_transactions/list) names what a payout carried for automatic payouts only.
+  `reconciliation_status` of a [payout](https://docs.stripe.com/api/payouts/object) says when: `completed` is
+  `itemized: true`. For manual payouts Stripe [cannot tell](https://docs.stripe.com/payouts/reconciliation).
+- Opening and closing balances are in the [balance summary report](https://docs.stripe.com/reports/balance), per currency
+  and including pending and reserved funds. A day is complete there by noon of the next one.
+
+**PayPal**
+
+- [Transaction search](https://developer.paypal.com/docs/api/transaction-search/v1/) lists up to 31 days per request. A
+  transaction can take three hours to appear, so `last_refreshed_datetime` fits `asOf`.
+- `transaction_id` is not unique there: one that moves the balance and one that does not can share it. Ask for
+  balance-affecting records only.
+- `fee_amount` has a value only when a fee was applied and processed. Whether a missing one means no fee is for the package to
+  decide from the [event code](https://developer.paypal.com/docs/reports/reference/tcodes/); where it cannot, the fee is
+  unknown.
+- The event codes name conversions (T02xx), withdrawals (T04xx), chargebacks and their reversals (T12xx) and reserves
+  (T2103, T2104). `paypal_reference_id` names the related transaction.
+- The balances call tells the total, available and withheld balance at a moment, which can be up to three hours late too.
+  The [settlement report](https://developer.paypal.com/docs/reports/sftp-reports/settlement-report/) has beginning and
+  ending balances per currency, for merchants PayPal approved for it.
+- Neither lists what a withdrawal carried, so membership is `Unavailable`.
+
+## What is not covered
+
+- No package reports settlements yet, and no real account was read. The tests use a made-up report.
+- Nothing reads periods on a schedule, and the manager shows the reviews but no statement.
+- A payout is not matched with the deposit at the bank or in the accounting system.
+- A conversion is not compared with its rate, and the amounts of a movement and its reversal are not compared.
+- Nothing is posted to any books, and which account a fee or a reserve belongs to is for the accountant.
+- Records have no automatic deletion, and rolling the migration back leaves them.

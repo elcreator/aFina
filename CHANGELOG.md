@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: provider settlements. A payment package can report with `Settlement\SettlementSource` what moved its account at the
+  provider: charges, refunds, fees, chargebacks, reserves, conversions and payouts. aFina records each movement once, keeps
+  every correction, and checks per balance and currency that the opening balance and the movements make the closing one, to
+  the cent. Unknown fees are never zero. What does not fit, is missing or was read in part waits in the Reviews tab
+  (*Settlements of payment providers*). Nothing becomes a payment or an event. No package reports settlements yet. See
+  [Provider settlements](docs/settlements.md).
+  Upgrade note: run the migrations (five new tables).
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
