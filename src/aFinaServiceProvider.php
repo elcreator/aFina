@@ -287,11 +287,11 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(IssuerRegistry::class);
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
             $app->make(IssuerRegistry::class),
-            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.documents.issuers.rules'),
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryOperations::class),
             $app->make(CheckpointRepository::class),
-            (int) $app['config']->get('cms.settings.' . self::NAME . '.delivery.lease_seconds', 300),
+            max((int) $app['config']->get('cms.settings.' . self::NAME . '.delivery.lease_seconds', 300), (int) $app['config']->get('cms.settings.' . self::NAME . '.operations.lease_seconds', 300)),
             self::logger($app),
         ));
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(IssuerReviews::KEY) === null

@@ -7,8 +7,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Which service issues the documents of an order (Documents\Issuers\DocumentIssuers): one row per order, and the
- * operator decisions about it, append-only. Existing orders get their row at their first question, so nothing is
+ * Which service issues the documents of an order (Documents\Issuers\DocumentIssuers): one row per order, the
+ * deliveries other services ended because of it, and the operator decisions about it, append-only. Existing orders get their row at their first question, so nothing is
  * filled here. Idempotent, no foreign keys and a no-op down(), for the same reasons as the kernel tables migration.
  */
 return new class extends Migration {
@@ -38,6 +38,16 @@ return new class extends Migration {
 
                 $table->unique(['environment', 'source', 'local_type', 'local_id'], 'afina_document_issuers_order');
                 $table->index(['state', 'created_at'], 'afina_document_issuers_open');
+            });
+        }
+
+        // Deliveries that were told the order is another service's: a reassignment runs them again.
+        if (!Schema::hasTable('afina_document_issuer_skips')) {
+            Schema::create('afina_document_issuer_skips', function (Blueprint $table) {
+                $table->char('issuer_id', 36);
+                $table->char('delivery_id', 36);
+
+                $table->primary(['issuer_id', 'delivery_id']);
             });
         }
 

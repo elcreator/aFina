@@ -406,9 +406,9 @@ return [
     'review_issuer_nobody' => 'No service issues',
     'review_issuer_nobody_confirm' => 'No service issues an invoice for this order, also later. Choose it only when the order needs none or has one from elsewhere.',
     // What to do while it is not decided who issues; also shown on the waiting deliveries.
-    'remedy_issuer_not_chosen' => 'Set documents.issuers.rules in the aFina settings, so the waiting orders are decided at once, or choose the service for this order in Reviews.',
-    'remedy_issuer_rules_invalid' => 'Correct documents.issuers.rules in the aFina settings (afina:documents:issuers lists the mistakes). No new order gets an invoice until then.',
-    'remedy_issuer_no_rule' => 'Add a rule for such orders to documents.issuers.rules, or choose the service for this order in Reviews.',
+    'remedy_issuer_not_chosen' => 'Set document_issuers.rules in the aFina settings, so the waiting orders are decided at once, or choose the service for this order in Reviews.',
+    'remedy_issuer_rules_invalid' => 'Correct document_issuers.rules in the aFina settings (afina:documents:issuers lists the mistakes). No new order gets an invoice until then.',
+    'remedy_issuer_no_rule' => 'Add a rule for such orders to document_issuers.rules, or choose the service for this order in Reviews.',
     'remedy_issuer_no_country' => 'Complete the country in the order (a two-letter code such as SK), or choose the service for this order in Reviews.',
     'remedy_issuer_fact_missing' => 'Complete the order, change the rule, or choose the service for this order in Reviews.',
     'remedy_issuer_unclear' => 'Complete the order with what the service asks for, or choose the service for this order in Reviews.',

@@ -213,7 +213,7 @@ it('lists every page of the integration series on its contents page, each with s
     $contents = (string) file_get_contents(afinaPath('docs/integration/README.md'));
     $pages = array_filter(AFINA_DOCS, static fn (string $d) => (bool) preg_match('#^docs/integration/(?!README)#', $d));
 
-    expect(count($pages))->toBe(6);
+    expect(count($pages))->toBe(7);
 
     foreach ($pages as $page) {
         $text = (string) file_get_contents(afinaPath($page));

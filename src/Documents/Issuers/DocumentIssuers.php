@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Delivery\CurrentDelivery;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\Parking;
@@ -23,7 +24,7 @@ use Psr\Log\NullLogger;
  * trigger has fired, before the first write to its service and before every later attempt to create a document.
  *
  * The first claim fixes the owner, whichever service asks: the service that already has a document of the order, else
- * the first matching rule (`documents.issuers.rules`), else the only service there is. From then on rules, addresses,
+ * the first matching rule (`document_issuers.rules`), else the only service there is. From then on rules, addresses,
  * disabled connections and time change nothing; only assign() does, while no document exists. An order nobody can be
  * chosen for stays unresolved, one item in the reviews, and is decided again at every later claim.
  */
@@ -31,6 +32,7 @@ final class DocumentIssuers
 {
     private const TABLE = 'afina_document_issuers';
     private const ACTIONS = 'afina_document_issuer_actions';
+    private const SKIPS = 'afina_document_issuer_skips';
 
     /** A claim blocks a reassignment at least this long: the owner may be writing to its service right now. */
     public const MIN_CLAIM_SECONDS = 900;
@@ -39,8 +41,9 @@ final class DocumentIssuers
     private LoggerInterface $logger;
 
     /**
-     * @param \Closure(): mixed $rules reads `documents.issuers.rules`
-     * @param int $leaseSeconds the delivery lease; a claim counts as running for twice as long, at least MIN_CLAIM_SECONDS
+     * @param \Closure(): mixed $rules reads `document_issuers.rules`
+     * @param int $leaseSeconds the longer of the delivery and operation leases; a claim counts as running for twice as
+     *                          long, at least MIN_CLAIM_SECONDS
      */
     public function __construct(
         private IssuerRegistry $registry,
@@ -94,8 +97,8 @@ final class DocumentIssuers
             $row = $this->store($identity, $this->resolve($order, $identity), $provider, $connectionId, $actor, $row === null);
         }
 
-        if (is_object($row) && $row->state === IssuerAssignment::ASSIGNED && $row->provider === $provider) {
-            $row = $this->touch($row, $provider, $connectionId);
+        if (is_object($row) && $row->state === IssuerAssignment::ASSIGNED) {
+            $row = $this->answered($row, $provider, $connectionId);
         }
 
         return $this->decision($identity, $provider, (array) $row);
@@ -147,6 +150,8 @@ final class DocumentIssuers
         $actor = trim($actor);
         $reason = trim($reason);
 
+        $why = $reason === '' ? 'document issuer assigned' : $reason;
+
         if ($actor === '' || strlen($actor) > 64) {
             throw new \InvalidArgumentException('An operator id is 1 to 64 bytes.');
         }
@@ -156,7 +161,7 @@ final class DocumentIssuers
         }
 
         $db = $this->db();
-        $row = $db->transaction(function () use ($db, $order, $provider, $actor, $reason, $openOnly) {
+        $row = $db->transaction(function () use ($db, $order, $provider, $actor, $reason, $why, $openOnly) {
             $now = Carbon::now();
             // A row to lock when no service asked yet; a refusal below rolls it back.
             $db->table(self::TABLE)->insertOrIgnore(self::values(self::unresolved(IssuerDecision::NOT_CHOSEN, '')) + $order->toArray()
@@ -175,7 +180,10 @@ final class DocumentIssuers
                 throw new IssuerException("{$row->provider} may be issuing for this order right now; try again after {$busyUntil->toDateTimeString()}.");
             }
 
-            if ($this->deliveryRunning($db, $order, $now)) {
+            $skipped = $db->table(self::SKIPS)->where('issuer_id', $row->id)->pluck('delivery_id')->map(static fn ($id) => (string) $id)->all();
+
+            // It was told that the order is not its own and ends after this transaction looked for those that did.
+            if ($skipped !== [] && $db->table('afina_deliveries')->whereIn('id', $skipped)->where('status', DeliveryStatus::RUNNING)->where('lease_until', '>', $now)->exists()) {
                 throw new IssuerException('A delivery of this order is running now; try again in a minute.');
             }
 
@@ -194,12 +202,15 @@ final class DocumentIssuers
                 'created_at' => $now,
             ]);
             // In the transaction: an ended delivery has no recheck that would find the new owner later.
-            $this->deliveries->requeueSkipped($order->subject(), IssuerDecision::SKIPPED, $actor, $reason === '' ? 'document issuer assigned' : $reason);
+            $this->deliveries->requeueSkipped($skipped, $actor, $why);
+            $db->table(self::SKIPS)->where('issuer_id', $row->id)->delete();
 
             return $this->row($order);
         }, 3);
 
         $this->wake($order->issuerSubject());
+        // Those that waited longer than `delivery.park.max_days`: dead, but still listed under what they waited for.
+        $this->deliveries->retryCode('PARKED_EXPIRED', $actor, $why, null, $order->issuerSubject());
 
         return IssuerAssignment::fromRow($row);
     }
@@ -309,12 +320,12 @@ final class DocumentIssuers
         $rules = $this->rules($environment);
 
         if ($rules->errors !== []) {
-            return self::unresolved(IssuerDecision::RULES_INVALID, 'documents.issuers.rules: ' . implode('; ', $rules->errors) . '.');
+            return self::unresolved(IssuerDecision::RULES_INVALID, 'document_issuers.rules: ' . implode('; ', $rules->errors) . '.');
         }
 
         if ($rules->rules === []) {
             return count($active) === 1 ? self::assigned($active[0], 'only') : self::unresolved(IssuerDecision::NOT_CHOSEN,
-                "Several services issue documents in the {$environment} environment (" . implode(', ', $active) . ') and documents.issuers.rules does not choose between them.');
+                "Several services issue documents in the {$environment} environment (" . implode(', ', $active) . ') and document_issuers.rules does not choose between them.');
         }
 
         $refused = [];
@@ -476,35 +487,27 @@ final class DocumentIssuers
         return $row;
     }
 
-    /** Marks the owner's claim, unless the order was given to another service since it was read. */
-    private function touch(object $seen, string $provider, string $connectionId): object
+    /**
+     * Remembers what the asking service is told, under the row lock, so a reassignment sees every answer given before
+     * it: the owner may write to its service from now on, and the delivery of another one ends without issuing.
+     */
+    private function answered(object $seen, string $provider, string $connectionId): object
     {
         $db = $this->db();
 
         return $db->transaction(function () use ($db, $seen, $provider, $connectionId) {
             $row = $db->table(self::TABLE)->where('id', $seen->id)->lockForUpdate()->first() ?? $seen;
-
-            if ($row->provider !== $provider) {
-                return $row;
-            }
-
             $now = Carbon::now();
-            $row->connection_id = $row->connection_id === '' ? $connectionId : $row->connection_id;
-            $db->table(self::TABLE)->where('id', $row->id)->update(['claimed_at' => $now, 'connection_id' => $row->connection_id, 'updated_at' => $now]);
+
+            if ($row->provider === $provider) {
+                $row->connection_id = $row->connection_id === '' ? $connectionId : $row->connection_id;
+                $db->table(self::TABLE)->where('id', $row->id)->update(['claimed_at' => $now, 'connection_id' => $row->connection_id, 'updated_at' => $now]);
+            } elseif (CurrentDelivery::id() !== null) {
+                $db->table(self::SKIPS)->insertOrIgnore(['issuer_id' => $row->id, 'delivery_id' => CurrentDelivery::id()]);
+            }
 
             return $row;
         }, 3);
-    }
-
-    /** One that asked before the lock could still end as "another service's order" after requeueSkipped() looked for those. */
-    private function deliveryRunning(DbConnection $db, OrderIdentity $order, Carbon $now): bool
-    {
-        $subject = $order->subject();
-
-        return $db->table('afina_deliveries')->where('status', DeliveryStatus::RUNNING)->where('lease_until', '>', $now)
-            ->whereIn('event_id', static fn ($q) => $q->select('event_id')->from('afina_events')
-                ->where('source', $subject->source)->where('source_entity_type', $subject->entityType)->where('source_entity_id', $subject->entityId))
-            ->exists();
     }
 
     /** @param array<string, mixed> $row a stored row or a decision of resolve() */

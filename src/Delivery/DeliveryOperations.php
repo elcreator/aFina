@@ -354,33 +354,30 @@ final class DeliveryOperations
     }
 
     /**
-     * Queues the deliveries of a subject's events again that ended without doing anything, with the receipt
-     * `['skipped' => $skipped]`: the reason they were skipped no longer holds. Joins the caller's transaction.
+     * Queues deliveries again that succeeded without doing their work, because the reason to skip it no longer holds.
+     * Others of the ids are left alone. Joins the caller's transaction.
      *
+     * @param list<string> $ids
      * @return int deliveries changed
      * @internal for the kernel (Documents\Issuers\DocumentIssuers)
      */
-    public function requeueSkipped(Subject $subject, string $skipped, string $actorId, string $reason): int
+    public function requeueSkipped(array $ids, string $actorId, string $reason): int
     {
         [$actorId, $reason] = self::operator($actorId, $reason);
         $db = $this->db();
 
-        return $db->transaction(function () use ($db, $subject, $skipped, $actorId, $reason) {
+        return $db->transaction(function () use ($db, $ids, $actorId, $reason) {
             $now = Carbon::now();
-            $ids = $db->table('afina_deliveries')->where('status', DeliveryStatus::SUCCEEDED)->where('remote_receipt->skipped', $skipped)
-                ->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
-                    ->where('source', $subject->source)->where('source_entity_type', $subject->entityType)->where('source_entity_id', $subject->entityId))
-                ->lockForUpdate()->pluck('id')->all();
             $changed = 0;
 
-            foreach (array_chunk($ids, 500) as $chunk) {
-                $changed += $db->table('afina_deliveries')->whereIn('id', $chunk)->where('status', DeliveryStatus::SUCCEEDED)
-                    ->update(self::requeued($now) + ['remote_receipt' => null, 'updated_at' => $now]);
-            }
+            foreach ($ids as $id) {
+                $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first(['consumer_id', 'status']);
 
-            if ($changed > 0) {
-                $this->record($db, '', '', self::REQUEUE_SKIPPED, DeliveryStatus::SUCCEEDED, $actorId, $reason, $now, $changed,
-                    self::scope(['subject' => $subject->key(), 'skipped' => $skipped]));
+                if ($row !== null && $row->status === DeliveryStatus::SUCCEEDED) {
+                    $db->table('afina_deliveries')->where('id', $id)->update(self::requeued($now) + ['remote_receipt' => null, 'updated_at' => $now]);
+                    $this->record($db, $id, (string) $row->consumer_id, self::REQUEUE_SKIPPED, (string) $row->status, $actorId, $reason, $now);
+                    $changed++;
+                }
             }
 
             return $changed;

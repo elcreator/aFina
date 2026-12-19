@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added: one service issues the invoices of an order. Packages that issue documents register a `DocumentIssuer` in
+  `IssuerRegistry` and ask `DocumentIssuers::claim()` before the first write to their service; aFina gives each order to
+  one of them, by `document_issuers.rules` (the buyer's country, delivery country, business or consumer, currency, domain),
+  and keeps the decision. With one such package nothing changes and no rules are needed. With several and no rules, no
+  invoice is issued for a new order until the rules or an operator say who does: one item per order in the Reviews tab.
+  Orders that already have a document stay with the service that issued it; an order with documents of two services is
+  shown as a conflict and nothing is cancelled. New commands: `afina:documents:issuers` (scheduled every minute) checks
+  the rules, `afina:documents:issuer` shows or changes the service of one order. See
+  [One invoicing service per order](docs/document-issuers.md) and, for packages,
+  [Issuing documents for orders](docs/integration/document-issuer.md).
+  Upgrade note: run the migrations (four new, empty tables). It takes effect for a package from the version that
+  registers itself; update all invoicing packages of a shop together, and set the rules before that when there are several.
 - Added: indexes for the lists, counters and last-task lookups of packages: `afina_operations_list` (`connection_id`,
   `scope`, `created_at`, `id`), `afina_jobs_last` (`job_type`, `deduplication_key`, `created_at`, `updated_at`) and
   `afina_deliveries_consumer_status` (`consumer_id`, `status`). The newest operations of a connection and the last task

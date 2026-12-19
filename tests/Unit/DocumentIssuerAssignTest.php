@@ -53,7 +53,7 @@ final class AfinaIssuingSubscriber implements EventSubscriberInterface
 
     public function handle(IntegrationEvent $event): DeliveryOutcome
     {
-        $decision = $this->issuers->claim(afinaIssuerOrder($event->source_entity_id), $this->provider);
+        $decision = $this->issuers->claim(afinaIssuerOrder(substr($event->source_entity_id, 4)), $this->provider);
         $this->meanwhile !== null && ($this->meanwhile)();
 
         if (($outcome = $decision->outcome()) !== null) {
@@ -83,9 +83,10 @@ beforeEach(function () {
         $subscriptions->register($this->consumers[$provider] = new AfinaIssuingSubscriber($provider, $this->issuers));
     }
 
+    // A payment has a subject of its own, not the order's.
     $this->pay = fn (string $id = '42') => $this->app->make(EventPublisher::class)->publish(IntegrationEvent::fromArray([
-        'event_id' => IntegrationEvent::newId(), 'event_type' => 'OrderPaid', 'schema_version' => 1, 'source' => 'scommerce',
-        'source_entity_type' => 'order', 'source_entity_id' => $id, 'occurred_at' => '2027-01-15T09:00:00.000Z',
+        'event_id' => IntegrationEvent::newId(), 'event_type' => 'ReceiptStored', 'schema_version' => 1, 'source' => 'scommerce',
+        'source_entity_type' => 'payment', 'source_entity_id' => 'pay-' . $id, 'occurred_at' => '2027-01-15T09:00:00.000Z',
         'recorded_at' => '2027-01-15T09:00:00.000Z', 'correlation_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'payload' => [],
     ]));
     $this->work = fn () => (new DeliveryWorker($subscriptions, new EventStore(), new Backoff(3, 30, 3600, static fn (int $min, int $max) => $max), new Heartbeat(), 60, 10))->run();
@@ -110,7 +111,7 @@ it('shows one review for an order two services wait for, and one of them issues 
         ->and($this->reviews->openCount())->toBe(1)
         ->and($item)->toMatchArray(['code' => 'ISSUER_NOT_CHOSEN', 'subject' => 'order:42', 'closable_by' => 'actions_only',
             'title' => 'No invoice is issued for order 42 yet: no service is chosen'])
-        ->and($item['remedy'])->toContain('documents.issuers.rules')
+        ->and($item['remedy'])->toContain('document_issuers.rules')
         ->and($item['details'])->toMatchArray(['environment' => 'test', 'country' => 'SK'])
         ->and(array_column($item['actions'], 'key'))->toBe(['assign.fakturoid', 'assign.zoho', 'nobody'])
         ->and($item['actions'][0]['label'])->toBe('Fakturoid issues')
@@ -129,21 +130,39 @@ it('shows one review for an order two services wait for, and one of them issues 
         ->and(fn () => $this->reviews->resolveWith($item['id'], 'assign.fakturoid', 'manager:5', ''))->toThrow(ReviewException::class);
 });
 
+it('runs a delivery again that waited longer than the park limit for the decision', function () {
+    ($this->pay)();
+    ($this->work)();
+    Carbon::setTestNow(Carbon::now()->addDays(91));
+    ($this->work)();
+    $expired = ($this->statuses)();
+
+    $this->issuers->assign(afinaIssuerIdentity(), 'fakturoid', 'manager:5', 'late');
+    ($this->work)();
+
+    expect($expired)->toBe(['fakturoid-orders' => 'dead', 'zoho-orders' => 'dead'])
+        ->and(($this->issued)())->toBe(['fakturoid' => 1, 'zoho' => 0]);
+});
+
 it('decides waiting orders by new rules after the next check, once per change', function () {
     ($this->pay)();
     ($this->work)();
-    $command = fn () => afinaRunCommand(new DocumentIssuersCommand(), [], $this->issuers, $this->app->make(IssuerRegistry::class));
+    $command = fn (array $options = []) => afinaRunCommand(new DocumentIssuersCommand(), $options, $this->issuers, $this->app->make(IssuerRegistry::class));
     $command();
     ($this->work)();
 
     [$code, $same] = $command();
+    $idle = ($this->work)()->claimed;
+    $command(['--wake' => true]);
+    $forced = ($this->work)()->claimed;
     AfinaIssuerRules::test(['match' => ['country' => 'SK'], 'provider' => 'fakturoid']);
     [, $changed] = $command();
     ($this->work)();
 
     expect($code)->toBe(0)
+        ->and([$idle, $forced])->toBe([0, 2])
         ->and(str_replace("\r\n", "\n", $same))->toBe("[afina:documents:issuers] live: fakturoid, zoho.\n[afina:documents:issuers] test: fakturoid, zoho.")
-        ->and($changed)->toContain('test: fakturoid, zoho; changed, waiting orders are decided again.')
+        ->and($changed)->toContain('test: fakturoid, zoho; waiting orders are decided again.')
         ->and(($this->issued)())->toBe(['fakturoid' => 1, 'zoho' => 0])
         ->and($this->reviews->openCount())->toBe(0);
 });
@@ -183,7 +202,7 @@ it('lets the new owner issue after a reassignment, though its delivery had ended
         ->and(($this->issued)())->toBe(['fakturoid' => 0, 'zoho' => 1])
         ->and(($this->statuses)())->toBe(['fakturoid-orders' => 'succeeded', 'zoho-orders' => 'succeeded'])
         ->and(DB::table('afina_document_issuer_actions')->value('reason'))->toBe('Fakturoid is being closed')
-        ->and(DB::table('afina_delivery_actions')->where('action', 'requeue_skipped')->value('affected'))->toBe(1);
+        ->and(DB::table('afina_delivery_actions')->where('action', 'requeue_skipped')->pluck('consumer_id')->all())->toBe(['zoho-orders']);
 });
 
 it('refuses a reassignment while the owner may be writing, has a document or has not finished creating one', function () {
@@ -298,7 +317,7 @@ it('is wired by the service provider: shipped rules are empty, the reviews are l
     $issuers = $this->app->make(DocumentIssuers::class);
 
     $undecided = $issuers->claim(afinaIssuerOrder(), 'zoho');
-    $this->app['config']->set('cms.settings.aFina.documents.issuers.rules.test', [['provider' => 'zoho']]);
+    $this->app['config']->set('cms.settings.aFina.document_issuers.rules.test', [['provider' => 'zoho']]);
 
     expect($undecided->code)->toBe('ISSUER_NOT_CHOSEN')
         ->and($this->app->make(ReviewSources::class)->get(IssuerReviews::KEY)->openCount())->toBe(1)
@@ -307,6 +326,6 @@ it('is wired by the service provider: shipped rules are empty, the reviews are l
         ->and(afinaScheduled($this->app, 'afina:documents:issuers')[0]->expression)->toBe('* * * * *');
 
     // A published config from before the update has no such setting.
-    $this->app['config']->set('cms.settings.aFina.documents', ['disk' => 'storage']);
+    $this->app['config']->set('cms.settings.aFina.document_issuers', null);
     expect($issuers->ruleErrors('test'))->toBe([]);
 });

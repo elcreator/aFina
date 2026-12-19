@@ -6,7 +6,7 @@ use Elcreator\aFina\Commerce\OrderCustomer;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 
 /**
- * The rules of `documents.issuers.rules` for one environment: an ordered list of
+ * The rules of `document_issuers.rules` for one environment: an ordered list of
  * `['match' => ['country' => ['SK', 'CZ'], 'buyer' => 'business'], 'provider' => 'fakturoid']`, first match wins.
  * Any mistake makes the whole list unusable ({@see $errors}): leaving out a rule would send its orders to another
  * service without a word.
