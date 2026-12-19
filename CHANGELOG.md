@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: an order with nothing to ship gets the delivery method *Electronically* (code `electronic`) instead of an empty
+  one, with the reason on each electronic line: `gift_card`, `subscription` or `digital`. Products of the type Virtual
+  are electronic; a Service is not, unless `scommerce.electronic_services` is on. Packages declare their lines with
+  `Commerce\ElectronicReasons`, templates print the text with `SCommerce\ElectronicDelivery`, and snapshots carry
+  `electronic_delivery` and `OrderLine::$electronicReason`. Older orders are read by the same rule without a write, a new
+  event or a changed fingerprint. Switch it off with `scommerce.electronic_delivery` = `off`. sCommerce needs no change.
+  See [Electronic delivery](docs/scommerce-adapter.md#electronic-delivery).
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund
