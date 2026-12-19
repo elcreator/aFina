@@ -3,10 +3,13 @@
 namespace Elcreator\aFina\Documents;
 
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Tax\TaxComponent;
+use Elcreator\aFina\Tax\TaxMath;
 
 /**
  * Totals of a document as the issuing system computed them; aFina computes no tax and keeps no lines.
- * Amounts are not negative: a credit note is told by its kind. `vatInTaxCurrency` and `exchangeRate`
+ * Totals are not negative: a credit note is told by its kind. A tax component may be, for a discount or a correction
+ * inside the document. `vatInTaxCurrency` and `exchangeRate`
  * are for a document in another currency than the one its VAT is reported in.
  */
 final readonly class DocumentTotals
@@ -21,6 +24,11 @@ final readonly class DocumentTotals
      * @param Money|null $vatInTaxCurrency the VAT total in the tax-reporting currency
      * @param array{rate: string, source: string, date: string, method?: string}|null $exchangeRate as the issuer applied it:
      *        units of the tax currency per unit of the document currency, its source (such as ECB), date and method
+     * @param list<TaxComponent>|null $taxComponents the document's taxes, one per tax: what the VAT breakdown cannot tell, such as
+     *        two taxes at 0 %, stacked or withheld ones; null when the issuer told nothing, empty when none applies
+     * @param Money|null $gross the total with the added taxes, before anything withheld, advances and deductions
+     * @param Money|null $withheld the taxes the customer keeps back
+     * @param string|null $taxRounding TaxMath::LINE or DOCUMENT as the issuer rounds; null when not known
      */
     public function __construct(
         public Money $total,
@@ -29,17 +37,27 @@ final readonly class DocumentTotals
         public array $vatBreakdown = [],
         public ?Money $vatInTaxCurrency = null,
         public ?array $exchangeRate = null,
+        public ?array $taxComponents = null,
+        public ?Money $gross = null,
+        public ?Money $withheld = null,
+        public ?string $taxRounding = null,
     ) {
-        foreach ([$total, $taxBase, $vat, $vatInTaxCurrency] as $money) {
+        foreach ([$total, $taxBase, $vat, $vatInTaxCurrency, $gross, $withheld] as $money) {
             if ($money !== null && $money->amount_minor < 0) {
                 throw new \InvalidArgumentException('Document totals are not negative; a credit note is told by its kind.');
             }
         }
 
-        foreach ([$taxBase, $vat] as $money) {
+        foreach ([$taxBase, $vat, $gross, $withheld] as $money) {
             if ($money !== null && $money->currency !== $total->currency) {
-                throw new \InvalidArgumentException('The tax base and the VAT total are in the document currency.');
+                throw new \InvalidArgumentException('The tax base, the VAT total, the gross and the withheld amount are in the document currency.');
             }
+        }
+
+        TaxComponent::assertList($taxComponents, $total->currency);
+
+        if ($taxRounding !== null && !in_array($taxRounding, TaxMath::LEVELS, true)) {
+            throw new \InvalidArgumentException('The tax rounding is line or document.');
         }
 
         foreach ($vatBreakdown as $line) {
@@ -70,7 +88,24 @@ final readonly class DocumentTotals
         }
     }
 
-    /** @return array<string, mixed> */
+    /** Whether the issuer gave any of the tax components, gross, withheld amount or rounding. */
+    public function hasTaxDetail(): bool
+    {
+        return $this->taxComponents !== null || $this->gross !== null || $this->withheld !== null || $this->taxRounding !== null;
+    }
+
+    /** These totals with the tax detail of others (none: without any). */
+    public function withTaxDetailOf(?self $other): self
+    {
+        return new self($this->total, $this->taxBase, $this->vat, $this->vatBreakdown, $this->vatInTaxCurrency, $this->exchangeRate,
+            $other?->taxComponents, $other?->gross, $other?->withheld, $other?->taxRounding);
+    }
+
+    /**
+     * The tax detail is there only when the issuer gave it, so totals without it keep their content hash.
+     *
+     * @return array<string, mixed>
+     */
     public function toArray(): array
     {
         return [
@@ -80,7 +115,12 @@ final readonly class DocumentTotals
             'vat_breakdown' => $this->vatBreakdown,
             'vat_in_tax_currency' => $this->vatInTaxCurrency?->toArray(),
             'exchange_rate' => $this->exchangeRate,
-        ];
+        ] + array_filter([
+            'tax_components' => TaxComponent::arrays($this->taxComponents),
+            'gross' => $this->gross?->toArray(),
+            'withheld' => $this->withheld?->toArray(),
+            'tax_rounding' => $this->taxRounding,
+        ], static fn ($v) => $v !== null);
     }
 
     /** @param array<string, mixed> $data toArray() output */
@@ -89,6 +129,8 @@ final readonly class DocumentTotals
         $money = static fn (mixed $m) => is_array($m) ? Money::fromArray($m) : null;
 
         return new self(Money::fromArray($data['total']), $money($data['tax_base'] ?? null), $money($data['vat'] ?? null),
-            $data['vat_breakdown'] ?? [], $money($data['vat_in_tax_currency'] ?? null), $data['exchange_rate'] ?? null);
+            $data['vat_breakdown'] ?? [], $money($data['vat_in_tax_currency'] ?? null), $data['exchange_rate'] ?? null,
+            isset($data['tax_components']) ? array_map(TaxComponent::fromArray(...), $data['tax_components']) : null,
+            $money($data['gross'] ?? null), $money($data['withheld'] ?? null), $data['tax_rounding'] ?? null);
     }
 }

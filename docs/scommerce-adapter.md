@@ -20,7 +20,8 @@ change by `updated_at`, so a write that does not move `updated_at` is seen only 
 Its first run publishes nothing: it starts at the orders that exist at that moment (see "Existing orders"). Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
 (`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
-state and the journal live in kernel tables.
+state and the journal live in kernel tables. Packages read the status changes in the journal through
+`Commerce\OrderStatusHistoryInterface`: see [What an event did to the order status](integration/accounting-erp.md#what-an-event-did-to-the-order-status).
 
 ## Existing orders
 
@@ -104,6 +105,10 @@ or `"8.5"`.
   `discount_amount`. `unit_price` is the price of one unit before any discount, and `discount_amount` is positive,
   in the line's price mode (`prices_include_tax`), not yet subtracted from `unit_price` or `line_total`.
   sCommerce keeps no per-line discount, so `discount_amount` is `null` for it.
+- `tax_components` on a line and in `totals`, and in `totals` also `shipping_tax_components`, `withheld_total`,
+  `payable_total` and `tax_rounding`: several taxes per line, in the shape of `TaxComponent::toArray()` ([Taxes](taxes.md)).
+  They are in the snapshot only when the order stores them. sCommerce does not keep them yet: its tax event drops keys
+  it does not know. A stored component that cannot be read stays in the list as an unknown tax.
 - On each line `gtin`: the product's `gtin` (or `ean`) with spaces and hyphens removed, kept only as 8, 12, 13 or 14
   digits, else `null`.
 - `shipping_method`: `{code, name, tax_code}` from `delivery_info` (`method` is the code; `method_name` or `title`
@@ -117,7 +122,9 @@ or `"8.5"`.
   exactly one `OrderUpdated` the next time it is mapped (see **Upgrading** below).
   `requires_shipping` and `tracks_inventory` are `true` on lines stored without these keys (orders created by an sCommerce older than 1.4.2).
 
-None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
+None of these fields is personal data, except that an `exemption` of a tax component has a free `reason` and an
+`evidence` reference: a consumer in `full` mode, or with an allowlist that names them, gets both, so the shop must write no
+buyer name or id there. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
 fingerprint on its next ingest without a revision or an event, unless it has a payment method (see **Payment
 method** below) or carries line `gtin`, `totals.discount_net` or `shipping_method`.
