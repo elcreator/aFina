@@ -108,10 +108,11 @@ final class CapabilityRegistry
     public function overview(ConnectionInterface $connection, string $jurisdiction = '', ?string $day = null): array
     {
         $live = $this->live($connection);
+        $declaration = $this->declaration($connection->provider());
         $types = [];
         $out = [];
 
-        foreach ($this->declaration($connection->provider())?->capabilities ?? [] as $c) {
+        foreach ($declaration === null ? [] : $declaration->capabilities as $c) {
             $types[$c->entity->value][$c->transaction->value] = $c->transaction;
         }
 
