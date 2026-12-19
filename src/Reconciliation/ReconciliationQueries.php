@@ -93,14 +93,14 @@ final class ReconciliationQueries
     }
 
     /**
-     * @return array{0: ?Snapshot, 1: ?Snapshot}
+     * @return array{0: ?Snapshot, 1: ?Snapshot, 2: list<string>} both sides, and the fields accepted as different
      * @internal
      */
     public function baseline(int|string|null $id): array
     {
         $row = $id === null ? null : $this->db()->table(self::BASELINES)->where('id', $id)->sharedLock()->first();
 
-        return $row === null ? [null, null] : [Snapshot::fromArray(self::decode($row->local)), Snapshot::fromArray(self::decode($row->external))];
+        return $row === null ? [null, null, []] : [Snapshot::fromArray(self::decode($row->local)), Snapshot::fromArray(self::decode($row->external)), array_values(self::decode($row->accepted))];
     }
 
     /** @internal */

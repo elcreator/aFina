@@ -81,6 +81,7 @@ return new class extends Migration {
                 $table->string('origin', 16); // exported, imported, compared, decided
                 $table->longText('local'); // JSON, like an observation
                 $table->longText('external');
+                $table->text('accepted')->nullable(); // JSON list: the fields a person accepted as different
                 $table->dateTime('created_at', 3)->nullable();
 
                 $table->index(['reconciliation_id', 'id'], 'afina_reconciliation_baselines_of');

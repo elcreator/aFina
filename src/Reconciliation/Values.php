@@ -12,6 +12,7 @@ final class Values
     private const PURPOSE = 'reconciliation';
     private const MAX_TEXT = 2000;
     private const MAX_ROWS = 2000;
+    private const SHOWN_ROWS = 5;
 
     /** @param \Closure(): Crypt $crypt asked only when a text is to be hidden */
     public function __construct(private \Closure $crypt)
@@ -245,8 +246,16 @@ final class Values
             $value === null => null,
             isset($value['u']) => '(' . $value['u'] . ')',
             isset($value['h']) => SecretMask::MASK,
-            isset($value['r']) => count($value['r']) . ' x',
+            isset($value['r']) => self::shownRows($value['r']),
             default => $value['v'] ?? '',
         };
+    }
+
+    /** @param list<array<string, array<string, mixed>>> $rows */
+    private static function shownRows(array $rows): string
+    {
+        $shown = array_map(static fn (array $row) => implode(' / ', array_map(static fn (array $cell) => (string) self::shown($cell), array_values($row))), array_slice($rows, 0, self::SHOWN_ROWS));
+
+        return '[' . implode('; ', $shown) . (count($rows) > self::SHOWN_ROWS ? '; +' . (count($rows) - self::SHOWN_ROWS) : '') . ']';
     }
 }

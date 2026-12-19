@@ -15,6 +15,8 @@ final readonly class Comparison
      * @param list<string> $missing the sides proven deleted without an agreement
      * @param list<string> $restored the sides that are back although their deletion was agreed
      * @param list<string> $unreadable the sides nobody could read
+     * @param list<string> $overwrites fields where a person accepted what the external side has, now that the local
+     *        side changed: writing it would undo them. After an accepted deletion, the changed fields.
      */
     public function __construct(
         public string $classification,
@@ -23,6 +25,7 @@ final readonly class Comparison
         public array $missing = [],
         public array $restored = [],
         public array $unreadable = [],
+        public array $overwrites = [],
     ) {
     }
 
@@ -68,7 +71,7 @@ final readonly class Comparison
     /** Whether a person has to look before the connector writes over the external side. */
     public function needsDecision(): bool
     {
-        return $this->missing !== [] || $this->restored !== [] || $this->undecided() !== [] || in_array(Classification::CONFLICTING, $this->groups, true);
+        return $this->missing !== [] || $this->restored !== [] || $this->overwrites !== [] || $this->undecided() !== [] || in_array(Classification::CONFLICTING, $this->groups, true);
     }
 
     /** Whether nothing known or unknown stands against writing the local side. It is no request to write. */
@@ -86,7 +89,7 @@ final readonly class Comparison
         return array_keys(array_filter($this->fields, $test));
     }
 
-    /** @return array{classification: string, groups: array<string, string>, fields: array<string, string>, missing: list<string>, restored: list<string>, unreadable: list<string>, unverified: list<string>} without any value */
+    /** @return array{classification: string, groups: array<string, string>, fields: array<string, string>, missing: list<string>, restored: list<string>, unreadable: list<string>, overwrites: list<string>, unverified: list<string>} without any value */
     public function toArray(): array
     {
         return [
@@ -96,6 +99,7 @@ final readonly class Comparison
             'missing' => $this->missing,
             'restored' => $this->restored,
             'unreadable' => $this->unreadable,
+            'overwrites' => $this->overwrites,
             'unverified' => $this->unverified(),
         ];
     }

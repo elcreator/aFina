@@ -14,8 +14,9 @@ final class Comparator
     /**
      * @param Snapshot $local present, deleted or unavailable
      * @param Snapshot|null $agreedLocal null when nothing was agreed yet
+     * @param list<string> $accepted keys of the fields a person accepted as different
      */
-    public static function compare(EntitySchema $schema, Snapshot $local, Snapshot $external, ?Snapshot $agreedLocal, ?Snapshot $agreedExternal): Comparison
+    public static function compare(EntitySchema $schema, Snapshot $local, Snapshot $external, ?Snapshot $agreedLocal, ?Snapshot $agreedExternal, array $accepted = []): Comparison
     {
         $now = [Comparison::LOCAL => $local, Comparison::EXTERNAL => $external];
         $then = [Comparison::LOCAL => $agreedLocal, Comparison::EXTERNAL => $agreedExternal];
@@ -79,7 +80,11 @@ final class Comparator
             $overall = Classification::worst([$overall, in_array(Comparison::EXTERNAL, $restored, true) ? Classification::EXTERNAL_ONLY : Classification::LOCAL_ONLY]);
         }
 
-        return new Comparison($overall, $groups, $fields, $missing, $restored, $unreadable);
+        $edited = array_filter($fields, static fn (FieldComparison $f) => !$f->followed && $f->localChanged && $f->equal !== true);
+        $kept = $external->state === Observation::DELETED ? $edited
+            : array_filter($fields, static fn (FieldComparison $f, string $key) => in_array($key, $accepted, true) && $f->equal !== true, ARRAY_FILTER_USE_BOTH);
+
+        return new Comparison($overall, $groups, $fields, $missing, $restored, $unreadable, $edited === [] ? [] : array_keys($kept));
     }
 
     /**

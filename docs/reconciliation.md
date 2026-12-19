@@ -12,7 +12,7 @@ records here: no comparison, poll or decision writes to a service, publishes an 
 |---|---|---|
 | `unchanged` | both sides are as agreed, also when an accepted difference is between them | no |
 | `converged` | something changed, or nothing was agreed yet, and both are equal now | no |
-| `local_only` | the shop changed | no |
+| `local_only` | the shop changed | only when an accepted difference would be undone |
 | `external_only` | the service changed | yes, unless the service owns the field |
 | `conflicting` | both changed and differ; in one group also when they changed different fields | yes |
 | `missing` | one side is proven deleted | yes |
@@ -146,9 +146,14 @@ again or accept the difference.
 A package offers its own decisions with `Reconciliation::decide()`. It needs the revision the person saw; one revision
 takes one decision, and the next one is refused as stale.
 
-- With `settles: true` the pair as last read becomes the agreed one. What could not be read stays unknown.
+- With `settles: true` the pair as last read becomes the agreed one. What could not be read stays unknown, and a change
+  of the shop that the review did not show is still one to export.
 - With `settles: false` the difference stays open and the decision stands on it until it changes. A package that is to
   restore its own version passes the action to `beginWrite()`, which refuses any other.
+
+An accepted difference is kept from the next export too. When the shop changes after it, writing the new version would
+undo what was accepted, so the entity is not `writable()` and a person is asked again. A pair the package itself vouched
+for with `agree()` or `finishWrite()`, such as one rounded by the service, is no accepted difference and does not ask.
 
 `ReconciliationQueries` reads the records: `find()`, `ofLocal()` for all entities of an order, `shown()` for both sides and
 the agreed pair, and `history()` for every change with actor and reason. Observations, agreed pairs and history are only

@@ -431,6 +431,8 @@ return [
     'review_reconcile_external_change_remedy' => 'It may be a correction of your accountant, so nothing is written over it. Undo it there and read it again, or accept it. Personal values show as asterisks: compare them in the order and in the service.',
     'review_reconcile_no_baseline' => ':entity differs from the shop: :fields',
     'review_reconcile_no_baseline_remedy' => 'Nothing recorded tells which side changed. Correct the wrong one and read it again, or accept both as they are.',
+    'review_reconcile_accepted_at_risk' => ':entity: the shop changed after a difference was accepted: :fields',
+    'review_reconcile_accepted_at_risk_remedy' => 'An export of the new values would undo what was accepted before, so nothing is sent. Enter the change in the service yourself and read it again, or accept both sides as they are.',
     'review_reconcile_fields_unknown' => ':entity does not show all that has to match: :fields',
     'review_reconcile_fields_unknown_remedy' => 'The service did not give these values, so nobody can say whether they match. Check them there and the permissions of the connection, then read it again.',
     'review_reconcile_unreadable' => ':entity cannot be read',

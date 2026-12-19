@@ -127,6 +127,47 @@ it('accepts exactly one pair, once, and opens again on a later edit', function (
         ->and(DB::table('afina_reconciliation_observations')->where('side', 'external')->count())->toBe(3);
 });
 
+it('does not let the next export undo what a person accepted', function () {
+    ($this->exported)(['total' => '119.99']); // rounded by the service, which the connector vouches for
+    expect(($this->see)(['currency' => 'CZK'], ['total' => '119.99'])->writable())->toBeTrue();
+
+    $seen = ($this->see)([], ['total' => '119.99', 'customer' => 'Corrected Buyer']);
+    $this->store->decide($seen->record->id, $seen->record->revision, $this->schema, Reconciliation::ACCEPT, 'm', '', true);
+    // A payment there does not end the acceptance.
+    $paid = ($this->see)([], ['total' => '119.99', 'customer' => 'Corrected Buyer', 'status' => 'paid']);
+    expect($paid->writable())->toBeTrue();
+
+    $edited = ($this->see)(['issue_date' => '2026-12-02'], ['total' => '119.99', 'customer' => 'Corrected Buyer', 'status' => 'paid']);
+    expect($edited->comparison->classification)->toBe(C::LOCAL_ONLY)->and($edited->comparison->overwrites)->toBe(['customer'])->and($edited->writable())->toBeFalse()
+        ->and($edited->record->reviewCode)->toBe(Reconciliation::ACCEPTED_AT_RISK)
+        ->and(afinaReconcileReason(fn () => $this->store->beginWrite($this->id, $edited->record->revision, 'op-1')))->toBe(ReconciliationException::BLOCKED);
+
+    // A person may ask for the export, which ends the acceptance.
+    $decided = $this->store->decide($edited->record->id, $edited->record->revision, $this->schema, 'export_local', 'm', '', false);
+    $now = Observation::present(afinaInvoice(['issue_date' => '2026-12-02']));
+    $this->store->finishWrite($this->store->beginWrite($this->id, $decided->revision, 'op-1', 'export_local'), $this->schema, $now, $now);
+    expect(($this->see)(['issue_date' => '2026-12-03'], ['issue_date' => '2026-12-02'])->writable())->toBeTrue();
+});
+
+it('asks again when the shop changes after a deletion was accepted', function () {
+    ($this->exported)();
+    $gone = Observation::deleted(DeletionEvidence::tombstone('status: deleted'));
+    $seen = ($this->see)([], $gone);
+    $this->store->decide($seen->record->id, $seen->record->revision, $this->schema, Reconciliation::ACCEPT, 'm', '', true);
+
+    expect(($this->see)([], $gone)->record->reviewCode)->toBeNull()
+        ->and(($this->see)(['total' => '130'], $gone)->writable())->toBeFalse()
+        ->and($this->queries->find($this->id)->reviewCode)->toBe(Reconciliation::ACCEPTED_AT_RISK);
+});
+
+it('does not agree on a change of the shop the review did not show', function () {
+    ($this->exported)();
+    $seen = ($this->see)(['voided' => true], ['customer' => 'Corrected Buyer']);
+    $left = $this->store->decide($seen->record->id, $seen->record->revision, $this->schema, Reconciliation::ACCEPT, 'm', '', true);
+
+    expect($left->comparison['fields'])->toBe(['voided' => C::LOCAL_ONLY])->and($left->reviewCode)->toBe(Reconciliation::ACCEPTED_AT_RISK);
+});
+
 it('keeps one change per revision in the database too', function () {
     ($this->exported)();
     $row = (array) DB::table('afina_reconciliation_log')->first();

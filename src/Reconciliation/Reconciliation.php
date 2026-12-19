@@ -35,6 +35,8 @@ final class Reconciliation
     public const EXTERNAL_CHANGE = 'RECONCILE_EXTERNAL_CHANGE';
     /** The sides differ and nothing was agreed before. */
     public const NO_BASELINE = 'RECONCILE_NO_BASELINE';
+    /** The shop changed after a person accepted a difference: an export would undo what was accepted. */
+    public const ACCEPTED_AT_RISK = 'RECONCILE_ACCEPTED_AT_RISK';
     /** A required field cannot be compared. */
     public const FIELDS_UNKNOWN = 'RECONCILE_FIELDS_UNKNOWN';
     /** The service refuses to show the entity, or does not know it while nothing proves that it would say so. */
@@ -196,8 +198,9 @@ final class Reconciliation
      * Records a person's decision about the difference at `$revision`. One revision takes one decision: the next one,
      * also the same form sent again, is stale.
      *
-     * With `$settles` the pair as it was last read becomes the agreed one, and only a new change asks again; what nobody
-     * could read stays unknown. Without it the difference stays open, and the decision stands on it until either side
+     * With `$settles` the pair as it was last read becomes the agreed one, and only a new change of either side asks
+     * again; what nobody could read stays unknown, and a change of the shop that is no part of the review stays one to
+     * export. Without it the difference stays open, and the decision stands on it until either side
      * changes it: the connector can act on it through beginWrite(). A decision itself writes nothing anywhere.
      *
      * @param string $action ACCEPT, or a code of the connector such as `restore_local` or `escalate`
@@ -232,7 +235,12 @@ final class Reconciliation
                     throw new ReconciliationException(ReconciliationException::STATE, 'A side nobody could read cannot be agreed on.');
                 }
 
-                $columns = $this->baseline($db, $row, $schema, $local, $external, null, 'decided');
+                $now = Comparator::compare($schema, $local, $external, ...$this->queries->baseline($row->baseline_id));
+                $review = $db->table(ReconciliationQueries::REVIEWS)->where('reconciliation_id', $row->id)->whereNull('closed_at')->lockForUpdate()->first();
+                $shown = ReconciliationQueries::decode($review->findings)['fields'] ?? [];
+                // A change of the shop the person was not asked about is not agreed on.
+                $except = $now->missing === [] && $now->restored === [] ? array_diff($now->fieldsOf(Classification::LOCAL_ONLY), $shown) : [];
+                $columns = $this->baseline($db, $row, $schema, $local, $external, null, 'decided', array_values($except), array_values(array_diff($shown, $now->unknown())));
 
                 if ($columns === []) {
                     throw new ReconciliationException(ReconciliationException::STATE, 'What is different cannot be read, so it cannot be agreed on.');
@@ -370,11 +378,14 @@ final class Reconciliation
      * Stores a new agreed pair when there is something to agree on.
      *
      * @param Comparison|null $comparison agrees only on what it shows as equal or followed; null agrees on the whole pair
+     * @param list<string> $except fields that are left as they were agreed
+     * @param list<string> $shown fields a person accepts as they are
      * @return array{baseline_id?: int}
      */
-    private function baseline(DbConnection $db, object $row, EntitySchema $schema, Snapshot $local, Snapshot $external, ?Comparison $comparison, string $origin): array
+    private function baseline(DbConnection $db, object $row, EntitySchema $schema, Snapshot $local, Snapshot $external, ?Comparison $comparison, string $origin, array $except = [], array $shown = []): array
     {
-        [$agreedLocal, $agreedExternal] = $this->queries->baseline($row->baseline_id);
+        [$agreedLocal, $agreedExternal, $known] = $this->queries->baseline($row->baseline_id);
+        $accepted = [];
 
         // One deletion, and an entity that came back, is agreed on by a person only.
         if ($comparison !== null && ($comparison->missing !== [] || $comparison->restored !== [])) {
@@ -386,6 +397,17 @@ final class Reconciliation
 
         foreach ($schema->fields as $key => $field) {
             $result = $comparison?->fields[$key] ?? null;
+            [$equal] = Values::equal($field, $local->value($field), $external->value($field));
+
+            // A write of the shop's own ends what was accepted, and so does a field that is equal again.
+            if ($equal !== true && $origin !== 'exported' && $origin !== 'imported' && $field->owner !== FieldSpec::EXTERNAL
+                && in_array($key, [...$known, ...$shown], true)) {
+                $accepted[] = $key;
+            }
+
+            if (in_array($key, $except, true)) {
+                continue;
+            }
 
             if ($comparison !== null && ($result === null || (!$result->followed && !in_array($result->classification, [Classification::CONVERGED, Classification::UNCHANGED], true)))) {
                 continue;
@@ -409,12 +431,13 @@ final class Reconciliation
         }
 
         if (($values === ['local' => [], 'external' => []] && $local->state === Observation::PRESENT)
-            || ($agreedLocal?->hash() === $pair['local']->hash() && $agreedExternal?->hash() === $pair['external']->hash())) {
+            || ($known === $accepted && $agreedLocal?->hash() === $pair['local']->hash() && $agreedExternal?->hash() === $pair['external']->hash())) {
             return [];
         }
 
         return ['baseline_id' => (int) $db->table(ReconciliationQueries::BASELINES)->insertGetId([
-            'reconciliation_id' => $row->id, 'origin' => $origin, 'local' => self::json($pair['local']->toArray()), 'external' => self::json($pair['external']->toArray()), 'created_at' => Carbon::now(),
+            'reconciliation_id' => $row->id, 'origin' => $origin, 'local' => self::json($pair['local']->toArray()), 'external' => self::json($pair['external']->toArray()),
+            'accepted' => $accepted === [] ? null : self::json($accepted), 'created_at' => Carbon::now(),
         ])];
     }
 
@@ -442,6 +465,7 @@ final class Reconciliation
             $conflict => self::CONFLICT,
             $comparison->restored !== [] || $changed !== [] => self::EXTERNAL_CHANGE,
             $fields !== [] => self::NO_BASELINE,
+            $comparison->overwrites !== [] => self::ACCEPTED_AT_RISK,
             $comparison->unknown() !== [] => self::FIELDS_UNKNOWN,
             default => null,
         };
@@ -452,7 +476,11 @@ final class Reconciliation
             return ['review_code' => null, 'decision_id' => null];
         }
 
-        $fields = $code === self::FIELDS_UNKNOWN ? $comparison->unknown() : $fields;
+        $fields = match ($code) {
+            self::FIELDS_UNKNOWN => $comparison->unknown(),
+            self::ACCEPTED_AT_RISK => array_values(array_unique([...$comparison->overwrites, ...$comparison->fieldsOf(Classification::LOCAL_ONLY)])),
+            default => $fields,
+        };
         $facts = array_map(static fn (string $key) => [$local->value($comparison->fields[$key]->field), $external->value($comparison->fields[$key]->field)], $fields);
 
         return $this->open($db, $row, $code, ['fields' => $fields, 'missing' => $comparison->missing, 'restored' => $comparison->restored], $facts, $action, $actor, $reason);

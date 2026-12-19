@@ -18,6 +18,7 @@ use Elcreator\aFina\Reconciliation\Unavailable;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -127,4 +128,34 @@ it('deletes the records of an erased subject itself, keeps those of its document
     } finally {
         putenv('AFINA_ERASURE_PEPPER');
     }
+});
+
+it('is decided from the manager, by a manager who may, and not dismissed', function () {
+    $this->app = afinaManagerBoot();
+    $this->app->singleton(ReviewSources::class);
+    $sources = new ReconciliationSources();
+    $sources->add($this->source);
+    $this->app->make(ReviewSources::class)->add(new ReconciliationReviews($this->store, $this->queries, $this->poller, $sources, $this->app->make('translator')));
+    $this->poller->recheck($this->id);
+    ($this->edit)(['lines' => [afinaLine(['unit_net' => '120', 'tax_rate' => '0', 'tax_code' => 'Z'])]]);
+    $base = ['source' => 'reconciliation', 'id' => $this->reviews->open(1)[0]->id, 'reason' => 'As the accountant says', 'confirm' => '1'];
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+
+    // Both versions of the line are there to compare, at an equal total.
+    $page = (string) afinaManagerGet(['tab' => 'reviews', 'source' => 'reconciliation'])->getContent();
+    expect($page)->toContain('TEE / 1 / 100 / 20 / S')->toContain('TEE / 1 / 120 / 0 / Z')->toContain('Accept the difference')->not->toContain('Test Buyer');
+
+    afinaManagerPost('reviewDismiss', $base);
+    expect($this->reviews->openCount())->toBe(1);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
+    afinaManagerPost('reviewAct', $base + ['action' => 'accept']);
+    expect($this->reviews->openCount())->toBe(1);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    afinaManagerPost('reviewAct', $base + ['action' => 'accept', 'inputs' => ['evidence' => 'mail of 2027-01-19']]);
+    $decision = $this->queries->history($this->queries->find($this->id)->id, 'decided')[0];
+    expect($this->reviews->openCount())->toBe(0)->and($decision['reason'])->toBe('As the accountant says')->and($decision['data']['evidence'])->toBe('mail of 2027-01-19')
+        // The next reading finds it as agreed.
+        ->and($this->poller->recheck($this->id)->outcome)->toBe('same');
 });
