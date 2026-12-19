@@ -303,3 +303,13 @@ it('refuses enum options a submitted value could never match', function () {
 it('refuses input keys that do not start with a letter, which PHP could turn into a list', function (string $key) {
     expect(fn () => new ReviewActionInput($key, 'text', 'L'))->toThrow(InvalidArgumentException::class, 'must start with a letter');
 })->with(['0', '12', '-5', '_note']);
+
+it('keeps a long translation key readable and still masks a token in plain text', function () {
+    $key = 'aExample::global.review_action_send_the_invoice_anyway_confirm';
+    $token = str_repeat('a1B2', 10);
+    $row = (new ReviewAction('a', $key, $key, false, [['key' => 'k', 'label' => $key, 'help' => $key]]))->toArray();
+    $plain = (new ReviewAction('a', "Use {$token}", "Use {$token}", false, [['key' => 'k', 'label' => "Use {$token}", 'help' => "Use {$token}"]]))->toArray();
+
+    expect([$row['label'], $row['confirm'], $row['inputs'][0]['label'], $row['inputs'][0]['help']])->toBe([$key, $key, $key, $key])
+        ->and([$plain['label'], $plain['confirm'], $plain['inputs'][0]['label'], $plain['inputs'][0]['help']])->each->toBe('Use ********');
+});

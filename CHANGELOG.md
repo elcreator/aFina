@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the label, warning or help of a review action showed as asterisks when its translation key had a word of 32 or
+  more characters, because the key was masked like a token before it was translated. Plain text is masked as before.
 - Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
   payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
   capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
