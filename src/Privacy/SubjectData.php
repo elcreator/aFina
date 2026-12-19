@@ -535,7 +535,7 @@ final class SubjectData
             foreach (array_chunk($entries, 200) as $chunk) {
                 $db->table('afina_erasure_review')->insert($chunk);
             }
-            $this->erasures->remember($erasureId, $identifiers, $this->scopedExternals($subject, $rows));
+            $this->erasures->remember($erasureId, [...$identifiers, ...$this->entities($subject, $rows)], $this->scopedExternals($subject, $rows));
 
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
@@ -771,8 +771,7 @@ final class SubjectData
      */
     private function scopedExternals(SubjectSelector $subject, array $rows): array
     {
-        $own = array_values(array_filter($rows['external_refs'], static fn (array $r) => in_array((string) $r['external_id'], $subject->externals, true)
-            || array_filter($subject->locals, static fn (array $l) => $l['type'] === (string) $r['local_type'] && $l['id'] === (string) $r['local_id']) !== []));
+        $own = $this->ownRefs($subject, $rows);
         $externals = [...$subject->externals, ...array_map(static fn (array $r) => (string) $r['external_id'], $own)];
 
         return [
@@ -781,6 +780,30 @@ final class SubjectData
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
                 array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true))),
         ];
+    }
+
+    /**
+     * The external entities that are the subject itself, so that no reconciliation records them again.
+     *
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<string>
+     */
+    private function entities(SubjectSelector $subject, array $rows): array
+    {
+        return [
+            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['external_id']), $this->ownRefs($subject, $rows)),
+            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['stable_id']), $rows['reconciliations']),
+        ];
+    }
+
+    /**
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function ownRefs(SubjectSelector $subject, array $rows): array
+    {
+        return array_values(array_filter($rows['external_refs'], static fn (array $r) => in_array((string) $r['external_id'], $subject->externals, true)
+            || array_filter($subject->locals, static fn (array $l) => $l['type'] === (string) $r['local_type'] && $l['id'] === (string) $r['local_id']) !== []));
     }
 
     /**

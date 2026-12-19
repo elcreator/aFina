@@ -42,6 +42,15 @@ final class Erasures
         return $this->hash("connection\0{$connectionId}\0{$identifier}");
     }
 
+    /**
+     * One entity of a connection as an identifier for remember() and isErased(). Unlike a scoped mark it holds for ids
+     * of any form, also short ones and digits only: the same number of another entity type is another identifier.
+     */
+    public static function entity(string $provider, string $connectionId, string $entityType, string $externalId): string
+    {
+        return "entity\0{$provider}\0{$connectionId}\0{$entityType}\0{$externalId}";
+    }
+
     public function isErased(string $identifier): bool
     {
         if (!$this->canMatch()) {

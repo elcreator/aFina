@@ -4,6 +4,7 @@ require_once __DIR__ . '/../reconciliation.php';
 require_once __DIR__ . '/../documents.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\Privacy\Erasures;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\Delivery\Subject;
@@ -14,7 +15,11 @@ use Elcreator\aFina\Reconciliation\ReconciliationException;
 use Elcreator\aFina\Reconciliation\ReconciliationPoller;
 use Elcreator\aFina\Reconciliation\ReconciliationReviews;
 use Elcreator\aFina\Reconciliation\ReconciliationSources;
+use Elcreator\aFina\Reconciliation\ScanRequest;
 use Elcreator\aFina\Reconciliation\Unavailable;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSources;
@@ -129,6 +134,37 @@ it('deletes the records of an erased subject itself, keeps those of its document
         putenv('AFINA_ERASURE_PEPPER');
     }
 });
+
+it('records an erased customer with a numeric id no more, and other entities with the same number still', function (bool $recorded) {
+    putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
+    $contact = static fn (string $type = 'contact', string $connection = 'c1') => new EntityIdentity('zoho', 'live', $type, '4600000777', $connection, 'org-1');
+    $side = Observation::present(afinaInvoice());
+
+    try {
+        if ($recorded) {
+            $this->store->agree($contact(), afinaInvoiceSchema(), Subject::of(['source' => 'scommerce', 'entity_type' => 'customer', 'entity_id' => '42']), $side, $side);
+        } else {
+            (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'contact', 'customer', '42', connectionId: 'c1'), '4600000777'));
+        }
+
+        (new SubjectData())->erase(new SubjectSelector([['type' => 'customer', 'id' => '42']]), 'dpo', 'request');
+
+        // The connector still reports the link.
+        $this->source->links['4600000777'] = '42';
+        $this->source->invoices['4600000777'] = afinaInvoice();
+        $this->source->pages = [['4600000777']];
+        $this->poller->poll(new ScanRequest('zoho', 'live', 'contact', 'c1', 'org-1'));
+        expect($this->queries->find($contact()))->toBeNull()->and(fn () => $this->store->requestRecheck($contact()))->toThrow(ReconciliationException::class);
+
+        $this->poller->poll(new ScanRequest('zoho', 'live', 'invoice', 'c1', 'org-1'));
+        expect($this->queries->find($contact('invoice'))?->classification)->toBe('unchanged')
+            ->and($this->store->requestRecheck($contact(connection: 'c2'))->id)->not->toBe('')
+            // The rule for webhooks is as before.
+            ->and((new Erasures())->namesErased(['4600000777'], 'c1'))->toBeFalse();
+    } finally {
+        putenv('AFINA_ERASURE_PEPPER');
+    }
+})->with(['with a record' => true, 'with a reference only' => false]);
 
 it('is decided from the manager, by a manager who may, and not dismissed', function () {
     $this->app = afinaManagerBoot();
