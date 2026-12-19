@@ -5,7 +5,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Capabilities\Capability;
 use Elcreator\aFina\Capabilities\CapabilityAnswer;
 use Elcreator\aFina\Capabilities\CapabilityDeclaration;
-use Elcreator\aFina\Capabilities\CapabilityEntity as Entity;
+use Elcreator\aFina\Capabilities\CapabilityArea as Area;
 use Elcreator\aFina\Capabilities\CapabilityEvidence;
 use Elcreator\aFina\Capabilities\CapabilityLevel as Level;
 use Elcreator\aFina\Capabilities\CapabilityMatrix;
@@ -41,12 +41,12 @@ function afinaCapEvidence(array $override = []): CapabilityEvidence
     ]);
 }
 
-function afinaCapLine(Entity $entity, Type $type, Level $level = Level::AUTOMATED, array $override = []): Capability
+function afinaCapLine(Area $area, Type $type, Level $level = Level::AUTOMATED, array $override = []): Capability
 {
     $claim = $level !== Level::UNVERIFIED;
 
     return new Capability(...$override + [
-        'entity' => $entity,
+        'area' => $area,
         'transaction' => $type,
         'level' => $level,
         'evidence' => $claim ? afinaCapEvidence() : null,
@@ -60,14 +60,14 @@ function afinaCapRegistry(?array $lines = null, ?Closure $live = null, array $re
 {
     $registry = new CapabilityRegistry();
     $lines ??= [
-        afinaCapLine(Entity::INVOICE, Type::SALE, override: ['jurisdiction' => 'SK']),
-        afinaCapLine(Entity::INVOICE, Type::SALE, Level::UNVERIFIED, ['jurisdiction' => 'CZ']),
-        afinaCapLine(Entity::ADJUSTMENT, Type::REFUND, override: [
+        afinaCapLine(Area::INVOICE, Type::SALE, override: ['jurisdiction' => 'SK']),
+        afinaCapLine(Area::INVOICE, Type::SALE, Level::UNVERIFIED, ['jurisdiction' => 'CZ']),
+        afinaCapLine(Area::ADJUSTMENT, Type::REFUND, override: [
             'needs' => [CapabilityNeed::setting('refund_export', 'Switch on the refund export.')],
             'manualRoute' => 'Create the credit note in Books.',
         ]),
-        afinaCapLine(Entity::READ_BACK, Type::SALE, override: ['needs' => [CapabilityNeed::permission('invoices.read', 'Grant the API user the right to read invoices.')]]),
-        afinaCapLine(Entity::VOUCHER, Type::ANY, Level::UNSUPPORTED),
+        afinaCapLine(Area::READ_BACK, Type::SALE, override: ['needs' => [CapabilityNeed::permission('invoices.read', 'Grant the API user the right to read invoices.')]]),
+        afinaCapLine(Area::VOUCHER, Type::ANY, Level::UNSUPPORTED),
     ];
     $registry->register('books', static fn () => new CapabilityDeclaration('books', 'example/books', 3, $lines, $requirements), $live ?? static fn (Connection $c) => new LiveCapabilities(
         settings: ['refund_export' => $c->config()['refund_export'] ?? null],
@@ -89,7 +89,7 @@ function afinaCapPairs(CapabilityAnswer $a): array
 }
 
 it('refuses every level but unverified without a source, a reproducible test, versions and a day', function (Level $level) {
-    $line = static fn (array $o) => static fn () => afinaCapLine(Entity::INVOICE, Type::SALE, $level, $o);
+    $line = static fn (array $o) => static fn () => afinaCapLine(Area::INVOICE, Type::SALE, $level, $o);
 
     expect($line(['evidence' => null]))->toThrow(InvalidCapabilityException::class, 'needs evidence')
         ->and($line(['effectiveFrom' => null]))->toThrow(InvalidCapabilityException::class, 'from which day')
@@ -97,7 +97,7 @@ it('refuses every level but unverified without a source, a reproducible test, ve
 })->with([Level::AUTOMATED, Level::ASSISTED, Level::EXTERNAL_ONLY, Level::UNSUPPORTED]);
 
 it('takes an unverified line without evidence', function () {
-    expect(afinaCapLine(Entity::FX, Type::ANY, Level::UNVERIFIED)->evidence)->toBeNull();
+    expect(afinaCapLine(Area::FX, Type::ANY, Level::UNVERIFIED)->evidence)->toBeNull();
 });
 
 it('refuses evidence that nobody could follow', function (array $override) {
@@ -118,9 +118,10 @@ it('refuses evidence that nobody could follow', function (array $override) {
 ]);
 
 it('refuses a line that contradicts itself', function (Level $level, array $override, string $message) {
-    expect(fn () => afinaCapLine(Entity::INVOICE, Type::SALE, $level, $override))->toThrow(InvalidCapabilityException::class, $message);
+    expect(fn () => afinaCapLine(Area::INVOICE, Type::SALE, $level, $override))->toThrow(InvalidCapabilityException::class, $message);
 })->with([
     'a country name' => [Level::AUTOMATED, ['jurisdiction' => 'Slovakia'], 'ISO 3166'],
+    'a legal entity by name' => [Level::AUTOMATED, ['entity' => 'Acme s.r.o.'], 'lowercase code'],
     'a lowercase code' => [Level::AUTOMATED, ['jurisdiction' => 'sk'], 'ISO 3166'],
     'an impossible day' => [Level::AUTOMATED, ['effectiveFrom' => '2026-13-01'], 'calendar dates'],
     'an end before the start' => [Level::AUTOMATED, ['effectiveUntil' => '2025-12-31'], 'ends before'],
@@ -134,7 +135,7 @@ it('refuses a line that contradicts itself', function (Level $level, array $over
 ]);
 
 it('refuses a need without a remedy and a declaration of another schema or with doubled days', function () {
-    $line = static fn (?string $from, ?string $until) => afinaCapLine(Entity::INVOICE, Type::SALE, override: ['effectiveFrom' => $from, 'effectiveUntil' => $until]);
+    $line = static fn (?string $from, ?string $until) => afinaCapLine(Area::INVOICE, Type::SALE, override: ['effectiveFrom' => $from, 'effectiveUntil' => $until]);
 
     expect(fn () => CapabilityNeed::permission('read', ''))->toThrow(InvalidCapabilityException::class, 'what to do')
         ->and(fn () => new CapabilityDeclaration('books', 'example/books', 1, [$line('2026-01-01', null)], schemaVersion: 2))->toThrow(InvalidCapabilityException::class, 'schema version 2')
@@ -148,29 +149,55 @@ it('answers unverified, never supported, for whatever a declaration does not nam
     $registry = afinaCapRegistry();
     $ask = static fn (CapabilityQuery $q) => afinaCapPairs($registry->forConnection(afinaCapConnection(), $q));
 
-    expect($ask(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'SK')))->toBe([Level::AUTOMATED, null])
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'DE')))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
+    expect($ask(new CapabilityQuery(Area::INVOICE, Type::SALE, 'SK')))->toBe([Level::AUTOMATED, null])
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE')))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
         // Recorded as untested, not merely left out.
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'CZ')))->toBe([Level::UNVERIFIED, null])
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::SALE)))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::ADVANCE, 'SK')))->toBe([Level::UNVERIFIED, Reason::TRANSACTION_UNTESTED])
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::ANY, 'SK')))->toBe([Level::UNVERIFIED, Reason::TRANSACTION_UNTESTED])
-        ->and($ask(new CapabilityQuery(Entity::FX)))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'SK', 'v9')))->toBe([Level::UNVERIFIED, Reason::EDITION_UNTESTED])
-        ->and($ask(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'SK', day: '2025-12-31')))->toBe([Level::UNVERIFIED, Reason::NOT_EFFECTIVE]);
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::SALE, 'CZ')))->toBe([Level::UNVERIFIED, null])
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::SALE)))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::ADVANCE, 'SK')))->toBe([Level::UNVERIFIED, Reason::TRANSACTION_UNTESTED])
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::ANY, 'SK')))->toBe([Level::UNVERIFIED, Reason::TRANSACTION_UNTESTED])
+        ->and($ask(new CapabilityQuery(Area::FX)))->toBe([Level::UNVERIFIED, Reason::AREA_UNTESTED])
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::SALE, 'SK', edition: 'v9')))->toBe([Level::UNVERIFIED, Reason::EDITION_UNTESTED])
+        ->and($ask(new CapabilityQuery(Area::INVOICE, Type::SALE, 'SK', day: '2025-12-31')))->toBe([Level::UNVERIFIED, Reason::NOT_EFFECTIVE]);
 });
 
 it('concludes nothing for a country from a line that is not country-specific, unless the package does it nowhere', function () {
     $registry = afinaCapRegistry();
 
-    expect(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::ADJUSTMENT, Type::REFUND))))->toBe([Level::AUTOMATED, null])
-        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::ADJUSTMENT, Type::REFUND, 'SK'))))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
-        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::VOUCHER, Type::ANY, 'SK'))))->toBe([Level::UNSUPPORTED, null]);
+    expect(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::ADJUSTMENT, Type::REFUND))))->toBe([Level::AUTOMATED, null])
+        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::ADJUSTMENT, Type::REFUND, 'SK'))))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
+        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::VOUCHER, Type::ANY, 'SK'))))->toBe([Level::UNSUPPORTED, null]);
+});
+
+it('still names the setting to switch on when the country is untested, without reading its level', function () {
+    $answer = afinaCapRegistry()->forConnection(afinaCapConnection(['refund_export' => false]), new CapabilityQuery(Area::ADJUSTMENT, Type::REFUND, 'SK'));
+
+    expect(afinaCapPairs($answer))->toBe([Level::UNVERIFIED, Reason::JURISDICTION_UNTESTED])
+        ->and($answer->unmet[0]->remedy)->toBe('Switch on the refund export.')
+        ->and($answer->manualRoute)->toBe('Create the credit note in Books.');
+});
+
+it('answers for the kind of legal entity only, as the connection knows it or the owner stated it', function () {
+    $lines = [
+        afinaCapLine(Area::INVOICE, Type::SALE, override: ['jurisdiction' => 'SK', 'entity' => 'vat_payer']),
+        afinaCapLine(Area::RECEIPT, Type::SALE, override: ['jurisdiction' => 'SK']),
+        afinaCapLine(Area::VOUCHER, Type::ANY, Level::UNSUPPORTED),
+    ];
+    $ask = static fn (string $live, ?string $asked = null, Area $area = Area::INVOICE, Type $type = Type::SALE) => afinaCapPairs(
+        afinaCapRegistry($lines, static fn () => new LiveCapabilities(entity: $live))->forConnection(afinaCapConnection(), new CapabilityQuery($area, $type, 'SK', $asked)));
+
+    expect($ask('vat_payer'))->toBe([Level::AUTOMATED, null])
+        ->and($ask('', 'vat_payer'))->toBe([Level::AUTOMATED, null])
+        ->and($ask('non_payer'))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
+        ->and($ask('non_payer', 'vat_payer'))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
+        ->and($ask(''))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
+        ->and($ask('', 'vat_payer', Area::RECEIPT))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
+        ->and($ask('non_payer', null, Area::VOUCHER, Type::ANY))->toBe([Level::UNSUPPORTED, null]);
 });
 
 it('tells two configurations of one connector apart: a refund export switched off', function () {
     $registry = afinaCapRegistry();
-    $query = new CapabilityQuery(Entity::ADJUSTMENT, Type::REFUND);
+    $query = new CapabilityQuery(Area::ADJUSTMENT, Type::REFUND);
     $on = $registry->forConnection(afinaCapConnection(['refund_export' => true]), $query);
     $off = $registry->forConnection(afinaCapConnection(['refund_export' => false]), $query);
 
@@ -184,7 +211,7 @@ it('tells two configurations of one connector apart: a refund export switched of
 });
 
 it('lowers a claim to unsupported when its read permission is missing', function () {
-    $answer = afinaCapRegistry()->forConnection(afinaCapConnection(['can_read' => false]), new CapabilityQuery(Entity::READ_BACK, Type::SALE));
+    $answer = afinaCapRegistry()->forConnection(afinaCapConnection(['can_read' => false]), new CapabilityQuery(Area::READ_BACK, Type::SALE));
 
     expect(afinaCapPairs($answer))->toBe([Level::UNSUPPORTED, Reason::PERMISSION_MISSING])
         ->and($answer->unmet[0]->remedy)->toContain('right to read invoices')
@@ -193,7 +220,7 @@ it('lowers a claim to unsupported when its read permission is missing', function
 });
 
 it('reads an unknown setting or permission as unverified', function (mixed $value) {
-    $answer = afinaCapRegistry()->forConnection(afinaCapConnection(['can_read' => $value]), new CapabilityQuery(Entity::READ_BACK, Type::SALE));
+    $answer = afinaCapRegistry()->forConnection(afinaCapConnection(['can_read' => $value]), new CapabilityQuery(Area::READ_BACK, Type::SALE));
 
     expect(afinaCapPairs($answer))->toBe([Level::UNVERIFIED, Reason::LIVE_STATE_UNKNOWN])
         ->and($answer->unmet)->toBe([])
@@ -201,7 +228,7 @@ it('reads an unknown setting or permission as unverified', function (mixed $valu
 })->with([null, 'true', 1, 'unknown']);
 
 it('reads a package that cannot say as unverified, also for a line without needs', function (?Closure $live) {
-    $answer = afinaCapRegistry(null, $live)->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::INVOICE, Type::SALE, 'SK'));
+    $answer = afinaCapRegistry(null, $live)->forConnection(afinaCapConnection(), new CapabilityQuery(Area::INVOICE, Type::SALE, 'SK'));
 
     expect(afinaCapPairs($answer))->toBe([Level::UNVERIFIED, Reason::LIVE_STATE_UNKNOWN]);
 })->with([
@@ -212,43 +239,43 @@ it('reads a package that cannot say as unverified, also for a line without needs
 it('supports a line with needs only when the package registered how to check them', function () {
     $registry = new CapabilityRegistry();
     $registry->register('books', static fn () => new CapabilityDeclaration('books', 'example/books', 1, [
-        afinaCapLine(Entity::ADJUSTMENT, Type::REFUND, override: ['needs' => [CapabilityNeed::setting('refund_export', 'Switch it on.')]]),
-        afinaCapLine(Entity::PAYMENT, Type::SALE),
+        afinaCapLine(Area::ADJUSTMENT, Type::REFUND, override: ['needs' => [CapabilityNeed::setting('refund_export', 'Switch it on.')]]),
+        afinaCapLine(Area::PAYMENT, Type::SALE),
     ]));
 
-    expect(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::ADJUSTMENT, Type::REFUND))))->toBe([Level::UNVERIFIED, Reason::LIVE_STATE_UNKNOWN])
-        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::PAYMENT, Type::SALE))))->toBe([Level::AUTOMATED, null]);
+    expect(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::ADJUSTMENT, Type::REFUND))))->toBe([Level::UNVERIFIED, Reason::LIVE_STATE_UNKNOWN])
+        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::PAYMENT, Type::SALE))))->toBe([Level::AUTOMATED, null]);
 });
 
 it('supports nothing on a connection that does not work, and leaves what it never did as it was', function (string $status) {
     $registry = afinaCapRegistry();
 
-    expect(afinaCapPairs($registry->forConnection(afinaCapConnection(status: $status), new CapabilityQuery(Entity::INVOICE, Type::SALE, 'SK'))))->toBe([Level::UNSUPPORTED, Reason::CONNECTION_INACTIVE])
-        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(status: $status), new CapabilityQuery(Entity::INVOICE, Type::SALE, 'CZ'))))->toBe([Level::UNVERIFIED, null]);
+    expect(afinaCapPairs($registry->forConnection(afinaCapConnection(status: $status), new CapabilityQuery(Area::INVOICE, Type::SALE, 'SK'))))->toBe([Level::UNSUPPORTED, Reason::CONNECTION_INACTIVE])
+        ->and(afinaCapPairs($registry->forConnection(afinaCapConnection(status: $status), new CapabilityQuery(Area::INVOICE, Type::SALE, 'CZ'))))->toBe([Level::UNVERIFIED, null]);
 })->with(['pending_auth', 'needs_reauth', 'paused', 'disabled', 'error']);
 
 it('answers for the API edition of the connection only', function () {
     $lines = [
-        afinaCapLine(Entity::E_INVOICE, Type::SALE, override: ['edition' => 'v3']),
-        afinaCapLine(Entity::FX, Type::ANY, Level::UNSUPPORTED),
+        afinaCapLine(Area::E_INVOICE, Type::SALE, override: ['edition' => 'v3']),
+        afinaCapLine(Area::FX, Type::ANY, Level::UNSUPPORTED),
     ];
-    $ask = static fn (string $live, ?string $asked = null, Entity $entity = Entity::E_INVOICE, Type $type = Type::SALE) => afinaCapPairs(
-        afinaCapRegistry($lines, static fn () => new LiveCapabilities(edition: $live))->forConnection(afinaCapConnection(), new CapabilityQuery($entity, $type, edition: $asked)));
+    $ask = static fn (string $live, ?string $asked = null, Area $area = Area::E_INVOICE, Type $type = Type::SALE) => afinaCapPairs(
+        afinaCapRegistry($lines, static fn () => new LiveCapabilities(edition: $live))->forConnection(afinaCapConnection(), new CapabilityQuery($area, $type, edition: $asked)));
 
     expect($ask('v3'))->toBe([Level::AUTOMATED, null])
         ->and($ask('v3', 'v3'))->toBe([Level::AUTOMATED, null])
         ->and($ask('v2'))->toBe([Level::UNVERIFIED, Reason::EDITION_UNTESTED])
         ->and($ask('v2', 'v3'))->toBe([Level::UNVERIFIED, Reason::EDITION_UNTESTED])
         ->and($ask(''))->toBe([Level::UNVERIFIED, Reason::EDITION_UNTESTED])
-        ->and($ask('v3', null, Entity::FX, Type::ANY))->toBe([Level::UNSUPPORTED, null]);
+        ->and($ask('v3', null, Area::FX, Type::ANY))->toBe([Level::UNSUPPORTED, null]);
 });
 
 it('changes the answer on the day a line takes over', function () {
     $registry = afinaCapRegistry([
-        afinaCapLine(Entity::E_INVOICE, Type::SALE, Level::EXTERNAL_ONLY, ['jurisdiction' => 'SK', 'effectiveUntil' => '2026-12-31']),
-        afinaCapLine(Entity::E_INVOICE, Type::SALE, override: ['jurisdiction' => 'SK', 'effectiveFrom' => '2027-01-01']),
+        afinaCapLine(Area::E_INVOICE, Type::SALE, Level::EXTERNAL_ONLY, ['jurisdiction' => 'SK', 'effectiveUntil' => '2026-12-31']),
+        afinaCapLine(Area::E_INVOICE, Type::SALE, override: ['jurisdiction' => 'SK', 'effectiveFrom' => '2027-01-01']),
     ]);
-    $on = static fn (?string $day) => $registry->declared('books', new CapabilityQuery(Entity::E_INVOICE, Type::SALE, 'SK', day: $day))->level;
+    $on = static fn (?string $day) => $registry->declared('books', new CapabilityQuery(Area::E_INVOICE, Type::SALE, 'SK', day: $day))->level;
 
     expect($on('2026-12-31'))->toBe(Level::EXTERNAL_ONLY)->and($on('2027-01-01'))->toBe(Level::AUTOMATED)->and($on(null))->toBe(Level::EXTERNAL_ONLY);
 });
@@ -256,7 +283,7 @@ it('changes the answer on the day a line takes over', function () {
 it('shows a connection without a declaration as unverified in every entity', function () {
     $answers = afinaCapRegistry()->overview(afinaCapConnection(provider: 'older'), 'SK');
 
-    expect($answers)->toHaveCount(count(Entity::cases()))
+    expect($answers)->toHaveCount(count(Area::cases()))
         ->and(array_unique(array_map(static fn (CapabilityAnswer $a) => $a->level->value . $a->reason?->value, $answers)))->toBe(['unverifiednot_declared'])
         ->and($answers[0]->manualRoute)->toBe(CapabilityRegistry::DEFAULT_ROUTE)
         ->and((require afinaPath('lang/en/global.php'))['capability_manual_route'])->toBeString();
@@ -267,23 +294,23 @@ it('gives the whole picture of a connection, with the gaps', function () {
     $by = [];
 
     foreach ($answers as $a) {
-        $by["{$a->query->entity->value}/{$a->query->transaction->value}"] = [$a->level->value, $a->reason?->value];
+        $by["{$a->query->area->value}/{$a->query->transaction->value}"] = [$a->level->value, $a->reason?->value];
     }
 
     expect($by)->toMatchArray([
         'invoice/sale' => ['automated', null],
         'adjustment/refund' => ['unverified', 'jurisdiction_untested'],
         'voucher/any' => ['unsupported', null],
-        'retention/any' => ['unverified', 'entity_untested'],
-    ])->and($by)->toHaveCount(count(Entity::cases()));
+        'retention/any' => ['unverified', 'area_untested'],
+    ])->and($by)->toHaveCount(count(Area::cases()));
 });
 
 it('leaves a provider unverified when its declaration is refused, and says why without the text of a foreign error', function () {
     $registry = afinaCapRegistry();
-    $registry->register('broken', static fn () => new CapabilityDeclaration('broken', 'example/broken', 1, [afinaCapLine(Entity::FX, Type::ANY, override: ['evidence' => null])]));
+    $registry->register('broken', static fn () => new CapabilityDeclaration('broken', 'example/broken', 1, [afinaCapLine(Area::FX, Type::ANY, override: ['evidence' => null])]));
     $registry->register('failing', static fn () => throw new RuntimeException('password=hunter2'));
     $registry->register('foreign', static fn () => $registry->declaration('books'));
-    $query = new CapabilityQuery(Entity::FX);
+    $query = new CapabilityQuery(Area::FX);
 
     foreach (['broken' => 'fx/any: automated needs evidence', 'failing' => 'RuntimeException', 'foreign' => 'another provider'] as $provider => $error) {
         expect(afinaCapPairs($registry->declared($provider, $query)))->toBe([Level::UNVERIFIED, Reason::DECLARATION_INVALID])
@@ -298,34 +325,35 @@ it('leaves a provider unverified when its declaration is refused, and says why w
 it('answers with neither of two declarations of one provider', function () {
     $registry = afinaCapRegistry();
     $registry->declaration('books');
-    $registry->register('books', static fn () => new CapabilityDeclaration('books', 'example/other', 1, [afinaCapLine(Entity::FX, Type::ANY)]));
+    $registry->register('books', static fn () => new CapabilityDeclaration('books', 'example/other', 1, [afinaCapLine(Area::FX, Type::ANY)]));
 
-    expect($registry->declared('books', new CapabilityQuery(Entity::INVOICE, Type::SALE, 'SK'))->reason)->toBe(Reason::DECLARATION_INVALID)
+    expect($registry->declared('books', new CapabilityQuery(Area::INVOICE, Type::SALE, 'SK'))->reason)->toBe(Reason::DECLARATION_INVALID)
         ->and($registry->error('books'))->toContain('More than one');
 });
 
 it('keeps what the law asks for apart from what a package does', function () {
-    $requirement = static fn (string $id, array $o = []) => new StatutoryRequirement(...$o + ['id' => $id, 'entity' => Entity::INVOICE, 'jurisdiction' => 'DE', 'summary' => 'Something is due.']);
+    $requirement = static fn (string $id, array $o = []) => new StatutoryRequirement(...$o + ['id' => $id, 'area' => Area::INVOICE, 'jurisdiction' => 'DE', 'summary' => 'Something is due.']);
     $registry = afinaCapRegistry(requirements: [
         $requirement('LB-DE-A'),
         $requirement('LB-DE-B', ['transaction' => Type::REFUND]),
-        $requirement('LB-DE-C', ['effectiveFrom' => '2027-01-01']),
+        $requirement('LB-DE-C', ['effectiveFrom' => '2027-01-01', 'entity' => 'vat_payer']),
     ]);
     $ids = static fn (CapabilityQuery $q) => array_map(static fn ($r) => $r->id, $registry->requirements($q));
 
     // Required there, yet nothing follows for the connector.
-    expect($ids(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'DE')))->toBe(['LB-DE-A'])
-        ->and($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Entity::INVOICE, Type::SALE, 'DE'))->level)->toBe(Level::UNVERIFIED)
-        ->and($ids(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'DE', day: '2027-01-01')))->toBe(['LB-DE-A', 'LB-DE-C'])
-        ->and($ids(new CapabilityQuery(Entity::INVOICE, Type::SALE, 'AT')))->toBe([])
-        ->and($ids(new CapabilityQuery(Entity::INVOICE, Type::SALE)))->toBe([])
+    expect($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE')))->toBe(['LB-DE-A'])
+        ->and($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE'))->level)->toBe(Level::UNVERIFIED)
+        ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE', day: '2027-01-01')))->toBe(['LB-DE-A', 'LB-DE-C'])
+        ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE', 'non_payer', day: '2027-01-01')))->toBe(['LB-DE-A'])
+        ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'AT')))->toBe([])
+        ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE)))->toBe([])
         ->and($requirement('LB-DE-A')->verified())->toBeFalse()
         ->and(fn () => $requirement('LB-DE-A', ['checkedOn' => '2026-12-19']))->toThrow(InvalidCapabilityException::class, 'provision')
         ->and(fn () => $requirement('paragraph 14'))->toThrow(InvalidCapabilityException::class, 'legal-basis');
 });
 
 it('writes an answer as plain data with its declared line and remedies', function () {
-    $data = afinaCapRegistry()->forConnection(afinaCapConnection(['refund_export' => false]), new CapabilityQuery(Entity::ADJUSTMENT, Type::REFUND))->toArray();
+    $data = afinaCapRegistry()->forConnection(afinaCapConnection(['refund_export' => false]), new CapabilityQuery(Area::ADJUSTMENT, Type::REFUND))->toArray();
 
     expect($data)->toMatchArray([
         'provider' => 'books', 'connection_id' => '7', 'level' => 'unsupported', 'reason' => 'setting_off', 'day' => '2026-12-19', 'revision' => 3,
@@ -337,7 +365,7 @@ it('writes an answer as plain data with its declared line and remedies', functio
 });
 
 it('finds evidence whose file, test or legal entry is gone', function () {
-    $line = static fn (string $source, string $test) => afinaCapLine(Entity::FX, Type::ANY, override: ['evidence' => afinaCapEvidence(['source' => $source, 'test' => $test])]);
+    $line = static fn (string $source, string $test) => afinaCapLine(Area::FX, Type::ANY, override: ['evidence' => afinaCapEvidence(['source' => $source, 'test' => $test])]);
     $missing = static fn (Capability $c, array $r = []) => EvidenceCheck::missing(new CapabilityDeclaration('books', 'example/books', 1, [$c], $r), afinaPath());
     $own = 'tests/Unit/AccountingCapabilitiesTest.php::finds evidence whose file, test or legal entry is gone';
 
@@ -346,7 +374,7 @@ it('finds evidence whose file, test or legal entry is gone', function () {
         ->and($missing($line('docs/gone.md', $own)))->toBe(['fx/any/: docs/gone.md'])
         ->and($missing($line('docs/finance.md', $own . ' now')))->toHaveCount(1)
         ->and($missing($line('docs/finance.md', 'tests/Unit/GoneTest.php::x')))->toHaveCount(1)
-        ->and($missing($line('docs/finance.md', $own), [new StatutoryRequirement('LB-SK-VAT', Entity::FX, 'SK', 'x')]))->toBe(['docs/legal-basis.md: LB-SK-VAT']);
+        ->and($missing($line('docs/finance.md', $own), [new StatutoryRequirement('LB-SK-VAT', Area::FX, 'SK', 'x')]))->toBe(['docs/legal-basis.md: LB-SK-VAT']);
 });
 
 it('declares every entity for the kernel and Finance, backs each claim and has no reviewer it cannot name', function () {
@@ -359,7 +387,7 @@ it('declares every entity for the kernel and Finance, backs each claim and has n
 
     expect(array_map(static fn ($d) => $d->provider, $declarations))->toBe([KernelCapabilities::PROVIDER, FinanceCapabilities::PROVIDER])
         ->and([$registry->error('afina'), $registry->error('afina_finance')])->toBe([null, null])
-        ->and(array_values(array_diff(array_column(Entity::cases(), 'value'), array_map(static fn (Capability $c) => $c->entity->value, $lines))))->toBe([])
+        ->and(array_values(array_diff(array_column(Area::cases(), 'value'), array_map(static fn (Capability $c) => $c->area->value, $lines))))->toBe([])
         ->and(array_filter($lines, static fn (Capability $c) => $c->reviewer !== ''))->toBe([]);
 
     foreach ($declarations as $declaration) {
@@ -388,8 +416,9 @@ it('publishes the matrix as declared', function () {
 });
 
 it('lists entities nobody declared as unverified in the matrix and keeps its cells whole', function () {
-    $text = CapabilityMatrix::markdown(new CapabilityDeclaration('books', 'example/books', 1, [afinaCapLine(Entity::FX, Type::ANY, override: ['limits' => ["EUR | USD\nonly"]])]));
+    $text = CapabilityMatrix::markdown(new CapabilityDeclaration('books', 'example/books', 1, [afinaCapLine(Area::FX, Type::ANY, override: ['limits' => ["EUR | USD\nonly"]])]));
 
-    expect($text)->toContain('| invoice | - | - | - | **unverified** |')->toContain('EUR \| USD only')
-        ->and(substr_count($text, "\n"))->toBe(2 + count(Entity::cases()));
+    expect($text)->toContain('| invoice | - | - | - | - | **unverified** |')->toContain('EUR \| USD only')
+        ->and(substr_count($text, "\n"))->toBe(4 + count(Area::cases()))
+        ->and($text)->toStartWith("Format 1. Declarations: `books` of example/books, revision 1.\n");
 });

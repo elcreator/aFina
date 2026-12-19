@@ -9,7 +9,7 @@ use Elcreator\aFina\Connections\ConnectionInterface;
  * feature lists of `ConnectorInterface::capabilities()` and the payment providers' manifests.
  *
  * Reading never calls a service. A question that no line answers exactly is `unverified`; nothing is
- * concluded from a country, another edition or another transaction type.
+ * concluded from a country, another kind of legal entity, another edition or another transaction type.
  */
 final class CapabilityRegistry
 {
@@ -30,8 +30,8 @@ final class CapabilityRegistry
      * unverified, with the reason in error(), and never breaks the site.
      *
      * @param \Closure(): CapabilityDeclaration $declaration
-     * @param (\Closure(ConnectionInterface): LiveCapabilities)|null $live answers for the needs of the lines and the
-     *        API edition from stored data, without calling the service; a throw counts as unknown
+     * @param (\Closure(ConnectionInterface): LiveCapabilities)|null $live answers for the needs of the lines, the
+     *        API edition and the legal entity from stored data, without calling the service; a throw counts as unknown
      */
     public function register(string $provider, \Closure $declaration, ?\Closure $live = null): void
     {
@@ -90,7 +90,7 @@ final class CapabilityRegistry
      */
     public function declared(string $provider, CapabilityQuery $query): CapabilityAnswer
     {
-        return $this->find($provider, $query, $query->edition ?? '');
+        return $this->find($provider, $query, $query->entity ?? '', $query->edition ?? '');
     }
 
     /** What this connection does now: the declared line, lowered by its status, settings and permissions, never raised. */
@@ -100,12 +100,12 @@ final class CapabilityRegistry
     }
 
     /**
-     * The whole picture of a connection: one answer per declared entity and transaction type, also those declared
-     * for other jurisdictions only, and one for every entity the package does not mention.
+     * The whole picture of a connection: one answer per declared area and transaction type, also those declared
+     * for other jurisdictions only, and one for every area the package does not mention.
      *
      * @return list<CapabilityAnswer>
      */
-    public function overview(ConnectionInterface $connection, string $jurisdiction = '', ?string $day = null): array
+    public function overview(ConnectionInterface $connection, string $jurisdiction = '', ?string $entity = null, ?string $day = null): array
     {
         $live = $this->live($connection);
         $declaration = $this->declaration($connection->provider());
@@ -113,12 +113,12 @@ final class CapabilityRegistry
         $out = [];
 
         foreach ($declaration === null ? [] : $declaration->capabilities as $c) {
-            $types[$c->entity->value][$c->transaction->value] = $c->transaction;
+            $types[$c->area->value][$c->transaction->value] = $c->transaction;
         }
 
-        foreach (CapabilityEntity::cases() as $entity) {
-            foreach ($types[$entity->value] ?? [TransactionType::ANY] as $type) {
-                $out[] = $this->answer($connection, new CapabilityQuery($entity, $type, $jurisdiction, day: $day), $live);
+        foreach (CapabilityArea::cases() as $area) {
+            foreach ($types[$area->value] ?? [TransactionType::ANY] as $type) {
+                $out[] = $this->answer($connection, new CapabilityQuery($area, $type, $jurisdiction, $entity, day: $day), $live);
             }
         }
 
@@ -139,7 +139,8 @@ final class CapabilityRegistry
         foreach ($this->all() as $declaration) {
             foreach ($declaration->requirements as $r) {
                 if (
-                    $r->entity === $query->entity && $r->jurisdiction === $query->jurisdiction
+                    $r->area === $query->area && $r->jurisdiction === $query->jurisdiction
+                    && ($r->entity === '' || $query->entity === null || $r->entity === $query->entity)
                     && in_array($r->transaction, [TransactionType::ANY, $query->transaction], true)
                     && ($r->effectiveFrom === null || $r->effectiveFrom <= $query->day)
                     && ($r->effectiveUntil === null || $query->day <= $r->effectiveUntil)
@@ -156,13 +157,19 @@ final class CapabilityRegistry
     {
         $provider = $connection->provider();
         $edition = $live === null ? '' : $live->edition;
-        // A question about another edition than the connection's is not answered with the connection's line.
-        $found = $query->edition !== null && $query->edition !== $edition
-            ? self::unverified($provider, $query, CapabilityReason::EDITION_UNTESTED)
-            : $this->find($provider, $query, $edition);
+        $known = $live === null ? '' : $live->entity;
+        // What the owner stated counts where the package does not know; where both do, they must agree.
+        $entity = $known === '' ? $query->entity ?? '' : $known;
+        // A question about another edition or entity than the connection's is not answered with the connection's line.
+        $found = match (true) {
+            $query->entity !== null && $query->entity !== $entity => self::unverified($provider, $query, CapabilityReason::ENTITY_UNTESTED),
+            $query->edition !== null && $query->edition !== $edition => self::unverified($provider, $query, CapabilityReason::EDITION_UNTESTED),
+            default => $this->find($provider, $query, $entity, $edition),
+        };
 
         $level = $found->level;
-        $reason = $live === null && $found->reason === CapabilityReason::EDITION_UNTESTED ? CapabilityReason::LIVE_STATE_UNKNOWN : $found->reason;
+        $reason = $live === null && in_array($found->reason, [CapabilityReason::ENTITY_UNTESTED, CapabilityReason::EDITION_UNTESTED], true)
+            ? CapabilityReason::LIVE_STATE_UNKNOWN : $found->reason;
         $unmet = [];
         $unknown = [];
 
@@ -208,7 +215,7 @@ final class CapabilityRegistry
         return $state instanceof LiveCapabilities ? $state : null;
     }
 
-    private function find(string $provider, CapabilityQuery $query, string $edition): CapabilityAnswer
+    private function find(string $provider, CapabilityQuery $query, string $entity, string $edition): CapabilityAnswer
     {
         $declaration = $this->declaration($provider);
 
@@ -219,23 +226,26 @@ final class CapabilityRegistry
         // What a package does nowhere it does not do here either: the one conclusion that cannot overstate it.
         $nowhere = static fn (Capability $c, string $dimension): bool => $dimension === '' && $c->level === CapabilityLevel::UNSUPPORTED;
         $steps = [
-            [CapabilityReason::ENTITY_UNTESTED, static fn (Capability $c) => $c->entity === $query->entity, null],
+            [CapabilityReason::AREA_UNTESTED, static fn (Capability $c) => $c->area === $query->area, null],
             [CapabilityReason::TRANSACTION_UNTESTED, static fn (Capability $c) => $c->transaction === $query->transaction, null],
-            [CapabilityReason::JURISDICTION_UNTESTED, static fn (Capability $c) => $c->jurisdiction === $query->jurisdiction, static fn (Capability $c) => $nowhere($c, $c->jurisdiction)],
+            [CapabilityReason::JURISDICTION_UNTESTED, static fn (Capability $c) => $c->jurisdiction === $query->jurisdiction, static fn (Capability $c) => $c->jurisdiction === ''],
+            [CapabilityReason::ENTITY_UNTESTED, static fn (Capability $c) => $c->entity === $entity, static fn (Capability $c) => $nowhere($c, $c->entity)],
             [CapabilityReason::EDITION_UNTESTED, static fn (Capability $c) => $c->edition === $edition, static fn (Capability $c) => $nowhere($c, $c->edition)],
             [CapabilityReason::NOT_EFFECTIVE, static fn (Capability $c) => $c->holdsOn($query->day), null],
         ];
         $lines = $declaration->capabilities;
+        $general = false;
 
-        foreach ($steps as [$reason, $exact, $general]) {
+        foreach ($steps as [$reason, $exact, $fallback]) {
             $left = array_filter($lines, $exact);
 
-            if ($left === [] && $general !== null) {
-                $left = array_filter($lines, $general);
+            if ($left === [] && $fallback !== null) {
+                $left = array_filter($lines, $fallback);
+                $general = $general || $reason === CapabilityReason::JURISDICTION_UNTESTED;
             }
 
             if ($left === []) {
-                return self::unverified($provider, $query, $reason, $declaration->revision);
+                return self::unverified($provider, $query, $general ? CapabilityReason::JURISDICTION_UNTESTED : $reason, $declaration->revision);
             }
 
             $lines = $left;
@@ -243,7 +253,12 @@ final class CapabilityRegistry
 
         $line = array_values($lines)[0];
 
-        return new CapabilityAnswer($provider, $query, $line->level, null, $line, self::route($line->level, $line), revision: $declaration->revision);
+        // Its level says nothing about the country; its needs and manual route still help the owner.
+        [$level, $reason] = $general && $line->level !== CapabilityLevel::UNSUPPORTED
+            ? [CapabilityLevel::UNVERIFIED, CapabilityReason::JURISDICTION_UNTESTED]
+            : [$line->level, null];
+
+        return new CapabilityAnswer($provider, $query, $level, $reason, $line, self::route($level, $line), revision: $declaration->revision);
     }
 
     private static function unverified(string $provider, CapabilityQuery $query, CapabilityReason $reason, ?int $revision = null): CapabilityAnswer

@@ -7,19 +7,22 @@ final class CapabilityMatrix
 {
     public static function markdown(CapabilityDeclaration ...$declarations): string
     {
-        $order = array_flip(array_column(CapabilityEntity::cases(), 'value'));
+        $order = array_flip(array_column(CapabilityArea::cases(), 'value'));
         $lines = array_merge(...array_map(static fn (CapabilityDeclaration $d) => $d->capabilities, array_values($declarations)));
-        $named = array_map(static fn (Capability $c) => $c->entity->value, $lines);
-        usort($lines, static fn (Capability $a, Capability $b) => $order[$a->entity->value] <=> $order[$b->entity->value]);
+        $named = array_map(static fn (Capability $c) => $c->area->value, $lines);
+        usort($lines, static fn (Capability $a, Capability $b) => $order[$a->area->value] <=> $order[$b->area->value]);
 
-        $out = self::row('Entity', 'Transaction', 'Jurisdiction', 'API edition', 'Level', 'Holds', 'Limits and what a person does', 'Evidence', 'Reviewed')
-            . self::row(...array_fill(0, 9, '---'));
+        $out = 'Format ' . CapabilityDeclaration::SCHEMA_VERSION . '. Declarations: '
+            . implode(', ', array_map(static fn (CapabilityDeclaration $d) => "`{$d->provider}` of {$d->package}, revision {$d->revision}", array_values($declarations))) . ".\n\n"
+            . self::row('Area', 'Transaction', 'Jurisdiction', 'Legal entity', 'API edition', 'Level', 'Holds', 'Limits and what a person does', 'Evidence', 'Reviewed')
+            . self::row(...array_fill(0, 10, '---'));
 
         foreach ($lines as $c) {
             $out .= self::row(
-                $c->entity->value,
+                $c->area->value,
                 $c->transaction->value,
                 $c->jurisdiction === '' ? 'not country-specific' : $c->jurisdiction,
+                $c->entity === '' ? '-' : $c->entity,
                 $c->edition === '' ? '-' : $c->edition,
                 '**' . str_replace('_', ' ', $c->level->value) . '**',
                 $c->effectiveFrom === null ? '-' : "from {$c->effectiveFrom}" . ($c->effectiveUntil === null ? '' : " until {$c->effectiveUntil}"),
@@ -30,19 +33,19 @@ final class CapabilityMatrix
             );
         }
 
-        foreach (array_diff(array_keys($order), $named) as $entity) {
-            $out .= self::row($entity, '-', '-', '-', '**unverified**', '-', 'Not declared.', '-', 'not yet');
+        foreach (array_diff(array_keys($order), $named) as $area) {
+            $out .= self::row($area, '-', '-', '-', '-', '**unverified**', '-', 'Not declared.', '-', 'not yet');
         }
 
         $requirements = array_merge(...array_map(static fn (CapabilityDeclaration $d) => array_values($d->requirements), array_values($declarations)));
 
         if ($requirements !== []) {
             $out .= "\nWhat the law asks for, whatever a package does:\n\n"
-                . self::row('Entry', 'Jurisdiction', 'Entity', 'Summary', 'Provision', 'Checked')
-                . self::row(...array_fill(0, 6, '---'));
+                . self::row('Entry', 'Jurisdiction', 'Legal entity', 'Area', 'Summary', 'Provision', 'Checked')
+                . self::row(...array_fill(0, 7, '---'));
 
             foreach ($requirements as $r) {
-                $out .= self::row($r->id, $r->jurisdiction, $r->entity->value, $r->summary, $r->provision === '' ? '-' : $r->provision, $r->checkedOn ?? '**unverified**');
+                $out .= self::row($r->id, $r->jurisdiction, $r->entity === '' ? '-' : $r->entity, $r->area->value, $r->summary, $r->provision === '' ? '-' : $r->provision, $r->checkedOn ?? '**unverified**');
             }
         }
 

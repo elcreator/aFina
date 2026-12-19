@@ -5,15 +5,17 @@ namespace Elcreator\aFina\Capabilities;
 use Elcreator\aFina\Documents\DocumentDates;
 
 /**
- * One line of a declaration: what the package does with one entity and transaction type, in one jurisdiction
- * and API edition, from one day on. A line covers exactly what it names; list another country or edition
- * as its own line, also when all that can be said about it is `unverified`.
+ * One line of a declaration: what the package does in one area with one transaction type, for one jurisdiction,
+ * kind of legal entity and API edition, from one day on. A line covers exactly what it names; list another country,
+ * entity or edition as its own line, also when all that can be said about it is `unverified`.
  */
 final readonly class Capability
 {
     /**
      * @param string $jurisdiction ISO 3166 code (`SK`, `CA-QC`) the line was tested for; '' for behaviour that does
      *        not look at the country. '' never answers for a country, except `unsupported`.
+     * @param string $entity kind of legal entity the line was tested for, as the package names it (`vat_payer`,
+     *        `non_payer`); '' when the package does not tell them apart
      * @param string $edition API edition as the package names it; '' when the package knows one only
      * @param CapabilityEvidence|null $evidence required for every level but `unverified`
      * @param string|null $effectiveFrom first day it holds, Y-m-d; required for every level but `unverified`
@@ -25,10 +27,11 @@ final readonly class Capability
      * @param string $reviewer who answers for this line; '' while nobody has reviewed it
      */
     public function __construct(
-        public CapabilityEntity $entity,
+        public CapabilityArea $area,
         public TransactionType $transaction,
         public CapabilityLevel $level,
         public string $jurisdiction = '',
+        public string $entity = '',
         public string $edition = '',
         public ?CapabilityEvidence $evidence = null,
         public ?string $effectiveFrom = null,
@@ -39,11 +42,15 @@ final readonly class Capability
         public string $reviewer = '',
         public ?string $reviewedOn = null,
     ) {
-        $line = "{$entity->value}/{$transaction->value}";
+        $line = "{$area->value}/{$transaction->value}";
         $claim = $level !== CapabilityLevel::UNVERIFIED;
 
         if (!self::jurisdiction($jurisdiction)) {
             throw new InvalidCapabilityException("{$line}: a jurisdiction is an ISO 3166 code such as SK or CA-QC, or empty.");
+        }
+
+        if (!self::entity($entity)) {
+            throw new InvalidCapabilityException("{$line}: a kind of legal entity is a lowercase code such as vat_payer, or empty.");
         }
 
         if ($edition !== trim($edition) || strlen($edition) > 64) {
@@ -92,6 +99,11 @@ final readonly class Capability
     public static function jurisdiction(string $value): bool
     {
         return $value === '' || preg_match('/^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/D', $value) === 1;
+    }
+
+    public static function entity(string $value): bool
+    {
+        return $value === '' || preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $value) === 1;
     }
 
     public function holdsOn(string $day): bool

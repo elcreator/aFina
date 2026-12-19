@@ -9,10 +9,13 @@ enum CapabilityReason: string
     case NOT_DECLARED = 'not_declared';
     /** The package's declaration was refused; see CapabilityRegistry::error(). */
     case DECLARATION_INVALID = 'declaration_invalid';
-    /** The declaration does not name the entity. */
-    case ENTITY_UNTESTED = 'entity_untested';
+    /** The declaration does not name the area. */
+    case AREA_UNTESTED = 'area_untested';
     case TRANSACTION_UNTESTED = 'transaction_untested';
+    /** Declared for other jurisdictions. A line that is not country-specific is shown with it, for its needs and route. */
     case JURISDICTION_UNTESTED = 'jurisdiction_untested';
+    /** Declared for another kind of legal entity, or the seller's is not known. */
+    case ENTITY_UNTESTED = 'entity_untested';
     /** Declared for another API edition, or the connection's edition is not known. */
     case EDITION_UNTESTED = 'edition_untested';
     /** Declared, but for other dates. */

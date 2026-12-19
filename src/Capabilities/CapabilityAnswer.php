@@ -14,7 +14,9 @@ final readonly class CapabilityAnswer
 {
     /**
      * @param CapabilityReason|null $reason null: the level is the declared one
-     * @param Capability|null $capability the declared line, null when none covers the question
+     * @param Capability|null $capability the declared line, null when none covers the question. With
+     *        JURISDICTION_UNTESTED it is the line that is not country-specific, if there is one: its needs and route
+     *        still help, its level does not hold for the country
      * @param string $manualRoute what a person does instead or besides, translation key or plain text
      * @param list<CapabilityNeed> $unmet settings switched off and permissions refused, each with its remedy
      * @param list<CapabilityNeed> $unknown those that could not be read
@@ -45,9 +47,10 @@ final readonly class CapabilityAnswer
         return [
             'provider' => $this->provider,
             'connection_id' => $this->connectionId,
-            'entity' => $this->query->entity->value,
+            'area' => $this->query->area->value,
             'transaction' => $this->query->transaction->value,
             'jurisdiction' => $this->query->jurisdiction,
+            'entity' => $this->query->entity,
             'day' => $this->query->day,
             'level' => $this->level->value,
             'reason' => $this->reason?->value,
@@ -58,6 +61,8 @@ final readonly class CapabilityAnswer
             'revision' => $this->revision,
             'declared' => $c === null ? null : [
                 'level' => $c->level->value,
+                'jurisdiction' => $c->jurisdiction,
+                'entity' => $c->entity,
                 'edition' => $c->edition,
                 'effective_from' => $c->effectiveFrom,
                 'effective_until' => $c->effectiveUntil,

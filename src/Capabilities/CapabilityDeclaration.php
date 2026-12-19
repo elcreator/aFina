@@ -45,7 +45,7 @@ final readonly class CapabilityDeclaration
                 throw new InvalidCapabilityException("{$provider}: capabilities are a list of " . Capability::class . '.');
             }
 
-            $cell = implode('|', [$c->entity->value, $c->transaction->value, $c->jurisdiction, $c->edition]);
+            $cell = implode('|', [$c->area->value, $c->transaction->value, $c->jurisdiction, $c->entity, $c->edition]);
 
             foreach ($cells[$cell] ?? [] as $other) {
                 if (($c->effectiveFrom ?? '') <= ($other->effectiveUntil ?? '9999-12-31') && ($other->effectiveFrom ?? '') <= ($c->effectiveUntil ?? '9999-12-31')) {

@@ -22,7 +22,7 @@ final class EvidenceCheck
                 continue;
             }
 
-            $line = "{$c->entity->value}/{$c->transaction->value}/{$c->jurisdiction}";
+            $line = "{$c->area->value}/{$c->transaction->value}/{$c->jurisdiction}";
             $source = explode('#', $c->evidence->source)[0];
 
             if (!CapabilityEvidence::address($c->evidence->source) && !is_file($packageRoot . '/' . $source)) {

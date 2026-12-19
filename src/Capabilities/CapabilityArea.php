@@ -3,7 +3,7 @@
 namespace Elcreator\aFina\Capabilities;
 
 /** The accounting record or duty a capability is about. */
-enum CapabilityEntity: string
+enum CapabilityArea: string
 {
     case INVOICE = 'invoice';
     case RECEIPT = 'receipt';

@@ -15,12 +15,13 @@ final readonly class StatutoryRequirement
      * @param string $provision act and section as read, such as `222/2004 Z. z. § 76 ods. 1`
      * @param string $version the text relied on, such as `in force on 2026-01-01`
      * @param string $source https address of the text
+     * @param string $entity kind of legal entity it is for, as Capability::$entity; '' when it names none
      * @param string|null $checkedOn day it was compared with that text; null: not verified
      * @param string|null $effectiveFrom first day it applies, when known
      */
     public function __construct(
         public string $id,
-        public CapabilityEntity $entity,
+        public CapabilityArea $area,
         public string $jurisdiction,
         public string $summary,
         public string $provision = '',
@@ -28,6 +29,7 @@ final readonly class StatutoryRequirement
         public string $source = '',
         public ?string $checkedOn = null,
         public TransactionType $transaction = TransactionType::ANY,
+        public string $entity = '',
         public ?string $effectiveFrom = null,
         public ?string $effectiveUntil = null,
     ) {
@@ -35,7 +37,7 @@ final readonly class StatutoryRequirement
             throw new InvalidCapabilityException('A statutory requirement names its entry of docs/legal-basis.md, such as LB-SK-VAT-76.');
         }
 
-        if ($jurisdiction === '' || !Capability::jurisdiction($jurisdiction) || trim($summary) === '') {
+        if ($jurisdiction === '' || !Capability::jurisdiction($jurisdiction) || !Capability::entity($entity) || trim($summary) === '') {
             throw new InvalidCapabilityException("{$id}: a jurisdiction and a summary are required.");
         }
 
