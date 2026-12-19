@@ -222,8 +222,9 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 ## Personal data tools
 
 `afina.subject.*` exist only when the owner set `cms.settings.aFina.mcp.subject_tools`
-to `true` in the site's `core/custom/config/cms/settings/aFina.php`. They send customers' personal data to the AI provider; the
-shop owner is responsible for that (GDPR). Use them only on the owner's explicit
+to `true` in the site's `core/custom/config/cms/settings/aFina.php`. They send customers' personal data to the AI provider;
+aFina does not check whether the shop may share it, so the owner decides, with a data-protection adviser.
+Use them only on the owner's explicit
 request for a data subject request, ask before every export and erasure, and do
 not keep or repeat exported data beyond what the owner asked for. Erasure cannot
 be undone. Rows in `needs_review` (id and reason only) hold the person's id without a

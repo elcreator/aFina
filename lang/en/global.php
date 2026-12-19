@@ -355,7 +355,7 @@ return [
     'ui_document_recipient' => 'Recipient',
     'ui_document_retain_until' => 'Kept until',
     'ui_document_retain_open' => 'no end date set',
-    'ui_document_restricted' => 'Restricted by an erasure: renderings and copies of personal data were removed; the original stays for the legal period.',
+    'ui_document_restricted' => 'Restricted by an erasure: renderings and copies of personal data were removed; the original is kept under the retention rule recorded with it.',
     'ui_document_files' => 'Files',
     'ui_document_download' => 'Download',
     'ui_document_erased' => 'removed',
