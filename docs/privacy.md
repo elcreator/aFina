@@ -138,5 +138,8 @@ the sCommerce bridge read the buyer's `email`, `name` and `phone` from the order
 provider only the fields it declared; never an address, a company id or anything else. Other providers get no
 contact. aFina sends the contact to the provider for that one call and keeps nothing beyond what the order already
 holds: it is not stored in payments, operations or events, not logged, and dumps of `PayerContact` hide its values.
+
+A subscriptions package may also pass the payer's postal address with `RecurringPayments::checkout()`. The provider of that
+subscription gets it for that one call, under the same conditions: it is not stored, published or logged by aFina.
 Ask your data-protection adviser whether the provider acts as your processor or as a controller of its own, and how the
 shop's privacy notice should name it.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
+  (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
+  incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the
+  operation, its metadata or any event. Without the argument everything works as before.
 - Added: `DocumentRegistry::noLongerApplies()` for a package that set a document deadline which does not apply any more,
   for example because the invoice was cancelled or handed over another way. The deadline leaves the watch with the
   package's reason code and evidence; it counts neither as met nor as waived, and the Documents tab shows it as *No longer

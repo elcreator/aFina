@@ -2,6 +2,9 @@
 
 namespace Elcreator\aFina\Finance\Subscriptions;
 
+use Elcreator\aFina\Addresses\AddressCheck;
+use Elcreator\aFina\Addresses\AddressRule;
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\Jcs;
@@ -19,6 +22,7 @@ use Elcreator\aFina\Finance\Data\SubscriptionRequest;
 use Elcreator\aFina\Finance\Data\SubscriptionResult;
 use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Payments\AddressRequiredException;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Operations\OperationClass;
@@ -47,11 +51,13 @@ final class RecurringPayments
 {
     public const SCOPE = 'finance.subscription';
 
+    /** @param AddressRule|null $addressRule whether a given address has to be complete; null: never checked */
     public function __construct(
         private ConnectionRepository $connections,
         private ProviderRegistry $providers,
         private OperationRunner $runner,
         private SubscriptionStates $states,
+        private ?AddressRule $addressRule = null,
     ) {
     }
 
@@ -62,6 +68,9 @@ final class RecurringPayments
      * @param string $localRef the opaque subscriber reference the provider echoes back (e.g. the package's subscription id)
      * @param string $idempotencyKey the caller's key of this checkout intent
      * @param array<string, scalar> $metadata bounded, no secrets or personal data
+     * @param PostalAddress|null $billingAddress the payer's address for the provider; not stored and not part of the
+     *        intent, so the same key with another address returns the first outcome. Null: not given and not checked
+     * @throws AddressRequiredException while every order needs an address and the given one is not complete; nothing was sent
      */
     public function checkout(
         ExecutionContext $context,
@@ -73,6 +82,7 @@ final class RecurringPayments
         ?string $customerRef = null,
         int $quantity = 1,
         array $metadata = [],
+        #[\SensitiveParameter] ?PostalAddress $billingAddress = null,
     ): SubscriptionCheckout {
         [$connection, $provider] = $this->bind($context);
 
@@ -86,13 +96,19 @@ final class RecurringPayments
             }
         }
 
+        $missing = $billingAddress !== null && $this->addressRule?->enforced() === true ? AddressCheck::missing($billingAddress) : [];
+
+        if ($missing !== []) {
+            throw new AddressRequiredException($missing);
+        }
+
         $operation = $this->runner->run(
             $this->operation($connection, $context, 'checkout', $localRef, $idempotencyKey, [
                 'local_ref' => $localRef, 'price_ref' => $priceRef, 'customer_ref' => $customerRef, 'quantity' => $quantity,
                 'success_url' => $successUrl, 'cancel_url' => $cancelUrl, 'metadata' => $metadata,
             ]),
             fn (OperationContext $op) => self::answered($provider->checkout(new SubscriptionCheckoutRequest($connection, $context, $op->operationId,
-                $op->idempotencyKey, $this->credentials($connection), $localRef, $priceRef, $successUrl, $cancelUrl, $customerRef, $quantity, $metadata))),
+                $op->idempotencyKey, $this->credentials($connection), $localRef, $priceRef, $successUrl, $cancelUrl, $customerRef, $quantity, $metadata, $billingAddress))),
         );
 
         return match ($operation->state) {
