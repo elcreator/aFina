@@ -35,6 +35,7 @@ use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Documents\WatchedDeadline;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\JobStatus;
 use Elcreator\aFina\Jobs\JobWorker;
@@ -367,6 +368,11 @@ final class Operations
         } catch (\Throwable) {
             return $key;
         }
+    }
+
+    public function settingHelps(): SettingHelps
+    {
+        return $this->app->make(SettingHelps::class);
     }
 
     private function reviewSources(): ReviewSources

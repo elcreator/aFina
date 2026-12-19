@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Elcreator\aFina\Guidance\SettingHelp;
+
 /**
  * One setting of a connection, as a provider or connector manifest declares it. A secret field
  * is write-only: its value goes to the encrypted credentials, never to `config`.
@@ -53,6 +55,7 @@ final readonly class ConnectionField
      *        disabled, and creating a connection never insists on it
      * @param string|int|bool|null $default what the package uses while nothing is stored; the form starts with it
      * @param bool $choicesAfterConnect the package lists the allowed values once the connection is made; string and bound after connect only
+     * @param ?SettingHelp $guide what the owner should know to decide, shown under the field; $help stays the one-line hint
      */
     public function __construct(
         public string $key,
@@ -69,6 +72,7 @@ final readonly class ConnectionField
         public bool $choicesAfterConnect = false,
         public bool $afterCreate = false,
         public string|int|bool|null $default = null,
+        public ?SettingHelp $guide = null,
     ) {
         if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $key)) {
             throw new ConnectionException('A connection field key is lowercase letters, digits and underscores.');
@@ -90,6 +94,10 @@ final readonly class ConnectionField
             default => false,
         })) {
             throw new ConnectionException("The default of connection field {$key} does not fit it.");
+        }
+
+        if ($type === 'enum' && $guide !== null && array_diff(array_map(strval(...), array_keys($guide->choices)), $options) !== []) {
+            throw new ConnectionException("The help of connection field {$key} explains a choice it does not offer.");
         }
 
         if ($secret && $boundAfterConnect) {
@@ -188,6 +196,7 @@ final readonly class ConnectionField
             + ($this->pattern === '' ? [] : ['pattern' => $this->pattern])
             + ($this->choicesAfterConnect ? ['choices_after_connect' => true] : [])
             + ($this->entersAfterCreate() ? ['after_create' => true] : [])
-            + ($this->default === null ? [] : ['default' => $this->default]);
+            + ($this->default === null ? [] : ['default' => $this->default])
+            + ($this->guide === null ? [] : ['guide' => $this->guide->toArray()]);
     }
 }

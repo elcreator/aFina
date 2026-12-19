@@ -3,6 +3,7 @@
     $m = $data['mappings'] ?? null;
 @endphp
 @include('aFina::manager.partials.advice-notice')
+@includeWhen(($data['examples'] ?? null) !== null, 'aFina::manager.partials.setting-help', ['guide' => $data['examples'] ?? null])
 @if($connections === [])
     <p class="af-muted">{{ $ui->t('ui_connections_none') }}</p>
 @else
@@ -24,6 +25,10 @@
 @endif
 
 @if($m !== null)
+    @foreach($data['guides'] ?? [] as $guide)
+        <p class="af-small"><code>{{ $guide['domain'] }}</code></p>
+        @include('aFina::manager.partials.setting-help')
+    @endforeach
     <h2>{{ $ui->t('ui_missing_title') }}</h2>
     @if($m['missing'] === [])
         <p class="af-muted">{{ $ui->t('ui_missing_none') }}</p>

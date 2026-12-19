@@ -16,6 +16,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   redirect URI (see **Connecting with OAuth**). With the sCommerce payment bridge active, the aFina
   payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.
+  Where a package explains a setting, its question opens below the field ([Help beside settings](settings-help.md));
+  aFina's own worked examples are at the top of this tab and of *Mappings*.
 - **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
   the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
   irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.

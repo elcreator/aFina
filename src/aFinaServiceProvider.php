@@ -109,6 +109,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
+        $this->app->singleton(Guidance\SettingHelps::class);
         $this->app->singleton(Review\ReviewSources::class);
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
         $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
