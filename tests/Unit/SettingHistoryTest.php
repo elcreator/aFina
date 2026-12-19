@@ -1,0 +1,195 @@
+<?php
+
+require_once __DIR__ . '/../settings.php';
+
+use AfinaTests\Settings\FakeRoutingKind;
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionConfigSync;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Mappings\MappingChange;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
+use Elcreator\aFina\Settings\SettingProposal;
+use Elcreator\aFina\Settings\SettingRedactor;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/** Every write of a setting leaves a version: who, why, when and what differs, without secrets. */
+
+beforeEach(function () {
+    $this->app = afinaSettingsBoot();
+    $this->repo = $this->app->make(ConnectionRepository::class);
+    $this->mappings = $this->app->make(MappingRepository::class);
+    $this->history = afinaSettingHistory();
+    $this->write = fn (string $id, array $config) => $this->repo->upsert(new ConnectionChange('fakeerp', 'erp', 'live', 'acme', 'active', $config, $this->repo->get($id)->configRevision()));
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+it('records the connection form with its actor, reason and difference', function () {
+    $c = afinaFakeConnection();
+    afinaAdvance(60);
+    afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp.example.test', 'timeout' => 30], [], 'manager:5', 'the service is slow');
+    [$second, $first] = $this->history->revisions(ConnectionSettingKind::key($c));
+    $change = $this->history->change($second->changeId);
+
+    expect($first->revision)->toBe(1)
+        ->and($first->diff)->toBe([['path' => '/base_url', 'change' => 'added', 'old' => null, 'new' => 'https://erp.example.test']])
+        ->and($second->diff)->toBe([['path' => '/timeout', 'change' => 'added', 'old' => null, 'new' => 30]])
+        ->and([$change->origin, $change->actor, $change->reason, $change->status])->toBe(['direct', 'manager:5', 'the service is slow', 'applied'])
+        ->and($change->decidedAt->format('H:i:s'))->toBe('10:01:00')
+        ->and($second->timeKnown)->toBeTrue();
+});
+
+it('keeps an absent reason and an unknown actor empty', function () {
+    $this->mappings->put(new MappingChange('tax', 'SK-23', 'S23'));
+    $change = $this->history->change($this->history->latest(MappingSettingKind::key('tax', 'SK-23'))->changeId);
+
+    expect($change->actor)->toBeNull()->and($change->reason)->toBeNull()->and($change->origin)->toBe('direct');
+});
+
+it('makes no version of equal settings in another key order', function () {
+    $this->mappings->put(new MappingChange('tax', 'SK-23', ['code' => 'S23', 'rate' => ['percent' => 23, 'since' => '2025-01-01']]));
+    $this->mappings->put(new MappingChange('tax', 'SK-23', ['rate' => ['since' => '2025-01-01', 'percent' => 23], 'code' => 'S23'], expectedRevision: 1));
+
+    expect($this->history->revisions(MappingSettingKind::key('tax', 'SK-23')))->toHaveCount(1)
+        ->and(SettingRedactor::fingerprint(['b' => 1, 'a' => [1, 2]]))->toBe(SettingRedactor::fingerprint(['a' => [1, 2], 'b' => 1]))
+        ->and(SettingRedactor::fingerprint(['2' => 'b', '1' => 'a']))->toBe(SettingRedactor::fingerprint(['1' => 'a', '2' => 'b']))
+        ->and(SettingRedactor::fingerprint(['a' => [1, 2]]))->not->toBe(SettingRedactor::fingerprint(['a' => [2, 1]]))
+        ->and(SettingRedactor::fingerprint(['a' => 1]))->not->toBe(SettingRedactor::fingerprint(['a' => '1']));
+});
+
+it('records who deleted a mapping and keeps the deleted value in the version before', function () {
+    $this->mappings->put(new MappingChange('tax', 'SK-23', 'S23', metadata: ['saved_by' => 'manager:5', 'reason' => 'first setup']));
+    $this->mappings->delete('', '', 'tax', 'SK-23', 1, 'manager:6', 'wrong code');
+    [$gone, $was] = $this->history->revisions(MappingSettingKind::key('tax', 'SK-23'));
+
+    expect($gone->value)->toBeNull()
+        ->and($gone->diff)->toBe([['path' => '', 'change' => 'removed', 'old' => 'S23', 'new' => null]])
+        ->and($this->history->change($gone->changeId)->actor)->toBe('manager:6')
+        ->and($was->value)->toBe('S23')
+        ->and($this->history->change($was->changeId)->reason)->toBe('first setup');
+});
+
+it('names the configuration file as the origin of synced connections, and a run without changes adds nothing', function () {
+    $sync = new ConnectionConfigSync($this->repo, afinaConnections(), static fn () => AFINA_MCP_MARKER);
+    $entry = ['key' => 'erp-main', 'provider' => 'fakeerp', 'environment' => 'live', 'account_key' => 'acme', 'config' => ['base_url' => 'https://erp.example.test'], 'credentials_env' => ['api_key' => 'ERP_KEY']];
+    $sync->sync([$entry]);
+    $sync->sync([$entry]);
+    $sync->sync([['config' => ['base_url' => 'https://new.example.test']] + $entry]);
+    $revisions = $this->history->revisions(ConnectionSettingKind::key($this->repo->getByConfigKey('erp-main')));
+
+    expect($revisions)->toHaveCount(2)
+        ->and($revisions[0]->managedBy)->toBe('file')
+        ->and($this->history->change($revisions[0]->changeId)->origin)->toBe('file')
+        ->and($this->history->change($revisions[0]->changeId)->actor)->toBe('config');
+});
+
+it('records a setting stored before the history, and one written past aFina, without guessing who and when', function () {
+    $c = afinaFakeConnection();
+    DB::table('afina_setting_revisions')->delete();
+    DB::table('afina_setting_changes')->delete();
+    afinaSettings()->observe();
+    DB::table('afina_connections')->where('id', $c->id())->update(['config' => json_encode(['base_url' => 'https://moved.example.test'])]);
+    afinaAdvance(60);
+    afinaSettings()->observe();
+    afinaSettings()->observe();
+    $revisions = $this->history->revisions(ConnectionSettingKind::key($c));
+    [$outside, $baseline] = $revisions;
+    $found = $this->history->change($outside->changeId);
+
+    expect($revisions)->toHaveCount(2)
+        ->and([$baseline->diff, $baseline->timeKnown, $this->history->change($baseline->changeId)->origin])->toBe([null, false, 'baseline'])
+        ->and($outside->diff)->toBe([['path' => '/base_url', 'change' => 'changed', 'old' => 'https://erp.example.test', 'new' => 'https://moved.example.test']])
+        ->and($outside->timeKnown)->toBeFalse()
+        ->and([$found->origin, $found->actor, $found->reason])->toBe(['outside', null, null]);
+});
+
+it('separates a change made past aFina from the save that follows it', function () {
+    $this->mappings->put(new MappingChange('tax', 'SK-23', 'S23'));
+    DB::table('afina_mappings')->update(['target_value' => '"S20"']);
+    $this->mappings->put(new MappingChange('tax', 'SK-23', 'S5', expectedRevision: 1));
+
+    expect(array_map(fn ($r) => [$r->value, $this->history->change($r->changeId)->origin], $this->history->revisions(MappingSettingKind::key('tax', 'SK-23'))))
+        ->toBe([['S5', 'direct'], ['S20', 'outside'], ['S23', 'direct']]);
+});
+
+it('records a setting moved into a configuration file', function () {
+    afinaDecide([new SettingProposal(FakeRoutingKind::key(), [['provider' => 'books']])]);
+    FakeRoutingKind::$file = ['live' => [['provider' => 'ledger']]];
+    afinaSettings()->observe();
+    $latest = $this->history->latest(FakeRoutingKind::key());
+
+    expect($latest->managedBy)->toBe('file')->and($latest->value)->toBe([['provider' => 'ledger']])
+        ->and($this->history->change($latest->changeId)->origin)->toBe('file')
+        ->and($this->history->change($latest->changeId)->actor)->toBeNull();
+});
+
+it('keeps secrets out of the history wherever they were typed', function () {
+    $c = afinaFakeConnection();
+    $opaque = str_repeat('a1B2c3D4', 5);
+    ($this->write)($c->id(), [
+        'base_url' => 'https://shop:pa55word@erp.example.test/api',
+        'notes' => 'key is ' . AFINA_MCP_MARKER,
+        'api_token' => 'short',
+        'nested' => ['list' => ['plain', $opaque]],
+        'timeout' => 10,
+    ]);
+    $latest = $this->history->latest(ConnectionSettingKind::key($c));
+    $stored = afinaRows('afina_setting_revisions', 'afina_setting_changes');
+
+    expect($latest->value['base_url'])->toBe(SecretMask::MASK)
+        ->and($latest->hidden)->toEqualCanonicalizing(['/base_url', '/notes', '/api_token', '/nested/list/1'])
+        ->and($latest->value['nested']['list'][0])->toBe('plain')
+        ->and($latest->value['timeout'])->toBe(10)
+        ->and($stored)->not->toContain('pa55word')->not->toContain(AFINA_MCP_MARKER)->not->toContain('short')->not->toContain($opaque);
+});
+
+it('keeps a place hidden after the secret was replaced', function () {
+    $c = afinaFakeConnection();
+    ($this->write)($c->id(), ['base_url' => 'https://erp.example.test', 'notes' => AFINA_MCP_MARKER]);
+    $this->repo->replaceCredentials($c->id(), $this->repo->get($c->id())->credentialsRevision(), ['api_key' => 'another-key']);
+    afinaSettings()->observe();
+    ($this->write)($c->id(), ['base_url' => 'https://erp.example.test', 'notes' => AFINA_MCP_MARKER, 'timeout' => 5]);
+
+    expect($this->history->revisions(ConnectionSettingKind::key($c)))->toHaveCount(3)
+        ->and(afinaRows('afina_setting_revisions'))->not->toContain(AFINA_MCP_MARKER);
+});
+
+it('shows ordinary addresses, ids and switches', function () {
+    $plain = ['url' => 'https://erp.example.test/dolibarr/htdocs/api/index/with/a/long/path', 'id' => '2b6f0cc9-04ab-4f3e-9f0c-1c2d3e4f5a6b', 'auth_on' => true, 'token' => ''];
+
+    expect(SettingRedactor::redact($plain)->value)->toBe($plain)
+        ->and(SettingRedactor::redact(['pin_token' => 1234])->hidden)->toBe(['/pin_token']);
+});
+
+it('finds the version in force at a moment and keeps the history of a deleted connection', function () {
+    $c = afinaFakeConnection();
+    $key = ConnectionSettingKind::key($c);
+    afinaAdvance(3600);
+    afinaConnections()->delete($c->id(), null, 'manager:5', 'closed');
+
+    expect($this->history->at($key, Carbon::now()->subSeconds(60))->value)->toBe(['base_url' => 'https://erp.example.test'])
+        ->and($this->history->at($key, Carbon::now())->value)->toBeNull()
+        ->and($this->history->at($key, Carbon::now()->subDay()))->toBeNull()
+        ->and($this->history->change($this->history->latest($key)->changeId)->actor)->toBe('manager:5');
+});
+
+it('saves settings as before while the migration has not run', function () {
+    foreach (['afina_setting_uses', 'afina_setting_revisions', 'afina_setting_changes', 'afina_settings'] as $table) {
+        Schema::drop($table);
+    }
+
+    $c = afinaFakeConnection();
+    $this->mappings->put(new MappingChange('tax', 'SK-23', 'S23'));
+
+    expect($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://erp.example.test'])
+        ->and(afinaSettings()->activateDue())->toBe(['applied' => [], 'review' => []])
+        ->and($this->history->latest(ConnectionSettingKind::key($c)))->toBeNull()
+        ->and(afinaSettingRefusal(fn () => afinaSettings()->preview([new SettingProposal(FakeRoutingKind::key(), [])])))->toBe('not_found');
+});

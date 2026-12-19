@@ -8,6 +8,7 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Settings\SettingDecision;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
@@ -207,7 +208,7 @@ final class ConnectionManager
      * @param array<string, mixed> $config public settings
      * @param array<string, mixed> $credentials secret settings
      */
-    public function create(string $provider, string $type, string $environment, string $accountKey, array $config = [], array $credentials = [], ?string $actorId = null): ConnectionSaved
+    public function create(string $provider, string $type, string $environment, string $accountKey, array $config = [], array $credentials = [], ?string $actorId = null, ?string $reason = null): ConnectionSaved
     {
         $accountField = $this->schema(trim($provider))->accountField;
         $named = $accountField === '' ? '' : trim(is_scalar($config[$accountField] ?? null) ? (string) $config[$accountField] : '');
@@ -233,7 +234,8 @@ final class ConnectionManager
             throw new ConnectionRefused(ConnectionRefused::EXISTS, "A {$provider} connection for this account and environment exists already ({$existing->id()}); change that one.", 'account');
         }
 
-        $connection = $this->connections->upsert(new ConnectionChange($provider, $type, $environment, $accountKey, 'pending_auth', $config, provisionalAccount: $provisional));
+        $connection = $this->connections->upsert(new ConnectionChange($provider, $type, $environment, $accountKey, 'pending_auth', $config, provisionalAccount: $provisional,
+            decision: new SettingDecision($actorId, $reason)));
 
         if ($credentials !== []) {
             try {
@@ -261,32 +263,12 @@ final class ConnectionManager
      * @param array<string, mixed> $config
      * @param array<string, mixed> $credentials empty values keep the stored secret
      */
-    public function update(string $id, int $expectedRevision, array $config, array $credentials = [], ?string $actorId = null): ConnectionSaved
+    public function update(string $id, int $expectedRevision, array $config, array $credentials = [], ?string $actorId = null, ?string $reason = null): ConnectionSaved
     {
         $connection = $this->editable($id);
         $schema = $this->schema($connection->provider());
-        $declared = array_flip(array_map(static fn (ConnectionField $f) => $f->key, $schema->publicFields()));
-        $kept = array_diff_key($connection->config(), $declared);
-
-        foreach ($kept as $key => $value) {
-            // Passed back unchanged (an agent or the console merges the stored settings first) is fine.
-            if (array_key_exists($key, $config) && ConfigEquality::same($config[$key], $value)) {
-                unset($config[$key]);
-            }
-        }
-
-        // Left out, the mode stays as stored, even where an earlier version let it differ from the environment.
-        $mode = $connection->config()['environment'] ?? null;
-        $config = $this->normalizeConfig($schema, $schema->withEnvironment($config, is_string($mode) && $mode !== '' ? $mode : $connection->environment()), $connection->config()) + $kept;
+        $config = $this->settingsFor($connection, $config);
         $credentials = $this->normalizeCredentials($schema, $credentials);
-        $account = $schema->accountField === '' ? null : $config[$schema->accountField];
-
-        // One stored unlike the key by an earlier version still saves unchanged.
-        if ($account !== null && $account !== $connection->accountKey() && $account !== ($connection->config()[$schema->accountField] ?? null)) {
-            throw ConnectionRefused::invalid('config.' . $schema->accountField, "The {$schema->accountField} of a connection is fixed ({$connection->accountKey()}); connect another account as a new connection.");
-        }
-
-        $this->validateFields($schema, $config, $connection->environment(), $connection);
 
         if ($connection->configRevision() !== $expectedRevision) {
             throw $this->conflict($connection);
@@ -297,9 +279,9 @@ final class ConnectionManager
 
         if ($changed || $credentials !== []) {
             // One transaction: a refused secret save leaves the settings unsaved too.
-            $this->connections->withLock($id, function () use ($connection, $config, $expectedRevision, $credentials, $changed): void {
+            $this->connections->withLock($id, function () use ($connection, $config, $expectedRevision, $credentials, $changed, $actorId, $reason): void {
                 if ($changed) {
-                    $this->write($connection, $config, $expectedRevision);
+                    $this->write($connection, $config, $expectedRevision, new SettingDecision($actorId, $reason));
                 }
 
                 if ($credentials !== []) {
@@ -315,6 +297,58 @@ final class ConnectionManager
         }
 
         return $saved;
+    }
+
+    /**
+     * The settings to store for the given ones, checked, or a refusal; nothing is written. For the preview of a change.
+     *
+     * @param array<string, mixed> $config settings left out are removed
+     * @param bool $choices also ask the provider for the values it offers
+     * @return array<string, mixed>
+     * @throws ConnectionRefused
+     */
+    public function checkedSettings(string $id, array $config, bool $choices = true): array
+    {
+        $connection = $this->editable($id);
+        $config = $this->settingsFor($connection, $config);
+
+        if ($choices) {
+            $this->checkChoices($this->schema($connection->provider()), $config, $connection->config(), $id);
+        }
+
+        return $config;
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     * @return array<string, mixed>
+     */
+    private function settingsFor(Connection $connection, array $config): array
+    {
+        $schema = $this->schema($connection->provider());
+        $declared = array_flip(array_map(static fn (ConnectionField $f) => $f->key, $schema->publicFields()));
+        $kept = array_diff_key($connection->config(), $declared);
+
+        foreach ($kept as $key => $value) {
+            // Passed back unchanged (an agent or the console merges the stored settings first) is fine.
+            if (array_key_exists($key, $config) && ConfigEquality::same($config[$key], $value)) {
+                unset($config[$key]);
+            }
+        }
+
+        // Left out, the mode stays as stored, even where an earlier version let it differ from the environment.
+        $mode = $connection->config()['environment'] ?? null;
+        $config = $this->normalizeConfig($schema, $schema->withEnvironment($config, is_string($mode) && $mode !== '' ? $mode : $connection->environment()), $connection->config()) + $kept;
+        $account = $schema->accountField === '' ? null : $config[$schema->accountField];
+
+        // One stored unlike the key by an earlier version still saves unchanged.
+        if ($account !== null && $account !== $connection->accountKey() && $account !== ($connection->config()[$schema->accountField] ?? null)) {
+            throw ConnectionRefused::invalid('config.' . $schema->accountField, "The {$schema->accountField} of a connection is fixed ({$connection->accountKey()}); connect another account as a new connection.");
+        }
+
+        $this->validateFields($schema, $config, $connection->environment(), $connection);
+
+        return $config;
     }
 
     /**
@@ -446,7 +480,7 @@ final class ConnectionManager
      * (Finance: payments). Otherwise refused with the reasons; disabling is the alternative.
      * Its checkpoints go with it; its mappings and webhook receipts stay (ConnectionRepository::delete()).
      */
-    public function delete(string $id, ?int $expectedRevision = null): void
+    public function delete(string $id, ?int $expectedRevision = null, ?string $actorId = null, ?string $reason = null): void
     {
         $connection = $this->editable($id);
 
@@ -461,7 +495,7 @@ final class ConnectionManager
         }
 
         try {
-            $this->connections->delete($id, $connection->configRevision());
+            $this->connections->delete($id, $connection->configRevision(), new SettingDecision($actorId, $reason));
         } catch (ConnectionBusyException) {
             throw new ConnectionRefused(ConnectionRefused::IN_USE, 'The connection is still in use: a poller holds its checkpoint lease right now. Disable it instead.', 'connection',
                 ['A poller holds its checkpoint lease right now.']);
@@ -1040,11 +1074,11 @@ final class ConnectionManager
      * revision alone, and writing back the status read earlier would undo a disable or a
      * connector's needs_reauth.
      */
-    private function write(Connection $connection, ?array $config, int $revision): Connection
+    private function write(Connection $connection, ?array $config, int $revision, SettingDecision $decision): Connection
     {
         try {
             return $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->upsert(new ConnectionChange(
-                $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $current->status(), $config, $revision,
+                $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $current->status(), $config, $revision, decision: $decision,
             )));
         } catch (RevisionConflictException) {
             throw $this->conflict($connection);

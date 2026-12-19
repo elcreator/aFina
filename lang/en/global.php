@@ -579,6 +579,17 @@ return [
     // For packages that email the buyer after RefundRequestDecided (`bank_days`).
     'refund_bank_delay' => 'The money usually reaches your account within :days business days, depending on your bank.',
 
+    // Changes of accounting settings: what a preview says, and the review of a planned change.
+    'setting_impact_new' => 'Transactions that start after the change use the new settings.',
+    'setting_impact_pinned' => 'Transactions that recorded the version they use keep it, also when they are retried.',
+    'setting_impact_deliveries' => 'Work that waits. One that has started may keep the old settings or take the new ones: its package does not say.',
+    'setting_impact_operations' => 'Operations that were started and have no outcome yet. Which settings a retry uses is not known: wait for them or look at them first.',
+    'setting_impact_documents' => 'Documents that exist already. They are not changed.',
+    'setting_impact_unknown' => 'No installed package says what else this setting affects. Ask your accountant or look at the package before you apply it.',
+    'review_settings' => 'Planned changes of settings',
+    'review_settings_title' => 'A change of settings planned for :date was not applied',
+    'review_settings_remedy' => 'Nothing of it was applied. Look at the settings as they are now and make the change again if it still holds. Then close this review.',
+
     // Refusals.
     'error_forbidden' => 'Not allowed.',
     'error_not_found' => 'Not found.',

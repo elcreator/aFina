@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Connections;
 
+use Elcreator\aFina\Settings\SettingDecision;
+
 /**
  * Create or update request. The binding (provider, account key, environment) is
  * immutable: a different binding is a different connection. On update only
@@ -15,6 +17,7 @@ final class ConnectionChange
      * @param ?string $configKey set for configuration-managed bindings only
      * @param bool $provisionalAccount create with a provisional account key (the given one is ignored), see
      *        Connection::accountKeyProvisional()
+     * @param ?SettingDecision $decision who changes it and why, for the settings history
      */
     public function __construct(
         public readonly string $provider,
@@ -26,6 +29,7 @@ final class ConnectionChange
         public readonly ?int $expectedRevision = null,
         public readonly ?string $configKey = null,
         public readonly bool $provisionalAccount = false,
+        public readonly ?SettingDecision $decision = null,
     ) {
     }
 }

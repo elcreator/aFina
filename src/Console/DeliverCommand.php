@@ -7,6 +7,7 @@ use Elcreator\aFina\Delivery\DeliveryReport;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Remedy;
+use Elcreator\aFina\Settings\SettingChanges;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -25,7 +26,7 @@ class DeliverCommand extends Command
 
     protected $description = 'Deliver queued aFina integration events to their subscribers, with retry and dead-lettering.';
 
-    public function handle(DeliveryWorker $worker): int
+    public function handle(DeliveryWorker $worker, ?SettingChanges $settings = null): int
     {
         $limit = max(1, (int) $this->option('limit'));
         $maxSeconds = max(0, (int) $this->option('max-seconds'));
@@ -35,6 +36,8 @@ class DeliverCommand extends Command
         $startedAt = Carbon::now();
 
         do {
+            // Settings planned for today count before today's work runs.
+            $settings?->activateDue();
             // Lingering: partial live batches wait for more events up to `transport.linger_seconds`.
             $pass = $worker->run($limit - $total->claimed, $stop, true);
             $total->add($pass);
