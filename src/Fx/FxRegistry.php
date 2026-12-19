@@ -502,17 +502,18 @@ final class FxRegistry
     private function settle(DbConnection $db, int $id, ?int $targetId, int $depth = 0): array
     {
         $head = $this->head($db, $id);
-        $applied = $head->settles_id === null ? null : $this->queries->current($db, $head, true)->applied->amount_minor;
-        $moved = $head->applied_minor !== null && (int) $head->applied_minor !== $applied;
+        $record = $head->settles_id === null ? null : $this->queries->current($db, $head, true);
+        $applied = $record === null ? null : $record->applied->amount_minor * ($record->direction === FxEntry::OUT ? -1 : 1);
+        $moved = $applied !== null && ($head->applied_minor === null || (int) $head->applied_minor !== $applied);
         $db->table(FxQueries::ENTRIES)->where('id', $id)->update(['applied_minor' => $applied]);
         $this->review($db, $this->head($db, $id));
         $touched = [$id];
 
-        // Later parts of the same entry start where this one ends.
+        // Later parts of the same entry start where this one ends, and an earlier refund may have waited for this payment.
         if ($moved && $targetId !== null) {
-            $later = $db->table(FxQueries::ENTRIES)->where('settles_id', $targetId)->where('settles_seq', '>', (int) $head->settles_seq);
+            $others = $db->table(FxQueries::ENTRIES)->where('settles_id', $targetId)->where('id', '!=', $id);
 
-            foreach ($later->orderBy('id')->lockForUpdate()->get() as $part) {
+            foreach ($others->orderBy('id')->lockForUpdate()->get() as $part) {
                 $this->review($db, $part);
                 $touched[] = (int) $part->id;
             }
@@ -585,7 +586,40 @@ final class FxRegistry
         $targetId = $head->settles_id ?? $head->corrects_id;
         $target = $targetId === null ? null : $this->queries->current($db, $this->head($db, (int) $targetId), true);
 
-        return $this->findings->of($record, $target, $head->settles_id === null ? 0 : FxQueries::before($db, $head, true));
+        if ($target === null || $head->settles_id === null) {
+            return $this->findings->of($record, $target);
+        }
+
+        $before = FxQueries::before($db, $head, true);
+
+        return $this->findings->of($record, $target, $before, $this->openFor($db, $head, $record, $target, $before));
+    }
+
+    /**
+     * How much of its target a part may settle: what is open. How much it may take back: what was settled, also by
+     * parts linked later, less what others took back before it; the whole amount while no settlement is known.
+     */
+    private function openFor(DbConnection $db, object $head, FxRecord $record, FxRecord $target, int $before): int
+    {
+        $sign = $record->direction === FxEntry::OUT ? -1 : 1;
+
+        if ($record->direction === $target->settledBy()) {
+            return $target->original->amount_minor - $sign * $before;
+        }
+
+        $settled = $taken = 0;
+
+        foreach ($db->table(FxQueries::ENTRIES)->where('settles_id', $head->settles_id)->where('id', '!=', $head->id)->sharedLock()->get(['settles_seq', 'applied_minor']) as $part) {
+            $amount = $sign * (int) $part->applied_minor;
+
+            if ($amount < 0) {
+                $settled -= $amount;
+            } elseif ((int) $part->settles_seq < (int) $head->settles_seq) {
+                $taken += $amount;
+            }
+        }
+
+        return ($settled === 0 ? $target->original->amount_minor : $settled) - $taken;
     }
 
     /** @return array<string, string> the numbers of a proposal beside the recorded ones */

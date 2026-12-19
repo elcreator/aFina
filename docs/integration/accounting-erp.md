@@ -748,6 +748,7 @@ $post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->po
   stored rate record it without one; a review then asks for the historic rate.
 - **Refunds and credit notes.** A credit note is a `CORRECTION` with `corrects`; without a rate it takes the historic
   one. The refund is a `PAYMENT` with the direction `OUT` that settles the credit note.
+  Without a credit note, as for a chargeback, it settles the invoice and reopens it by its amount.
 - **Tax.** Record the VAT as a `TAX` entry with `rateRequired: true` when the report needs the rate itself. The
   `exchangeRate` of `DocumentTotals` stays as it is; `ExchangeRate::forDocument()` gives that shape and throws
   `inexact` rather than round.

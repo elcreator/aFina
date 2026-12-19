@@ -120,6 +120,86 @@ it('turns the sign for money paid out', function () {
         ->and($this->queries->difference($refund->id)->total->toDecimalString())->toBe('-1.00');
 });
 
+it('counts money both ways', function (array $parts, array $expected, array $codes = [], bool $credit = false) {
+    $target = $this->fx->record(afinaFxInvoice()); // USD 100 at EUR 90
+
+    if ($credit) {
+        $target = $this->fx->record(afinaFxInvoice(['purpose' => FxEntry::CORRECTION, 'eventKey' => 'credit:1', 'original' => afinaFxMoney('40', 'USD'),
+            'value' => null, 'rate' => null, 'corrects' => $target->id])); // USD 40 at EUR 36
+    }
+
+    $ids = [];
+
+    foreach ($parts as $n => [$direction, $usd, $eur]) {
+        $ids[] = $this->fx->record(afinaFxSettlement($target->id, ['purpose' => FxEntry::PAYMENT, 'eventKey' => "pay:{$n}", 'direction' => $direction,
+            'original' => afinaFxMoney($usd, 'USD'), 'value' => afinaFxMoney($eur)]))->id;
+    }
+
+    // [settled before, carrying value, total difference]
+    $actual = array_map(function (string $id) {
+        $difference = $this->queries->difference($id);
+
+        return [$difference->inputs()['settled_before']['amount_minor'] / 100, $difference->carrying->amount_minor / 100, $difference->total->amount_minor / 100];
+    }, $ids);
+
+    expect($actual)->toEqual($expected)->and(array_map(fn ($id) => $this->queries->find($id)->reviewCode, $ids))->toBe(array_replace(array_fill(0, count($ids), null), $codes));
+})->with([
+    'payment' => [[['in', '100', '92']], [[0, 90, 2]]],
+    'partial payments' => [[['in', '40', '37'], ['in', '60', '55']], [[0, 36, 1], [40, 54, 1]]],
+    'full refund' => [[['in', '100', '92'], ['out', '100', '95']], [[0, 90, 2], [100, 90, -5]]],
+    'partial refunds' => [[['in', '100', '92'], ['out', '30', '28'], ['out', '70', '66']], [[0, 90, 2], [100, 27, -1], [70, 63, -3]]],
+    'payments around a partial refund' => [[['in', '50', '46'], ['out', '20', '19'], ['in', '70', '64']], [[0, 45, 1], [50, 18, -1], [30, 63, 1]]],
+    'chargeback, then won' => [[['in', '100', '92'], ['out', '100', '93'], ['in', '100', '91']], [[0, 90, 2], [100, 90, -3], [0, 90, 1]]],
+    'chargeback, won, then refunded' => [[['in', '100', '92'], ['out', '100', '92'], ['in', '100', '92'], ['out', '100', '92']],
+        [[0, 90, 2], [100, 90, -2], [0, 90, 2], [100, 90, -2]]],
+    'refund known before the payment' => [[['out', '100', '95'], ['in', '100', '92']], [[0, 90, -5], [-100, 90, 2]]],
+    'partial refund known before the payment' => [[['out', '30', '28'], ['in', '100', '92']], [[0, 27, -1], [-30, 90, 2]]],
+    'refund known before a payment in parts' => [[['out', '100', '92'], ['in', '50', '46'], ['in', '50', '46']], [[0, 90, -2], [-100, 45, 1], [-50, 45, 1]]],
+    'refund known before the second part of the payment' => [[['in', '50', '46'], ['out', '100', '92'], ['in', '50', '46']], [[0, 45, 1], [50, 90, -2], [-50, 45, 1]]],
+    'a payment counted twice, then paid back' => [[['in', '100', '92'], ['in', '100', '92'], ['out', '100', '92']],
+        [[0, 90, 2], [100, 0, 92], [200, 0, -92]], [1 => FxFindings::OVERSETTLED]],
+    'refunded twice' => [[['in', '100', '92'], ['out', '100', '92'], ['out', '100', '92']], [[0, 90, 2], [100, 90, -2], [0, 90, -2]], [2 => FxFindings::OVERSETTLED]],
+    'refunded twice, payment unknown' => [[['out', '100', '92'], ['out', '100', '92']], [[0, 90, -2], [-100, 0, -92]], [1 => FxFindings::OVERSETTLED]],
+    'more refunded than paid' => [[['in', '50', '46'], ['out', '80', '74']], [[0, 45, 1], [50, 72, -2]], [1 => FxFindings::OVERSETTLED]],
+    'credit note paid out' => [[['out', '40', '37']], [[0, 36, -1]], [], true],
+    'credit note paid out in parts' => [[['out', '15', '14'], ['out', '25', '23']], [[0, 13.5, -0.5], [15, 22.5, -0.5]], [], true],
+    'credit note, the bank returned the refund' => [[['out', '40', '37'], ['in', '40', '35'], ['out', '40', '36']], [[0, 36, -1], [40, 36, -1], [0, 36, 0]], [], true],
+    'credit note paid out twice' => [[['out', '40', '37'], ['out', '40', '37']], [[0, 36, -1], [40, 0, -37]], [1 => FxFindings::OVERSETTLED], true],
+]);
+
+it('takes back over partial refunds what partial payments released, to the cent', function () {
+    $invoice = $this->fx->record(afinaFxInvoice(['original' => afinaFxMoney('0.03', 'USD'), 'value' => afinaFxMoney('100'), 'rate' => null]));
+    $carrying = [];
+
+    foreach ([['in', 1], ['in', 1], ['in', 1], ['out', 2], ['out', 1]] as $n => [$direction, $cents]) {
+        $part = $this->fx->record(afinaFxSettlement($invoice->id, ['eventKey' => "txn:{$n}", 'direction' => $direction, 'original' => new Money($cents, 'USD'), 'value' => new Money(3340 * $cents, 'EUR')]));
+        $carrying[] = $this->queries->difference($part->id)->carrying->amount_minor;
+    }
+
+    expect($carrying)->toBe([3333, 3334, 3333, 6667, 3333])->and(afinaFxCodes())->toBe([]);
+});
+
+it('settles a refund by the payout that left the provider', function () {
+    $refund = $this->fx->record(afinaFxInvoice(['purpose' => FxEntry::PAYMENT, 'eventKey' => 'refund:1', 'direction' => FxEntry::OUT]));
+    $payout = fn (int $n) => $this->fx->record(afinaFxSettlement($refund->id, ['eventKey' => "txn:{$n}", 'direction' => FxEntry::OUT]));
+
+    expect($payout(1)->ready())->toBeTrue()->and($payout(2)->reviewCode)->toBe(FxFindings::OVERSETTLED)
+        ->and($this->queries->difference($this->queries->settling($refund->id)[1]->id)->inputs()['settled_before']['amount_minor'])->toBe(10000);
+});
+
+it('counts later parts again when an operator accepts the other direction', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $this->fx->record(afinaFxSettlement($invoice->id));
+    $second = $this->fx->record(afinaFxSettlement($invoice->id, ['eventKey' => 'txn:2']));
+    expect($second->reviewCode)->toBe(FxFindings::OVERSETTLED);
+
+    $this->fx->record(afinaFxSettlement($invoice->id, ['direction' => FxEntry::OUT]));
+    $change = array_values(array_filter($this->reviews->open(1), fn ($i) => $i->code === FxFindings::RATE_CHANGED))[0];
+    $this->reviews->resolveWith($change->id, FxReviews::ACCEPT_CHANGE, 'manager:7', 'it was a refund');
+
+    expect(afinaFxCodes())->toBe([])->and($this->queries->difference($second->id)->carrying->toDecimalString())->toBe('90.00');
+});
+
 it('works with JPY, KWD and an inverse quote', function () {
     $jpy = $this->fx->record(afinaFxInvoice(['eventKey' => 'jpy', 'original' => new Money(10000, 'JPY'), 'value' => null, 'rate' => afinaFxRate('160', 'EUR', 'JPY')]));
     $kwd = $this->fx->record(afinaFxInvoice(['eventKey' => 'kwd', 'original' => afinaFxMoney('10.005', 'KWD'), 'value' => afinaFxMoney('29.51'), 'rate' => afinaFxRate('2.95', 'KWD', 'EUR')]));

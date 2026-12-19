@@ -35,10 +35,11 @@ final class FxFindings
 
     /**
      * @param FxRecord|null $target what the entry settles or corrects
-     * @param int $before how much of the target earlier parts settled
+     * @param int $before what earlier parts settled of the target, see FxQueries::before()
+     * @param int $open how much this part may settle or take back
      * @return array<string, array<string, string>>
      */
-    public function of(FxRecord $entry, ?FxRecord $target, int $before): array
+    public function of(FxRecord $entry, ?FxRecord $target, int $before = 0, int $open = 0): array
     {
         $out = [];
         $value = $entry->valued();
@@ -61,7 +62,7 @@ final class FxFindings
         }
 
         if ($target !== null && $entry->settles !== null) {
-            $out += $this->settlement($entry, $target, $before);
+            $out += $this->settlement($entry, $target, $open);
         }
 
         if ($entry->net !== null && $value !== null) {
@@ -135,7 +136,7 @@ final class FxFindings
     }
 
     /** @return array<string, array<string, string>> */
-    private function settlement(FxRecord $entry, FxRecord $target, int $before): array
+    private function settlement(FxRecord $entry, FxRecord $target, int $open): array
     {
         $out = [];
         $value = $entry->valued();
@@ -158,10 +159,8 @@ final class FxFindings
             }
         }
 
-        $left = $target->original->amount_minor - $before;
-
-        if ($entry->applied->amount_minor > $left) {
-            $out[self::OVERSETTLED] = ['applied' => self::text($entry->applied), 'open_before' => self::text(new Money(max(0, $left), $target->original->currency))];
+        if ($entry->applied->amount_minor > $open) {
+            $out[self::OVERSETTLED] = ['applied' => self::text($entry->applied), 'open_before' => self::text(new Money(max(0, $open), $target->original->currency))];
         }
 
         return $out;
