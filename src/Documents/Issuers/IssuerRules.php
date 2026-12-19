@@ -16,9 +16,10 @@ final readonly class IssuerRules
 {
     /**
      * `country` is the payer's country, or the delivery country when the order has no payer's country.
+     * `billing_country` is the payer's country only.
      * `delivery_country` is where the goods go, or the payer's country when nothing is shipped.
      */
-    public const FIELDS = ['country', 'delivery_country', 'buyer', 'currency', 'domain'];
+    public const FIELDS = ['country', 'billing_country', 'delivery_country', 'buyer', 'currency', 'domain'];
 
     public const BUSINESS = 'business';
     public const CONSUMER = 'consumer';
@@ -127,6 +128,7 @@ final readonly class IssuerRules
 
         return [
             'country' => $country,
+            'billing_country' => $billing?->country,
             'delivery_country' => $digital ? $country : $delivery,
             'buyer' => $order->customer === null ? null : ($order->customer->type === OrderCustomer::COMPANY ? self::BUSINESS : self::CONSUMER),
             'currency' => strtoupper($order->currency),
@@ -200,7 +202,7 @@ final readonly class IssuerRules
         }
 
         [$value, $valid, $what] = match ($field) {
-            'country', 'delivery_country' => [strtoupper($value), self::country($value) !== null, 'two-letter country codes such as SK'],
+            'country', 'billing_country', 'delivery_country' => [strtoupper($value), self::country($value) !== null, 'two-letter country codes such as SK'],
             'currency' => [strtoupper($value), preg_match('/^[A-Z]{3}$/iD', $value) === 1, 'three-letter currency codes such as EUR'],
             'buyer' => [strtolower($value), in_array(strtolower($value), [self::BUSINESS, self::CONSUMER], true), 'business or consumer'],
             default => [strtolower($value), $value !== '', 'the domain keys orders carry'],

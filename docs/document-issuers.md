@@ -4,13 +4,28 @@ A shop may need several invoicing services at once: efaktura.sk for Slovak compa
 Slovak buyers, Zoho Books for the rest of the world. Each of them issues an invoice when an order is paid. aFina decides
 which one does it for each order, so a buyer never gets two invoices for one purchase.
 
-- **One invoicing package installed:** nothing to set. It issues for every order, as before.
-- **Several:** set the rules below. Until then no invoice is issued for a new order, and each paid order waits in the
-  **Reviews** tab.
+- **One invoicing package installed:** nothing to set. It issues for every order, as before. An order waits for you only when
+  the package cannot tell whether [a legal duty](#what-the-rules-decide) applies.
+- **Several:** set the rules below. Until then a new order gets an invoice only from a service that has to issue by
+  law; every other paid order waits in the **Reviews** tab.
 
 aFina chooses the service, nothing more. It does not calculate VAT, does not decide where a sale is taxed (OSS
 included) and does not check whether your choice is right for your country: ask your accountant which service has to
 issue for which buyers.
+
+## What the rules decide
+
+Only **who issues**: which of your services makes the invoice. They are your preference, not a legal check.
+
+- They do not decide VAT rates, the place of supply, exemptions, reverse charge or OSS.
+- They do not decide whether you have to issue an e-invoice. The payer's country alone does not say it.
+- **A legal duty goes first.** A service that has to issue for an order by law gets it, whatever the rules say. When it
+  may have to but cannot tell, because the order lacks something, the order waits for you, also when the rules pick
+  another service and also when it is your only service. Each package knows its own duties and describes them; aFina
+  knows none. Only connected services are asked.
+
+Set up the tax settings and the duties of your shop with your accountant. You stay responsible for correct invoices
+issued in time, for reporting and for keeping them.
 
 ## Rules
 
@@ -33,12 +48,13 @@ The rules are read from the top and the first one that matches the order is used
 | Condition | Values |
 | --- | --- |
 | `country` | Country of the payer (billing address), or the delivery country when the order has no payer's country. Two-letter codes such as `SK`. |
+| `billing_country` | Country of the payer only. An order without one waits for you, also when the delivery country is known. |
 | `delivery_country` | Country the goods go to. For an order where nothing is shipped (digital goods, services), the country of the payer. An order with both kinds of goods has the country its shipped part goes to. |
 | `buyer` | `business` or `consumer`. Business is an order with a company name, a company id or a VAT id. It is what the order says, not a check. |
 | `currency` | Three-letter codes such as `EUR`. |
 | `domain` | The site or domain key the shop stores on its orders. |
 
-With rules set, an order without a known country always waits for you, also when no rule looks at the country. A country
+With rules set, an order without a known country waits for you unless a legal duty decides it, also when no rule looks at the country. A country
 the shop stored as text (`Slovensko`) counts as unknown; the delivery country is not used in its place. The same holds
 for a digital order without the payer's country. When the shop does not say whether anything is shipped, the order is
 not taken for a digital one: a rule on `delivery_country` then needs a delivery address.
@@ -57,7 +73,7 @@ service again after such a rule is a mistake, because it would refuse the same o
 
 `provider` is the id of the package: `efaktura`, `fakturoid`, `zoho`. `php artisan afina:documents:issuers` lists the
 ones your site has and every mistake in the rules. **A mistake stops all rules of that environment,** not only the wrong
-one: leaving it out would send its orders to another service without a word.
+one: leaving it out would send its orders to another service without a word. Only a legal duty still decides then.
 
 What happens when the chosen service cannot take the order:
 
@@ -96,6 +112,8 @@ and offers the services that can issue:
 | `ISSUER_NO_COUNTRY` | The order has no country of the buyer as a two-letter code, or a rule needs a delivery country it does not have. |
 | `ISSUER_FACT_MISSING` | Another condition (buyer, domain) is not known for the order. |
 | `ISSUER_UNCLEAR` | The service cannot tell whether it takes the order. |
+| `ISSUER_MAY_BE_REQUIRED` | A service may have to issue by law, but the order does not say enough. The item names the service and what is missing. |
+| `ISSUER_SEVERAL_REQUIRED` | Several services have to issue by law. |
 | `ISSUER_NOT_CONNECTED` | The service of the rule has no connection that issues documents. |
 | `ISSUER_CHECK_FAILED` | A package could not answer. It is asked again by itself. |
 | `ISSUER_CONFLICT` | Two services have documents of the order. |
@@ -113,7 +131,9 @@ php artisan afina:documents:issuer 1042
 php artisan afina:documents:issuer 1042 --to=zoho --actor=jana --reason="Fakturoid account closed"
 ```
 
-The first line shows the service of the order, the second changes it. Add `--environment=test` for a test order.
+The first line shows the service of the order and why it was chosen: `rule:2`, `only`, `document` (it already had one),
+`operator`, or `required` with the legal duty. The second changes it; nothing stops you from moving an order away from a
+service that has to issue by law, so ask your accountant first. Add `--environment=test` for a test order.
 `--to=nobody` stops automatic invoices for the order. Who, when and why is kept.
 
 It is refused while the present service has a document that is not cancelled or has not finished creating one, and for

@@ -47,7 +47,7 @@ afterEach(function () {
 
 it('gives every order to the only service when there are no rules, whatever the order says or the service accepts', function () {
     [$issuers, $fakes] = afinaIssuers('fakturoid');
-    $fakes['fakturoid']->answer = IssuerAnswer::no('not asked without rules');
+    $fakes['fakturoid']->answer = IssuerAnswer::no('it does not matter without rules');
 
     $decision = $issuers->claim(afinaIssuerOrder(country: null), 'fakturoid', 'conn-1');
     $stored = $issuers->assignment(afinaIssuerIdentity());

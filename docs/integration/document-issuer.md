@@ -80,8 +80,10 @@ its class goes to the log, its message does not.
 - **`issuesIn($environment)`** is true when there is a connection that issues documents there, whatever its state:
   pending, failing, throttled, paused, needing a new login. Its orders wait for it. False only for no connection, a
   `disabled` one, or one your settings exclude from issuing. A trigger set to "by hand" is still true.
-- **`accepts($order)`** is asked only when a rule picks your service. `no` means never for such an order: the next rule
-  is tried. `unclear` means the local data does not say: a person decides. "Cannot right now" is neither; answer `yes`
+- **`accepts($order)`** is asked for every order without an owner and without a document as long as `issuesIn()` is true,
+  also when no rule picks your service and when it is the only one. See [A legal duty](#a-legal-duty) for the two answers
+  that go before the rules. The other three count only when a rule picks you. `no` means never for such an order: the
+  next rule is tried. `unclear` means the local data does not say: a person decides. "Cannot right now" is neither; answer `yes`
   and let your delivery wait. Never ask here what only the issuing step needs, such as a missing mapping: that stays your own
   error.
 - **`holds($order)`** is what keeps old orders and reassignments safe. Report, for any connection, also a disabled one:
@@ -103,6 +105,41 @@ its class goes to the log, its message does not.
   $state = app(OperationQueries::class)->states([$key])[$key] ?? null; // null: never started
   $unfinished = in_array($state, [OperationState::RUNNING, OperationState::UNKNOWN], true);
   ```
+
+### A legal duty
+
+| Answer of `accepts()` | Meaning | Effect |
+| --- | --- | --- |
+| `IssuerAnswer::required($reason)` | By law your service has to issue for this order, and local data settles it. | The order is yours, whatever the rules say, also without a country or with wrong rules. `$decision->rule` is `required`. |
+| `IssuerAnswer::mayBeRequired($reason)` | The duty may hold, but data is missing or contradicts itself. | A person decides (`ISSUER_MAY_BE_REQUIRED`), also when a rule picks another service, another service answers `required`, or yours is the only one. |
+| `IssuerAnswer::yes()` | You can issue. | The rules decide. |
+| `IssuerAnswer::unclear($reason)` | You cannot tell whether you can issue; no duty is in question. | Only when a rule picks you: a person decides (`ISSUER_UNCLEAR`). |
+| `IssuerAnswer::no($reason)` | You never issue for such an order, and you are sure that no duty applies. | Only when a rule picks you: the next rule. |
+
+- Most packages have no such duty and never use the first two. A preference, a better fit or a setting of the shop is not
+  a duty: it belongs in the rules.
+- Two services that answer `required` leave the order to a person (`ISSUER_SEVERAL_REQUIRED`).
+- The law lives in your package: the dates it applies from, the seller's registration, the place of supply, the buyer's
+  status, with your sources. aFina knows no duty and does not check yours. The payer's country alone seldom settles one.
+- Answer for the order, not for today's state of your service. Being down or out of quota does not end a duty.
+- Write `$reason` for the operator: which duty, and for `mayBeRequired` what to complete in the order. It is stored with
+  the decision (500 bytes, secrets masked) and shown in the review, `$decision->message`, `preview()` and
+  `afina:documents:issuer`. No customer data.
+- An order that has a document or an owner is not asked again, so a duty you learn about later moves nothing.
+- An operator can still give the order to another service. Your claim then answers `other`, as for any order.
+
+```php
+public function accepts(OrderSnapshot $order): IssuerAnswer
+{
+    return match ($this->duty->of($order)) { // local data only
+        Duty::HOLDS => IssuerAnswer::required('e-invoice duty: the buyer is a domestic company'),
+        Duty::UNKNOWN => IssuerAnswer::mayBeRequired('e-invoice duty: the order has no tax number of the company'),
+        Duty::NONE => IssuerAnswer::yes(),
+    };
+}
+```
+
+Require the aFina release that has `IssuerAnswer::required()`.
 
 Register it in `register()`, through the `whenResolved()` helper of the
 [package skeleton](../integration.md#service-provider):
@@ -199,6 +236,7 @@ For a page of your own, `assignment(new OrderIdentity('live', 'scommerce', '42')
 - Only your package installed, no rules: every order is issued exactly as before.
 - Another service's order: no request to your service at all, the delivery succeeds with `other_issuer`.
 - Undecided: the delivery is parked with aFina's code, and issues after the decision.
+- With a legal duty: `required` gets the order against the rules, `mayBeRequired` parks it, also with only your package.
 - A retry after a lost answer claims again and recovers the same document.
 - `holds()` finds an invoice from before the update, an operation without an answer and a document of a disabled
   connection, and answers null after the document was cancelled.

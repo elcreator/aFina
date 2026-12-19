@@ -203,9 +203,10 @@ return [
     // aFinaEfaktura). Rules per environment, the first match wins:
     //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
     //     ['provider' => 'fakturoid'],
-    // Fields: country (the payer's, else the delivery country), delivery_country (the payer's when nothing is
-    // shipped), buyer (business or consumer), currency, domain; a value, a list or '*'. Not needed with one such
-    // package. See docs/document-issuers.md.
+    // Fields: country (the payer's, else the delivery country), billing_country (the payer's only), delivery_country
+    // (the payer's when nothing is shipped), buyer (business or consumer), currency, domain; a value, a list or '*'.
+    // Not needed with one such package. The rules choose only who issues, never VAT, OSS, the place of supply or a
+    // duty to issue; a service that has to issue by law goes before them. See docs/document-issuers.md.
     'document_issuers' => [
         'rules' => [
             'live' => [],
