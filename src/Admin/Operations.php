@@ -19,6 +19,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
+use Elcreator\aFina\Delivery\MissingMappings;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\aFinaServiceProvider;
@@ -122,9 +123,6 @@ final class Operations
 
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
 
-    /** `[domain:key]` that subscribers append when a mapping is missing. */
-    private const MAPPING_KEY = '/\[([a-z][a-z0-9_]{0,63}):([^\]\s]{1,191})\]/';
-
     public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
     {
     }
@@ -176,7 +174,7 @@ final class Operations
         $consumers = [];
 
         foreach ($dead as $row) {
-            $code = self::rowCode($row) ?? 'unspecified';
+            $code = MissingMappings::code($row) ?? 'unspecified';
             $codes[$code] = ($codes[$code] ?? 0) + 1;
             $consumers[(string) $row->consumer_id] = ($consumers[(string) $row->consumer_id] ?? 0) + 1;
         }
@@ -502,7 +500,7 @@ final class Operations
                 'type' => (string) $row->event_type,
                 'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
             ],
-            'error_code' => self::rowCode($row),
+            'error_code' => MissingMappings::code($row),
             'error' => $failure['error'] === '' ? null : ErrorCode::redact($failure['error'], (string) ($row->error_code ?? '')),
             'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
             'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
@@ -672,7 +670,7 @@ final class Operations
 
         $missing = [];
 
-        foreach ($this->failedOnMapping($connection) as [$deliveryId, $domain, $key, $code]) {
+        foreach ($this->missingMappings()->of($connection) as [$deliveryId, $domain, $key, $code]) {
             $slot = $domain . ':' . $key;
             $missing[$slot] ??= ['domain' => $domain, 'key' => $key, 'error_code' => $code, 'deliveries' => 0, 'sample' => [],
                 'mapped_now' => $repository->resolve(new MappingQuery($domain, $key, $connection->id(), $connection->environment())) !== null];
@@ -2468,14 +2466,6 @@ final class Operations
         };
     }
 
-    /** The stored error code of a delivery row; rows from before that column are parsed. */
-    private static function rowCode(object $row): ?string
-    {
-        $code = (string) ($row->error_code ?? '');
-
-        return $code !== '' ? $code : ErrorCode::of(Remedy::fromRow($row->last_error, null)['error']);
-    }
-
     private static function time(mixed $value): ?string
     {
         if ($value === null || $value === '') {
@@ -2575,49 +2565,17 @@ final class Operations
         }
     }
 
-    /**
-     * Dead and retrying deliveries of the connection's consumers whose error names a missing mapping.
-     *
-     * @return list<array{0: string, 1: string, 2: string, 3: ?string}> delivery id, domain, key, error code
-     */
-    private function failedOnMapping(Connection $connection): array
-    {
-        $consumers = $this->consumersOf($connection);
-
-        if ($consumers === []) {
-            return [];
-        }
-
-        $out = [];
-
-        foreach ($this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)->whereIn('status', [DeliveryStatus::DEAD, DeliveryStatus::RETRY])
-            ->where('last_error', 'like', '%[%:%]%')->orderByDesc('updated_at')->limit(500)->get(['id', 'last_error', 'error_code']) as $row) {
-            $error = Remedy::fromRow($row->last_error, null)['error'];
-
-            if (preg_match_all(self::MAPPING_KEY, $error, $m, PREG_SET_ORDER) > 0) {
-                foreach ($m as $match) {
-                    $out[] = [(string) $row->id, $match[1], $match[2], self::rowCode($row)];
-                }
-            }
-        }
-
-        return $out;
-    }
-
     private function deadOn(Connection $connection, string $domain, string $key): int
     {
-        $consumers = $this->consumersOf($connection);
+        $consumers = $this->missingMappings()->consumersOf($connection);
 
         return $consumers === [] ? 0 : $this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)
             ->where('status', DeliveryStatus::DEAD)->whereRaw("last_error like ? escape '!'", ['%[' . preg_replace('/[!%_]/', '!$0', $domain . ':' . $key) . ']%'])->count();
     }
 
-    /** @return list<string> */
-    private function consumersOf(Connection $connection): array
+    private function missingMappings(): MissingMappings
     {
-        $registry = $this->app->make(SubscriptionRegistry::class);
-
-        return array_values(array_filter($registry->consumers(), static fn (string $id) => ($registry->get($id)['connection_id'] ?? '') === $connection->id()));
+        return $this->app->make(MissingMappings::class);
     }
 
     private function historyDecision(): ?array
