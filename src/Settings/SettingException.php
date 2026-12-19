@@ -20,6 +20,8 @@ final class SettingException extends \RuntimeException
     public const HIDDEN = 'hidden_value';
     /** The installed packages would no longer store what was decided. */
     public const RULES_CHANGED = 'rules_changed';
+    /** A planned change met a fault, not a refusal, each time it was to be applied. */
+    public const FAILED = 'failed';
 
     public function __construct(public readonly string $reason, string $message, public readonly ?SettingKey $key = null, ?\Throwable $previous = null)
     {

@@ -79,8 +79,17 @@ old settings because the scheduler was late.
 
 On its date the plan is checked again, without asking a connected service. When one of its settings was changed
 meanwhile, is set in a file now or is no longer valid, nothing of the plan is applied and it appears under *Reviews* as
-`SETTING_CHANGE_NOT_APPLIED`. A setting has one plan at a time; `SettingChanges::cancel()` withdraws it. A hidden value
+`SETTING_CHANGE_NOT_APPLIED`. Deliveries go on then; only transactions that ask for a setting of that plan wait (see
+[below](#the-version-a-transaction-uses)). A setting has one plan at a time; `SettingChanges::cancel()` withdraws it. A hidden value
 cannot wait for a date, because it is not kept.
+
+When a fault, not a refusal, keeps a due plan from being applied, such as a database that takes no writes for a moment,
+the plan stays `scheduled` and is tried again at every call. Until it is applied, `afina:deliver` hands out **no delivery
+of any consumer**, live or history, because it cannot tell which of them depend on the setting; they stay queued, use up
+no attempt and go out with the new settings. Background jobs (`afina:jobs:drain`) are not held. The operator sees the
+number of the plan in the output of `afina:deliver`, an error in the log, and the fault in `SettingChange::$message`. After
+15 minutes from the first failed attempt the plan goes to *Reviews* like a refused one (reason `failed`), so a lasting
+fault never stops the deliveries for longer. `SettingChanges::cancel()` ends the wait at once.
 
 ### What a change never does
 

@@ -8,8 +8,8 @@
   date in a named time zone, take it back as a new version, and keep the version each transaction started with
   (`SettingChanges`, `SettingUses`). Packages add settings of their own with `SettingKinds`. A previewed change wakes and
   retries nothing; the connection and mapping forms work as before. New command `afina:settings:activate`, run every
-  minute by the CMS scheduler; a plan that could not be applied appears under *Reviews*. Run the migrations after
-  updating. See [Versions of accounting settings](docs/settings-history.md).
+  minute by the CMS scheduler; a plan that could not be applied appears under *Reviews*. While a fault keeps a due plan
+  from being applied, `afina:deliver` hands out nothing, for 15 minutes at most. Run the migrations after updating. See [Versions of accounting settings](docs/settings-history.md).
 - Added: exchange-rate evidence. Packages can record with `Fx\FxRegistry` how an invoice, its VAT, a payment, a payout or
   a correction was valued in another currency: the rate as quoted (pair, direction, exact decimal, source, date), the
   original amount, fees, rounding and net. `Fx\FxQueries::difference()` tells the realized difference apart from fees,

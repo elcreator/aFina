@@ -14,6 +14,7 @@ use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Settings\EffectiveDate;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
+use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingReviews;
 use Elcreator\aFina\Settings\SettingSubject;
@@ -229,6 +230,74 @@ it('stops a transaction for a person while a due plan is open or a hidden value 
 it('keeps environments apart and asks outside transactions', function () {
     expect(fn () => $this->uses->use(new SettingSubject('scommerce', 'order', '41', 'test'), $this->tax))->toThrow(InvalidArgumentException::class)
         ->and(fn () => DB::transaction(fn () => $this->uses->use(($this->order)('41'), $this->tax)))->toThrow(LogicException::class);
+});
+
+it('delivers nothing while a due plan cannot be applied, and goes on with the new settings or a review', function () {
+    $subscriptions = new Elcreator\aFina\Events\SubscriptionRegistry();
+    $delivered = new ArrayObject();
+    $subscriptions->register(new class ($delivered, $this->taxCode) implements Elcreator\aFina\Delivery\EventSubscriberInterface {
+        public function __construct(private ArrayObject $delivered, private Closure $taxCode)
+        {
+        }
+
+        public function id(): string
+        {
+            return 'books';
+        }
+
+        public function eventTypes(): array
+        {
+            return ['OrderCreated'];
+        }
+
+        public function handle(Elcreator\aFina\Events\IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
+        {
+            $this->delivered[] = $event->source_entity_id . ' with ' . ($this->taxCode)();
+
+            return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded();
+        }
+    });
+    $this->app->instance(Elcreator\aFina\Events\SubscriptionRegistry::class, $subscriptions);
+    $deliver = static fn () => afinaRunCommand(new Elcreator\aFina\Console\DeliverCommand(), [], new Elcreator\aFina\Delivery\DeliveryWorker($subscriptions,
+        new Elcreator\aFina\Outbox\EventStore(), Elcreator\aFina\Delivery\Backoff::fromConfig([]), new Elcreator\aFina\Delivery\Heartbeat()), afinaSettings());
+    $plan = static fn (array $proposals, string $day) => afinaDecide($proposals, EffectiveDate::on($day, 'Europe/Bratislava'))->id;
+    $rule = fn (string $provider) => new SettingProposal($this->rules, [['provider' => $provider]]);
+    $fault = new RuntimeException('database is gone');
+
+    // A fault of the moment: the order waits for the new tax code.
+    $first = $plan([$rule('books'), new SettingProposal($this->tax, 'S23')], '2027-01-01');
+    // The scheduler was late: the time counts from the first attempt, not from the date.
+    Carbon::setTestNow('2027-01-01 08:00:00');
+    afinaMcpEvent('41');
+    FakeRoutingKind::$failWrite = $fault;
+    [$code, $text] = $deliver();
+    $held = [$delivered->getArrayCopy(), afinaSettings()->overdue(), afinaSettingHistory()->change($first)->message];
+    $beat = (new Elcreator\aFina\Delivery\Heartbeat())->isFresh('deliver', 10);
+    FakeRoutingKind::$failWrite = null;
+    $deliver();
+    $after = [$delivered->getArrayCopy(), afinaSettings()->overdue(), afinaSettingHistory()->change($first)->message];
+
+    // A fault that lasts: deliveries wait for a while only, then a person decides about the plan.
+    $second = $plan([$rule('ledger'), new SettingProposal($this->tax, 'S5')], '2027-02-01');
+    Carbon::setTestNow('2027-02-01 08:00:00');
+    afinaMcpEvent('42');
+    FakeRoutingKind::$failWrite = $fault;
+    $deliver();
+    afinaAdvance(SettingChanges::HOLD_SECONDS - 1);
+    $deliver();
+    $waiting = count($delivered);
+    afinaAdvance(1);
+    $deliver();
+    $review = afinaSettingHistory()->change($second);
+
+    expect($code)->toBe(0)->and($text)->toContain("change {$first}")->toContain('claimed 0')
+        ->and($held)->toBe([[], [$first], 'The change could not be applied yet (RuntimeException) and is tried again.'])
+        ->and($beat)->toBeTrue()
+        ->and($after)->toBe([['41 with S23'], [], null])
+        ->and($waiting)->toBe(1)
+        ->and($delivered->getArrayCopy())->toBe(['41 with S23', '42 with S23'])
+        ->and([$review->status, $review->code])->toBe(['needs_review', 'failed'])
+        ->and($this->uses->use(($this->order)('42'), $this->tax)->review)->toBe(SettingUse::PLAN_OPEN);
 });
 
 it('runs from the command and from the delivery run', function () {

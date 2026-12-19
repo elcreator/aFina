@@ -18,6 +18,9 @@ use Psr\Log\NullLogger;
  */
 final class SettingChanges
 {
+    /** How long a due change is tried again after its first fault, and work waits for it, before a person decides. */
+    public const HOLD_SECONDS = 900;
+
     private LoggerInterface $logger;
 
     public function __construct(
@@ -186,7 +189,8 @@ final class SettingChanges
     /**
      * Applies the changes whose date has come, each with all its settings or none. One that no longer fits, because a
      * setting was changed meanwhile or its value is refused now, is left for a person (SettingReviews) and nothing of
-     * it is applied. Safe to run twice at once.
+     * it is applied. One that meets a fault, such as a database that is not writable, is tried again at every call for
+     * HOLD_SECONDS and then left for a person too; until then overdue() names it. Safe to run twice at once.
      *
      * @return array{applied: list<int>, review: list<int>}
      */
@@ -199,29 +203,22 @@ final class SettingChanges
         }
 
         $this->outsideTransactions();
-        $due = $this->db()->table('afina_setting_changes')->where('status', SettingChange::SCHEDULED)->where('effective_at', '<=', SettingClock::write(SettingClock::now()))
-            ->orderBy('effective_at')->orderBy('id')->pluck('id');
 
-        foreach ($due as $id) {
-            $id = (int) $id;
-
+        foreach ($this->overdue() as $id) {
             try {
                 $done = $this->db()->transaction(fn (DbConnection $db) => $this->activate($db, $id));
             } catch (SettingException|UniqueConstraintViolationException $e) {
                 $refused = $e instanceof SettingException ? $e : self::stale($e);
-                $marked = $this->db()->table('afina_setting_changes')->where('id', $id)->where('status', SettingChange::SCHEDULED)->update([
-                    'status' => SettingChange::NEEDS_REVIEW, 'code' => $refused->reason, 'message' => SecretMask::redact($refused->getMessage(), 500),
-                ]);
 
-                if ($marked === 1) {
+                if ($this->leaveToPerson($id, $refused)) {
                     $report['review'][] = $id;
-                    $this->logger->warning('aFina: a planned change of settings was not applied on its date.', ['change' => $id, 'reason' => $refused->reason]);
                 }
 
                 continue;
             } catch (\Throwable $e) {
-                // A fault of the moment, not of the change: it stays due for the next run.
-                $this->logger->error('aFina: a planned change of settings could not be applied; it is tried again.', ['change' => $id, 'error' => $e::class]);
+                if ($this->failed($id, $e)) {
+                    $report['review'][] = $id;
+                }
 
                 continue;
             }
@@ -233,6 +230,61 @@ final class SettingChanges
         }
 
         return $report;
+    }
+
+    /**
+     * The changes whose date has come and that are still not applied. After activateDue() these are the ones it could
+     * not apply for the moment: work that started now would use the settings from before.
+     *
+     * @return list<int>
+     */
+    public function overdue(): array
+    {
+        return !$this->history->installed() ? [] : $this->db()->table('afina_setting_changes')->where('status', SettingChange::SCHEDULED)
+            ->where('effective_at', '<=', SettingClock::write(SettingClock::now()))->orderBy('effective_at')->orderBy('id')->pluck('id')->map(static fn ($id) => (int) $id)->all();
+    }
+
+    private function leaveToPerson(int $id, SettingException $why): bool
+    {
+        $marked = $this->db()->table('afina_setting_changes')->where('id', $id)->where('status', SettingChange::SCHEDULED)->update([
+            'status' => SettingChange::NEEDS_REVIEW, 'code' => $why->reason, 'message' => SecretMask::redact($why->getMessage(), 500),
+        ]) === 1;
+
+        if ($marked) {
+            $this->logger->warning('aFina: a planned change of settings was not applied on its date.', ['change' => $id, 'reason' => $why->reason]);
+        }
+
+        return $marked;
+    }
+
+    /** A fault, perhaps of the moment only: the change stays due, but not for ever. @return bool whether it went to a person */
+    private function failed(int $id, \Throwable $e): bool
+    {
+        try {
+            $now = SettingClock::now();
+            $change = fn () => $this->db()->table('afina_setting_changes')->where('id', $id)->where('status', SettingChange::SCHEDULED);
+            $since = $change()->value('failing_since');
+
+            if ($since !== null && $now->getTimestamp() - SettingClock::read($since)->getTimestamp() >= self::HOLD_SECONDS) {
+                return $this->leaveToPerson($id, new SettingException(SettingException::FAILED,
+                    'The change could not be applied for ' . intdiv(self::HOLD_SECONDS, 60) . ' minutes (' . $e::class . ').'));
+            }
+
+            if ($since === null) {
+                $change()->update(['failing_since' => SettingClock::write($now), 'code' => SettingException::FAILED,
+                    'message' => 'The change could not be applied yet (' . $e::class . ') and is tried again.']);
+            }
+        } catch (\Throwable) {
+            // The same fault may hit this write: the change stays due all the same.
+            $since = null;
+        }
+
+        // Not at every attempt: a polling run makes one each second.
+        if ($since === null) {
+            $this->logger->error('aFina: a planned change of settings could not be applied; it is tried again.', ['change' => $id, 'error' => $e::class]);
+        }
+
+        return false;
     }
 
     /**
@@ -441,7 +493,8 @@ final class SettingChanges
             $this->write($key, $value, $state, $decision, $id);
         }
 
-        $db->table('afina_setting_changes')->where('id', $id)->update(['status' => SettingChange::APPLIED, 'applied_at' => SettingClock::write(SettingClock::now())]);
+        $db->table('afina_setting_changes')->where('id', $id)->update(['status' => SettingChange::APPLIED, 'applied_at' => SettingClock::write(SettingClock::now()),
+            'failing_since' => null, 'code' => null, 'message' => null]);
 
         return [array_column($work, 0), $decision];
     }

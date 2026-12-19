@@ -34,12 +34,24 @@ class DeliverCommand extends Command
         $stop = $deadline === null ? null : static fn () => microtime(true) >= $deadline;
         $total = new DeliveryReport();
         $startedAt = Carbon::now();
+        $reported = [];
 
         do {
             // Settings planned for today count before today's work runs.
             $settings?->activateDue();
+            // One that is due and not applied yet holds every delivery: which of them depend on it is not known here.
+            // SettingChanges leaves it to a person after a while, and the deliveries go on.
+            $held = $settings?->overdue() ?? [];
+
+            if ($held !== [] && $held !== $reported) {
+                $this->warn(sprintf('[afina:deliver] no deliveries in this pass: the planned change %s of settings is due and could not be applied yet. It is tried again for up to %d minutes, then it appears under Reviews and deliveries go on.',
+                    implode(', ', $held), intdiv(SettingChanges::HOLD_SECONDS, 60)));
+            }
+
+            $reported = $held;
             // Lingering: partial live batches wait for more events up to `transport.linger_seconds`.
-            $pass = $worker->run($limit - $total->claimed, $stop, true);
+            // A limit of 0 claims nothing but keeps the heartbeat, as the worker is running.
+            $pass = $worker->run($held === [] ? $limit - $total->claimed : 0, $stop, true);
             $total->add($pass);
 
             if ($deadline === null || $total->claimed >= $limit) {

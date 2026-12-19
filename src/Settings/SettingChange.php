@@ -19,6 +19,7 @@ final readonly class SettingChange
      * @param ?string $reason null when none was given
      * @param list<array<string, mixed>> $impact as previewed, see SettingImpact::toArray()
      * @param list<array<string, mixed>> $proposal the settings of a change for later, without secrets
+     * @param ?string $code why it needs review, or why it is still scheduled after its date; a SettingException reason
      */
     public function __construct(
         public int $id,

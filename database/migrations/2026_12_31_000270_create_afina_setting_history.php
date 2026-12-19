@@ -33,7 +33,8 @@ return new class extends Migration {
                 $table->dateTime('applied_at', 3)->nullable();
                 $table->longText('proposal')->nullable(); // of a change for later
                 $table->longText('impact')->nullable(); // as previewed
-                $table->string('code', 64)->nullable(); // why it needs review
+                $table->dateTime('failing_since', 3)->nullable(); // first failed attempt to apply it on its date
+                $table->string('code', 64)->nullable(); // why it needs review, or is not applied yet
                 $table->string('message', 500)->nullable();
                 $table->unsignedBigInteger('reverts_id')->nullable();
                 $table->string('closed_by', 64)->nullable();
