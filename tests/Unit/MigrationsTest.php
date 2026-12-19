@@ -86,6 +86,34 @@ it('has the claim and unique indexes', function () {
         ->and($indexes('afina_operations'))->toContain('afina_operations_idempotency_key_unique');
 });
 
+it('adds the list indexes, repeats, continues a partial run and removes them', function () {
+    $migration = require afinaPath('database/migrations/2026_12_29_000001_add_afina_list_indexes.php');
+    $indexes = [
+        'afina_operations' => ['afina_operations_list', ['connection_id', 'scope', 'created_at', 'id']],
+        'afina_jobs' => ['afina_jobs_last', ['job_type', 'deduplication_key', 'created_at', 'updated_at']],
+        'afina_deliveries' => ['afina_deliveries_consumer_status', ['consumer_id', 'status']],
+    ];
+    $present = static fn () => array_keys(array_filter($indexes, static fn (array $index, string $table) => Schema::hasIndex($table, $index[0]), ARRAY_FILTER_USE_BOTH));
+    DB::table('afina_jobs')->insert(['id' => 'j1', 'job_type' => 't', 'status' => 'queued']);
+
+    foreach ($indexes as $table => [$name, $columns]) {
+        expect(array_column(Schema::getIndexes($table), 'columns', 'name')[$name] ?? null)->toBe($columns);
+    }
+
+    $migration->up();
+    expect($present())->toBe(array_keys($indexes));
+    $migration->down();
+    $migration->down();
+    expect($present())->toBe([])
+        ->and(Schema::hasIndex('afina_operations', 'afina_operations_connection_id_index'))->toBeTrue()
+        ->and(Schema::hasIndex('afina_deliveries', 'afina_deliveries_lane'))->toBeTrue()
+        ->and(DB::table('afina_jobs')->count())->toBe(1);
+
+    Schema::table('afina_jobs', static fn ($table) => $table->index($indexes['afina_jobs'][1], 'afina_jobs_last'));
+    $migration->up();
+    expect($present())->toBe(array_keys($indexes));
+});
+
 it('rejects a duplicate default-scope mapping', function () {
     $row = fn (string $id) => ['id' => $id, 'domain' => 'tax', 'source_key' => 'vat20'];
 

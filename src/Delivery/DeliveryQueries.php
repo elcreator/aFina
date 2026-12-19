@@ -139,7 +139,7 @@ final class DeliveryQueries
             (int) $row->attempts,
             // Rows from before the error_code column carry the code only in the text.
             $code !== '' ? $code : ErrorCode::of($failure['error']),
-            $failure['error'] === '' ? '' : SecretMask::redact($failure['error']),
+            $failure['error'] === '' ? '' : ErrorCode::redact($failure['error'], $code),
             $failure['remedy'],
             is_array($receipt) ? $receipt : null,
             in_array($row->status, DeliveryStatus::DUE, true) ? self::time($row->next_at) : null,

@@ -723,7 +723,7 @@ final class DeliveryWorker
             $status = DeliveryStatus::DEAD;
             $values = [
                 'completed_at' => $now,
-                'last_error' => SecretMask::redact($outcome->error),
+                'last_error' => ErrorCode::redact($outcome->error, $outcome->code),
                 'remedy' => Remedy::store($outcome->remedy),
             ] + $values;
             $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
@@ -907,7 +907,7 @@ final class DeliveryWorker
         return [DeliveryStatus::PARKED, $park + [
             'park_checks' => $wakeAt === null ? $lease->parkChecks + 1 : $lease->parkChecks,
             'next_at' => $recheck->lessThan($deadline) ? $recheck : $deadline->copy(),
-            'last_error' => SecretMask::redact("{$outcome->code}: {$reason}"),
+            'last_error' => ErrorCode::redact("{$outcome->code}: {$reason}", $outcome->code),
             'error_code' => $outcome->code,
             'remedy' => Remedy::store($outcome->remedy),
         ] + $values, $outcome->code];

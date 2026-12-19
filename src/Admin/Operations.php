@@ -491,7 +491,7 @@ final class Operations
                 'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
             ],
             'error_code' => self::rowCode($row),
-            'error' => $failure['error'] === '' ? null : SecretMask::redact($failure['error']),
+            'error' => $failure['error'] === '' ? null : ErrorCode::redact($failure['error'], (string) ($row->error_code ?? '')),
             'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
             'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
             'created_at' => self::time($row->created_at),
