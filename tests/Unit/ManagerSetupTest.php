@@ -126,7 +126,8 @@ it('keeps environments and connections apart', function () {
     afinaSetupHealth()->run('console');
 
     $html = ($this->html)(['environment' => 'live']);
-    expect($html)->not->toContain('data-finding="connection_reauth"')->and(($this->count)($html, 'blocked'))->toBe(0)
+    // A count opens its answers and keeps the environment.
+    expect($html)->toMatch('~href="[^"]*\?tab=setup&amp;environment=live&amp;status=blocked"~')->not->toContain('data-finding="connection_reauth"')->and(($this->count)($html, 'blocked'))->toBe(0)
         ->and(($this->html)(['environment' => 'test']))->toContain('data-finding="connection_reauth"')
         ->and(($this->html)(['connection' => $live->id()]))->not->toContain('data-finding="connection_reauth"')
         ->and(($this->html)(['status' => 'passed']))->toContain('data-status="passed"')->not->toContain('data-status="unknown"')

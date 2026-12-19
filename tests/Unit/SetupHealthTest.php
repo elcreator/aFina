@@ -94,6 +94,39 @@ it('shows an answer as out of date after a change or with age: a passed one beco
     expect(afinaSetupHealth()->runIfDue(15, 'schedule'))->toBeTrue();
 });
 
+it('keeps the answers of a run during which a setting changed as out of date', function () {
+    $id = afinaFakeConnection()->id();
+    $change = true;
+    afinaSetupDescribe(function () use ($id, &$change) {
+        if ($change) {
+            $change = false;
+            $this->app->make(MappingRepository::class)->put(new MappingChange('tax_code', 'SK:23', 'V23', $id, 'live'));
+        }
+
+        return new PackageSetup(mappings: [], syncs: [], questions: []);
+    });
+    afinaSetupHealth()->run('manager:5');
+    expect(afinaSetupStored('connection')->stale)->toBe(SetupRow::CHANGED)->and(afinaSetupStored('connection')->status())->toBe(SetupStatus::UNKNOWN)
+        ->and(afinaSetupHealth()->runIfDue(15, 'schedule'))->toBeTrue()
+        ->and(afinaSetupStored('connection')->status())->toBe(SetupStatus::PASSED);
+});
+
+it('finishes when another run stored its answers meanwhile', function () {
+    afinaFakeConnection();
+    $again = true;
+    afinaSetupDescribe(function () use (&$again) {
+        if ($again) {
+            $again = false;
+            afinaSetupHealth()->run('schedule');
+        }
+
+        return new PackageSetup(mappings: [], syncs: [], questions: []);
+    });
+    $kept = afinaSetupHealth()->run('console');
+
+    expect(DB::table('afina_setup_results')->count())->toBe($kept)->and(DB::table('afina_setup_results')->distinct()->pluck('ran_by')->all())->toBe(['console']);
+});
+
 it('takes answers for out of date when the present settings cannot be read', function () {
     afinaFakeConnection();
     afinaSetupHealth()->run('console');
@@ -122,7 +155,15 @@ it('notices a change of a status, of the rules and of the last check', function 
     AfinaIssuerRules::$rules = ['live' => [['match' => [], 'provider' => 'x']]];
     $seen[] = $state->current();
 
-    expect(array_unique(array_filter($seen)))->toHaveCount(5)->and($state->current())->toBe(end($seen));
+    $mappings = $this->app->make(MappingRepository::class);
+    $mappings->put(new MappingChange('tax_code', 'SK:23', 'V23', $id, 'live'));
+    $seen[] = $state->current();
+    Carbon::setTestNow(Carbon::now()->addMinute());
+    DB::table('afina_mappings')->delete();
+    $mappings->put(new MappingChange('tax_code', 'SK:5', 'V5', $id, 'live'));
+    $seen[] = $state->current();
+
+    expect(array_unique(array_filter($seen)))->toHaveCount(7)->and($state->current())->toBe(end($seen));
 });
 
 it('remembers since when an answer is the same and drops the answers of a connection that is gone', function () {

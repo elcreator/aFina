@@ -282,6 +282,16 @@ it('relies on a check by the service only while it is recent and of the present 
     expect(afinaSetupCodes('connection'))->toBe(['inapplicable']);
 });
 
+it('does not rely on a check that does not say which settings it used', function () {
+    $id = afinaFakeConnection()->id();
+    // As aFina stored it before the setup checks.
+    $this->app->make(ConnectionRepository::class)->recordCheck($id, ['status' => 'active', 'checked' => true, 'checked_at' => '2026-12-06T10:00:00.000Z'], 'active');
+    expect(afinaSetupCodes('connection'))->toBe(['unknown:connection_unrevised']);
+
+    afinaConnections()->test($id);
+    expect(afinaSetupCodes('connection'))->toBe(['passed']);
+});
+
 it('does not pass a connection no service has confirmed', function () {
     afinaMcpConnection(); // active as a configuration file writes it, never checked
 

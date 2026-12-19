@@ -29,20 +29,21 @@ class SetupState
             $connections = $db->table('afina_connections')->orderBy('id')->get(['id', 'status', 'config_revision', 'credentials_revision', 'health'])
                 ->map(static fn (object $c) => [(string) $c->id, (string) $c->status, (int) $c->config_revision, (int) $c->credentials_revision,
                     json_decode((string) $c->health, true)['checked_at'] ?? null])->all();
-            $mappings = $db->table('afina_mappings')->selectRaw('count(*) as n, sum(revision) as revisions')->first();
+            $mappings = $db->table('afina_mappings')->selectRaw('count(*) as n, sum(revision) as revisions, max(updated_at) as changed')->first();
             $environments = array_values(array_unique(['live', 'test', ...$db->table('afina_connections')->distinct()->orderBy('environment')->pluck('environment')->map('strval')->all()]));
             $rules = array_map(fn (string $e) => $this->app->make(IssuerRuleStore::class)->rules($e)->entries, $environments);
 
             return hash('sha256', json_encode([
                 $connections,
-                [(int) $mappings->n, (int) $mappings->revisions],
+                // The time too: one mapping deleted and another added leave both numbers as they were.
+                [(int) $mappings->n, (int) $mappings->revisions, (string) $mappings->changed],
                 $rules,
                 array_keys($this->app->make(IssuerRegistry::class)->all()),
                 $this->app->make(AddressRule::class)->enforced(),
                 array_map(static fn ($d) => [$d->provider, $d->revision], $this->app->make(CapabilityRegistry::class)->all()),
                 array_keys($checks->all()),
                 $checks->describedProviders(),
-            ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR));
+            ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
         } catch (\Throwable) {
             return null;
         }

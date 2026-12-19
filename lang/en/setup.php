@@ -68,6 +68,8 @@ return [
     'connection_degraded_action' => 'Open the connection and read the details of the last check.',
     'connection_unchecked' => 'The service has not confirmed this connection.',
     'connection_unchecked_action' => 'Open the connection and test it. If its package offers no test, send one test order and look for it in the service.',
+    'connection_unrevised' => 'The last check does not say which settings it used, so they may have changed since.',
+    'connection_unrevised_action' => 'Open the connection and test it once.',
     'connection_changed' => 'The settings or the credentials changed after the last check.',
     'connection_changed_action' => 'Open the connection and test it.',
     'connection_check_old' => 'The last check is older than :days days.',

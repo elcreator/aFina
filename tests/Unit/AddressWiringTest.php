@@ -100,7 +100,13 @@ it('requires an address once live rules are saved in the manager', function () {
         ->and($this->app->make(AddressRule::class)->enforced())->toBeTrue();
 });
 
-it('runs every setup check in the container of the service providers', function () {
+it('runs every setup check in the container of the service providers, and schedules them once', function () {
+    afinaSchedule($this->app);
+    $this->provider->boot();
+    $scheduled = afinaScheduled($this->app, 'afina:setup:check');
+    expect($scheduled)->toHaveCount(1)->and($scheduled[0]->command)->toEndWith('afina:setup:check --due')->and($scheduled[0]->expression)->toBe('* * * * *')
+        ->and($scheduled[0]->withoutOverlapping)->toBeTrue();
+
     $health = $this->app->make(Elcreator\aFina\Setup\SetupHealth::class);
     $health->run('console');
     $answers = [];

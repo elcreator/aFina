@@ -48,9 +48,9 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
             $days = $this->setting('evidence_days', 30);
             $code = match (true) {
                 $at === null, ($check['checked'] ?? true) !== true, !in_array($check['status'] ?? null, ['active', 'degraded'], true) => 'connection_unchecked',
-                // A check from before aFina stored the revisions with it has none.
-                ($check['config_revision'] ?? $connection->configRevision()) !== $connection->configRevision(),
-                ($check['credentials_revision'] ?? $connection->credentialsRevision()) !== $connection->credentialsRevision() => 'connection_changed',
+                // Older versions of aFina did not store which settings they checked.
+                !isset($check['config_revision'], $check['credentials_revision']) => 'connection_unrevised',
+                $check['config_revision'] !== $connection->configRevision(), $check['credentials_revision'] !== $connection->credentialsRevision() => 'connection_changed',
                 $at->lessThan(Carbon::now()->subDays($days)) => 'connection_check_old',
                 default => null,
             };

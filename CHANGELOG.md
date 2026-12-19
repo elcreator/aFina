@@ -9,7 +9,8 @@
   applicable are kept apart; a check that fails or is out of date is unknown. The checks run after a change, on
   schedule (`afina:setup:check`) and on request, call no service and stop no sale, payment or delivery. Packages describe
   their setup with `Setup\SetupChecks::describe()`; until they do, those answers are unknown.
-  Upgrade note: run the migrations (one new table).
+  Upgrade note: run the migrations (one new table), then test each connection once: earlier tests do not say which
+  settings they used, so these connections are unknown until then.
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed

@@ -32,7 +32,7 @@ abstract class CapabilityKernelCheck extends ConnectionKernelCheck
         $out = [];
         $unmatched = false;
 
-        foreach ($registry->declaration($connection->provider())?->capabilities ?? [] as $line) {
+        foreach ($registry->declaration($connection->provider())->capabilities ?? [] as $line) {
             $query = new CapabilityQuery($line->area, $line->transaction, $line->jurisdiction);
 
             if (!$line->holdsOn($query->day) || !$only($line)) {
