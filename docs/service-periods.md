@@ -86,6 +86,10 @@ period is the same in both cases.
   refused with `ServicePeriodException` and nothing of it is stored.
 - Changes may arrive before their original. `ServicePeriodQueries::history()` gives a period with all of them, and
   `remaining()` what was sold less what was ended and credited, or `null` when an amount is unknown.
+- **One package writes the periods of a subscription**, under its own keys. The intervals in `SubscriptionInvoicePaid`
+  have the keys of the provider: the subscriptions package turns them into its own, the `original` too, and keeps the
+  id of the provider's line as the reference of the proration. With both in the register the service would be there twice.
+- It publishes no event and wakes no parked delivery. Whoever records a change tells others about it.
 - `live` and `test`, and the ids of different connections, are kept apart.
 - It holds no names. Use opaque ids: do not put a user name or an email address in an id, a line or a reference.
 
@@ -113,4 +117,5 @@ whether income is spread, by days or by months, and what a cancellation changes 
 payments go on meanwhile. No law was read for this feature, and no rule of one is built in.
 
 No connector is shown to pass service periods on yet, see [Accounting capabilities](accounting-capabilities.md). Until one
-does, the export is the way to the accountant.
+does, the export is the way to the accountant. It has what a package recorded and nothing else: an empty export
+means that nothing was recorded, not that there is nothing to enter.

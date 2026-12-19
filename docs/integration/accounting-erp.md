@@ -877,8 +877,11 @@ $history = app(ServicePeriodQueries::class)->history('live', $records[0]->period
 - Do not change an issued invoice when a period is ended later. The change is an entry of its own, with its own document
   when the issuing system makes one.
 - Send the dates as facts. Leave the spreading of income to the accounting system, and create no such entry yourself.
-- On the document you record, pass `DocumentChange::$servicePeriods` as the issuing system printed them, with the keys
-  the order has.
+- On the document you record, pass in `DocumentChange::$servicePeriods` the intervals the issuing system printed, with
+  the keys the order has. The amounts of `ended` and `credit` entries are negative also where a credit note prints them
+  without a sign.
+- The register publishes no event and wakes no parked delivery. Read it when you handle the order, the document, the
+  refund or the change of the subscription; a change without any of these reaches the accountant with the export.
 
 ## Posting into open periods
 

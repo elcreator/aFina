@@ -88,7 +88,8 @@ $orderLine['service_periods'] = [$period->toArray()];
 ```
 
 Use `period_start` and `period_end` only where the billing period is the time of the service. After a plan change it is
-not: take the intervals of `service_periods` in the event, and record an `ended` entry against the original. A
+not: take the intervals of `service_periods` in the event, record them under your own keys, never under those of the
+provider as well, and record an `ended` entry against the original. A
 cancellation and a refund are entries of their own too ([Service periods](../service-periods.md#changes)).
 
 A provider package fills `SubscriptionInvoice::$servicePeriods` from the lines of the provider's invoice, with the ids
