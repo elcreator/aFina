@@ -2,6 +2,7 @@
     $list = $data['list'];
     $page = $list['page'];
 @endphp
+@include('aFina::manager.partials.advice-notice')
 <form class="af-filters" method="get" action="{{ $ui->moduleUrl }}">
     <input type="hidden" name="tab" value="reviews">
     <label>{{ $ui->t('ui_review_source') }}

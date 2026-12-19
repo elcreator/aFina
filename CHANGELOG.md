@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
+  shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for
+  connectors. Reading it changes no setting.
 - Added: a [wording guide](docs/wording.md) for text that shop owners read, and `Support\WordingCheck`, which finds
   unsupported legal and tax claims in a package's published files or in a generated page, email or export. Packages can
   run it in their own suite, or with `php tests/wording.php <path>`.
