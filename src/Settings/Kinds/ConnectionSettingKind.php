@@ -14,6 +14,7 @@ use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingKey;
 use Elcreator\aFina\Settings\SettingKind;
 use Elcreator\aFina\Settings\SettingState;
+use Illuminate\Contracts\Container\Container;
 
 /**
  * The public settings of a connection, as one value: all settings of the form. Credentials, the status and the sync
@@ -23,7 +24,8 @@ final class ConnectionSettingKind implements SettingKind
 {
     public const KIND = 'connection';
 
-    public function __construct(private ConnectionRepository $connections, private ConnectionManager $manager)
+    /** The container, as connections need the encryption key: without one, other settings still work. */
+    public function __construct(private Container $app)
     {
     }
 
@@ -40,7 +42,7 @@ final class ConnectionSettingKind implements SettingKind
     public function read(SettingKey $key, bool $lock = false): SettingState
     {
         try {
-            $connection = $lock ? $this->connections->withLock($key->id, static fn (Connection $c) => $c) : $this->connections->get($key->id);
+            $connection = $lock ? $this->connections()->withLock($key->id, static fn (Connection $c) => $c) : $this->connections()->get($key->id);
         } catch (ConnectionException) {
             return new SettingState(null);
         }
@@ -49,7 +51,7 @@ final class ConnectionSettingKind implements SettingKind
             throw new SettingException(SettingException::NOT_FOUND, 'The connection belongs to another environment.', $key);
         }
 
-        return $this->connections->settingState($connection);
+        return $this->connections()->settingState($connection);
     }
 
     public function validate(SettingKey $key, mixed $value, SettingState $current, bool $remote): mixed
@@ -59,7 +61,7 @@ final class ConnectionSettingKind implements SettingKind
         }
 
         try {
-            return $this->manager->checkedSettings($key->id, $value, $remote);
+            return $this->manager()->checkedSettings($key->id, $value, $remote);
         } catch (ConnectionRefused $e) {
             throw new SettingException($e->reason === ConnectionRefused::MANAGED_IN_CONFIG ? SettingException::MANAGED : SettingException::INVALID, $e->getMessage(), $key, $e);
         }
@@ -67,10 +69,10 @@ final class ConnectionSettingKind implements SettingKind
 
     public function write(SettingKey $key, mixed $value, SettingState $current, SettingDecision $decision): void
     {
-        $connection = $this->connections->get($key->id);
+        $connection = $this->connections()->get($key->id);
 
         try {
-            $this->connections->upsert(new ConnectionChange($connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $connection->status(),
+            $this->connections()->upsert(new ConnectionChange($connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $connection->status(),
                 $value, $current->version, decision: $decision));
         } catch (RevisionConflictException $e) {
             throw new SettingException(SettingException::STALE, 'The connection was changed meanwhile.', $key, $e);
@@ -80,13 +82,23 @@ final class ConnectionSettingKind implements SettingKind
     /** Asks the service whether it accepts the connection as it is now; parked deliveries are not woken. */
     public function applied(SettingKey $key, SettingDecision $decision): void
     {
-        $this->manager->test($key->id, $decision->actor);
+        $this->manager()->test($key->id, $decision->actor);
     }
 
     public function watched(): iterable
     {
-        foreach ($this->connections->list() as $connection) {
+        foreach ($this->connections()->list() as $connection) {
             yield self::key($connection);
         }
+    }
+
+    private function connections(): ConnectionRepository
+    {
+        return $this->app->make(ConnectionRepository::class);
+    }
+
+    private function manager(): ConnectionManager
+    {
+        return $this->app->make(ConnectionManager::class);
     }
 }

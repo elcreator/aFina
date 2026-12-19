@@ -12,6 +12,8 @@ use Illuminate\Console\Command;
  */
 class SettingsActivateCommand extends Command
 {
+    use WaitsForSecret;
+
     protected $signature = 'afina:settings:activate';
 
     protected $description = 'Apply planned changes of accounting settings that are due, and record changes made outside aFina.';

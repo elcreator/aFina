@@ -82,7 +82,6 @@ namespace {
     require_once __DIR__ . '/connections.php';
 
     use AfinaTests\Settings\FakeRoutingKind;
-    use Elcreator\aFina\Connections\ConnectionRepository;
     use Elcreator\aFina\Events\SubscriptionRegistry;
     use Elcreator\aFina\Mappings\MappingRepository;
     use Elcreator\aFina\Settings\EffectiveDate;
@@ -113,7 +112,7 @@ namespace {
 
         $app->singleton(SettingKinds::class, static function ($app) {
             $kinds = new SettingKinds();
-            $kinds->add(new ConnectionSettingKind($app->make(ConnectionRepository::class), afinaConnections()));
+            $kinds->add(new ConnectionSettingKind($app));
             $kinds->add(new MappingSettingKind($app, $app->make(MappingRepository::class)));
             $kinds->add(new FakeRoutingKind($app->make(SettingRecorder::class)));
 

@@ -323,7 +323,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Settings\SettingRecorder::class);
         $this->app->singleton(Settings\SettingKinds::class, static function ($app) {
             $kinds = new Settings\SettingKinds();
-            $kinds->add(new Settings\Kinds\ConnectionSettingKind($app->make(ConnectionRepository::class), $app->make(ConnectionManager::class)));
+            $kinds->add(new Settings\Kinds\ConnectionSettingKind($app));
             $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
 
             return $kinds;

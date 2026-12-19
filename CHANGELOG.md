@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: versions of accounting settings. Every change of a connection's public settings or of a mapping is kept with its
+  actor, reason, time and difference, without secrets. Changes from configuration files and writes past aFina are recorded
+  as such. Packages can preview a set of changes with what it affects, apply it all or not at all, plan it for a business
+  date in a named time zone, take it back as a new version, and keep the version each transaction started with
+  (`SettingChanges`, `SettingUses`). Packages add settings of their own with `SettingKinds`. A previewed change wakes and
+  retries nothing; the connection and mapping forms work as before. New command `afina:settings:activate`, run every
+  minute by the CMS scheduler; a plan that could not be applied appears under *Reviews*. Run the migrations after
+  updating. See [Versions of accounting settings](docs/settings-history.md).
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund

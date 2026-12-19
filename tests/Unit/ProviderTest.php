@@ -98,6 +98,20 @@ it('registers afina:deliver with artisan and a configured delivery worker', func
         ->and($backoff->baseSeconds)->toBe(30);
 });
 
+it('records versions of settings written through the bound repositories and knows its kinds', function () {
+    (new aFinaServiceProvider($this->app))->register();
+    $this->app->make(\Elcreator\aFina\Mappings\MappingRepository::class)->put(new \Elcreator\aFina\Mappings\MappingChange('tax', 'SK-23', 'S23'));
+    $this->app->instance(\Elcreator\aFina\Security\Crypt::class, new \Elcreator\aFina\Security\Crypt(\Elcreator\aFina\Security\Crypt::generateKey()));
+    $connection = $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class)->upsert(new \Elcreator\aFina\Connections\ConnectionChange('erp', 'erp', 'live', 'acme', config: ['a' => 1]));
+    $history = $this->app->make(\Elcreator\aFina\Settings\SettingHistory::class);
+
+    expect($history->latest(\Elcreator\aFina\Settings\Kinds\MappingSettingKind::key('tax', 'SK-23'))->value)->toBe('S23')
+        ->and($history->latest(\Elcreator\aFina\Settings\Kinds\ConnectionSettingKind::key($connection))->value)->toBe(['a' => 1])
+        ->and(array_map(static fn ($kind) => $kind->kind(), $this->app->make(\Elcreator\aFina\Settings\SettingKinds::class)->all()))->toBe(['connection', 'mapping'])
+        ->and($this->app->make(\Elcreator\aFina\Settings\SettingUses::class))->toBeInstanceOf(\Elcreator\aFina\Settings\SettingUses::class)
+        ->and($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('settings'))->not->toBeNull();
+});
+
 it('binds the operation runner with the configured lease', function () {
     $this->app['config']->set('cms.settings.aFina.operations', ['lease_seconds' => 90]);
     (new aFinaServiceProvider($this->app))->register();
