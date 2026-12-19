@@ -138,15 +138,39 @@ it('finds the buyers no rule matches', function (array $rules, array $gaps) {
     'a rule for everybody' => [[['match' => ['country' => 'SK'], 'provider' => 'efaktura'], ['provider' => 'zoho']], []],
     'both kinds of buyer' => [[['match' => ['buyer' => 'business'], 'provider' => 'efaktura'], ['match' => ['buyer' => 'consumer'], 'provider' => 'zoho']], []],
     'other countries' => [[['match' => ['country' => ['SK', 'CZ']], 'provider' => 'zoho']],
-        [['countries' => [], 'others' => true, 'any' => false, 'partly' => false, 'example' => []]]],
+        [['countries' => [], 'others' => true, 'any' => false, 'partly' => false, 'delivery_only' => false, 'example' => []]]],
     'consumers of one country' => [[['match' => ['country' => 'SK', 'buyer' => 'business'], 'provider' => 'efaktura'], ['match' => ['country' => 'CZ'], 'provider' => 'zoho']], [
-        ['countries' => ['SK'], 'others' => false, 'any' => false, 'partly' => true, 'example' => ['buyer' => ['consumer']]],
-        ['countries' => [], 'others' => true, 'any' => false, 'partly' => false, 'example' => []],
+        ['countries' => ['SK'], 'others' => false, 'any' => false, 'partly' => true, 'delivery_only' => false, 'example' => ['buyer' => ['consumer']]],
+        ['countries' => [], 'others' => true, 'any' => false, 'partly' => false, 'delivery_only' => false, 'example' => []],
     ]],
     'no country named' => [[['match' => ['currency' => 'EUR'], 'provider' => 'zoho']],
-        [['countries' => [], 'others' => true, 'any' => true, 'partly' => true, 'example' => ['currency' => []]]]],
-    'nothing' => [[], [['countries' => [], 'others' => true, 'any' => true, 'partly' => false, 'example' => []]]],
+        [['countries' => [], 'others' => true, 'any' => true, 'partly' => true, 'delivery_only' => false, 'example' => ['currency' => []]]]],
+    'nothing' => [[], [['countries' => [], 'others' => true, 'any' => true, 'partly' => false, 'delivery_only' => false, 'example' => []]]],
 ]);
+
+it('finds the orders with only a delivery address that wait for the billing country', function (array $after, ?array $before, array $gaps) {
+    $was = $before === null ? null : ['rules' => afinaReadRules(...$before), 'single' => false];
+    $found = array_filter(IssuerRuleCheck::gaps(afinaReadRules(...$after), false, $was), static fn (array $gap) => $gap['delivery_only']);
+
+    expect(array_map(static fn (array $gap) => [$gap['countries'], $gap['others'], $gap['example']], array_values($found)))->toBe($gaps);
+})->with(function () {
+    $sk = ['match' => ['country' => 'SK'], 'provider' => 'zoho'];
+    $payer = ['match' => ['billing_country' => 'SK'], 'provider' => 'zoho'];
+    $business = ['match' => ['billing_country' => 'SK', 'buyer' => 'business'], 'provider' => 'zoho'];
+    $delivery = ['match' => ['delivery_country' => 'SK'], 'provider' => 'zoho'];
+    $all = ['provider' => 'fakturoid'];
+
+    return [
+        'country becomes billing country' => [[$payer], [$sk], [[['SK'], false, []]]],
+        'and back' => [[$sk], [$payer], []],
+        'it waited before too' => [[$payer, $all], [$payer], []],
+        'a rule above already takes them' => [[$sk, $payer], null, []],
+        'a rule above takes them by the delivery country' => [[$delivery, $payer], null, []],
+        'a rule below does not get them' => [[$payer, $all], [$sk, $all], [[['SK'], true, []]]],
+        'any known billing country' => [[['match' => ['billing_country' => '*'], 'provider' => 'zoho']], [$all], [[[], true, []]]],
+        'only for businesses' => [[$business, $all], [$all], [[['SK'], true, ['buyer' => ['business']]]]],
+    ];
+});
 
 it('names only the buyers a change leaves without a rule', function () {
     $before = afinaReadRules(['match' => ['country' => 'SK'], 'provider' => 'efaktura'], ['match' => ['country' => 'CZ'], 'provider' => 'fakturoid']);

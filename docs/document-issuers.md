@@ -62,7 +62,7 @@ The rules are read from the top and the first one that matches the order is used
 | Condition | Values |
 | --- | --- |
 | `country` | Country of the payer (billing address), or the delivery country when the order has no payer's country. Two-letter codes such as `SK`. |
-| `billing_country` | Country of the payer only. An order without one waits for you, also when the delivery country is known. |
+| `billing_country` | Country of the payer only. An order without one waits for you, also when the delivery country is known; the Invoicing tab warns about these orders. |
 | `delivery_country` | Country the goods go to. For an order where nothing is shipped (digital goods, services), the country of the payer. An order with both kinds of goods has the country its shipped part goes to. |
 | `buyer` | `business` or `consumer`. Business is an order with a company name, a company id or a VAT id. It is what the order says, not a check. |
 | `currency` | Three-letter codes such as `EUR`. |

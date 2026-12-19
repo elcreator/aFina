@@ -58,59 +58,74 @@ final class IssuerRuleCheck
     }
 
     /**
-     * The buyers no rule matches, by country of the payer.
+     * The buyers no rule matches, by country of the payer, or of the delivery for orders with only a delivery address.
      *
      * @param list<array{match: array<string, list<string>>, provider: string}> $rules
      * @param bool $single one service issues, so without rules it gets every order
      * @param array{rules: list<array{match: array<string, list<string>>, provider: string}>, single: bool}|null $before only buyers these
      *        rules did match
-     * @return list<array{countries: list<string>, others: bool, any: bool, partly: bool, example: array<string, list<string>>}> `others`: also
+     * @return list<array{countries: list<string>, others: bool, any: bool, partly: bool, delivery_only: bool, example: array<string, list<string>>}> `others`: also
      *         every country no rule names; `any`: no rule names a country; `partly`: only some orders, such as `example`
-     *         (an empty list there: any value no rule names)
+     *         (an empty list there: any value no rule names); `delivery_only`: only orders without a billing country, which a rule asks for
      */
     public static function gaps(array $rules, bool $single, ?array $before = null): array
     {
-        $dimensions = self::dimensions([...$rules, ...($before['rules'] ?? [])]);
-
-        if (array_product(array_map('count', $dimensions)) > self::MAX_COMBINATIONS) {
-            return [];
-        }
-
+        $all = [...$rules, ...($before['rules'] ?? [])];
         $gaps = [];
+        // An order with only a delivery address has a country, but a `billing_country` rule waits for the payer's.
+        $asksPayer = array_filter($rules, static fn (array $r) => isset($r['match']['billing_country'])) !== [];
 
-        foreach ($dimensions['country'] as $countries) {
-            $open = [];
-            $new = false;
-            $total = 0;
+        foreach ($asksPayer ? [false, true] : [false] as $deliveryOnly) {
+            $dimensions = self::dimensions($all, $deliveryOnly);
 
-            foreach (self::product(['country' => [$countries]] + $dimensions) as $classes) {
-                $facts = array_map(static fn (array $class) => $class[0], $classes);
-                $facts['billing_country'] = $facts['country'];
-                $total++;
+            if (array_product(array_map('count', $dimensions)) > self::MAX_COMBINATIONS) {
+                return [];
+            }
 
-                if (!self::matched($rules, $single, $facts)) {
-                    $open[] = $classes;
-                    $new = $new || $before === null || self::matched($before['rules'], $before['single'], $facts);
+            foreach ($dimensions['country'] as $countries) {
+                $open = [];
+                $new = false;
+                $total = 0;
+
+                foreach (self::product(['country' => [$countries]] + $dimensions) as $classes) {
+                    $facts = array_map(static fn (array $class) => $class[0], $classes);
+                    $facts['billing_country'] = $facts['country'];
+                    $total++;
+
+                    if ($deliveryOnly) {
+                        $facts['delivery_country'] = $facts['country'];
+
+                        if (!self::matched($rules, $single, $facts)) {
+                            continue; // already a gap for the orders with a billing country
+                        }
+
+                        $facts['billing_country'] = null;
+                    }
+
+                    if (!self::matched($rules, $single, $facts)) {
+                        $open[] = $classes;
+                        $new = $new || $before === null || self::matched($before['rules'], $before['single'], $facts);
+                    }
                 }
-            }
 
-            if (!$new) {
-                continue;
-            }
+                if (!$new) {
+                    continue;
+                }
 
-            $partly = count($open) < $total;
-            $example = $partly ? array_filter($open[0], static fn (string $field) => $field !== 'country' && count($dimensions[$field]) > 1, ARRAY_FILTER_USE_KEY) : [];
-            $example = array_map(static fn (array $class) => in_array(self::OTHER, $class, true) ? [] : $class, $example);
-            $key = json_encode($example) . ($partly ? '' : '!');
-            $gaps[$key] ??= ['countries' => [], 'others' => false, 'any' => count($dimensions['country']) === 1, 'partly' => $partly, 'example' => $example];
-            $gaps[$key]['countries'] = [...$gaps[$key]['countries'], ...array_values(array_diff($countries, [self::OTHER]))];
-            $gaps[$key]['others'] = $gaps[$key]['others'] || in_array(self::OTHER, $countries, true);
+                $partly = count($open) < $total;
+                $example = $partly ? array_filter($open[0], static fn (string $field) => $field !== 'country' && count($dimensions[$field]) > 1, ARRAY_FILTER_USE_KEY) : [];
+                $example = array_map(static fn (array $class) => in_array(self::OTHER, $class, true) ? [] : $class, $example);
+                $key = json_encode([$deliveryOnly, $partly, $example]);
+                $gaps[$key] ??= ['countries' => [], 'others' => false, 'any' => count($dimensions['country']) === 1, 'partly' => $partly, 'delivery_only' => $deliveryOnly, 'example' => $example];
+                $gaps[$key]['countries'] = [...$gaps[$key]['countries'], ...array_values(array_diff($countries, [self::OTHER]))];
+                $gaps[$key]['others'] = $gaps[$key]['others'] || in_array(self::OTHER, $countries, true);
+            }
         }
 
         return array_values($gaps);
     }
 
-    /** @param array<string, string> $facts all of them known */
+    /** @param array<string, string|null> $facts */
     private static function matched(array $rules, bool $single, array $facts): bool
     {
         if ($rules === []) {
@@ -118,8 +133,10 @@ final class IssuerRuleCheck
         }
 
         foreach ($rules as $rule) {
-            if (IssuerRules::matches($rule['match'], $facts) === true) {
-                return true;
+            $match = IssuerRules::matches($rule['match'], $facts);
+
+            if ($match !== false) {
+                return $match === true; // the order waits at a rule that needs a missing value
             }
         }
 
@@ -131,12 +148,15 @@ final class IssuerRuleCheck
      *
      * @return array<string, list<list<string>>>
      */
-    private static function dimensions(array $rules): array
+    private static function dimensions(array $rules, bool $deliveryOnly): array
     {
         $out = [];
+        // With only a delivery address, its country is the only one.
+        $countries = $deliveryOnly
+            ? ['country' => ['country', 'billing_country', 'delivery_country']]
+            : ['country' => ['country', 'billing_country'], 'delivery_country' => ['delivery_country']];
 
-        foreach (['country' => ['country', 'billing_country'], 'delivery_country' => ['delivery_country'], 'buyer' => ['buyer'],
-            'currency' => ['currency'], 'domain' => ['domain']] as $fact => $fields) {
+        foreach ($countries + ['buyer' => ['buyer'], 'currency' => ['currency'], 'domain' => ['domain']] as $fact => $fields) {
             $named = [];
 
             foreach ($rules as $rule) {

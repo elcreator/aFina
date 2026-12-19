@@ -455,6 +455,8 @@ return [
     'ui_issuer_rule_contradicts' => 'Never used: country and billing country have no country in common.',
     'ui_issuer_gap_all' => 'No rule for orders from: :countries. They wait for you in Reviews.',
     'ui_issuer_gap_partly' => 'Some orders match no rule and wait for you in Reviews. From: :countries. Example: :example.',
+    'ui_issuer_gap_delivery_all' => 'Orders that have only a delivery address and no billing country wait for you in Reviews, because a rule asks for the billing country. Delivery to: :countries.',
+    'ui_issuer_gap_delivery_partly' => 'Some orders that have only a delivery address and no billing country wait for you in Reviews, because a rule asks for the billing country. Delivery to: :countries. Example: :example.',
     'ui_issuer_gap_others' => 'every other country',
     'ui_issuer_gap_any' => 'any country',
     'ui_issuer_gap_other_value' => 'not named in the rules',

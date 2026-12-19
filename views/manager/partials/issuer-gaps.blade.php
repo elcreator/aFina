@@ -8,5 +8,5 @@
                 : implode(', ', array_map(fn ($v) => $field === 'buyer' ? $ui->t('ui_issuer_buyer_' . $v) : $v, $values)));
         }
     @endphp
-    <p>{{ $ui->t($gap['partly'] ? 'ui_issuer_gap_partly' : 'ui_issuer_gap_all', ['countries' => implode(', ', $countries), 'example' => implode('; ', $example)]) }}</p>
+    <p>{{ $ui->t('ui_issuer_gap_' . ($gap['delivery_only'] ? 'delivery_' : '') . ($gap['partly'] ? 'partly' : 'all'), ['countries' => implode(', ', $countries), 'example' => implode('; ', $example)]) }}</p>
 @endforeach
