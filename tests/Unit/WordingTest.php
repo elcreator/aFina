@@ -95,7 +95,7 @@ it('reads language files, comments and views, and names the line', function () {
         ->and(WordingCheck::text($php, WordingCheck::PHP)[0])->toStartWith('3 [compliance]')
         ->and(WordingCheck::text($php, WordingCheck::PHP)[1])->toStartWith('7 [accuracy] "guaranteed accurate"')
         ->and(WordingCheck::text($view, WordingCheck::HTML))->toHaveCount(1)
-        ->and(WordingCheck::text($view, WordingCheck::HTML)[0])->toContain('[legal-result] "Legally valid"');
+        ->and(WordingCheck::text($view, WordingCheck::HTML)[0])->toStartWith('3 [legal-result] "Legally valid"');
 });
 
 it('names the line of a claim that follows long links and emphasis', function () {

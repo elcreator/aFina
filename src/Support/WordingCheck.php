@@ -275,10 +275,10 @@ final class WordingCheck
         $seen = [];
         // Blade puts `->` inside tags.
         $text = (string) preg_replace_callback('~</?([a-z][a-z0-9]*)(?:"[^"]*"|\'[^\']*\'|->|[^>"\'])*+>~i', static function (array $m) use (&$seen, $lines, $text): string {
-            preg_match_all('/\s(?:title|alt|placeholder|aria-label|content)=(["\'])(.*?)\1/is', $m[0][0], $attributes);
+            preg_match_all('/\s(?:title|alt|placeholder|aria-label|content)=(["\'])(.*?)\1/is', $m[0][0], $attributes, PREG_OFFSET_CAPTURE);
 
-            foreach ($attributes[2] as $value) {
-                $seen[] = [substr_count($text, "\n", 0, $m[0][1]) + 1, html_entity_decode($value, ENT_QUOTES | ENT_HTML5)];
+            foreach ($attributes[2] as [$value, $offset]) {
+                $seen[] = [substr_count($text, "\n", 0, $m[0][1] + $offset) + 1, html_entity_decode($value, ENT_QUOTES | ENT_HTML5)];
             }
 
             $inline = in_array(strtolower($m[1][0]), ['a', 'abbr', 'b', 'code', 'em', 'i', 'mark', 'small', 'span', 'strong', 'u'], true);
