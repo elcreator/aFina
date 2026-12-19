@@ -64,7 +64,7 @@ final class AdviceNotice
     /** Title, summary and paragraphs as plain text, with the version: for an exported questionnaire or a mail. */
     public function plain(): string
     {
-        return $this->title() . ' (version ' . self::VERSION . ")\n\n" . implode("\n\n", $this->paragraphs()) . "\n";
+        return $this->title() . ' (version ' . self::VERSION . ")\n\n" . implode("\n\n", [$this->summary(), ...$this->paragraphs()]) . "\n";
     }
 
     /** The manager's language when it has the key, else English; never the bare key. */

@@ -159,6 +159,11 @@ return [
         // Methods a manager can choose for money received on an order, besides the active methods of sCommerce: codes,
         // or code => label. Map them in the connectors like any other method code. One the shop has is not repeated.
         'manual_methods' => ['cash', 'card', 'cheque'],
+        // An order with nothing to ship gets the delivery method "Electronically" (code `electronic`) instead of an
+        // empty one: `auto`, or `off` to leave such orders as sCommerce stores them.
+        'electronic_delivery' => 'auto',
+        // Products of the type Service are done on site, so they are not electronic. True when yours are online.
+        'electronic_services' => false,
     ],
 
     // Order snapshots of any shop adapter.
@@ -199,6 +204,21 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,
+    // aFinaEfaktura). Rules per environment, the first match wins:
+    //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
+    //     ['provider' => 'fakturoid'],
+    // Fields: country (the payer's, else the delivery country), billing_country (the payer's only), delivery_country
+    // (the payer's when nothing is shipped), buyer (business or consumer), currency, domain; a value, a list or '*'.
+    // Not needed with one such package. The rules choose only who issues, never VAT, OSS, the place of supply or a
+    // duty to issue; a service that has to issue by law goes before them. See docs/document-issuers.md.
+    'document_issuers' => [
+        'rules' => [
+            'live' => [],
+            'test' => [],
+        ],
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
@@ -211,6 +231,7 @@ return [
         // How long a document is kept: `years` after the end of the calendar year of its legal issue date,
         // per jurisdiction (ISO country) or per jurisdiction and kind (`SK.fiscal_receipt`), else `default`.
         // `years` null keeps it with no end date. The basis is recorded on each document.
+        // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
             'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],

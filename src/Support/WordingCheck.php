@@ -22,6 +22,9 @@ final class WordingCheck
 
     private const ADVISER = '(?:accountants?|bookkeepers?|lawyers?|(?:(?:tax|legal|data[- ]protection) )?advis[eo]rs?|tax (?:office|authority))';
 
+    /** A provision, a link or an entry of the register. */
+    private const SOURCE = '§\s*\d|\bArt(?:\.|icles?)\s*\d|\bLB-[A-Z]|\b\d{3,4}/(?:19|20)\d\d\b|https?://|legal-basis\.md';
+
     /**
      * A space stands for any whitespace. `unless` lists what makes the phrase acceptable: `source` (a provision or a
      * link in the same paragraph), `question` (asked, or sent to an adviser), `condition` ("if the law requires").
@@ -98,9 +101,16 @@ final class WordingCheck
         $found = [];
 
         foreach (self::files($root) as $file => $format) {
-            foreach (self::text((string) file_get_contents($root . '/' . $file), $format) as $hit) {
-                // The register of sources names the provision once per entry, not in every paragraph.
-                if ($file !== 'docs/legal-basis.md' || !preg_match('/^\d+ \[(?:obligation|legal-result)\]/', $hit)) {
+            $text = (string) file_get_contents($root . '/' . $file);
+            $register = $file === 'docs/legal-basis.md';
+
+            if ($register) {
+                // An entry cannot be its own source.
+                $text = str_replace(['LB-', 'legal-basis.md'], ['Entry ', ''], $text);
+            }
+
+            foreach (self::text($text, $format) as $hit) {
+                if (!$register || !preg_match('/^(\d+) \[(?:obligation|legal-result)\]/', $hit, $m) || !self::sourcedEntry($text, (int) $m[1])) {
                     $found[] = $file . ':' . $hit;
                 }
             }
@@ -113,6 +123,26 @@ final class WordingCheck
         }
 
         return $found;
+    }
+
+    /** The register names a source once per entry. Does the entry around a line have one, or the mark "unverified"? */
+    private static function sourcedEntry(string $register, int $line): bool
+    {
+        $entry = '';
+
+        foreach (self::markdown($register) as [$start, $unit]) {
+            if (preg_match('/^\s*#{1,6}\s/', $unit)) {
+                if ($start > $line) {
+                    break;
+                }
+
+                $entry = '';
+            }
+
+            $entry .= $unit . "\n";
+        }
+
+        return preg_match('/^\s*#{1,6}\s+\W*Entry [A-Z]/', $entry) && preg_match('~' . self::SOURCE . '|(?:\*\*|`)[Uu]nverified\b|\A.*\b[Uu]nverified\b~u', $entry);
     }
 
     /**
@@ -131,19 +161,19 @@ final class WordingCheck
         $found = [];
 
         foreach ($units as [$line, $unit]) {
-            foreach (self::claims($unit) as [$offset, $rule, $phrase]) {
-                $at = $line + substr_count($unit, "\n", 0, $offset);
-                $found[] = $at . ' [' . $rule . '] "' . preg_replace('/\s+/', ' ', $phrase) . '": ' . self::RULES[$rule]['instead'];
+            foreach (self::claims($unit) as [, $rule, $phrase, $below]) {
+                $found[] = ($line + $below) . ' [' . $rule . '] "' . preg_replace('/\s+/', ' ', $phrase) . '": ' . self::RULES[$rule]['instead'];
             }
         }
 
         return $found;
     }
 
-    /** @return list<array{int, string, string}> offset, rule and phrase */
+    /** @return list<array{int, string, string, int}> offset, rule, phrase and the line breaks before it */
     private static function claims(string $unit): array
     {
         $claims = [];
+        // No pattern here removes a line break, so lines can be counted in $prose.
         // Link targets count as a source but are not prose. Emphasis may stand inside a phrase ("does **not**").
         $prose = (string) preg_replace(['/\]\([^)\n]*\)/', '/[\[\]*`]|(?<!\w)_+|_+(?!\w)/'], '', $unit);
 
@@ -155,7 +185,7 @@ final class WordingCheck
                     $before = substr($prose, 0, $offset);
 
                     if (!self::negated($before) && !self::accepted($rule['unless'], $unit, $before, substr($prose, $offset))) {
-                        $claims[] = [$offset, $name, $phrase];
+                        $claims[] = [$offset, $name, $phrase, substr_count($before, "\n")];
                     }
                 }
             }
@@ -173,11 +203,18 @@ final class WordingCheck
         }));
     }
 
-    /** "does not certify", "never says one is legally right": a denial earlier in the same clause. */
+    /**
+     * "is not certified", "never says one is legally right": the denial stands right before the claim, or before a word
+     * for claiming whose object it is. Any other denial ("not slow and ...") leaves the finding.
+     */
     private static function negated(string $before): bool
     {
-        return (bool) preg_match('/(?:\b(?:not|never|cannot|nor|neither|none|nothing|no\s+(?:claim|proof|promise|guarantee|package|connector))\b|n[\'’]t\b)'
-            . '(?!\s+(?:only|just|worry|fear|miss|again)\b)[^.,;:!?]{0,100}$/iu', $before);
+        $denial = '(?:\b(?:not|never|cannot|nor|neither|none|nothing|no\s+(?:package|connector))|n[\'’]t|\bno(?=\s+(?:claim|proof|promise|guarantee)))\b';
+        $small = '(?:\s+(?:an?|the|any|this|these|it|its|here|of|to|be|been|is|are|was|were|has|have|can|may|yet|always|necessarily))*';
+        $claiming = '\s+(?:certif|guarantee|ensure|assure|promise|claim|pro(?:of|ve)|say|state|mean|imply|implies|decide|determine|know|judge|confirm|check)\w*';
+        $object = '(?:(?!\b(?:and|but|yet|while|whereas|because|since|so|though|although|which)\b|\s-\s)[^.,;:!?()|&–—]){0,100}';
+
+        return (bool) preg_match('/' . $denial . $small . '(?:' . $claiming . '\b' . $object . ')?\s*$/iu', $before);
     }
 
     /** @param list<string> $unless */
@@ -189,7 +226,7 @@ final class WordingCheck
 
         foreach ($unless as $reason) {
             $accepted = match ($reason) {
-                'source' => preg_match('~§|\bArt(?:\.|icles?)\s*\d|\bLB-[A-Z]|\b\d{3,4}/(?:19|20)\d\d\b|https?://|legal-basis\.md~u', $unit),
+                'source' => preg_match('~' . self::SOURCE . '~u', $unit),
                 'question' => preg_match('/^(?:is|are|do|does|should|must|which|what|when|who|how|whether)\b.*\?$/isu', $sentence)
                     || preg_match('/\b(?:ask|confirm|check|agree|clarify)\b.{0,40}\b' . str_replace(' ', '\s+', self::ADVISER) . '\b/isu', $sentence),
                 'condition' => preg_match('/\b(?:if|when|where|whether|unless|until)\b[^,;:]*$/iu', $start[0]),
@@ -238,10 +275,10 @@ final class WordingCheck
         $seen = [];
         // Blade puts `->` inside tags.
         $text = (string) preg_replace_callback('~</?([a-z][a-z0-9]*)(?:"[^"]*"|\'[^\']*\'|->|[^>"\'])*+>~i', static function (array $m) use (&$seen, $lines, $text): string {
-            preg_match_all('/\s(?:title|alt|placeholder|aria-label|content)=(["\'])(.*?)\1/is', $m[0][0], $attributes);
+            preg_match_all('/\s(?:title|alt|placeholder|aria-label|content)=(["\'])(.*?)\1/is', $m[0][0], $attributes, PREG_OFFSET_CAPTURE);
 
-            foreach ($attributes[2] as $value) {
-                $seen[] = [substr_count($text, "\n", 0, $m[0][1]) + 1, html_entity_decode($value, ENT_QUOTES | ENT_HTML5)];
+            foreach ($attributes[2] as [$value, $offset]) {
+                $seen[] = [substr_count($text, "\n", 0, $m[0][1] + $offset) + 1, html_entity_decode($value, ENT_QUOTES | ENT_HTML5)];
             }
 
             $inline = in_array(strtolower($m[1][0]), ['a', 'abbr', 'b', 'code', 'em', 'i', 'mark', 'small', 'span', 'strong', 'u'], true);

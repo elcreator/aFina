@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\SCommerce;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\ElectronicReason;
 use Elcreator\aFina\Commerce\OrderCustomer;
 use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
@@ -76,8 +77,9 @@ final class OrderMapper
      * @param array<string, mixed> $customerFields id => `user_info` keys, as `commerce.customer_fields` holds them
      * @param array<string, mixed> $paymentKinds code => kind, as `commerce.payment_kinds` holds them
      * @param (\Closure(string): ?string)|null $providerOf the aFina provider of a connection by its public id
+     * @param ElectronicDelivery|null $electronic tells the electronic lines an order does not mark itself; without it only stored marks count
      */
-    public function __construct(array $customerFields = [], array $paymentKinds = [], private ?\Closure $providerOf = null)
+    public function __construct(array $customerFields = [], array $paymentKinds = [], private ?\Closure $providerOf = null, private ?ElectronicDelivery $electronic = null)
     {
         $kinds = self::PAYMENT_KINDS;
 
@@ -107,7 +109,7 @@ final class OrderMapper
      * @param array<string, mixed> $settings the aFina settings (`cms.settings.aFina`)
      * @param (\Closure(string): ?string)|null $providerOf the aFina provider of a connection by its public id
      */
-    public static function fromSettings(array $settings, ?\Closure $providerOf = null): self
+    public static function fromSettings(array $settings, ?\Closure $providerOf = null, ?ElectronicDelivery $electronic = null): self
     {
         $commerce = is_array($settings['commerce'] ?? null) ? $settings['commerce'] : [];
 
@@ -115,7 +117,35 @@ final class OrderMapper
             is_array($commerce['customer_fields'] ?? null) ? $commerce['customer_fields'] : [],
             is_array($commerce['payment_kinds'] ?? null) ? $commerce['payment_kinds'] : [],
             $providerOf,
+            $electronic,
         );
+    }
+
+    /**
+     * Snapshots of a page of rows, with their product modes read in one query.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<OrderSnapshot>
+     */
+    public function snapshots(array $rows): array
+    {
+        $ids = [];
+
+        foreach ($this->electronic === null ? [] : $rows as $row) {
+            foreach (self::json($row['products'] ?? null) as $line) {
+                if (is_array($line) && !($line['requires_shipping'] ?? true) && ($id = (int) ($line['product_id'] ?? $line['id'] ?? 0)) > 0) {
+                    $ids[$id] = $id;
+                }
+            }
+        }
+
+        $this->electronic?->preload(array_values($ids));
+
+        try {
+            return array_map(fn (array $row) => $this->snapshot($row), $rows);
+        } finally {
+            $this->electronic?->preload([]);
+        }
     }
 
     /** @param array<string, mixed> $row */
@@ -127,7 +157,21 @@ final class OrderMapper
         $userId = (int) ($row['user_id'] ?? 0);
         $email = strtolower(trim((string) ($user['email'] ?? '')));
         $delivery = self::json($row['delivery_info'] ?? null);
-        $lines = $this->lines(self::json($row['products'] ?? null), $currency);
+        $lines = self::lines(self::json($row['products'] ?? null), $currency);
+        $lines = array_values($this->electronic === null ? $lines : $this->electronic->resolve($lines));
+        [$required, $method] = $this->delivery($delivery, $lines, self::text($row['lang'] ?? null));
+        $shipping = self::shipping($delivery);
+
+        // sCommerce's "repeat order" copies the method but not `required`; consumers read it here.
+        if ($method?->code === ShippingMethod::ELECTRONIC && !$method->derived && $required === false) {
+            $shipping['required'] ??= false;
+        }
+
+        // delivery() dropped aFina's mark because a line is shipped now: the flat fields must not contradict it.
+        if ($method === null && self::text($delivery['method'] ?? null) !== null) {
+            $shipping = ['required' => true] + array_diff_key($shipping, ['method' => 0, 'title' => 0, 'method_name' => 0]);
+        }
+
         $customer = $this->customer($user);
         $payment = self::json($row['payment_info'] ?? null);
 
@@ -140,7 +184,7 @@ final class OrderMapper
             $userId > 0 ? (string) $userId : null,
             $userId === 0 && $email !== '' ? self::guestIdentity($email, $environment) : null,
             self::scalars($user),
-            self::shipping($delivery),
+            $shipping,
             (int) ($row['status'] ?? 0),
             (int) ($row['payment_status'] ?? 0),
             self::time($row['created_at'] ?? null),
@@ -154,13 +198,13 @@ final class OrderMapper
             self::totals(self::json($row['totals'] ?? null), $currency),
             $customer,
             self::billingAddress($user, $customer),
-            self::deliveryRequired($delivery, $lines),
+            $required,
             self::paymentSchedule($payment, $currency),
             self::meta(self::json($row['meta'] ?? null)),
             self::text($row['lang'] ?? null),
             self::text($row['domain'] ?? null),
             $this->paymentMethod($payment),
-            self::shippingMethod($delivery),
+            $method,
         );
     }
 
@@ -170,13 +214,18 @@ final class OrderMapper
         return 'guest_' . substr(hash('sha256', self::SOURCE . "\n" . $environment . "\n" . $normalizedEmail), 0, 32);
     }
 
-    /** @return list<OrderLine> */
-    private function lines(array $products, string $currency): array
+    /**
+     * Lines of `s_orders.products` or of sCommerce's cart, under their keys there.
+     *
+     * @param array<mixed> $products
+     * @return array<array-key, OrderLine>
+     */
+    public static function lines(array $products, string $currency): array
     {
         $lines = [];
         $seen = [];
 
-        foreach (array_values($products) as $line) {
+        foreach ($products as $index => $line) {
             if (!is_array($line)) {
                 continue;
             }
@@ -190,7 +239,8 @@ final class OrderMapper
 
             $productSku = (string) ($line['product_sku'] ?? $line['sku'] ?? '');
             $sku = (string) (($line['sku'] ?? '') !== '' ? $line['sku'] : $productSku);
-            $lines[] = new OrderLine(
+            $ships = (bool) ($line['requires_shipping'] ?? true);
+            $lines[$index] = new OrderLine(
                 $key,
                 $productId,
                 $optionId,
@@ -200,7 +250,7 @@ final class OrderMapper
                 (string) ($line['quantity'] ?? 1),
                 self::money($line['priceAsFloat'] ?? $line['price'] ?? 0, $currency),
                 self::money($line['sumAsFloat'] ?? 0, $currency),
-                (bool) ($line['requires_shipping'] ?? true),
+                $ships,
                 (bool) ($line['tracks_inventory'] ?? true),
                 self::rate($line['tax_rate'] ?? null),
                 self::code($line['tax_code'] ?? null),
@@ -213,6 +263,7 @@ final class OrderMapper
                 null, // sCommerce stores unit prices net and gross, not line amounts
                 null,
                 self::gtin($line['gtin'] ?? null) ?? self::gtin($line['ean'] ?? null),
+                $ships ? null : ElectronicReason::of($line[ElectronicDelivery::LINE_KEY] ?? null),
             );
         }
 
@@ -278,6 +329,46 @@ final class OrderMapper
         $country = $countryText !== null && preg_match('/\A[A-Za-z]{2}\z/', $countryText) === 1 ? strtoupper($countryText) : null;
 
         return new PostalAddress($customer?->name, $customer?->company, $line1, null, $city, $postcode, $region, $country, $countryText);
+    }
+
+    /**
+     * Whether anything is shipped, and the delivery method. An order that stores no method and ships nothing gets the
+     * derived `electronic` when a line is electronic.
+     *
+     * @param list<OrderLine> $lines
+     * @return array{?bool, ?ShippingMethod}
+     */
+    private function delivery(array $delivery, array $lines, ?string $lang): array
+    {
+        $required = self::deliveryRequired($delivery, $lines);
+        $method = self::shippingMethod($delivery);
+
+        if ($method === null) {
+            return [$required, $required === false ? $this->electronic?->derivedMethod($lines, $lang) : null];
+        }
+
+        if ($method->code !== ShippingMethod::ELECTRONIC || $lines === [] || !self::isMarked($delivery, $lines)) {
+            return [$required, $method];
+        }
+
+        if (array_filter($lines, static fn (OrderLine $line) => $line->requiresShipping) === []) {
+            return [self::flag($delivery['required'] ?? null) ?? false, $method];
+        }
+
+        return [true, null]; // The order got a shipped line after aFina marked it.
+    }
+
+    /**
+     * Whether a method `electronic` is the one ElectronicDelivery::applyTo() stores, not a method of the shop's own
+     * that happens to have this code: a line holds its reason, or `delivery_info` is as written there. sCommerce
+     * itself never stores `required` next to a method.
+     *
+     * @param list<OrderLine> $lines
+     */
+    private static function isMarked(array $delivery, array $lines): bool
+    {
+        return (self::flag($delivery['required'] ?? null) === false && self::text($delivery['title'] ?? null) !== null)
+            || array_filter($lines, static fn (OrderLine $line) => $line->electronicReason !== null && !$line->reasonDerived) !== [];
     }
 
     /**
