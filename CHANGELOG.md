@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
+  payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
+  capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
+  `finance.refund_scan_first_hours`, `finance.refund_scan_max_days`. Run the migrations after updating.
 - Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
   every single read in `.get`.
 

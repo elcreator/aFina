@@ -265,6 +265,7 @@ The registry checks that the class implements the contract of every declared cap
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `CapturesApproval` (optional) | `captureApproval(ApprovalCaptureRequest): ApprovalCaptureResult`, `findApprovalCapture(ApprovalCaptureRequest): ?ApprovalCaptureResult` | For a payer who approves at the provider while the merchant server captures afterwards (a PayPal order). See **Capture after the payer approved** below. |
 | `ReportsPaymentStatus` (optional) | `paymentStatus(PaymentStatusRequest): ProviderFacts` | Reads what became of one pending payment (`$request->payment`, a `PendingPayment` with its remote id and age). See [Pending payment status](#pending-payment-status). |
+| `ReportsRefunds` (optional) | `refundsOf(RefundScanRequest): ProviderFacts` | Lists the refunds one captured payment has at the provider, so one whose notification was lost is recorded. See [Refund lookup](#refund-lookup). |
 | `CancelsPayment` (optional) | `cancelPayment(PaymentStatusRequest, string $idempotencyKey): PaymentCancelResult` | Closes a payment still open at the provider, on an operator's request only. See [Cancel on an operator's request](#cancel-on-an-operators-request). |
 | `NeedsPayerContact` (optional) | `payerContactFields(string $methodCode): list<string>` | For an API that requires the payer's contact to open a payment. Name the fields the method needs (`PayerContact::EMAIL`, `NAME`, `PHONE`); `create()` and `recovery()` then get `$request->payer` with only those fields: it is non-null exactly when the method names a field, though any field may be null (an order without a contact gives an empty one). When a required one is missing, answer REJECTED (e.g. `payer_contact_missing`) without calling the remote; never invent a value. The payer is personal data: send it only to the provider, never log, store or echo it in `PaymentResult`. Without this interface `$request->payer` is always null. See [Data minimisation](../privacy.md#payer-contact-for-payment-providers). |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
@@ -292,6 +293,21 @@ waiting for the customer (see [Pending payments](../finance.md#pending-payments)
   reported by both a lookup and a notification to one journal row and one event.
 - `EXPIRED` or `CANCELED` fails the payment and lets the order open the next attempt. Report it only when the
   remote payment can no longer take money; money that arrives after all is still recorded and reported for review.
+
+### Refund lookup
+
+Implement `ReportsRefunds` when the provider's API can list the refunds of a payment. `afina:finance:recover` calls
+`refundsOf()` with a backoff for 30 days after the capture (see
+[Refund reconciliation](../finance.md#refund-reconciliation)).
+
+- Only read the remote; throw on a transport error. `$request->captureRefs` lists the captures aFina recorded, for an
+  API that finds refunds by capture.
+- Return every refund on every call, recorded or not: `REFUND` (returned), `REFUND_PENDING` (on its way) or
+  `REFUND_FAILED` (failed or canceled). Other kinds are ignored; a dispute or a capture reversal is not a refund.
+- Give each fact the `providerFactId` its notification would carry, and the `refundRef` of a refund aFina sent. Without
+  the first a refund is recorded twice; without the second aFina takes its own refund for one made outside.
+- Name the payment by its remote id or by `paymentRef` = `$request->payment->id`, and set `captureRef` when the payment
+  has several captures.
 
 ### Cancel on an operator's request
 
@@ -357,8 +373,8 @@ dashboard), is a `FactKind::REFUND_PENDING` fact: `providerFactId` the provider 
 counts in the refundable remainder, in `RefundQueries` and in `recordedRefundRefs`, and publishes nothing. The later
 `REFUND` fact of the same id confirms it with the one `PaymentRefunded`; `REFUND_FAILED` releases it. A repeat changes
 nothing, a pending fact after the refund was recorded is a duplicate, and one that would hold back more than is left
-is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` never
-looks up a refund aFina did not send, so keep sending its outcome; one still pending after
+is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` looks
+up a refund aFina did not send only with `ReportsRefunds`, so keep sending its outcome; one still pending after
 `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired` for the operator, keeps its
 amount, and its outcome fact still settles it. Older providers that never send this kind work as before, and the
 payment event contract does not change.
