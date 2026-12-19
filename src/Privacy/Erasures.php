@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Privacy;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Reconciliation\EntityIdentity;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -13,6 +14,10 @@ use Illuminate\Support\Facades\DB;
 final class Erasures
 {
     private const MIN_LENGTH = 6;
+
+    /** Prefixes of the marks of an id within one connection: the entity is not known, or has its entity() mark too. */
+    private const SCOPED = 'connection';
+    private const KNOWN = 'known';
 
     public function __construct(private ?ErasurePepper $pepper = null)
     {
@@ -39,7 +44,45 @@ final class Erasures
     /** The mark of an external id or dedup key known within one connection. */
     public function scopedHash(string $connectionId, string $identifier): string
     {
-        return $this->hash("connection\0{$connectionId}\0{$identifier}");
+        return $this->hash(self::SCOPED . "\0{$connectionId}\0{$identifier}");
+    }
+
+    /**
+     * One entity of a connection as an identifier for remember() and isErased(). Unlike a scoped mark it holds for ids
+     * of any form, also short ones and digits only: the same number of another entity type is another identifier.
+     *
+     * @param string|null $environment `live` or `test`; null when it is not known, which stands for both
+     * @param string|null $organization '' when the service has none; null when it is not known, which stands for all
+     */
+    public static function entity(string $provider, string $connectionId, string $entityType, string $externalId, ?string $environment = null, ?string $organization = null): string
+    {
+        $scope = implode("\0", array_map(static fn (?string $part) => $part === null ? '*' : "={$part}", [$environment, $organization]));
+
+        return "entity\0{$provider}\0{$connectionId}\0{$scope}\0{$entityType}\0{$externalId}";
+    }
+
+    /**
+     * Whether any of the entities was erased: by its own mark, by one that does not know its organization or
+     * environment, or by an id of its connection of which nobody knows the entity, as before entities had marks.
+     */
+    public function isEntityErased(EntityIdentity ...$entities): bool
+    {
+        if ($entities === [] || !$this->canMatch()) {
+            return false;
+        }
+
+        $identifiers = [];
+
+        foreach ($entities as $one) {
+            foreach ([[$one->environment, $one->organization], [$one->environment, null], [null, null]] as [$environment, $organization]) {
+                $mark = self::entity($one->provider, $one->connectionId, $one->entityType, $one->stableId, $environment, $organization);
+                array_push($identifiers, $mark, self::normalize($mark));
+            }
+
+            array_push($identifiers, ...self::naming([$one->stableId], $one->connectionId, [self::SCOPED]));
+        }
+
+        return $this->exists($identifiers);
     }
 
     public function isErased(string $identifier): bool
@@ -60,10 +103,16 @@ final class Erasures
      */
     public function namesErased(array $strings, string $connectionId): bool
     {
-        if (!$this->canMatch()) {
-            return false;
-        }
+        return $this->canMatch() && $this->exists(self::naming($strings, $connectionId, [self::SCOPED, self::KNOWN]));
+    }
 
+    /**
+     * @param list<string> $strings
+     * @param list<string> $scopes
+     * @return list<string> the identifiers that $strings may stand for
+     */
+    private static function naming(array $strings, string $connectionId, array $scopes): array
+    {
         $identifiers = [];
 
         foreach (array_unique($strings) as $string) {
@@ -77,18 +126,22 @@ final class Erasures
                 $identifiers[] = $string;
                 $identifiers[] = self::normalize($string);
             } else {
-                $identifiers[] = "connection\0{$connectionId}\0{$string}";
+                foreach ($scopes as $scope) {
+                    $identifiers[] = "{$scope}\0{$connectionId}\0{$string}";
+                }
             }
         }
 
-        return $this->exists($identifiers);
+        return $identifiers;
     }
 
     /**
      * @param list<string> $identifiers
      * @param list<array{0: string, 1: string}> $scoped [connection id, external id or dedup key]
+     * @param list<array{0: string, 1: string}> $known the same for ids whose entity() is among the identifiers: they
+     *        name the subject in a webhook, and say nothing about another entity with the id
      */
-    public function remember(string $erasureId, array $identifiers, array $scoped = []): void
+    public function remember(string $erasureId, array $identifiers, array $scoped = [], array $known = []): void
     {
         $this->pepper ??= ErasurePepper::fromEnvironment();
         $now = Carbon::now();
@@ -102,6 +155,12 @@ final class Erasures
         foreach ($scoped as [$connectionId, $id]) {
             if ($connectionId !== '' && $id !== '') {
                 $hashes[] = $this->scopedHash($connectionId, $id);
+            }
+        }
+
+        foreach ($known as [$connectionId, $id]) {
+            if ($connectionId !== '' && $id !== '') {
+                $hashes[] = $this->hash(self::KNOWN . "\0{$connectionId}\0{$id}");
             }
         }
 

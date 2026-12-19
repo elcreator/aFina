@@ -97,6 +97,16 @@
   when two services have to issue, the order waits for a person, also in a shop with one service and no rules. The
   reason is kept with the decision and shown in the review, the preview and `afina:documents:issuer`. aFina itself knows
   no duty of any country. `DocumentIssuer::accepts()` is now asked of every connected service while an order is undecided.
+- Added: reconciliation for connectors. A package that exports to a service can register a read-only
+  `Reconciliation\ReconciliationSource`; aFina then compares both sides of each linked entity with the pair they last
+  agreed on and tells unchanged, converged, changed here, changed there, conflicting, missing and unknown apart, with
+  status and balance kept apart from the content. What could not be read is unknown, and only evidence makes something
+  deleted. Differences wait in the new review source *Differences to the accounting system*; accepting one holds for
+  exactly that pair, and a later change asks again. Polling resumes after a crash, one entity can be read again on
+  request, and a reading that an export overtook is dropped. aFina only reads and records here, it never writes to a
+  service. Personal texts are stored as keyed fingerprints, and erasing a subject deletes its own records. Optional:
+  connectors that do not use it work as before, and no event, payload or hash changes. See
+  [Reconciliation](docs/reconciliation.md). Upgrade note: run the migrations (six new, empty tables).
 - Added: the **Invoicing** tab in the manager. It shows the services that issue invoices and the rules of live and test
   orders, and lets a manager with `afina_manage` add, change, move and delete them. Rules saved there replace those of
   the config file for that environment; until then the config file counts, and one button copies its rules. A wrong rule

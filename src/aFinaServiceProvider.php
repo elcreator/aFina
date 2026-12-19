@@ -299,6 +299,22 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(DocumentFiles::class, static fn ($app) => DocumentFiles::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
         ));
+        $this->app->singleton(Reconciliation\ReconciliationSources::class);
+        $this->app->singleton(Reconciliation\ReconciliationQueries::class);
+        $this->app->singleton(Reconciliation\Reconciliation::class, static fn ($app) => new Reconciliation\Reconciliation(
+            new Reconciliation\Values(static fn () => $app->make(Crypt::class)),
+            $app->make(Reconciliation\ReconciliationQueries::class),
+        ));
+        $this->app->singleton(Reconciliation\ReconciliationPoller::class, static fn ($app) => new Reconciliation\ReconciliationPoller(
+            $app->make(Reconciliation\Reconciliation::class),
+            $app->make(Reconciliation\ReconciliationQueries::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(Reconciliation\ReconciliationSources::class),
+            self::logger($app),
+        ));
+        $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Reconciliation\ReconciliationReviews::KEY) === null
+            && $sources->add(new Reconciliation\ReconciliationReviews($app->make(Reconciliation\Reconciliation::class), $app->make(Reconciliation\ReconciliationQueries::class),
+                $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DocumentQueries::class);
         $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
             $app->make(EventPublisher::class),
