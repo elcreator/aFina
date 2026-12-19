@@ -79,7 +79,9 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   deliveries: `JobStatus::$remedy` holds it as stored, `remedyText()` translates it, and `afina:jobs:drain` lists the
   jobs it buried with their remedy.
 - **Deferral.** `JobOutcome::deferred($reason, $seconds)` runs the job again after that wait without spending an
-  attempt, for a handler waiting on a lock held under someone else's lease.
+  attempt, for a handler waiting on a lock held under someone else's lease. A job cannot wait on subjects as a parked
+  delivery does; one that meets an order without a chosen invoicing service hands the wait to a delivery, see
+  [Background jobs](integration/document-issuer.md#background-jobs).
 
 - **No handler.** A job whose type has no handler in this process (its package is switched off) is not taken by the
   worker, and one claimed anyway waits through a deferral without spending an attempt. It stays queued and runs once

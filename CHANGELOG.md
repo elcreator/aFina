@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Documentation: how a background job of a package waits for an order without a chosen invoicing service, or runs again
+  after a reassignment: [Background jobs](docs/integration/document-issuer.md#background-jobs).
 - Fixed: a delivery that waits for who issues the documents of an order runs as soon as the first claim stores it, for
   example a refund that came before any service claimed the order. Until now only a later change woke it, so it waited
   for its safety recheck. The delivery that made the claim is not woken by it.
