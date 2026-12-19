@@ -117,6 +117,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Review\ReviewSources::class);
+        // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
+        $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
         $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
             $app->make(Review\ReviewSources::class),
@@ -126,6 +128,12 @@ class aFinaServiceProvider extends ServiceProvider
             (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
             ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
         ));
+        $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {
+            $registry = new Capabilities\CapabilityRegistry();
+            $registry->register(Capabilities\KernelCapabilities::PROVIDER, Capabilities\KernelCapabilities::declaration(...));
+
+            return $registry;
+        });
         $this->app->singleton(ConnectionRepository::class);
         // Other packages add their kinds with afterResolving (Finance: payment providers).
         $this->app->singleton(ConnectionSources::class, static function ($app) {
