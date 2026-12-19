@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: with the sCommerce after 1.4.2 `payButton()` is empty for another method than the one saved in the order. Its pay
+  link refuses such a form (409), so the button could not work. With 1.4.2 every button shows as before. See
+  [Paying with another method later](docs/scommerce-adapter.md).
 - Added: `PaymentQueries::forOrder()` tells the stage of a pending payment. `PaymentRecord::$pendingStage` is `processing`
   when the customer has paid and the money is on its way, and `awaiting_customer` when only the payment page was opened.
 - Documentation: how a background job of a package waits for an order without a chosen invoicing service, or runs again
