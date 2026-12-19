@@ -137,10 +137,14 @@ final class PeriodQueries
         );
     }
 
-    /** @internal the day a person chose, else the source's */
+    /** @internal the day a person chose, else the source's; for the accountant's own entry only a day that was told */
     public static function postingDate(object $row): ?AccountingDate
     {
-        return $row->route_date !== null ? AccountingDate::fromArray(self::decode($row->route_date)) : AccountingDates::fromArray(self::decode($row->dates))->posting;
+        if ($row->route_date !== null) {
+            return AccountingDate::fromArray(self::decode($row->route_date));
+        }
+
+        return $row->status === PostingRecord::EXTERNAL ? null : AccountingDates::fromArray(self::decode($row->dates))->posting;
     }
 
     /**

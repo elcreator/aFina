@@ -283,6 +283,16 @@ it('compares both ends of a day with the zone of the ledger', function (string $
     'the day ends at a midnight that does not exist' => ['2026-09-05', 'America/La_Paz', 'America/Santiago', '2026-09-06', true],
 ]);
 
+it('does not take the planned day for the day of the accountant\'s entry when nobody told it', function () {
+    $this->periods->report($this->ledger, Period::lockedThrough('2026-12-31'), 'Europe/Bratislava', 'x');
+    $posting = $this->periods->plan(afinaPosting());
+    $this->reviews->resolveWithInputs($this->reviews->open(1)[0]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'booked by hand', ['reference' => 'JE-6', 'date' => '']);
+
+    expect($posting->postingDate->date)->toBe('2026-12-31')
+        ->and($this->queries->find($posting->id))->toMatchObject(['status' => PostingRecord::EXTERNAL, 'postingDate' => null])
+        ->and($this->queries->find($posting->id)->dates->posting->date)->toBe('2026-12-31');
+});
+
 it('does not lose the date of the accountant\'s entry while the time zone of the books is unknown', function () {
     $posting = $this->periods->plan(afinaPosting(['dates' => new AccountingDates(supply: afinaDay('2026-12-27'))]));
     $link = fn (array $inputs) => $this->reviews->resolveWithInputs($this->reviews->open(1)[0]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'booked by hand', $inputs + ['reference' => 'JE-5']);
