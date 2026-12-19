@@ -1,0 +1,72 @@
+<?php
+
+namespace Elcreator\aFina\Capabilities;
+
+/**
+ * What the kernel itself does, without any connector. Finance declares its own lines, a connector those of
+ * its service. docs/accounting-capabilities.md shows them; a test keeps it in step.
+ */
+final class KernelCapabilities
+{
+    /** Not a connection: the id of the kernel's own declaration. */
+    public const PROVIDER = 'afina';
+
+    public const TESTED_VERSIONS = ['aFina after 0.1.80', 'Evolution CMS 3.5.12', 'PHP 8.3', 'SQLite'];
+    private const TESTED_ON = '2026-12-19';
+    private const DOCUMENTS = 'docs/legal-documents.md#legal-documents';
+
+    public static function declaration(): CapabilityDeclaration
+    {
+        $test = static fn (string $test, string $source = self::DOCUMENTS): CapabilityEvidence => new CapabilityEvidence($source, $test, self::TESTED_VERSIONS, self::TESTED_ON);
+        $unverified = static fn (CapabilityEntity $entity, TransactionType $type, string $limit, string $route): Capability => new Capability(
+            $entity, $type, CapabilityLevel::UNVERIFIED, limits: [$limit], manualRoute: $route);
+        $retention = static fn (string $jurisdiction, string $name, array $limits): Capability => new Capability(
+            CapabilityEntity::RETENTION, TransactionType::ANY, CapabilityLevel::ASSISTED, $jurisdiction,
+            evidence: $test("tests/Unit/DocumentRegistryTest.php::{$name}"), effectiveFrom: self::TESTED_ON, limits: $limits,
+            manualRoute: 'Check the period with your accountant and set documents.retention. Keep the documents of other systems there.');
+        $end = 'aFina records the last day and deletes no document. It counts from the year of the legal issue date, so check it for a document issued in another year than its supply.';
+
+        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 1, [
+            new Capability(CapabilityEntity::INVOICE, TransactionType::SALE, CapabilityLevel::EXTERNAL_ONLY,
+                evidence: $test('tests/Unit/DocumentRegistryTest.php::refuses other content for an issued document and changes nothing'), effectiveFrom: self::TESTED_ON,
+                limits: ['aFina keeps what the issuing service reported. It builds, numbers and validates no invoice.'],
+                manualRoute: 'Connect a package that issues invoices, or issue them in your accounting service.'),
+            $unverified(CapabilityEntity::INVOICE, TransactionType::ADVANCE, 'No test covers the documents of an advance.', 'Issue and settle advance documents in your accounting service.'),
+            $unverified(CapabilityEntity::RECEIPT, TransactionType::SALE, 'A fiscal receipt can be recorded like an invoice; no test covers it.', 'Issue receipts with your cash register or fiscal service.'),
+            new Capability(CapabilityEntity::E_INVOICE, TransactionType::SALE, CapabilityLevel::EXTERNAL_ONLY,
+                evidence: $test('tests/Unit/DocumentRegistryTest.php::walks an efaktura.sk invoice from issue through Peppol to delivery, rejection or a missing registration'),
+                effectiveFrom: self::TESTED_ON,
+                limits: ['aFina keeps the statuses a package reports. It sends nothing to Peppol or a tax authority, and the reports of the test are simulated.'],
+                manualRoute: 'Connect a package that sends e-invoices, or send them from your accounting service.'),
+            $unverified(CapabilityEntity::TAX, TransactionType::SALE, 'aFina decides no tax treatment. It keeps the totals it is given.', 'Let your accountant decide the treatment and set it in the accounting service or its package.'),
+            new Capability(CapabilityEntity::ADJUSTMENT, TransactionType::CORRECTION, CapabilityLevel::EXTERNAL_ONLY,
+                evidence: $test('tests/Unit/DocumentRegistryTest.php::records a credit note as a new document linked to the invoice it corrects, and cancels the invoice only when told'),
+                effectiveFrom: self::TESTED_ON,
+                limits: ['aFina links a reported correction to its original. It issues none.'],
+                manualRoute: 'Issue the correction in the service that issued the document.'),
+            $unverified(CapabilityEntity::ADJUSTMENT, TransactionType::REFUND, 'A refund by itself corrects no document in aFina.', 'Check in the accounting service that the refund has its credit note.'),
+            $unverified(CapabilityEntity::FX, TransactionType::ANY, 'A document keeps the exchange rate its issuer supplied. aFina values nothing.', 'Let your accountant post exchange differences.'),
+            $unverified(CapabilityEntity::SERVICE_PERIOD, TransactionType::SUBSCRIPTION, 'No test shows a service period arriving in an accounting service.', 'Enter the service period on the invoice or in the books.'),
+            $unverified(CapabilityEntity::VOUCHER, TransactionType::ANY, 'aFina does not classify vouchers.', 'Let your accountant decide how each kind of voucher is treated.'),
+            $retention('', 'computes the end of retention from the legal issue date in the issuer zone, never from UTC',
+                ['Without a setting for the country a document has no end date. aFina deletes no document.']),
+            $retention('SK', 'computes the end of retention from the legal issue date in the issuer zone, never from UTC', [$end]),
+            $retention('CZ', 'keeps a Czech document to the end of the tenth year after its legal issue date', [$end]),
+            new Capability(CapabilityEntity::DEADLINE, TransactionType::ANY, CapabilityLevel::ASSISTED,
+                evidence: $test('tests/Unit/DocumentDeadlinesTest.php::warns once within the warning time and marks the deadline missed once its last day ended in its own zone', 'docs/legal-documents.md#deadlines'),
+                effectiveFrom: self::TESTED_ON,
+                limits: ['aFina watches the deadlines packages record. It computes none and does not say that a date is legally right.'],
+                manualRoute: 'Act on the warning, and keep a calendar for every duty no package records.'),
+            $unverified(CapabilityEntity::READ_BACK, TransactionType::ANY, 'Reading back and comparing is up to each connector.', 'Compare the accounting service with the shop regularly.'),
+        ], [
+            new StatutoryRequirement('LB-SK-VAT-76', CapabilityEntity::RETENTION, 'SK',
+                'A VAT payer keeps copies of issued invoices for ten years following the year they relate to.',
+                '222/2004 Z. z. § 76 ods. 1 písm. a)', 'text in force on 2026-01-01',
+                'https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html', '2026-12-19'),
+            new StatutoryRequirement('LB-CZ-VAT-35', CapabilityEntity::RETENTION, 'CZ',
+                'Tax documents are kept for 10 years from the end of the tax period in which the supply took place.',
+                '235/2004 Sb. § 35 odst. 2', 'consolidated text read on 2026-12-19',
+                'https://www.zakonyprolidi.cz/cs/2004-235', '2026-12-19'),
+        ]);
+    }
+}

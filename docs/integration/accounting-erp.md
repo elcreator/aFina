@@ -13,6 +13,7 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 5. Remember what you created there: [Mappings](#mappings) and [External references](#external-references).
 6. Read orders: [Reading orders](#reading-orders).
 7. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+8. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 

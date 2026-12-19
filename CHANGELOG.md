@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: accounting capabilities. A package can declare with `Capabilities\CapabilityRegistry` what it does for invoices,
+  refunds, payments, taxes and other records, per transaction type, jurisdiction and API edition: automated, assisted,
+  external only, unsupported or unverified. A claim needs a source and a reproducible test. The answer for a connection
+  takes its status, settings and permissions into account, and everything unknown is unverified. What a law asks for is
+  kept apart. aFina's own lines are in [Accounting capabilities](docs/accounting-capabilities.md). Optional: packages without a
+  declaration work as before and show as unverified. No migration, no new settings.
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund
