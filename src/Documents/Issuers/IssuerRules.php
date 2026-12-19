@@ -59,7 +59,8 @@ final readonly class IssuerRules
 
         $rules = [];
         $errors = [];
-        $all = null;
+        // Rule number by provider. Another provider may follow: it gets the orders this one refuses (IssuerAnswer::no()).
+        $all = [];
 
         foreach ($list as $index => $rule) {
             $number = $index + 1;
@@ -72,10 +73,12 @@ final readonly class IssuerRules
                 continue;
             }
 
-            if ($all !== null) {
-                $errors[] = "rule {$number} never applies, because rule {$all} takes every order";
-            } elseif (self::takesAll($rule['match'])) {
-                $all = $number;
+            $provider = $rule['provider'];
+
+            if (isset($all[$provider])) {
+                $errors[] = "rule {$number} never applies, because rule {$all[$provider]} already offers every order to {$provider}";
+            } elseif (self::matchesAll($rule['match'])) {
+                $all[$provider] = $number;
             }
         }
 
@@ -212,7 +215,7 @@ final readonly class IssuerRules
     }
 
     /** @param array<string, list<string>> $match */
-    private static function takesAll(array $match): bool
+    private static function matchesAll(array $match): bool
     {
         foreach ($match as $field => $values) {
             // `*` never leaves an order to a later rule: a missing value waits for a person.
