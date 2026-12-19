@@ -46,7 +46,7 @@ final readonly class SettingChange
     public static function fromRow(object $row): self
     {
         $time = static fn (?string $at) => $at === null ? null : SettingClock::read($at);
-        $json = static fn (?string $text) => $text === null ? [] : json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+        $json = static fn (?string $text) => $text === null ? [] : json_decode($text, true, SettingRedactor::DEPTH, JSON_THROW_ON_ERROR);
 
         return new self((int) $row->id, $row->status, $row->origin, $row->actor_id, $row->reason, $row->effective_on, $row->time_zone, $time($row->effective_at),
             SettingClock::read($row->decided_at), $time($row->applied_at), $json($row->impact), $json($row->proposal), $row->code, $row->message,

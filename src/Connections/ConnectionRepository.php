@@ -146,7 +146,14 @@ final class ConnectionRepository
                 $update['config'] = json_encode($change->config, JSON_THROW_ON_ERROR);
             }
 
-            $before = $this->settingState($this->hydrate($row), $change->secrets);
+
+            try {
+                $before = $this->settingState($this->hydrate($row), $change->secrets);
+            } catch (\JsonException) {
+                // Broken settings are replaced like any others; the history cannot show them.
+                $before = new SettingState(null);
+            }
+
             $db->table(self::TABLE)->where('id', $row->id)->update($update);
             $updated = $this->get($row->id);
             $this->recordSettings($updated, $before, $this->settingState($updated, $change->secrets), $change->decision);
@@ -164,8 +171,8 @@ final class ConnectionRepository
     public function settingState(Connection $connection, #[\SensitiveParameter] array $supplied = []): SettingState
     {
         try {
-            $secrets = $this->recorder === null || !$connection->hasCredentials() ? [] : array_values(array_filter($this->readCredentials($connection->id()), 'is_string'));
-        } catch (CryptException|\JsonException) {
+            $secrets = $this->recorder?->installed() !== true || !$connection->hasCredentials() ? [] : array_values(array_filter($this->readCredentials($connection->id()), 'is_string'));
+        } catch (CryptException|\JsonException|\TypeError) {
             // Unreadable secrets cannot be compared; names and shapes still hide the rest.
             $secrets = [];
         }

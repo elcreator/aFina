@@ -222,7 +222,7 @@ final class MappingRepository
 
             $db->table(self::TABLE)->where('id', $row->id)->update($fields + ['revision' => (int) $row->revision + 1]);
 
-            return [$this->recorded($this->hydrate($row), $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), self::decision($change)), true];
+            return [$this->recorded($this->readable($row), $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), self::decision($change)), true];
         });
 
         [$value, $written] = $saved;
@@ -295,7 +295,7 @@ final class MappingRepository
                 'created_at' => $now,
             ]);
 
-            return $this->recorded($this->hydrate($row), $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), new SettingDecision($actorId, $reason));
+            return $this->recorded($this->readable($row), $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), new SettingDecision($actorId, $reason));
         });
 
         $this->afterCommit(fn () => $this->dispatch($this->deleteListeners, new MappingDeleted(
@@ -311,6 +311,16 @@ final class MappingRepository
             MappingSettingKind::state($before), MappingSettingKind::state($after), $decision);
 
         return $after;
+    }
+
+    /** The row before a write; null when its JSON is broken, which the write may repair. */
+    private function readable(object $row): ?MappingValue
+    {
+        try {
+            return $this->hydrate($row);
+        } catch (\JsonException) {
+            return null;
+        }
     }
 
     private static function decision(MappingChange $change): SettingDecision

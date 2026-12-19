@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Settings;
 
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -14,9 +15,18 @@ final class SettingRecorder
 {
     private const MARK = 'setting-history';
 
+    /** A longer difference is left out, so the history never needs a much larger statement than the setting did. */
+    private const MAX_DIFF_BYTES = 262144;
+
     /** @param ?\Closure(): Crypt $crypt null, or one that throws CryptException: hidden values get no marks */
     public function __construct(private SettingHistory $history, private ?\Closure $crypt = null)
     {
+    }
+
+    /** Whether writes are recorded: the migration ran. */
+    public function installed(): bool
+    {
+        return $this->history->installed();
     }
 
     /**
@@ -33,7 +43,17 @@ final class SettingRecorder
             return null;
         }
 
-        $last = $this->observe($key, $before);
+        try {
+            return DB::connection()->transaction(fn () => $this->add($key, $before, $after, $decision, $this->history->latest($key)));
+        } catch (UniqueConstraintViolationException) {
+            // MySQL shows a transaction that read before the state of then, without a version recorded meanwhile.
+            return $this->add($key, $before, $after, $decision, $this->history->latest($key, true));
+        }
+    }
+
+    private function add(SettingKey $key, SettingState $before, SettingState $after, SettingDecision $decision, ?SettingRevision $last): int
+    {
+        $last = $this->caughtUp($key, $before, $last);
         $was = SettingRedactor::redact($before->value, $before->secrets, $last->hidden ?? []);
         $is = SettingRedactor::redact($after->value, [...$before->secrets, ...$after->secrets], [...($last->hidden ?? []), ...$was->hidden]);
 
@@ -52,8 +72,11 @@ final class SettingRecorder
             return null;
         }
 
-        $last = $this->history->latest($key);
+        return $this->caughtUp($key, $state, $this->history->latest($key));
+    }
 
+    private function caughtUp(SettingKey $key, SettingState $state, ?SettingRevision $last): ?SettingRevision
+    {
         if ($last === null && $state->value === null) {
             return null;
         }
@@ -163,16 +186,32 @@ final class SettingRecorder
         }
     }
 
+    /** Free text as the columns take it: a site on MySQL's three-byte utf8 has no room for an emoji. */
+    private static function text(?string $text): ?string
+    {
+        $db = DB::connection();
+
+        return $text !== null && in_array($db->getDriverName(), ['mysql', 'mariadb'], true) && in_array($db->getConfig('charset'), ['utf8', 'utf8mb3'], true)
+            ? preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $text) : $text;
+    }
+
     /** @param ?list<array<string, mixed>> $diff */
     private function append(SettingKey $key, SettingState $state, RedactedValue $value, ?array $diff, SettingDecision $decision, ?SettingRevision $last, bool $timeKnown = true): int
     {
         $now = SettingClock::write(SettingClock::now());
-        $json = static fn (mixed $data) => json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // ASCII only, like the settings themselves: some MySQL sites still use the three-byte utf8.
+        $json = static fn (mixed $data) => json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES, SettingRedactor::DEPTH);
         $changeId = $decision->changeId ?? (int) DB::connection()->table('afina_setting_changes')->insertGetId([
-            'status' => SettingChange::APPLIED, 'origin' => $decision->origin, 'actor_id' => $decision->actor, 'reason' => $decision->reason, 'decided_at' => $now, 'applied_at' => $now,
+            'status' => SettingChange::APPLIED, 'origin' => $decision->origin, 'actor_id' => self::text($decision->actor), 'reason' => self::text($decision->reason), 'decided_at' => $now, 'applied_at' => $now,
         ]);
         $revision = ($last->revision ?? 0) + 1;
         $marks = $this->seal($key, $state->value, $value->hidden);
+        $diff = $diff === null ? null : $json($diff);
+
+        if ($diff !== null && strlen($diff) > self::MAX_DIFF_BYTES) {
+            $diff = $json([['path' => '', 'change' => 'changed', 'old' => null, 'new' => null, 'omitted' => true]]);
+        }
+
         DB::connection()->table('afina_setting_revisions')->insert([
             'target' => $key->hash,
             'kind' => $key->kind,
@@ -185,7 +224,7 @@ final class SettingRecorder
             'value' => $value->value === null ? null : $json($value->value),
             'hidden' => $value->hidden === [] ? null : $json($value->hidden),
             'marks' => $marks === [] ? null : $json($marks),
-            'diff' => $diff === null ? null : $json($diff),
+            'diff' => $diff,
             'managed_by' => $state->managedBy,
             'version' => $state->version,
             'in_force_at' => $decision->inForceAt === null ? $now : SettingClock::write($decision->inForceAt),

@@ -15,6 +15,9 @@ use Elcreator\aFina\Security\SecretMask;
  */
 final class SettingRedactor
 {
+    /** For JSON made of a setting: deeper than the 512 levels one may have itself, as a fingerprint doubles them. */
+    public const DEPTH = 2048;
+
     /** Longer text cannot be checked and is hidden. */
     private const MAX_CHECKED = 8000;
 
@@ -103,7 +106,7 @@ final class SettingRedactor
     /** A hash two equal settings share, in whatever order their keys are ({@see ConfigEquality}). */
     public static function fingerprint(mixed $value): string
     {
-        return hash('sha256', json_encode(self::sorted($value), JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode(self::sorted($value), JSON_THROW_ON_ERROR, self::DEPTH));
     }
 
     private static function sorted(mixed $value): mixed

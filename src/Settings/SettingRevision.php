@@ -8,7 +8,8 @@ final readonly class SettingRevision
     /**
      * @param mixed $value as stored, hidden places masked; null when the setting does not exist in this version
      * @param list<string> $hidden
-     * @param ?list<array<string, mixed>> $diff against the version before; null for what was there before the history
+     * @param ?list<array<string, mixed>> $diff against the version before; null for what was there before the history,
+     *        one place `''` with `omitted` when it was too long to keep
      * @param bool $timeKnown false when $inForceAt is only when aFina found the version
      * @param array<string, string> $marks by hidden place, {@see SettingRecorder::seal()}; not for showing
      */
@@ -36,7 +37,7 @@ final readonly class SettingRevision
 
     public static function fromRow(object $row): self
     {
-        $json = static fn (?string $text) => $text === null ? null : json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+        $json = static fn (?string $text) => $text === null ? null : json_decode($text, true, SettingRedactor::DEPTH, JSON_THROW_ON_ERROR);
 
         return new self((int) $row->id, new SettingKey($row->kind, $row->target_id, $row->environment, $row->connection_id), (int) $row->revision, (int) $row->change_id,
             $json($row->value), $json($row->hidden) ?? [], $json($row->diff), $row->label, $row->managed_by, (int) $row->version,

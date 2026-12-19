@@ -19,9 +19,10 @@ final class SettingHistory
         return $this->installed = $this->installed || $this->db()->getSchemaBuilder()->hasTable('afina_setting_uses');
     }
 
-    public function latest(SettingKey $key): ?SettingRevision
+    /** @param bool $lock read what is committed now, not what the caller's transaction saw first */
+    public function latest(SettingKey $key, bool $lock = false): ?SettingRevision
     {
-        return $this->one($this->of($key)->orderByDesc('revision'));
+        return $this->one($this->of($key)->orderByDesc('revision')->when($lock, static fn (Builder $q) => $q->lockForUpdate()));
     }
 
     public function revision(SettingKey $key, int $revision): ?SettingRevision

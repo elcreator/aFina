@@ -12,7 +12,7 @@ status of a connection and its sync mode are not settings in this sense.
 
 Each write of a setting makes a version with the difference to the one before, and a change with the actor, the reason
 and the time. A reason nobody gave and an actor nobody knows stay empty. Equal values in another key order make no
-version.
+version. A difference over 256 KiB is not kept: it is one place with `omitted`, and the two versions tell what changed.
 
 | Origin | What it means |
 | --- | --- |

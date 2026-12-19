@@ -13,10 +13,14 @@ use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
+use Elcreator\aFina\Settings\SettingDecision;
 use Elcreator\aFina\Settings\SettingKey;
 use Elcreator\aFina\Settings\SettingKinds;
 use Elcreator\aFina\Settings\SettingProposal;
+use Elcreator\aFina\Settings\SettingRecorder;
 use Elcreator\aFina\Settings\SettingRedactor;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -329,3 +333,101 @@ it('keeps settings with long ids apart in their indexed column', function () {
         ->and($ids)->toContain('rules', 'sha256:' . $keys[0]->hash)
         ->and(max(array_map(mb_strlen(...), $ids)))->toBeLessThanOrEqual(191);
 });
+
+it('replaces settings whose stored JSON is broken', function () {
+    $c = afinaFakeConnection();
+    $this->mappings->put(new MappingChange('tax', 'SK', 'S20'));
+    DB::table('afina_mappings')->update(['target_value' => '{"a":']);
+    DB::table('afina_connections')->update(['config' => '{"a":']);
+    $this->mappings->put(new MappingChange('tax', 'SK', 'S23', expectedRevision: 1));
+    $this->repo->upsert(new ConnectionChange('fakeerp', 'erp', 'live', 'acme', 'active', ['base_url' => 'https://new.example.test'], 0));
+
+    expect($this->history->latest(MappingSettingKind::key('tax', 'SK'))->value)->toBe('S23')
+        ->and($this->history->latest(ConnectionSettingKind::key($c))->value)->toBe(['base_url' => 'https://new.example.test']);
+});
+
+it('saves and records settings nested as deep as JSON allows', function () {
+    $deep = static fn (string $leaf) => array_reduce(range(1, 500), static fn (mixed $inner) => ['x' => $inner], $leaf);
+    $this->mappings->put(new MappingChange('rules', 'all', $deep('a')));
+    $this->mappings->put(new MappingChange('rules', 'all', $deep('b'), expectedRevision: 1));
+    $last = $this->history->latest(MappingSettingKind::key('rules', 'all'));
+
+    expect($last->value)->toBe($deep('b'))->and($last->diff)->toBe([['path' => str_repeat('/x', 500), 'change' => 'changed', 'old' => 'a', 'new' => 'b']]);
+});
+
+it('leaves out a difference much longer than the setting', function () {
+    $key = MappingSettingKind::key('accounts', 'all');
+    $this->mappings->put(new MappingChange('accounts', 'all', ['token' => 'first-one', 'ids' => []]));
+    $this->mappings->put(new MappingChange('accounts', 'all', ['token' => 'first-one', 'ids' => range(1, 20000)], expectedRevision: 1));
+
+    expect($this->history->latest($key)->value['ids'])->toBe(range(1, 20000))
+        ->and($this->history->latest($key)->diff)->toBe([['path' => '', 'change' => 'changed', 'old' => null, 'new' => null, 'omitted' => true]])
+        // Whether the hidden value changed is not known any more.
+        ->and(afinaSettingRefusal(fn () => afinaSettings()->proposal($key, 1)))->toBe('hidden_value');
+});
+
+it('records a write again when a version it did not see took its number', function () {
+    $this->mappings->put(new MappingChange('tax', 'SK', 'S20'));
+    $hits = 0;
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$hits): void {
+        if (str_starts_with($sql, 'insert into "afina_setting_revisions"') && $hits++ === 0) {
+            throw new UniqueConstraintViolationException('default', $sql, $bindings, new Exception('duplicate'));
+        }
+    });
+    $this->mappings->put(new MappingChange('tax', 'SK', 'S23', expectedRevision: 1));
+
+    expect($hits)->toBe(2)
+        ->and(array_column($this->history->revisions(MappingSettingKind::key('tax', 'SK')), 'value'))->toBe(['S23', 'S20'])
+        ->and(DB::table('afina_setting_changes')->count())->toBe(2);
+});
+
+it('keeps text every database takes', function () {
+    $this->mappings->put(new MappingChange('tax', 'SK', "S20 \u{1F9FE}"));
+    $decision = new SettingDecision("manager\0:\xE9", "new\0 accountant \xE9");
+    $text = new ReflectionMethod(SettingRecorder::class, 'text');
+    $db = DB::getFacadeRoot();
+    $on = static function (string $charset) use ($text): string {
+        DB::swap(new class ($charset) {
+            public function __construct(private string $charset)
+            {
+            }
+
+            public function connection(): MySqlConnection
+            {
+                return new MySqlConnection(static fn () => null, '', '', ['driver' => 'mysql', 'charset' => $this->charset]);
+            }
+        });
+
+        return $text->invoke(null, "bill \u{1F9FE} \u{20AC}");
+    };
+
+    try {
+        $texts = [$on('utf8'), $on('utf8mb4')];
+    } finally {
+        DB::swap($db);
+    }
+
+    expect(DB::table('afina_setting_revisions')->value('value'))->toBe('"S20 \ud83e\uddfe"')
+        ->and([$decision->actor, $decision->reason])->toBe(['manager:?', 'new accountant ?'])
+        ->and($texts)->toBe(["bill ? \u{20AC}", "bill \u{1F9FE} \u{20AC}"]);
+});
+
+it('reads no credentials for the history before its migration, and saves with unreadable ones after it', function (bool $migrated) {
+    foreach ($migrated ? [] : ['afina_setting_uses', 'afina_setting_revisions', 'afina_setting_changes', 'afina_settings'] as $table) {
+        Schema::drop($table);
+    }
+
+    $c = afinaFakeConnection();
+    $crypt = $this->app->make(Crypt::class);
+    $context = (new ReflectionMethod(ConnectionRepository::class, 'context'))->invoke($this->repo, $c->id());
+    DB::table('afina_connections')->update(['credentials' => $crypt->encrypt('"text"', $context)]);
+
+    $reads = 0;
+    DB::listen(static function ($query) use (&$reads): void {
+        $reads += (int) str_contains($query->sql, 'select "credentials"');
+    });
+    ($this->write)($c->id(), ['base_url' => 'https://new.example.test']);
+
+    expect($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://new.example.test'])
+        ->and($reads > 0)->toBe($migrated);
+})->with(['after the migration' => [true], 'before the migration' => [false]]);

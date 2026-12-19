@@ -174,7 +174,7 @@ final class SettingChanges
         $later = $this->db()->table('afina_setting_revisions')->where('target', $version->key->hash)->where('revision', '>', $version->revision)->pluck('diff');
 
         foreach ($later as $diff) {
-            foreach ($diff === null ? [] : json_decode((string) $diff, true) as $place) {
+            foreach ($diff === null ? [] : json_decode((string) $diff, true, SettingRedactor::DEPTH, JSON_THROW_ON_ERROR) as $place) {
                 foreach ($version->hidden as $hidden) {
                     if ($place['path'] === $hidden || str_starts_with($hidden, $place['path'] . '/')) {
                         throw new SettingException(SettingException::HIDDEN, "The value of {$hidden} in version {$version->revision} was hidden and has changed since: enter it again.", $version->key);
@@ -424,7 +424,7 @@ final class SettingChanges
         }
 
         $now = SettingClock::write(SettingClock::now());
-        $json = static fn (array $data) => json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $json = static fn (array $data) => json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES, SettingRedactor::DEPTH);
         $changed = array_filter($preview->items, static fn (SettingPreviewItem $item) => $item->changes());
         $id = (int) $db->table('afina_setting_changes')->insertGetId([
             'status' => $effective === null ? SettingChange::APPLIED : SettingChange::SCHEDULED,

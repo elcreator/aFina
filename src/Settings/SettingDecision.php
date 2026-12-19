@@ -36,8 +36,8 @@ final readonly class SettingDecision
         public ?int $changeId = null,
         public ?\DateTimeImmutable $inForceAt = null,
     ) {
-        $actor = trim((string) $actor);
-        $reason = trim((string) $reason);
+        // What every database takes as text: PostgreSQL refuses NUL bytes and broken UTF-8.
+        [$actor, $reason] = array_map(static fn (?string $text) => trim(str_replace("\0", '', mb_scrub((string) $text, 'UTF-8'))), [$actor, $reason]);
         $this->actor = $actor === '' ? null : mb_strcut($actor, 0, 64);
         $this->reason = $reason === '' ? null : SecretMask::redact($reason, 500);
     }
