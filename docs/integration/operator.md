@@ -140,6 +140,16 @@ When a review is a choice between named decisions, or must not close without one
 - `resolveWith($id, $action, $actor, $reason)` applies the decision, records actor, action and reason, and usually
   closes the item. Throw `ReviewException` when it cannot.
 
+- An action may ask the operator for values first: `new ReviewAction(..., inputs: [...])` takes up to 8 `ReviewActionInput`
+  (or arrays with `key`, `type`, `label`, `required`, `options`, `help`, `max_length`). Types are `text` (no control
+  characters, 200 characters unless `max_length`), `enum` (one of `options`), `date` (a real `YYYY-MM-DD`) and `bool`.
+  Implement `Review\ResolvesWithActionInputs` too: aFina then calls `resolveWithInputs($id, $action, $actor, $reason, $inputs)`
+  for actions that declare inputs (`resolveWith()` still serves the others). `$inputs` holds only the declared keys that
+  were filled in, already checked for shape; an unknown key, a missing required one or a wrong value is refused before
+  your source is called. Whether a value makes sense (a date not in the future, an allowed channel) is yours to decide:
+  throw `ReviewException`, which becomes a conflict. aFina logs the keys, never the values. A source without
+  `ResolvesWithActionInputs` does not show or accept such actions.
+
 aFina shows each action as a button in the Reviews tab and offers it to agents as `afina.review.act`; both need
 `afina_manage` and a confirmation; the manager also needs a reason (and with the setting `reviews.confirm_all_actions`
 set to `false` it asks for a confirmation only on flagged actions, refusing a flagged one posted without it; the default

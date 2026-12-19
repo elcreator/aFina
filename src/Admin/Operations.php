@@ -71,6 +71,7 @@ use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\Review\ResolvesWithAction;
+use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
@@ -295,6 +296,13 @@ final class Operations
                 foreach ($item['actions'] as &$action) {
                     $action['label'] = $this->translated($action['label'], [], $action['label']);
                     $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
+
+                    foreach ($action['inputs'] ?? [] as &$input) {
+                        $input['label'] = $this->translated($input['label'], [], $input['label']);
+                        $input['help'] = $this->translated($input['help'], [], $input['help']);
+                    }
+
+                    unset($input);
                 }
             }
         }
@@ -316,6 +324,9 @@ final class Operations
         if (!$source instanceof ResolvesWithAction) {
             $row['actions'] = [];
             $row['closable_by'] = ReviewItem::CLOSABLE_ANY;
+        } elseif (!$source instanceof ResolvesWithActionInputs) {
+            // an action that asks for input cannot run without the source taking it
+            $row['actions'] = array_values(array_filter($row['actions'], static fn (array $x) => !isset($x['inputs'])));
         }
 
         return $row;
@@ -1292,7 +1303,7 @@ final class Operations
      * The manager asks for a reason and, per `reviews.confirm_all_actions`, a confirmation of every action or only of the
      * ones the source flagged. An agent ($agent) may omit the reason and always passes confirm=true.
      *
-     * @param array<string, mixed> $a source, id, action, reason, confirm
+     * @param array<string, mixed> $a source, id, action, inputs (by key, for an action that declares fields), reason, confirm
      */
     public function reviewAct(array $a, bool $agent = false): array
     {
@@ -1328,14 +1339,64 @@ final class Operations
                 $this->confirmed($a);
             }
 
-            $source->resolveWith($id, $action, $this->access->actorId(), $reason);
+            $inputs = self::actionInputs($chosen, $a['inputs'] ?? []);
+
+            if ($chosen->inputs === []) {
+                $source->resolveWith($id, $action, $this->access->actorId(), $reason);
+            } elseif ($source instanceof ResolvesWithActionInputs) {
+                $source->resolveWithInputs($id, $action, $this->access->actorId(), $reason, $inputs);
+            } else {
+                throw AdminFailure::invalid('action', 'The review source "' . $key . '" cannot take the fields of this action.');
+            }
         } catch (ReviewException $e) {
             throw AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
         }
 
-        $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action, 'actor' => $this->access->actorId()]);
+        // only the field keys are logged, never their values
+        $this->logger()->info('aFina review closed.', ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action, 'inputs' => array_keys($inputs), 'actor' => $this->access->actorId()]);
 
         return ['source' => $key, 'id' => $id, 'status' => 'action', 'action' => $action];
+    }
+
+    /**
+     * Checks the submitted fields against the ones the action declares; only declared, non-empty values come back.
+     *
+     * @return array<string, string|bool>
+     * @throws AdminFailure
+     */
+    private static function actionInputs(ReviewAction $action, mixed $given): array
+    {
+        if (!is_array($given)) {
+            throw AdminFailure::invalid('inputs', 'inputs is an object of field values by key.');
+        }
+
+        foreach (array_keys($given) as $name) {
+            if ($action->input((string) $name) === null) {
+                throw AdminFailure::invalid('inputs.' . SecretMask::redact((string) $name, 64), 'The action "' . $action->key . '" has no field "' . SecretMask::redact((string) $name, 64) . '"; it takes: ' . (implode(', ', array_map(static fn ($i) => $i->key, $action->inputs)) ?: 'none') . '.');
+            }
+        }
+
+        $out = [];
+
+        foreach ($action->inputs as $input) {
+            $value = $given[$input->key] ?? null;
+
+            if ($value === null || $value === '') {
+                if ($input->required) {
+                    throw AdminFailure::invalid('inputs.' . $input->key, $input->key . ' is required.');
+                }
+
+                continue;
+            }
+
+            try {
+                $out[$input->key] = $input->validate($value);
+            } catch (\InvalidArgumentException $e) {
+                throw AdminFailure::invalid('inputs.' . $input->key, $e->getMessage());
+            }
+        }
+
+        return $out;
     }
 
     /** @throws AdminFailure when the source no longer has this review open */

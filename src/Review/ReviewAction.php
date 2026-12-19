@@ -12,7 +12,12 @@ final readonly class ReviewAction
 {
     public const MAX_KEY_BYTES = 64;
 
+    public const MAX_INPUTS = 8;
+
     public bool $needsConfirm;
+
+    /** @var list<ReviewActionInput> */
+    public array $inputs;
 
     /**
      * @param string $key stable ASCII id passed back to resolveWith()
@@ -20,12 +25,14 @@ final readonly class ReviewAction
      * @param string $confirm a warning shown next to the confirmation (a translation key or plain text), empty for none
      * @param bool $needsConfirm the source flags this action as one that always asks for a confirmation, also when the
      *                           site asks only for flagged ones (`reviews.confirm_all_actions` off); a warning flags it too
+     * @param list<ReviewActionInput|array<string, mixed>> $inputs fields the operator fills in; needs ResolvesWithActionInputs
      */
     public function __construct(
         public string $key,
         public string $label,
         public string $confirm = '',
         bool $needsConfirm = false,
+        array $inputs = [],
     ) {
         $this->needsConfirm = $needsConfirm || trim($confirm) !== '';
 
@@ -36,6 +43,24 @@ final readonly class ReviewAction
         if (trim($label) === '') {
             throw new \InvalidArgumentException('A review action needs a label.');
         }
+
+        $list = [];
+
+        foreach (array_values($inputs) as $input) {
+            $input = ReviewActionInput::from($input);
+
+            if (isset($list[$input->key])) {
+                throw new \InvalidArgumentException("The review action input {$input->key} is listed twice.");
+            }
+
+            $list[$input->key] = $input;
+        }
+
+        if (count($list) > self::MAX_INPUTS) {
+            throw new \InvalidArgumentException('A review action has at most ' . self::MAX_INPUTS . ' inputs.');
+        }
+
+        $this->inputs = array_values($list);
     }
 
     public static function validKey(string $key): bool
@@ -43,7 +68,18 @@ final readonly class ReviewAction
         return preg_match('/^[A-Za-z0-9_.\-]{1,' . self::MAX_KEY_BYTES . '}$/D', $key) === 1;
     }
 
-    /** @param self|array{key: string, label: string, confirm?: string|bool} $action `confirm: true` flags the action without a warning text */
+    public function input(string $key): ?ReviewActionInput
+    {
+        foreach ($this->inputs as $input) {
+            if ($input->key === $key) {
+                return $input;
+            }
+        }
+
+        return null;
+    }
+
+    /** @param self|array{key: string, label: string, confirm?: string|bool, inputs?: list<ReviewActionInput|array<string, mixed>>} $action `confirm: true` flags the action without a warning text */
     public static function from(self|array $action): self
     {
         if ($action instanceof self) {
@@ -52,12 +88,18 @@ final readonly class ReviewAction
 
         $confirm = $action['confirm'] ?? '';
 
-        return new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), is_string($confirm) ? $confirm : '', $confirm === true);
+        return new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), is_string($confirm) ? $confirm : '', $confirm === true, array_values((array) ($action['inputs'] ?? [])));
     }
 
-    /** @return array{key: string, label: string, confirm: string, needs_confirm: bool} */
+    /** @return array{key: string, label: string, confirm: string, needs_confirm: bool, inputs?: list<array<string, mixed>>} */
     public function toArray(): array
     {
-        return ['key' => $this->key, 'label' => SecretMask::redact($this->label, 200), 'confirm' => SecretMask::redact($this->confirm, 500), 'needs_confirm' => $this->needsConfirm];
+        $row = ['key' => $this->key, 'label' => SecretMask::redact($this->label, 200), 'confirm' => SecretMask::redact($this->confirm, 500), 'needs_confirm' => $this->needsConfirm];
+
+        if ($this->inputs !== []) {
+            $row['inputs'] = array_map(static fn (ReviewActionInput $i) => $i->toArray(), $this->inputs);
+        }
+
+        return $row;
     }
 }
