@@ -14,7 +14,8 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 6. Read orders: [Reading orders](#reading-orders).
 7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
 8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
-9. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
+9. Record the exchange rates of amounts in another currency: [Recording exchange rates](#recording-exchange-rates).
+10. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 
@@ -481,7 +482,8 @@ the local side of a remote id; `reverseMany()` and `existsForConnection()` are i
 A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the
 shop and other packages see one history per document (see [Legal documents](../legal-documents.md#legal-documents)). aFina
 builds, numbers and validates nothing: your package does, and reports what happened. An efaktura.sk package
-sending a Peppol BIS 3 invoice does this:
+sending a Peppol BIS 3 invoice does this (the ids, the amounts and the 23 % rate are made up; take yours from the issued
+document, never from this example):
 
 ```php
 <?php
@@ -578,7 +580,8 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   changes.
 - **Legal dates and money.** Give dates as the document prints them, in the issuer's zone, never cut from a UTC
   time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
-  the issue date. Totals are not negative: a credit note says what it is by its kind.
+  the issue date. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
+  differently treated taxes go into `taxComponents`, `gross` and `withheld` ([Passing on taxes](#passing-on-taxes)).
 
 ```php
 <?php
@@ -648,6 +651,180 @@ foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
   so a subscriber to the status events does not get them. Each is published once per deadline end; the miss is
   dated at the end of the last day. aFina sends no e-mail: an alert is your subscriber's choice.
 
+
+## Recording exchange rates
+
+When an amount is valued in another currency, tell aFina with `Fx\FxRegistry` beside what you already do (see
+[Foreign exchange](../foreign-exchange.md)). It is optional: a connector that does not call it works as before.
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentFee;
+use Elcreator\aFina\Fx\ExchangeRate;
+use Elcreator\aFina\Fx\FxEntry;
+use Elcreator\aFina\Fx\FxQueries;
+use Elcreator\aFina\Fx\FxRegistry;
+
+$registry = app(FxRegistry::class);
+$order = Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId]);
+
+// 1. The invoice: USD 100 booked at EUR 90, with the rate as the accounting system quotes it.
+$invoice = $registry->record(new FxEntry(
+    provider: 'zoho',
+    environment: 'live',
+    purpose: FxEntry::DOCUMENT,
+    eventKey: 'invoice:' . $zohoInvoiceId,   // the same key on every retry
+    original: new Money(10000, 'USD'),
+    currency: 'EUR',
+    value: new Money(9000, 'EUR'),           // null when the source tells none; never a guess
+    rate: new ExchangeRate('USD', 'EUR', '0.9', 'zoho_invoice', '2027-01-15'),
+    connectionId: $connection->id(),
+    documentId: $documentId,
+    orders: [$order],
+    asOf: $lastModified,                     // orders two reports; without it a value that returns is taken for a retry
+));
+
+// 2. In the payment provider's package: what the payout was worth. It knows its payment and no invoice.
+$registry->record(new FxEntry(
+    provider: 'stripe',
+    environment: 'live',
+    purpose: FxEntry::SETTLEMENT,
+    eventKey: 'balance_transaction:' . $transactionId,
+    original: new Money(10000, 'USD'),
+    currency: 'EUR',
+    value: new Money(9200, 'EUR'),
+    fees: [new PaymentFee(new Money(300, 'EUR'))],   // [] for no fees, null when nobody told
+    net: new Money(8900, 'EUR'),
+    paymentId: $paymentId,
+    orders: [$order],
+));
+
+// 3. In the accounting connector, which knows the invoices: one PAYMENT entry per invoice the payment covers.
+$settlement = array_values(array_filter(app(FxQueries::class)->forPayment($paymentId, 'live'),
+    fn ($entry) => $entry->purpose === FxEntry::SETTLEMENT && $entry->currency === 'EUR'))[0] ?? null;
+
+if ($settlement?->ready() !== true) {
+    return $parkOnTheOrder;                          // the provider's entry wakes it; recording now would ask an operator
+}
+
+$payment = $registry->record(new FxEntry(
+    provider: 'zoho',
+    environment: 'live',
+    purpose: FxEntry::PAYMENT,
+    eventKey: "payment:{$paymentId}:invoice:{$zohoInvoiceId}",
+    original: new Money(10000, 'USD'),               // the part of the payment this invoice gets
+    currency: 'EUR',
+    value: $settlement->valued(),                    // its share, when the payment covers more
+    connectionId: $connection->id(),
+    settles: $invoice->id,
+    differenceBy: FxEntry::BY_CONNECTOR,             // BY_ERP when the accounting system calculates it
+    paymentId: $paymentId,
+    orders: [$order],
+));
+
+// 4. Post only what is ready and yours: a gain of EUR 2, apart from the fee.
+$post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->postable() : null;
+```
+
+- **Who links.** The package that knows the settled entry records the entry that settles it. A provider records its
+  payout alone, with `paymentId`, fees and net; the accounting connector finds it with `forPayment()`. When one
+  payment covers several invoices, each gets its own `PAYMENT` entry with its part of the amount and of the value;
+  cut the values from the running total, so that they add up to the payout. Fees stay on the provider's entry.
+- **Wait for `ready()`.** False means the value is unknown, a review is open or the accountant handles the entry
+  elsewhere. Park the delivery on the order (see [Waiting for a business condition](#waiting-for-a-business-condition));
+  an operator's decision wakes it. For `decision` `external`, finish without posting.
+- **Who posts.** `postable()` is null unless the entry says `BY_CONNECTOR`. For `BY_ERP` pass `inputs()` on, or
+  nothing at all when the system has the rates already, and report what it calculated as `difference`. Post through an
+  [operation](#operations-with-an-external-service) keyed by the entry id, so a lost answer does not post twice.
+  An accepted change can move a difference you posted already: compare with what you posted and leave the rest to the
+  accountant, do not post the new amount on top.
+- **Quote the rate as you got it.** "1 EUR = 1.1111 USD" is base EUR, quote USD, also for a USD invoice. Pass the
+  decimal string of the raw answer, not a float. A value that fits the inverse of its rate throws `FxException` with
+  the reason `inverted` and stores nothing: fix the mapping, do not retry.
+- **Partial payments** each name the same `settles`. A payment recorded before its invoice gets its `settles` with a
+  later report. When the payment is in another currency than the invoice, `applied` says how much of the invoice it
+  covers.
+- **Documents from before.** A correction or payment of an invoice that has no entry yet needs one first: record the
+  invoice as a `DOCUMENT` entry with the rate `ExchangeRate::ofDocument()` reads from its stored totals. Without a
+  stored rate record it without one; a review then asks for the historic rate.
+- **Refunds and credit notes.** A credit note is a `CORRECTION` with `corrects`; without a rate it takes the historic
+  one. The refund is a `PAYMENT` with the direction `OUT` that settles the credit note.
+  Without a credit note, as for a chargeback, it settles the invoice and reopens it by its amount.
+- **Tax.** Record the VAT as a `TAX` entry with `rateRequired: true` when the report needs the rate itself. The
+  `exchangeRate` of `DocumentTotals` stays as it is; `ExchangeRate::forDocument()` gives that shape and throws
+  `inexact` rather than round.
+- In a transaction that also publishes an event, publish first and record after it.
+
+## Passing on taxes
+
+An order line has one `taxRate`, `taxCode` and `taxAmount`. When the shop states more, `taxComponents` lists every tax
+of the line ([Taxes](../taxes.md)). Read it first: `null` means the shop told nothing and your present path
+applies, an empty list means no tax applies.
+
+Declare what your target system takes and how a person completes the rest. Then map the components one by one:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Tax\TaxComponent;
+use Elcreator\aFina\Tax\TaxSupport;
+
+$support = new TaxSupport(
+    manualRoute: 'aDemo::global.remedy_tax_by_hand',
+    categories: [TaxComponent::STANDARD, TaxComponent::EXEMPT, TaxComponent::REVERSE_CHARGE],
+    perLine: 1,
+);
+
+foreach ($order->lines as $line) {
+    if ($line->taxComponents === null) {
+        continue; // the single rate, as before
+    }
+
+    $mapping = $support->map($line->taxComponents, fn (TaxComponent $tax) => $taxIds[$tax->category][$tax->rate] ?? null);
+
+    if (!$mapping->complete()) {
+        return DeliveryOutcome::permanent("Line {$line->lineKey}: " . $mapping->message(), $support->manualRoute, $mapping->gaps[0]->code);
+    }
+
+    // $mapping->targets has the counterpart of every component, by its position in the list.
+}
+```
+
+- Send nothing of an order with a gap. Do not leave the tax out, send 0 % or take the jurisdiction from the currency.
+- `TaxTotals::of()` gives the net, taxes, gross, withheld and payable amounts of a line, `TaxTotals::merge()` the sums
+  per tax of a document. An amount is `null` when it depends on an unknown fact. A tax whose category, direction,
+  jurisdiction, rate, inclusion or source code is unknown is not summed: each stays an entry to handle by itself.
+- The components of `totals` are the whole order's, lines and shipping included: compare with them, do not add them to
+  those of the lines. A tax withheld from the whole order is only there.
+- When the target rounds by document and the shop by line, or the other way round, use `TaxMath::allocate()` and
+  `TaxMath::difference()` instead of an own rounding.
+
+On the document you record, state the taxes as the issuing system printed them:
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Tax\TaxComponent;
+
+// 100.00 plus 21 % VAT, 15 % income tax withheld by the customer: 121.00 gross, 106.00 payable.
+$totals = new DocumentTotals(
+    total: new Money(10600, 'EUR'),
+    taxBase: new Money(10000, 'EUR'),
+    vat: new Money(2100, 'EUR'),
+    taxComponents: [
+        new TaxComponent(TaxComponent::STANDARD, TaxComponent::ADDED, 'ES', new Money(10000, 'EUR'), '21', new Money(2100, 'EUR'), included: false),
+        new TaxComponent(TaxComponent::WITHHOLDING, TaxComponent::WITHHELD, 'ES', new Money(10000, 'EUR'), '15', new Money(1500, 'EUR'), sourceCode: 'IRPF15'),
+    ],
+    gross: new Money(12100, 'EUR'),
+    withheld: new Money(1500, 'EUR'),
+);
+```
 
 ## Reading orders
 
@@ -747,6 +924,8 @@ filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the 
 - [Parked deliveries](../delivery.md#parked-deliveries)
 - [Operations with an external service](../operations.md#operations)
 - [Document register](../legal-documents.md)
+- [Foreign exchange](../foreign-exchange.md)
+- [Taxes](../taxes.md)
 
 ## Video
 

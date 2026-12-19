@@ -19,6 +19,27 @@
   invoicing package, and `country` and `delivery_country` in the rules must be ISO codes (`GB`, not `UK`).
   For packages: pass `PaymentInitiation::$billingAddress` for orders of a source without an order provider, and expect
   `AddressRequiredException` (`AFINA_ADDRESS_REQUIRED`) from `PaymentInitiator::initiate()`.
+- Added: a [wording guide](docs/wording.md) for text that shop owners read, and `Support\WordingCheck`, which finds
+  unsupported legal and tax claims in a package's published files or in a generated page, email or export. Packages can
+  run it in their own suite, or with `php tests/wording.php <path>`.
+- Changed: texts about retention, personal data and gift cards name the setting or the question for an adviser instead of
+  stating a legal result.
+- Added: tax components. An order line, order totals and document totals can list every tax by itself with category,
+  jurisdiction, basis, rate, amount, direction (added or withheld), inclusion in the price, exemption and source code
+  (`Tax\TaxComponent`). An unknown fact stays unknown and is never zero. Equal zero rates with different treatments are
+  never merged, nor are taxes that the source did not fully identify. `Tax\TaxTotals` keeps net, taxes, gross, withheld
+  and payable apart, `Tax\TaxMath` rounds and allocates by line or document in minor units, and `Tax\TaxSupport` lets a
+  connector name each tax it cannot pass on with the manual route. The *Documents* tab shows the components. Optional: payloads, fingerprints and content hashes
+  of orders and documents without them do not change, and connectors that do not read them work as before. No migration.
+- Added: exchange-rate evidence. Packages can record with `Fx\FxRegistry` how an invoice, its VAT, a payment, a payout or
+  a correction was valued in another currency: the rate as quoted (pair, direction, exact decimal, source, date), the
+  original amount, fees, rounding and net. `Fx\FxQueries::difference()` tells the realized difference apart from fees,
+  also for partial payments, and names an amount to post only when the connector posts it and not the accounting system.
+  Missing rates, contradicting reports and unexplained differences open reviews of the new source *Exchange rates*;
+  nothing recorded is overwritten. Settings: `fx.tolerance_minor` (1), `fx.max_drift_percent` (15). Documents and their
+  exchange rates, events and hashes do not change, and connectors that do not call it work as before.
+  Upgrade note: run the migrations (three new tables). `brick/math`, which the CMS core already installs, is now a direct
+  requirement.
 - Added: accounting capabilities. A package can declare with `Capabilities\CapabilityRegistry` what it does for
   invoices, refunds, payments, taxes and other records, per transaction type, jurisdiction, kind of legal entity and
   API edition: automated, assisted, external only, unsupported or unverified. A claim needs a source and a
