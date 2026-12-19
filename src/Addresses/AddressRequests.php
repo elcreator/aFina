@@ -87,8 +87,10 @@ final class AddressRequests
         if ($row->state !== self::OPEN) {
             DB::table(self::TABLE)->where('id', $row->id)->where('state', $row->state)
                 ->update($values + ['asked_at' => $now, 'closed_by' => null, 'closed_at' => null, 'reason' => null]);
-        } elseif ($row->missing !== $values['missing']) {
-            DB::table(self::TABLE)->where('id', $row->id)->where('state', self::OPEN)->update(['missing' => $values['missing'], 'updated_at' => $now]);
+        } elseif ($row->missing !== $values['missing'] || ($cause === self::DOCUMENT && $row->cause !== $cause)) {
+            // A document that waits offers more decisions, so this cause stays once it is there.
+            DB::table(self::TABLE)->where('id', $row->id)->where('state', self::OPEN)
+                ->update(['missing' => $values['missing'], 'updated_at' => $now] + ($cause === self::DOCUMENT ? ['cause' => $cause] : []));
         }
     }
 

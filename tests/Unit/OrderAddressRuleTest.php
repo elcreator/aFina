@@ -260,6 +260,15 @@ it('reads the address of the order to pay from what the source passed, else from
 
 // ---------------------------------------------------------------- documents
 
+it('offers the decisions of a waiting document also when the address was asked for earlier', function () {
+    $this->requests->ask(afinaIssuerIdentity(), ['country', 'street', 'city'], AddressRequests::ORDER);
+    $this->issuers->claim(afinaIssuerOrder(country: null), 'fakturoid');
+    expect(DB::table('afina_order_addresses')->pluck('cause')->all())->toBe([AddressRequests::DOCUMENT]);
+
+    $this->requests->ask(afinaIssuerIdentity(), ['street'], AddressRequests::PAYMENT);
+    expect(DB::table('afina_order_addresses')->get(['cause', 'missing'])->map(static fn ($row) => (array) $row)->all())->toBe([['cause' => AddressRequests::DOCUMENT, 'missing' => 'street']]);
+});
+
 it('gives no first document to an order without a country, also with one service and the rule off', function () {
     afinaRunningShop();
     $decision = $this->issuers->claim(afinaIssuerOrder(country: null), 'fakturoid');
