@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: an order with nothing to ship gets the delivery method *Electronically* (code `electronic`) instead of an empty
+  one, with the reason on each electronic line: `gift_card`, `subscription` or `digital`. Products of the type Virtual
+  are electronic; a Service is not, unless `scommerce.electronic_services` is on. Packages declare their lines with
+  `Commerce\ElectronicReasons`, templates print the text with `SCommerce\ElectronicDelivery`, and snapshots carry
+  `electronic_delivery` and `OrderLine::$electronicReason`. Older orders are read by the same rule without a write, a new
+  event or a changed fingerprint. Switch it off with `scommerce.electronic_delivery` = `off`. sCommerce needs no change.
+  See [Electronic delivery](docs/scommerce-adapter.md#electronic-delivery).
 - Added: one service issues the invoices of an order. Packages that issue documents register a `DocumentIssuer` in
   `IssuerRegistry` and ask `DocumentIssuers::claim()` before the first write to their service; aFina gives each order to
   one of them, by `document_issuers.rules` (the buyer's country, delivery country, business or consumer, currency, domain),

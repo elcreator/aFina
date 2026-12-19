@@ -116,6 +116,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Review\ReviewSources::class);
+        // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
+        $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
         $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
             $app->make(Review\ReviewSources::class),

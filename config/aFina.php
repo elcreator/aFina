@@ -159,6 +159,11 @@ return [
         // Methods a manager can choose for money received on an order, besides the active methods of sCommerce: codes,
         // or code => label. Map them in the connectors like any other method code. One the shop has is not repeated.
         'manual_methods' => ['cash', 'card', 'cheque'],
+        // An order with nothing to ship gets the delivery method "Electronically" (code `electronic`) instead of an
+        // empty one: `auto`, or `off` to leave such orders as sCommerce stores them.
+        'electronic_delivery' => 'auto',
+        // Products of the type Service are done on site, so they are not electronic. True when yours are online.
+        'electronic_services' => false,
     ],
 
     // Order snapshots of any shop adapter.

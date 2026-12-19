@@ -189,6 +189,8 @@ Needs sCommerce itself. See [sCommerce adapter](scommerce-adapter.md).
 | `scommerce.site_url` | config file | empty | Absolute site URL the paths are resolved against. Empty: the CMS `site_url`. |
 | `scommerce.shop_payments` | config file | `true` | Payments sCommerce records itself reach the connectors as `PaymentCaptured`. See [Payments the shop takes itself](scommerce-adapter.md#payments-the-shop-takes-itself). |
 | `scommerce.manual_methods` | config file | `cash`, `card`, `cheque` | Methods a manager can choose for money received on an order, besides the shop's own: codes, or code => label. See [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself). |
+| `scommerce.electronic_delivery` | config file | `auto` | `auto`: an order with nothing to ship gets the delivery method `electronic`. `off`: it stays as sCommerce stores it. See [Electronic delivery](scommerce-adapter.md#electronic-delivery). |
+| `scommerce.electronic_services` | config file | `false` | Products of the type Service count as electronic too, for a shop whose services are online. |
 | `commerce.customer_fields` | config file | built-in lists | `user_info` keys read for `company_id`, `tax_id` and `vat_id`, tried in order. |
 | `commerce.payment_kinds` | config file | built-in map | Kind of each payment method code (`bank_transfer`, `card`, `cash_on_delivery`, `cash`, `wallet`, `other`). |
 | Payment methods of the checkout | manager (Connections tab) | none | "Add payment method to sCommerce" for each live payment connection. |
