@@ -110,6 +110,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Review\ReviewSources::class);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
+            ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
         $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
             $app->make(Review\ReviewSources::class),
@@ -278,6 +280,11 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(EventPublisher::class),
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
             $app->make(DocumentQueries::class),
+        ));
+        $this->app->singleton(Fx\FxQueries::class);
+        $this->app->singleton(Fx\FxRegistry::class, static fn ($app) => Fx\FxRegistry::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
+            $app->make(Fx\FxQueries::class),
         ));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),

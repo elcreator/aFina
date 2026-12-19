@@ -199,6 +199,16 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // Exchange-rate evidence that packages record with Fx\FxRegistry.
+    'fx' => [
+        // Minor units a converted amount may differ from its rate, or a reported difference from the calculated one,
+        // before a review opens. It shows as rounding either way. A net amount must always add up exactly.
+        'tolerance_minor' => 1,
+        // A settlement valued this many percent away from the entry it settles opens a review: usually a rate read the
+        // wrong way round or a misplaced decimal point. 0 turns the check off.
+        'max_drift_percent' => 15,
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
