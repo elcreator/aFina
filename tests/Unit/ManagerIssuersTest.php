@@ -11,6 +11,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Console\DocumentIssuerCommand;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
+use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
@@ -296,6 +297,33 @@ it('shows the duty in the shell and gives the order away only with --against-dut
 
     expect($code)->toBe(0)->and($output)->toContain('by law: a domestic company buys')->toContain('fakturoid (operator)')
         ->and(DB::table('afina_document_issuer_actions')->value('from_reason'))->toBe('a domestic company buys');
+});
+
+it('does not forget the duty when the same service is chosen again', function () {
+    $this->fakes['efaktura']->answer = IssuerAnswer::required('a domestic company buys');
+    $this->issuers->claim($this->orders->orders['42'], 'efaktura');
+    Carbon::setTestNow(Carbon::now()->addSeconds(DocumentIssuers::MIN_CLAIM_SECONDS + 1));
+    $again = $this->issuers->assign(afinaIssuerIdentity(), 'efaktura', 'jana', 'run it again');
+
+    expect($again->duty())->toBe('a domestic company buys')->and($again->assignedBy)->toBe('jana')
+        ->and(fn () => $this->issuers->assign(afinaIssuerIdentity(), 'fakturoid', 'jana', 'away'))->toThrow(IssuerException::class, 'by law');
+});
+
+it('asks for the migrations instead of failing while the audit lacks its new columns', function () {
+    $schema = DB::connection()->getSchemaBuilder();
+    $this->issuers->claim($this->orders->orders['42'], 'efaktura');
+    $schema->table('afina_document_issuer_actions', static fn ($table) => $table->dropColumn(['from_rule', 'from_reason']));
+
+    try {
+        DB::table('afina_document_issuer_actions')->insert(['id' => 'a', 'issuer_id' => DB::table('afina_document_issuers')->value('id'), 'from_state' => 'unresolved',
+            'to_provider' => 'efaktura', 'actor_id' => 'manager:5']);
+
+        expect(fn () => $this->issuers->assign(afinaIssuerIdentity(), 'efaktura', 'manager:5', 'why', true))->toThrow(IssuerException::class, 'migrations')
+            ->and($this->issuers->decisions($this->issuers->assignment(afinaIssuerIdentity()))[0])->toMatchArray(['to' => 'efaktura', 'from_rule' => '', 'from_reason' => '']);
+    } finally {
+        // The test database is shared: the next test needs the columns back.
+        (require afinaPath('database/migrations/2026_12_31_000083_create_afina_document_issuer_rules.php'))->up();
+    }
 });
 
 it('keeps why an order was undecided when it is decided in the reviews', function () {

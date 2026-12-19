@@ -159,7 +159,8 @@ final class DocumentIssuers
             throw new \InvalidArgumentException('An operator id is 1 to 64 bytes.');
         }
 
-        if (!$this->installed()) {
+        // The audit of a decision got its columns later than the tables.
+        if (!$this->installed() || !$this->db()->getSchemaBuilder()->hasColumn(self::ACTIONS, 'from_reason')) {
             throw new IssuerException('Run the aFina migrations first.');
         }
 
@@ -197,7 +198,9 @@ final class DocumentIssuers
                 throw new IssuerException("Giving the order away needs a confirmation of its own, because {$row->provider} has to issue for it by law: {$duty}");
             }
 
-            $db->table(self::TABLE)->where('id', $row->id)->update([
+            // Choosing the same service again does not end its duty.
+            $kept = $duty !== '' && $provider === $row->provider ? ['rule' => IssuerDecision::REQUIRED, 'reason' => $duty] : [];
+            $db->table(self::TABLE)->where('id', $row->id)->update($kept + [
                 'rule' => 'operator', 'assigned_by' => $actor, 'assigned_at' => $now, 'claimed_at' => null, 'updated_at' => $now,
             ] + self::assigned($provider, 'operator', $connectionId));
             $db->table(self::ACTIONS)->insert([
@@ -239,7 +242,7 @@ final class DocumentIssuers
     public function decisions(IssuerAssignment $assignment, int $limit = 20): array
     {
         return $this->db()->table(self::ACTIONS)->where('issuer_id', $assignment->id)->orderByDesc('created_at')->orderByDesc('id')->limit($limit)->get()
-            ->map(static fn (object $r) => ['from' => (string) $r->from_provider, 'from_rule' => (string) $r->from_rule, 'from_reason' => (string) $r->from_reason,
+            ->map(static fn (object $r) => ['from' => (string) $r->from_provider, 'from_rule' => (string) ($r->from_rule ?? ''), 'from_reason' => (string) ($r->from_reason ?? ''),
                 'to' => (string) $r->to_provider, 'actor' => (string) $r->actor_id, 'reason' => (string) $r->reason,
                 'at' => $r->created_at === null ? null : Carbon::parse((string) $r->created_at)])->values()->all();
     }
