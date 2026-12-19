@@ -235,7 +235,7 @@ final class ConnectionManager
         }
 
         $connection = $this->connections->upsert(new ConnectionChange($provider, $type, $environment, $accountKey, 'pending_auth', $config, provisionalAccount: $provisional,
-            decision: new SettingDecision($actorId, $reason)));
+            decision: new SettingDecision($actorId, $reason), secrets: array_values($credentials)));
 
         if ($credentials !== []) {
             try {
@@ -281,7 +281,7 @@ final class ConnectionManager
             // One transaction: a refused secret save leaves the settings unsaved too.
             $this->connections->withLock($id, function () use ($connection, $config, $expectedRevision, $credentials, $changed, $actorId, $reason): void {
                 if ($changed) {
-                    $this->write($connection, $config, $expectedRevision, new SettingDecision($actorId, $reason));
+                    $this->write($connection, $config, $expectedRevision, new SettingDecision($actorId, $reason), array_values($credentials));
                 }
 
                 if ($credentials !== []) {
@@ -1073,12 +1073,14 @@ final class ConnectionManager
      * is the one stored now, read under the lock: a status move (transitionStatus) leaves the
      * revision alone, and writing back the status read earlier would undo a disable or a
      * connector's needs_reauth.
+     *
+     * @param list<string> $secrets credentials stored right after it
      */
-    private function write(Connection $connection, ?array $config, int $revision, SettingDecision $decision): Connection
+    private function write(Connection $connection, ?array $config, int $revision, SettingDecision $decision, #[\SensitiveParameter] array $secrets = []): Connection
     {
         try {
             return $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->upsert(new ConnectionChange(
-                $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $current->status(), $config, $revision, decision: $decision,
+                $connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(), $current->status(), $config, $revision, decision: $decision, secrets: $secrets,
             )));
         } catch (RevisionConflictException) {
             throw $this->conflict($connection);

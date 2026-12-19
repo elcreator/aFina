@@ -199,6 +199,9 @@ every write.
 ## Limits
 
 - Writes straight to the database are found later, and a change of only a hidden value there is not noticed.
+- A value saved as an ordinary setting and entered as a credential only later stays readable in the versions from before.
+  Saved together, it is hidden. A package that stores settings and credentials in two steps passes the credentials as
+  `ConnectionChange::$secrets` with the first.
 - The history is not shortened by a retention run. It holds manager ids and settings, no customer data, as long as
   nobody enters such data into a setting.
 - The manager has no page for previews and plans yet; they are for packages. Plans that need a decision are under

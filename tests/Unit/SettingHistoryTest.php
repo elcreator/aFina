@@ -158,6 +158,35 @@ it('keeps secrets out of the history wherever they were typed', function () {
         ->and($stored)->not->toContain('pa55word')->not->toContain(AFINA_MCP_MARKER)->not->toContain('short')->not->toContain($opaque);
 });
 
+it('hides a credential copied into a public setting of the same save', function () {
+    // Plain words: only the supplied credential tells that they are secret.
+    [$first, $second, $fromFile, $later] = ['meadow brook lane', 'copper kettle hill', 'winter orchard gate', 'silver harbour road'];
+    $config = static fn (string $notes) => ['base_url' => 'https://erp.example.test', 'notes' => "uses {$notes}"];
+    $created = afinaConnections()->create('fakeerp', '', 'live', 'acme', $config($first), ['api_key' => $first])->connection;
+    afinaConnections()->update($created->id(), $created->configRevision(), $config($second), ['api_key' => $second]);
+    $env = $fromFile;
+    $sync = new ConnectionConfigSync($this->repo, afinaConnections(), static function () use (&$env) { return $env; });
+    $entry = ['key' => 'erp-main', 'provider' => 'fakeerp', 'environment' => 'live', 'account_key' => 'other', 'credentials_env' => ['api_key' => 'ERP_KEY']];
+    $sync->sync([$entry + ['config' => $config($fromFile)]]);
+    $env = $later;
+    $sync->sync([$entry + ['config' => $config($later)]]);
+    $stored = afinaRows('afina_setting_revisions', 'afina_setting_changes');
+
+    expect($this->history->revisions(ConnectionSettingKind::key($created)))->toHaveCount(2)
+        ->and($this->history->revisions(ConnectionSettingKind::key($this->repo->getByConfigKey('erp-main'))))->toHaveCount(2)
+        ->and($this->history->latest(ConnectionSettingKind::key($created))->hidden)->toBe(['/notes'])
+        ->and($stored)->not->toContain($first)->not->toContain($second)->not->toContain($fromFile)->not->toContain($later);
+});
+
+it('hides a setting that becomes a credential in the same save, also where it stood before', function () {
+    $c = afinaFakeConnection();
+    DB::table('afina_connections')->where('id', $c->id())->update(['config' => json_encode(['base_url' => 'https://erp.example.test', 'notes' => 'meadow brook lane'])]);
+    afinaConnections()->update($c->id(), $c->configRevision(), ['base_url' => 'https://erp.example.test'], ['api_key' => 'meadow brook lane']);
+
+    expect($this->history->latest(ConnectionSettingKind::key($c))->diff)->toBe([['path' => '/notes', 'change' => 'removed', 'old' => SecretMask::MASK, 'new' => null, 'hidden' => true]])
+        ->and(afinaRows('afina_setting_revisions'))->not->toContain('meadow');
+});
+
 it('keeps a place hidden after the secret was replaced', function () {
     $c = afinaFakeConnection();
     ($this->write)($c->id(), ['base_url' => 'https://erp.example.test', 'notes' => AFINA_MCP_MARKER]);

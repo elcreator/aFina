@@ -113,7 +113,7 @@ final class ConnectionRepository
                 ]);
 
                 $created = $this->get($id);
-                $this->recordSettings($created, new SettingState(null), $this->settingState($created), $change->decision);
+                $this->recordSettings($created, new SettingState(null), $this->settingState($created, $change->secrets), $change->decision);
 
                 return $created;
             }
@@ -146,10 +146,10 @@ final class ConnectionRepository
                 $update['config'] = json_encode($change->config, JSON_THROW_ON_ERROR);
             }
 
-            $before = $this->settingState($this->hydrate($row));
+            $before = $this->settingState($this->hydrate($row), $change->secrets);
             $db->table(self::TABLE)->where('id', $row->id)->update($update);
             $updated = $this->get($row->id);
-            $this->recordSettings($updated, $before, $this->settingState($updated), $change->decision);
+            $this->recordSettings($updated, $before, $this->settingState($updated, $change->secrets), $change->decision);
 
             return $updated;
         });
@@ -158,8 +158,10 @@ final class ConnectionRepository
     /**
      * The public settings of a connection as the settings history sees them. The state carries the stored secrets, so
      * that one copied into a public setting is hidden: never show or keep it as it is.
+     *
+     * @param list<string> $supplied secrets about to be stored with it
      */
-    public function settingState(Connection $connection): SettingState
+    public function settingState(Connection $connection, #[\SensitiveParameter] array $supplied = []): SettingState
     {
         try {
             $secrets = $this->recorder === null || !$connection->hasCredentials() ? [] : array_values(array_filter($this->readCredentials($connection->id()), 'is_string'));
@@ -172,7 +174,7 @@ final class ConnectionRepository
 
         return new SettingState($connection->config(), $connection->configRevision(), $file ? SettingState::FILE : SettingState::MANAGER,
             $connection->provider() . ' ' . $connection->accountKey() . ' (' . $connection->environment() . ')',
-            $file ? "the entry {$connection->configKey()} of the connections, then afina:connections:sync" : '', $secrets);
+            $file ? "the entry {$connection->configKey()} of the connections, then afina:connections:sync" : '', [...$secrets, ...$supplied]);
     }
 
     private function recordSettings(Connection $connection, SettingState $before, SettingState $after, ?SettingDecision $decision): void
