@@ -25,9 +25,9 @@ use Psr\Log\NullLogger;
  *
  * The first claim fixes the owner, whichever service asks: the service that already has a document of the order, else
  * the one that has to issue by law (IssuerAnswer::required()), else the first matching rule (`document_issuers.rules`),
- * else the only service there is. From then on rules, addresses,
- * disabled connections and time change nothing; only assign() does, while no document exists. An order nobody can be
- * chosen for stays unresolved, one item in the reviews, and is decided again at every later claim.
+ * else the only service there is. From then on rules, addresses, disabled connections and time change nothing; only
+ * assign() does, while no document exists. An order nobody can be chosen for stays unresolved, one item in the
+ * reviews, and is decided again at every later claim.
  */
 final class DocumentIssuers
 {
@@ -403,8 +403,8 @@ final class DocumentIssuers
 
         // Also beside a certain duty of another service: there may be two.
         if ($open !== []) {
-            return self::unresolved(IssuerDecision::MAY_BE_REQUIRED, implode(', ', array_keys($open)) . ' may have to issue for this order by law, but cannot tell. '
-                . $list($open) . ($required === [] ? '' : '. Has to issue: ' . $list($required)));
+            return self::unresolved(IssuerDecision::MAY_BE_REQUIRED, implode(', ', array_keys($open)) . ' may have to issue for this order by law, but cannot tell'
+                . ($required === [] ? '' : '; ' . implode(', ', array_keys($required)) . ' has to') . '. ' . $list($open + $required));
         }
 
         if (count($required) > 1) {

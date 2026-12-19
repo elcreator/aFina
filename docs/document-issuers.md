@@ -6,8 +6,8 @@ which one does it for each order, so a buyer never gets two invoices for one pur
 
 - **One invoicing package installed:** nothing to set. It issues for every order, as before. An order waits for you only when
   the package cannot tell whether [a legal duty](#what-the-rules-decide) applies.
-- **Several:** set the rules below. Until then no invoice is issued for a new order, and each paid order waits in the
-  **Reviews** tab.
+- **Several:** set the rules below. Until then a new order gets an invoice only from a service that has to issue by
+  law; every other paid order waits in the **Reviews** tab.
 
 aFina chooses the service, nothing more. It does not calculate VAT, does not decide where a sale is taxed (OSS
 included) and does not check whether your choice is right for your country: ask your accountant which service has to

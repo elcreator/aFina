@@ -406,6 +406,7 @@ return [
     'review_issuer_nobody' => 'No service issues',
     'review_issuer_nobody_confirm' => 'No service issues an invoice for this order, also later. Choose it only when the order needs none or has one from elsewhere.',
     'ui_issuer_rules_hint' => 'The rules choose only which service issues the invoice; the first rule that matches is used. They do not decide VAT, OSS, the place of supply or whether you have to issue an e-invoice: set that up with your accountant. A service that has to issue by law goes before the rules, and an order where this is unclear waits for you.',
+    'ui_issuer_rules_countries' => 'Country is the country of the payer, or the delivery country when the order has no country of the payer. Billing country is the country of the payer only. Delivery country is where the goods go, or the country of the payer when nothing is shipped.',
     // What to do while it is not decided who issues; also shown on the waiting deliveries.
     'remedy_issuer_not_chosen' => 'Set document_issuers.rules in the aFina settings, so the waiting orders are decided at once, or choose the service for this order in Reviews.',
     'remedy_issuer_rules_invalid' => 'Correct document_issuers.rules in the aFina settings (afina:documents:issuers lists the mistakes). Until then a new order gets an invoice only from a service that has to issue by law.',

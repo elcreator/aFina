@@ -69,7 +69,7 @@ it('leaves the order to a person while a duty may hold, also beside a certain du
 })->with([
     'a rule picks another service' => [null, 'efaktura may have to issue for this order by law, but cannot tell. efaktura: the tax number of the buyer is missing'],
     'another one has to' => [fn () => IssuerAnswer::required('duty B'),
-        'efaktura may have to issue for this order by law, but cannot tell. efaktura: the tax number of the buyer is missing. Has to issue: fakturoid: duty B'],
+        'efaktura may have to issue for this order by law, but cannot tell; fakturoid has to. efaktura: the tax number of the buyer is missing; fakturoid: duty B'],
 ]);
 
 it('keeps the rules as they were for a plain unclear or no of a service they do not pick', function (IssuerAnswer $answer) {
