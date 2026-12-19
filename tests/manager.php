@@ -3,6 +3,8 @@
 require_once __DIR__ . '/mcp.php';
 
 use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Manager\ModuleController;
 use EvolutionCMS\Middleware\VerifyCsrfToken;
 use Illuminate\Container\Container;
@@ -61,6 +63,8 @@ function afinaManagerViews(Container $app, string $locale = 'en'): Container
     $factory = new Factory($resolver, $finder, new Dispatcher($app));
     $factory->setContainer($app);
     $app->instance('view', $factory);
+
+    $app->bound(IssuerRuleStore::class) || $app->instance(IssuerRuleStore::class, new IssuerRuleStore($app->make(IssuerRegistry::class), static fn () => []));
 
     $_SESSION['_token'] = AFINA_MANAGER_TOKEN;
     $_SESSION['mgrValidated'] = 1;

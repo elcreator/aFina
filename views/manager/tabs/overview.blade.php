@@ -1,6 +1,9 @@
 @php
     $h = $data['health'] ?? null;
 @endphp
+@if(($issuerProblems ?? []) !== [])
+    @include('aFina::manager.partials.issuer-problems', ['problems' => $issuerProblems, 'link' => true])
+@endif
 @if($h)
     @php
         $state = $h['worker_state'];

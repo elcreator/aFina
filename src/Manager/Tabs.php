@@ -107,6 +107,15 @@ final class Tabs
     }
 
     /** @param array<string, string> $filters */
+    public function issuers(array $filters): array
+    {
+        $admin = $this->operations->issuerAdmin();
+        [$check, $failure] = isset($filters['order']) ? self::attempt(static fn () => $admin->check(['order' => $filters['order']])) : [null, null];
+
+        return $admin->rules(array_intersect_key($filters, ['environment' => true])) + ['check' => $check, 'check_failure' => $failure];
+    }
+
+    /** @param array<string, string> $filters */
     public function reviews(array $filters): array
     {
         return ['list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];

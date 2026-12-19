@@ -411,6 +411,12 @@ final class Operations
         return new ConnectionAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Who issues the invoices of an order: rules, check and decisions, with this manager, channel and gate. */
+    public function issuerAdmin(): IssuerAdmin
+    {
+        return new IssuerAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** @param array<string, mixed> $a */
     public function deliveries(array $a): array
     {
