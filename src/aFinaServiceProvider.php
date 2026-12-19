@@ -354,7 +354,7 @@ class aFinaServiceProvider extends ServiceProvider
     private function registerSettings(): void
     {
         $this->app->singleton(Settings\SettingHistory::class);
-        $this->app->singleton(Settings\SettingRecorder::class);
+        $this->app->singleton(Settings\SettingRecorder::class, static fn ($app) => new Settings\SettingRecorder($app->make(Settings\SettingHistory::class), static fn () => $app->make(Crypt::class)));
         $this->app->singleton(Settings\SettingKinds::class, static function ($app) {
             $kinds = new Settings\SettingKinds();
             $kinds->add(new Settings\Kinds\ConnectionSettingKind($app));

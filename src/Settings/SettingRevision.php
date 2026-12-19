@@ -10,6 +10,7 @@ final readonly class SettingRevision
      * @param list<string> $hidden
      * @param ?list<array<string, mixed>> $diff against the version before; null for what was there before the history
      * @param bool $timeKnown false when $inForceAt is only when aFina found the version
+     * @param array<string, string> $marks by hidden place, {@see SettingRecorder::seal()}; not for showing
      */
     public function __construct(
         public int $id,
@@ -24,6 +25,7 @@ final readonly class SettingRevision
         public int $version,
         public \DateTimeImmutable $inForceAt,
         public bool $timeKnown,
+        public array $marks = [],
     ) {
     }
 
@@ -38,7 +40,7 @@ final readonly class SettingRevision
 
         return new self((int) $row->id, new SettingKey($row->kind, $row->target_id, $row->environment, $row->connection_id), (int) $row->revision, (int) $row->change_id,
             $json($row->value), $json($row->hidden) ?? [], $json($row->diff), $row->label, $row->managed_by, (int) $row->version,
-            SettingClock::read($row->in_force_at), (bool) $row->time_known);
+            SettingClock::read($row->in_force_at), (bool) $row->time_known, $json($row->marks) ?? []);
     }
 
     /** @return array<string, mixed> */

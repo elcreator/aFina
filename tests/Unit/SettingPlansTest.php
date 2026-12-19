@@ -11,6 +11,7 @@ use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\EffectiveDate;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
@@ -225,6 +226,31 @@ it('stops a transaction for a person while a due plan is open or a hidden value 
         ->and($older->value)->toBe('S19')
         ->and($this->uses->use(($this->order)('50'), $this->tax)->value)->toBe('S19')
         ->and(afinaRows('afina_setting_uses', 'afina_setting_revisions'))->not->toContain('ERP_KEY');
+});
+
+it('stops a started transaction when a hidden value was changed past aFina', function () {
+    $c = afinaFakeConnection();
+    $erp = ConnectionSettingKind::key($c);
+    $config = ['base_url' => 'https://erp.example.test', 'api_key_env' => 'ERP_KEY'];
+    $this->repo->upsert(new ConnectionChange('fakeerp', 'erp', 'live', 'acme', 'active', $config, $c->configRevision()));
+    $this->uses->use(($this->order)('41'), $erp);
+    // A status alone raises the revision number too; the hidden value is the same.
+    $this->repo->upsert(new ConnectionChange('fakeerp', 'erp', 'live', 'acme', 'degraded', null, $this->repo->get($c->id())->configRevision()));
+    $retry = $this->uses->use(($this->order)('41'), $erp);
+    $plan = afinaDecide([new SettingProposal($erp, ['timeout' => 5, 'api_key_env' => SecretMask::MASK] + $config)], $this->newYear);
+    DB::table('afina_connections')->update(['config' => json_encode(['api_key_env' => 'OTHER_KEY'] + $config)]);
+    $gone = $this->uses->use(($this->order)('41'), $erp);
+    $older = $this->uses->use(($this->order)('40'), $erp, new DateTimeImmutable('2026-12-06 10:00:00 UTC'));
+    afinaAdvance(60);
+    $new = $this->uses->use(($this->order)('42'), $erp);
+    Carbon::setTestNow('2027-01-01 08:00:00');
+    $report = afinaSettings()->activateDue();
+
+    expect([$retry->review, $retry->value['api_key_env']])->toBe([null, 'ERP_KEY'])
+        ->and([$gone->review, $gone->value])->toBe([SettingUse::VALUE_GONE, null])
+        ->and([$new->review, $new->value['api_key_env']])->toBe([null, 'OTHER_KEY'])
+        ->and($report['review'])->toBe([$plan->id])
+        ->and(afinaSettingHistory()->change($plan->id)->code)->toBe('stale');
 });
 
 it('keeps environments apart and asks outside transactions', function () {

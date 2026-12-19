@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\ConnectionConfigSync;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
@@ -203,6 +204,56 @@ it('shows ordinary addresses, ids and switches', function () {
 
     expect(SettingRedactor::redact($plain)->value)->toBe($plain)
         ->and(SettingRedactor::redact(['pin_token' => 1234])->hidden)->toBe(['/pin_token']);
+});
+
+it('records a change past aFina of a hidden value only', function (array $config, array $places) {
+    $c = afinaFakeConnection();
+    $key = ConnectionSettingKind::key($c);
+    ($this->write)($c->id(), ['base_url' => 'https://erp.example.test', 'notes' => 'plain', 'api_key_env' => 'ERP_KEY']);
+    DB::table('afina_connections')->where('id', $c->id())->update(['config' => json_encode($config + ['base_url' => 'https://erp.example.test', 'notes' => 'plain', 'api_key_env' => 'ERP_KEY'])]);
+    $outside = afinaSettings()->preview([new SettingProposal($key, ['base_url' => 'https://new.example.test'])])->items[0]->outside;
+    afinaSettings()->observe();
+    afinaSettings()->observe();
+    $revisions = $this->history->revisions($key);
+
+    expect($outside)->toBeTrue()->and($revisions)->toHaveCount(3)
+        ->and($this->history->change($revisions[0]->changeId)->origin)->toBe('outside')
+        ->and(array_column($revisions[0]->diff, 'path'))->toBe($places)
+        ->and(array_unique(array_column($revisions[0]->diff, 'old')))->toBe([SecretMask::MASK])
+        ->and(json_encode([$revisions[0]->toArray(), $revisions[1]->toArray()]))->not->toContain('marks')
+        ->and(afinaRows('afina_setting_revisions', 'afina_setting_changes'))->not->toContain('ERP_KEY')->not->toContain('OTHER_KEY')->not->toContain('pa55word');
+})->with([
+    'replaced' => [['api_key_env' => 'OTHER_KEY'], ['/api_key_env']],
+    'emptied' => [['api_key_env' => ''], ['/api_key_env']],
+    'typed over a plain one' => [['notes' => 'https://shop:pa55word@erp.example.test'], ['/notes']],
+]);
+
+it('keeps only a keyed mark of a hidden value, which a new key still knows', function () {
+    $old = Crypt::generateKey();
+    $this->app->instance(Crypt::class, new Crypt($old));
+    $rules = FakeRoutingKind::key();
+    $value = [['provider' => 'books', 'token' => '4711']];
+    afinaDecide([new SettingProposal($rules, $value)]);
+    $marks = $this->history->latest($rules)->marks;
+    $new = Crypt::generateKey();
+    $seen = function (Crypt $crypt) use ($rules): int {
+        $this->app->instance(Crypt::class, $crypt);
+        afinaSettings()->observe();
+
+        return $this->history->latest($rules)->revision;
+    };
+    $rotated = $seen(new Crypt($new, [$old]));
+    // The old key is gone: nothing tells of a change, and the setting's own revision number is the recorded one.
+    $dropped = $seen(new Crypt($new));
+    DB::table('afina_settings')->update(['value' => json_encode([['provider' => 'books', 'token' => '4712']])]);
+    $blind = $seen(new Crypt($new));
+    DB::table('afina_settings')->update(['version' => 2]);
+    $written = $seen(new Crypt($new));
+    DB::table('afina_settings')->update(['value' => json_encode([['provider' => 'books', 'token' => '4713']])]);
+
+    expect(array_keys($marks))->toBe(['/0/token'])
+        ->and(json_encode($marks))->not->toContain(SettingRedactor::fingerprint('4711'))->not->toContain(hash('sha256', '4711'))
+        ->and([$rotated, $dropped, $blind, $written, $seen(new Crypt($new))])->toBe([1, 1, 1, 2, 3]);
 });
 
 it('finds the version in force at a moment and keeps the history of a deleted connection', function () {

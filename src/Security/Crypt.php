@@ -167,11 +167,41 @@ final class Crypt
      */
     public function keyedHash(string $data, string $purpose): string
     {
+        return self::hashWith($this->currentKey, $data, $purpose);
+    }
+
+    /** A keyedHash() to keep and compare later with checkMark(): `<id of the key>:<hash>`. */
+    public function mark(#[\SensitiveParameter] string $data, string $purpose): string
+    {
+        return self::keyId($this->currentKey) . ':' . $this->keyedHash($data, $purpose);
+    }
+
+    /** Whether a mark() was made of this data, under the current or a previous key; null when its key is not configured any more. */
+    public function checkMark(string $mark, #[\SensitiveParameter] string $data, string $purpose): ?bool
+    {
+        [$id, $hash] = explode(':', $mark, 2) + [1 => ''];
+
+        foreach ([$this->currentKey, ...$this->previous] as $key) {
+            if (hash_equals(self::keyId($key), $id)) {
+                return hash_equals(self::hashWith($key, $data, $purpose), $hash);
+            }
+        }
+
+        return null;
+    }
+
+    private static function keyId(string $key): string
+    {
+        return substr(self::hashWith($key, '', 'key-id'), 0, 8);
+    }
+
+    private static function hashWith(string $key, string $data, string $purpose): string
+    {
         if ($purpose === '') {
             throw new CryptException('A keyed hash needs a purpose.');
         }
 
-        return hash_hmac('sha256', $data, hash_hmac('sha256', 'afina-keyed-hash:' . $purpose, $this->currentKey, true));
+        return hash_hmac('sha256', $data, hash_hmac('sha256', 'afina-keyed-hash:' . $purpose, $key, true));
     }
 
     /** @return array{0: string, 1: int} plaintext and the index of the key that opened it (0 = current) */

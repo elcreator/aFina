@@ -84,6 +84,7 @@ namespace {
     use AfinaTests\Settings\FakeRoutingKind;
     use Elcreator\aFina\Events\SubscriptionRegistry;
     use Elcreator\aFina\Mappings\MappingRepository;
+    use Elcreator\aFina\Security\Crypt;
     use Elcreator\aFina\Settings\EffectiveDate;
     use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
     use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
@@ -106,9 +107,11 @@ namespace {
         $app = afinaConnectionsBoot();
         [FakeRoutingKind::$file, FakeRoutingKind::$known, FakeRoutingKind::$applied, FakeRoutingKind::$failWrite] = [[], ['books', 'ledger'], [], null];
 
-        foreach ([SettingHistory::class, SettingRecorder::class, SettingUses::class] as $class) {
+        foreach ([SettingHistory::class, SettingUses::class] as $class) {
             $app->singleton($class);
         }
+
+        $app->singleton(SettingRecorder::class, static fn ($app) => new SettingRecorder($app->make(SettingHistory::class), static fn () => $app->make(Crypt::class)));
 
         $app->singleton(SettingKinds::class, static function ($app) {
             $kinds = new SettingKinds();

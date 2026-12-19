@@ -59,6 +59,7 @@ return new class extends Migration {
                 $table->unsignedBigInteger('change_id');
                 $table->longText('value')->nullable(); // null: the setting does not exist in this version
                 $table->longText('hidden')->nullable(); // paths whose value is masked
+                $table->longText('marks')->nullable(); // by hidden path: HMAC under AFINA_SECRET, to see a change
                 $table->longText('diff')->nullable(); // null for a first version that existed before the history
                 $table->string('managed_by', 16);
                 $table->unsignedBigInteger('version')->default(0); // the setting's own revision number

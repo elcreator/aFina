@@ -239,6 +239,23 @@ it('goes back around a hidden value that stayed and refuses when it changed', fu
         ->and(afinaSettingRefusal(fn () => afinaSettings()->proposal($this->erp, 2)))->toBe('hidden_value');
 });
 
+it('never takes a hidden value changed past aFina for the one of an earlier version', function () {
+    ($this->write)(['base_url' => 'https://erp.example.test', 'api_key_env' => 'ERP_KEY']);
+    $change = afinaDecide([new SettingProposal($this->erp, ['base_url' => 'https://erp.example.test', 'api_key_env' => 'ERP_KEY', 'timeout' => 5])]);
+    $proposals = [new SettingProposal($this->erp, ['base_url' => 'https://new.example.test', 'api_key_env' => SecretMask::MASK])];
+    $token = afinaSettings()->preview($proposals)->token;
+    // The setting's own revision number stays.
+    DB::table('afina_connections')->update(['config' => json_encode(['base_url' => 'https://erp.example.test', 'api_key_env' => 'OTHER_KEY', 'timeout' => 5])]);
+
+    expect(afinaSettingRefusal(fn () => afinaSettings()->revert($change->id)))->toBe('hidden_value')
+        ->and(afinaSettingRefusal(fn () => afinaSettings()->apply($proposals, $token, 'manager:5')))->toBe('stale');
+
+    afinaSettings()->observe();
+
+    expect(afinaSettingRefusal(fn () => afinaSettings()->revert($change->id)))->toBe('hidden_value')
+        ->and(($this->config)()['api_key_env'])->toBe('OTHER_KEY');
+});
+
 it('touches no event, delivery, document or operation and tells no mapping listener', function () {
     $told = 0;
     $this->mappings->onSaved(function () use (&$told) {

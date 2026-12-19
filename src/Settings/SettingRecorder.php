@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Settings;
 
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Security\CryptException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -10,7 +12,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class SettingRecorder
 {
-    public function __construct(private SettingHistory $history)
+    private const MARK = 'setting-history';
+
+    /** @param ?\Closure(): Crypt $crypt null, or one that throws CryptException: hidden values get no marks */
+    public function __construct(private SettingHistory $history, private ?\Closure $crypt = null)
     {
     }
 
@@ -55,13 +60,16 @@ final class SettingRecorder
 
         $found = SettingRedactor::redact($state->value, $state->secrets, $last->hidden ?? []);
 
-        if ($last !== null && SettingRedactor::same($last->redacted(), $found)) {
+        $moved = $last === null ? [] : $this->moved($last, $state, $last->version, $found->hidden);
+
+        if ($last !== null && $moved === [] && SettingRedactor::same($last->redacted(), $found)) {
             return $last;
         }
 
         // Nobody saw the write: no actor and no reason, and the time is the one of finding it.
         $origin = $last === null ? SettingDecision::BASELINE : ($state->managedBy === SettingState::FILE ? SettingDecision::FILE : SettingDecision::OUTSIDE);
-        $this->append($key, $state, $found, $last === null ? null : SettingRedactor::diff($last->value, $found->value, $last->redacted(), $found), new SettingDecision(origin: $origin), $last, false);
+        $this->append($key, $state, $found, $last === null ? null
+            : SettingRedactor::diff(SettingRedactor::fill($last->value, $state->value, array_values(array_diff($last->hidden, $moved))), $state->value, $last->redacted(), $found), new SettingDecision(origin: $origin), $last, false);
 
         return $this->history->latest($key);
     }
@@ -71,7 +79,88 @@ final class SettingRecorder
     {
         $last = $this->history->latest($key);
 
-        return $last === null ? $state->value === null : SettingRedactor::same($last->redacted(), SettingRedactor::redact($state->value, $state->secrets, $last->hidden));
+        if ($last === null) {
+            return $state->value === null;
+        }
+
+        $found = SettingRedactor::redact($state->value, $state->secrets, $last->hidden);
+
+        return $this->moved($last, $state, $last->version, $found->hidden) === [] && SettingRedactor::same($last->redacted(), $found);
+    }
+
+    /**
+     * The hidden places whose value in the setting as it is stored is not the one of the version, or may not be. The
+     * marks tell; a place without one that can be checked counts as moved when the setting's own revision number is not
+     * the one last seen, because then somebody wrote to it.
+     *
+     * @param int $seen the setting's own revision number when its hidden values were last known
+     * @param list<string> $also places hidden now that the version may still show
+     * @return list<string>
+     */
+    public function moved(SettingRevision $version, SettingState $state, int $seen, array $also = []): array
+    {
+        $crypt = $this->crypt();
+        $moved = [];
+
+        foreach (array_unique([...$version->hidden, ...$also]) as $path) {
+            $now = SettingRedactor::at($state->value, $path);
+            $was = SettingRedactor::at($version->value, $path);
+
+            // Added or removed: everybody sees that.
+            if ($now === null || $was === null) {
+                continue;
+            }
+
+            if (in_array($path, $version->hidden, true)) {
+                // Never hidden: an empty value or a switch.
+                $same = in_array($now[0], [null, '', [], true, false], true) ? false
+                    : (isset($version->marks[$path]) ? $crypt?->checkMark($version->marks[$path], self::marked($version->key, $path, $now[0]), self::MARK) : null);
+            } else {
+                $same = array_filter($version->hidden, static fn (string $hidden) => str_starts_with($hidden, $path . '/')) === []
+                    ? SettingRedactor::fingerprint($was[0]) === SettingRedactor::fingerprint($now[0]) : null;
+            }
+
+            if (!($same ?? $state->version === $seen)) {
+                $moved[] = $path;
+            }
+        }
+
+        return $moved;
+    }
+
+    /**
+     * Marks of the hidden values of a setting, to see later whether they are still the same: an HMAC under the site's
+     * key, bound to the setting and the place. Nobody can guess a value from it without the key.
+     *
+     * @param list<string> $hidden
+     * @return array<string, string> by place; empty without a usable key
+     */
+    public function seal(SettingKey $key, #[\SensitiveParameter] mixed $value, array $hidden): array
+    {
+        $crypt = $hidden === [] ? null : $this->crypt();
+        $marks = [];
+
+        foreach ($crypt === null ? [] : $hidden as $path) {
+            if (($real = SettingRedactor::at($value, $path)) !== null) {
+                $marks[$path] = $crypt->mark(self::marked($key, $path, $real[0]), self::MARK);
+            }
+        }
+
+        return $marks;
+    }
+
+    private static function marked(SettingKey $key, string $path, mixed $value): string
+    {
+        return json_encode([$key->hash, $path, SettingRedactor::fingerprint($value)], JSON_THROW_ON_ERROR);
+    }
+
+    private function crypt(): ?Crypt
+    {
+        try {
+            return $this->crypt === null ? null : ($this->crypt)();
+        } catch (CryptException) {
+            return null;
+        }
     }
 
     /** @param ?list<array<string, mixed>> $diff */
@@ -83,6 +172,7 @@ final class SettingRecorder
             'status' => SettingChange::APPLIED, 'origin' => $decision->origin, 'actor_id' => $decision->actor, 'reason' => $decision->reason, 'decided_at' => $now, 'applied_at' => $now,
         ]);
         $revision = ($last->revision ?? 0) + 1;
+        $marks = $this->seal($key, $state->value, $value->hidden);
         DB::connection()->table('afina_setting_revisions')->insert([
             'target' => $key->hash,
             'kind' => $key->kind,
@@ -94,6 +184,7 @@ final class SettingRecorder
             'change_id' => $changeId,
             'value' => $value->value === null ? null : $json($value->value),
             'hidden' => $value->hidden === [] ? null : $json($value->hidden),
+            'marks' => $marks === [] ? null : $json($marks),
             'diff' => $diff === null ? null : $json($diff),
             'managed_by' => $state->managedBy,
             'version' => $state->version,

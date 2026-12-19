@@ -27,9 +27,14 @@ Connections and the settings of packages are compared with their history every m
 which the CMS scheduler runs. Mappings are compared when they are next used or changed.
 
 **Secrets never enter the history or a preview.** Values under secret-like names, values that look like a credential
-and the stored credentials of the connection are replaced by `********`, and no hash of them is kept. A place that was
-hidden once stays hidden in later versions. The price: a hidden value that changed cannot be restored from the history
-and has to be entered again.
+and the credentials of the connection, stored or saved together with the settings, are replaced by `********`. A place
+that was hidden once stays hidden in later versions. The price: a hidden value that changed cannot be restored from the
+history and has to be entered again.
+
+To tell whether a hidden value is still the same, a version keeps a mark of it: an HMAC under a key derived from
+`AFINA_SECRET`, bound to the setting and the place. It is not shown anywhere, and without the key no value can be guessed
+from it. So a hidden value changed past aFina makes a version `outside` like any other change, and neither a revert nor a
+started transaction takes the new value for the earlier one.
 
 ## Changing settings
 
@@ -207,7 +212,11 @@ every write.
 
 ## Limits
 
-- Writes straight to the database are found later, and a change of only a hidden value there is not noticed.
+- Writes straight to the database are found later.
+- Without a usable `AFINA_SECRET` hidden values have no marks, and marks made with a key that is no longer in
+  `AFINA_SECRET_PREVIOUS` cannot be checked. Then only the setting's own revision number tells of a write: when it was
+  raised without a version, the hidden values count as changed; a write straight to the database that left it alone is
+  not noticed.
 - A value saved as an ordinary setting and entered as a credential only later stays readable in the versions from before.
   Saved together, it is hidden. A package that stores settings and credentials in two steps passes the credentials as
   `ConnectionChange::$secrets` with the first.

@@ -10,7 +10,8 @@ use Elcreator\aFina\Security\SecretMask;
  * credential, and the known secrets of the setting. Places are JSON pointers (`/accounts/0/id`). A place hidden once
  * stays hidden in every later version, so a replaced secret never turns up as an ordinary value.
  *
- * Only whole values are hidden, and no hash of them is kept: a short secret could be guessed from one.
+ * Only whole values are hidden, and no plain hash of them is kept: a short secret could be guessed from one. The
+ * history has a hash under the site's key instead ({@see SettingRecorder::seal()}).
  */
 final class SettingRedactor
 {
@@ -44,11 +45,7 @@ final class SettingRedactor
      */
     public static function restore(mixed $value, mixed $current, array $hidden): mixed
     {
-        foreach ($hidden as $path) {
-            if (self::at($value, $path) === [SecretMask::MASK] && ($real = self::at($current, $path)) !== null) {
-                $value = self::put($value, self::segments($path), $real[0]);
-            }
-        }
+        $value = self::fill($value, $current, $hidden);
 
         if (($left = self::masked($value, '')) !== null) {
             throw new SettingException(SettingException::HIDDEN, 'The value of ' . ($left === '' ? 'the setting' : $left) . ' is hidden and cannot be filled in: enter it again.');
@@ -57,7 +54,23 @@ final class SettingRedactor
         return $value;
     }
 
-    /** Whether two redacted values are the same as far as anybody can see. */
+    /**
+     * The value with the masks in these places replaced by what $current holds there; the other masks stay.
+     *
+     * @param list<string> $places
+     */
+    public static function fill(mixed $value, mixed $current, array $places): mixed
+    {
+        foreach ($places as $path) {
+            if (self::at($value, $path) === [SecretMask::MASK] && ($real = self::at($current, $path)) !== null) {
+                $value = self::put($value, self::segments($path), $real[0]);
+            }
+        }
+
+        return $value;
+    }
+
+    /** Whether two redacted values are the same as far as anybody can see; for hidden places see {@see SettingRecorder::moved()}. */
     public static function same(RedactedValue $a, RedactedValue $b): bool
     {
         $mask = static function (mixed $value, array $paths): mixed {
@@ -207,7 +220,7 @@ final class SettingRedactor
     }
 
     /** @return array{0: mixed}|null the value in a place, null when there is no such place */
-    private static function at(mixed $value, string $path): ?array
+    public static function at(mixed $value, string $path): ?array
     {
         foreach (self::segments($path) as $segment) {
             if (!is_array($value) || !array_key_exists($segment, $value)) {

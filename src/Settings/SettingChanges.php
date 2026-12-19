@@ -67,7 +67,7 @@ final class SettingChanges
         ksort($items);
         $items = array_values($items);
 
-        return new SettingPreview(self::token($items, $proposals, $effective), $items, $effective);
+        return new SettingPreview($this->token($items, $proposals, $effective), $items, $effective);
     }
 
     /**
@@ -161,7 +161,7 @@ final class SettingChanges
 
     /**
      * The value of a recorded version with its hidden places filled in from the setting as it is now, which is possible
-     * while they have not changed since.
+     * while they have not changed since, neither in a later version nor past aFina.
      *
      * @throws SettingException HIDDEN
      */
@@ -181,6 +181,12 @@ final class SettingChanges
                     }
                 }
             }
+        }
+
+        $moved = $this->recorder->moved($version, $current, $this->history->latest($version->key)->version ?? $version->version);
+
+        if ($moved !== []) {
+            throw new SettingException(SettingException::HIDDEN, "The value of {$moved[0]} in version {$version->revision} was hidden and may have changed past aFina since: enter it again.", $version->key);
         }
 
         return SettingRedactor::restore($version->value, $current->value, $version->hidden);
@@ -376,19 +382,20 @@ final class SettingChanges
         }
 
         return new SettingPreviewItem($key, $current, $value, $shown, $proposed, $diff, $problem, $diff === [] ? [] : $this->impacts->of($key, $diff), $open, $last?->revision,
-            $last !== null && !SettingRedactor::same($last->redacted(), $shown));
+            $last !== null && !$this->recorder->isCurrent($key, $current));
     }
 
     /** @return array{0: SettingChange, 1: bool} the change, and whether this call made it */
     private function store(DbConnection $db, SettingPreview $preview, SettingDecision $decision, ?int $reverts): array
     {
         $states = [];
+        $bases = [];
         $plan = self::plan($preview);
 
         foreach ($preview->items as $i => $item) {
             $states[$i] = $this->kinds->get($item->key->kind)->read($item->key, true);
 
-            if (self::base($states[$i], $item->shownCurrent->hidden) !== self::base($item->current, $item->shownCurrent->hidden)) {
+            if ($this->base($item->key, $states[$i], $item->shownCurrent->hidden) !== $this->base($item->key, $item->current, $item->shownCurrent->hidden)) {
                 // The same form sent twice at once: the other call won.
                 $twin = $this->byPlan($plan, $decision);
 
@@ -409,6 +416,11 @@ final class SettingChanges
                     throw new SettingException(SettingException::SCHEDULED, 'Another change of this setting waits for its date; withdraw it first.', $item->key);
                 }
             }
+
+            foreach ($preview->items as $i => $item) {
+                // What the plan is based on is in the history before its date.
+                $bases[$item->key->hash] = $this->recorder->observe($item->key, $states[$i])?->revision;
+            }
         }
 
         $now = SettingClock::write(SettingClock::now());
@@ -426,23 +438,21 @@ final class SettingChanges
             'decided_at' => $now,
             'applied_at' => $effective === null ? $now : null,
             'impact' => $json(array_values(array_map(static fn (SettingPreviewItem $item) => ['setting' => $item->key->toArray(), 'impact' => array_map(static fn (SettingImpact $i) => $i->toArray(), $item->impact)], $changed))),
-            'proposal' => $effective === null ? null : $json(array_values(array_map(static fn (SettingPreviewItem $item) => [
+            'proposal' => $effective === null ? null : $json(array_values(array_map(fn (SettingPreviewItem $item) => [
                 'key' => $item->key->toArray(),
                 'label' => $item->current->label,
                 'value' => $item->shownValue->value,
                 'hidden' => $item->shownValue->hidden,
                 'diff' => $item->diff,
-                'base' => self::base($item->current, $item->shownCurrent->hidden, false),
+                'base' => $this->base($item->key, $item->current, $item->shownCurrent->hidden, false),
                 'base_hidden' => $item->shownCurrent->hidden,
+                'base_revision' => $bases[$item->key->hash],
             ], $preview->items))),
             'reverts_id' => $reverts,
         ]);
 
         foreach ($preview->items as $i => $item) {
-            if ($effective !== null) {
-                // What the plan is based on is in the history before its date.
-                $this->recorder->observe($item->key, $states[$i]);
-            } elseif ($item->changes()) {
+            if ($effective === null && $item->changes()) {
                 $this->write($item->key, $item->value, $states[$i], $decision, $id);
             }
         }
@@ -472,7 +482,10 @@ final class SettingChanges
                 throw new SettingException(SettingException::MANAGED, 'A setting of the change is managed elsewhere now.', $key);
             }
 
-            if (self::base($state, $item['base_hidden'], false) !== $item['base']) {
+            $based = $item['base_hidden'] === [] || $item['base_revision'] === null ? null : $this->history->revision($key, $item['base_revision']);
+
+            // base() has compared the revision number already.
+            if ($this->base($key, $state, $item['base_hidden'], false) !== $item['base'] || ($based !== null && $this->recorder->moved($based, $state, $state->version, $item['base_hidden']) !== [])) {
                 throw new SettingException(SettingException::STALE, 'A setting of the change was changed after the decision.', $key);
             }
 
@@ -550,9 +563,9 @@ final class SettingChanges
      * @param list<SettingPreviewItem> $items sorted
      * @param list<SettingProposal> $proposals
      */
-    private static function token(array $items, array $proposals, ?EffectiveDate $effective): string
+    private function token(array $items, array $proposals, ?EffectiveDate $effective): string
     {
-        $plan = array_map(static fn (SettingPreviewItem $item) => [$item->key->hash, self::base($item->current, $item->shownCurrent->hidden), SettingRedactor::fingerprint($item->shownValue->value)], $items);
+        $plan = array_map(fn (SettingPreviewItem $item) => [$item->key->hash, $this->base($item->key, $item->current, $item->shownCurrent->hidden), SettingRedactor::fingerprint($item->shownValue->value)], $items);
 
         return hash('sha256', json_encode([$plan, $effective?->date, $effective?->timeZone], JSON_THROW_ON_ERROR)) . '-' . self::request($proposals, $effective);
     }
@@ -585,15 +598,17 @@ final class SettingChanges
 
     /**
      * What a decision was based on. A plan for later ignores the setting's own revision number, which other writes
-     * raise too, unless part of the value is hidden and only the number tells of a change there.
+     * raise too, unless part of the value is hidden and only the number tells of a change there. It has no marks of
+     * hidden values, as the key may be another one by then; activate() compares those.
      *
      * @param list<string> $hidden
      */
-    private static function base(SettingState $state, array $hidden, bool $strict = true): string
+    private function base(SettingKey $key, SettingState $state, array $hidden, bool $strict = true): string
     {
         $shown = SettingRedactor::redact($state->value, $state->secrets, $hidden);
 
-        return hash('sha256', json_encode([$strict || $shown->hidden !== [] ? $state->version : null, $state->managedBy, SettingRedactor::fingerprint($shown->value)], JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$strict || $shown->hidden !== [] ? $state->version : null, $state->managedBy, SettingRedactor::fingerprint($shown->value),
+            $strict ? $this->recorder->seal($key, $state->value, $shown->hidden) : []], JSON_THROW_ON_ERROR));
     }
 
     private static function stale(?\Throwable $previous = null): SettingException
