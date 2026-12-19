@@ -58,6 +58,42 @@ public function handle(IntegrationEvent $event): DeliveryOutcome
 }
 ```
 
+Record for which time the paid period is supplied, in the transaction that records the period. The key has to be the
+same with and without a shop, so take the id of your own period, and repeat it on the order line:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
+use Elcreator\aFina\ServicePeriods\ServicePeriodRegistry;
+
+$period = new ServicePeriod(
+    source: 'subscriptions',
+    id: $periodId,
+    start: $invoice['period_start'] ?? null,   // unknown stays null
+    end: $invoice['period_end'] ?? null,
+    endIncluded: isset($invoice['period_end']) ? false : null,
+    timeZone: $siteTimeZone,                   // the zone your terms count the days in; null when they name none
+    subscriptionId: $subscriptionId,
+    billingPeriodId: $periodId,
+    reason: 'renewal',
+    amount: new Money($invoice['amount_minor'], $invoice['currency']),
+    amountIncludesTax: true,
+);
+
+app(ServicePeriodRegistry::class)->record($invoice['environment'], [$period], Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId]));
+$orderLine['service_periods'] = [$period->toArray()];
+```
+
+Use `period_start` and `period_end` only where the billing period is the time of the service. After a plan change it is
+not: take the intervals of `service_periods` in the event, and record an `ended` entry against the original. A
+cancellation and a refund are entries of their own too ([Service periods](../service-periods.md#changes)).
+
+A provider package fills `SubscriptionInvoice::$servicePeriods` from the lines of the provider's invoice, with the ids
+the provider gives them. A line it cannot read is `ServicePeriod::unknown()`, not left out.
+
 The default observe view lacks `invoice_id`, `local_ref` and `revision`: install `SubscriptionContract::MINIMISATION`
 for your consumer id, as in [Minimisation](analytics-edge.md#minimisation-what-your-consumer-sees). Register the consumer for every
 environment you handle; a test connection's events reach only consumers that declared `test`.

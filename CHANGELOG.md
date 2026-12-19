@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: [service periods](docs/service-periods.md). An order line, a document and the paid invoice of a subscription can say
+  for which time a service is sold: ids of the subscription, billing period and interval, start and end as stated, time
+  zone, the part of the amount and how it was prorated (`ServicePeriods\ServicePeriod`). Unknown dates stay unknown and
+  are never taken from the invoice or the payment. Upgrades, cancellations and credits are entries against the original
+  period, which is not rewritten. `ServicePeriods\ServicePeriodRegistry` keeps each of them once, with or without a shop,
+  `ServicePeriods\ServicePeriodSupport` lets a connector name what it cannot pass on, and
+  `afina:service-periods:export` writes them as CSV for the accountant. The *Documents* tab shows those of a document. aFina
+  spreads no amount and makes no recognition entry. Optional: payloads, fingerprints and content hashes without them do
+  not change. `SubscriptionInvoicePaid` has the new optional member `service_periods`.
+  Upgrade note: run the migrations (one new table, one new column of `afina_documents`).
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed

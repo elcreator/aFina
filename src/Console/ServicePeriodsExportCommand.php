@@ -28,7 +28,7 @@ class ServicePeriodsExportCommand extends Command
             return self::FAILURE;
         }
 
-        $stream = @fopen($file, 'x');
+        $stream = file_exists($file) ? false : @fopen($file, 'x');
 
         if ($stream === false) {
             $this->error('[afina:service-periods:export] the file exists already or cannot be written.');

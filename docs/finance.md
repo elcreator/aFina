@@ -508,7 +508,8 @@ belong to a subscriptions package.
   existing payment has, uses that payment when it carries no order and pays no other invoice, and is quarantined the
   same way otherwise; when that payment's captures are announced already, the invoice takes no order. An invoice
   payment reported under another remote id is quarantined (`remote_payment_mismatch`). `SubscriptionInvoicePaid`
-  is published once per invoice.
+  is published once per invoice. Where the provider states them, it carries the service intervals of the invoice lines
+  as `service_periods` ([Service periods](service-periods.md)).
   A failed attempt (`FactKind::FAILURE` with the invoice) publishes
   `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
 - **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of

@@ -829,6 +829,57 @@ $totals = new DocumentTotals(
 );
 ```
 
+## Passing on service periods
+
+`OrderLine::$servicePeriods` says for which time a line is sold ([Service periods](../service-periods.md)). `null` means
+that the shop told nothing and your present path applies; an empty list means that the line has no service period.
+The register has the same periods also for subscriptions without a shop, and everything that changed them later.
+
+Declare what your target system takes and how a person completes the rest:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
+use Elcreator\aFina\ServicePeriods\ServicePeriodQueries;
+use Elcreator\aFina\ServicePeriods\ServicePeriodSupport;
+
+$support = new ServicePeriodSupport(
+    manualRoute: 'aDemo::global.remedy_service_period_by_hand',
+    kinds: [ServicePeriod::SERVICE],
+    perLine: 1,
+);
+
+foreach ($order->lines as $line) {
+    $gaps = $support->gaps($line->servicePeriods ?? []);
+
+    foreach ($gaps as $gap) {
+        $notes[] = $gap->message(); // and $gap->manualRoute: tell the operator, send no date
+    }
+
+    if ($gaps === [] && ($line->servicePeriods ?? []) !== []) {
+        $period = $line->servicePeriods[0];
+        $dates = [$period->firstDay(), $period->lastDay()]; // calendar days in the zone of the source
+    }
+}
+
+// With or without a shop, as the payment allocation names the order:
+$paidPeriod = Subject::of(['source' => 'subscriptions', 'entity_type' => 'subscription_period', 'entity_id' => $periodId]);
+$records = app(ServicePeriodQueries::class)->forOrder('live', $paidPeriod);
+$history = app(ServicePeriodQueries::class)->history('live', $records[0]->period->key());
+```
+
+- Send no date of a period with a gap. Do not take the order, invoice or payment date instead, and do not leave an
+  ended or credited interval out silently.
+- Whether an invoice without its service dates may be sent is a setting of your package with a safe default, not a
+  decision of aFina. Name the missing period to the operator in either case.
+- Do not change an issued invoice when a period is ended later. The change is an entry of its own, with its own document
+  when the issuing system makes one.
+- Send the dates as facts. Leave the spreading of income to the accounting system, and create no such entry yourself.
+- On the document you record, pass `DocumentChange::$servicePeriods` as the issuing system printed them, with the keys
+  the order has.
+
 ## Posting into open periods
 
 Check each entry you write into a ledger with `Periods\PeriodRegistry` (see [Accounting periods](../accounting-periods.md)).
@@ -1077,6 +1128,7 @@ $last = $history->lastEntered($order->source, $order->environment, $order->local
 - [Foreign exchange](../foreign-exchange.md)
 - [Taxes](../taxes.md)
 - [Accounting periods](../accounting-periods.md)
+- [Service periods](../service-periods.md)
 
 ## Video
 
