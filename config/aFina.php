@@ -114,8 +114,14 @@ return [
         // by afina:finance:recover or when the checkout retries its intent.
         'pending_poll_after_minutes' => 10,
         // A refund the provider reported pending that aFina did not send (e.g. one started in the provider's dashboard)
-        // is never looked up; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
+        // is looked up only at a provider with ReportsRefunds; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
         'provider_pending_max_days' => 30,
+        // afina:finance:recover asks a provider with ReportsRefunds for refunds no notification reported, until this many
+        // days after the payment's last capture. 0: never.
+        'refund_scan_days' => 30,
+        // Hours after a capture of the first such question; then a pause of 1, 2, 4 ... days, at most refund_scan_max_days.
+        'refund_scan_first_hours' => 24,
+        'refund_scan_max_days' => 3,
         // A refund request waiting longer than this many days is marked old in the Payments tab and afina.refund_request.list:
         // a customer kept waiting may open a chargeback instead.
         'refund_request_old_days' => 7,

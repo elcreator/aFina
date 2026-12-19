@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
+  payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
+  capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
+  `finance.refund_scan_first_hours`, `finance.refund_scan_max_days`. Run the migrations after updating.
 - Added: a payment fee has a direction. A provider package reports a fee the provider gave back, e.g. on a refund, as
   `new PaymentFee($money, direction: PaymentFee::RETURNED)`; the event's `fees` item then has `direction: returned`. A
   charged fee has no `direction`, so existing events and hashes do not change and the payment contract stays version 1.
