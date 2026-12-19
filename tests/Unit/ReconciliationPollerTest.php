@@ -102,6 +102,40 @@ it('reads an entity when the list does not establish its content, and only when 
     expect($record->comparison['fields'])->toBe(['lines' => C::EXTERNAL_ONLY])->and($record->externalRevision)->toBe('r2');
 });
 
+it('finds an edit in the shop of an entity listed with its known revision', function (bool $detailed) {
+    $this->source->detailed = $detailed;
+    $this->source->pages = [['1']];
+    ($this->have)(['1' => ['rev' => 'r1']]);
+    $this->poller->poll($this->scope);
+
+    // The accountant's version is accepted, and listed again and again.
+    ($this->have)(['1' => ['rev' => 'r2', 'total' => '130']]);
+    $this->poller->poll($this->scope);
+    $record = ($this->record)('1');
+    $record = $this->store->decide($record->id, $record->revision, $this->schema, Reconciliation::ACCEPT, 'm', '', true);
+    Carbon::setTestNow('2027-01-21 10:00:00');
+    $same = $this->poller->poll($this->scope);
+    expect($same->reads)->toBe(0)->and($same->checked)->toBe(1)->and(($this->record)('1')->revision)->toBe($record->revision)
+        ->and(($this->record)('1')->checkedAt)->toBe('2027-01-21T10:00:00.000Z');
+
+    $this->source->orders['1'] = afinaInvoice(['total' => '140']);
+
+    // Also when the run may read nothing more: the next one does.
+    expect($this->poller->poll($this->scope, maxReads: 0)->reads)->toBe(0);
+    $this->poller->poll($this->scope);
+    expect(($this->record)('1')->reviewCode)->toBe(Reconciliation::ACCEPTED_AT_RISK);
+})->with(['whole rows' => true, 'rows without the content' => false]);
+
+it('goes on with the page when the local side of a known revision cannot be read', function (mixed $order) {
+    $this->source->pages = [['1', '2']];
+    ($this->have)(['1' => ['rev' => 'r1'], '2' => ['rev' => 'r1']]);
+    $this->poller->poll($this->scope);
+
+    $this->source->orders['1'] = $order;
+    $result = $this->poller->poll($this->scope);
+    expect($result->pages)->toBe(1)->and($result->failed)->toBe(1)->and($result->checked)->toBe(1)->and(($this->record)('1')->failure)->not->toBeNull();
+})->with(['invalid' => [['total' => 12.5]], 'throws' => [null]]);
+
 it('rechecks one entity on request, and drops a reading an export overtook', function () {
     ($this->have)(['1' => []]);
     $id = afinaZohoInvoice('1');

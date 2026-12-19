@@ -13,8 +13,9 @@ final readonly class ScanPage
 {
     /**
      * @param array<string, Observation> $entities by stable id: what the list shows of each. Fields a list does not
-     *        give are left out; an entity is then read by its id, unless its revision is the one already known. Give a
-     *        revision only when it moves with every change, also with a second one in the same moment.
+     *        give are left out; an entity is then read by its id, unless its revision is the one already known and the
+     *        local side did not change either. Give a revision only when it moves with every change, also with a second
+     *        one in the same moment.
      * @param array<string, mixed> $cursor
      * @param bool $more whether the run goes on with another page
      * @param bool $complete false for a page the service cut short: its entities are handled and the cursor stays

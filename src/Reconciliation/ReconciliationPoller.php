@@ -158,7 +158,7 @@ final class ReconciliationPoller
                 continue;
             }
 
-            if ($seen->revision !== null && $this->reconciliation->touch($identity, $seen->revision, $token)) {
+            if ($seen->revision !== null && $this->reconciliation->touch($identity, $schema, $seen->revision, static fn () => $source->readLocal($links[$stableId], $identity), $token)) {
                 $result->checked++;
                 continue;
             }

@@ -127,16 +127,16 @@ had sent, pass it to `agree()` with `imported: true` before the first reading.
 
 `ReconciliationPoller::poll()` runs on the package's own schedule. It asks `scan()` for the changed entities page by page,
 stores the cursor after every page and goes on there next time; a page repeated after a crash changes nothing. An entity
-whose list row does not hold every required field is read by its id, unless its revision is the one already known. After
-the list it reads the entities that are due: asked for, dropped, failed before, or not checked for `staleDays`.
+whose list row does not hold every required field is read by its id, unless its revision is the one already known and the
+shop's side did not change either. After the list it reads the entities that are due: asked for, dropped, failed before, or not checked for `staleDays`.
 
 `maxPages`, `maxReads` and `goOn` bound a run. Failed readings wait 5 minutes, then twice as long each time, up to a day.
 
 For one entity there are two ways: `Reconciliation::requestRecheck()` asks for a reading at the next poll and fits a
 webhook; `ReconciliationPoller::recheck()` reads it now.
 
-A list row with a known revision is not compared, so an edit in the shop alone is found by the export or by the next
-reading of the entity.
+For a list row with a known revision only the shop's side is read, and both are compared when it changed. An edit in the
+shop of an entity no list names is found by the export or by the next reading of the entity.
 
 ## Decisions
 
