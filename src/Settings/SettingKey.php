@@ -8,7 +8,7 @@ final readonly class SettingKey
     /** What a text column holds. Ids are kept whole, as the kind reads them back; only the hash is indexed. */
     private const MAX_ID_BYTES = 65535;
 
-    /** Identity in the history tables. */
+    /** Identity in the history tables: all four parts. */
     public string $hash;
 
     public function __construct(public string $kind, public string $id, public string $environment = '', public string $connectionId = '')
@@ -17,7 +17,7 @@ final readonly class SettingKey
             throw new \InvalidArgumentException('A setting key has a lowercase kind, an id of 1 to 65535 bytes, an environment of at most 32 characters and a connection id of at most 36.');
         }
 
-        $this->hash = hash('sha256', json_encode([$kind, $environment, $id]) ?: serialize([$kind, $environment, $id])); // not every database holds UTF-8 only
+        $this->hash = hash('sha256', json_encode([$kind, $environment, $connectionId, $id]) ?: serialize([$kind, $environment, $connectionId, $id])); // not every database holds UTF-8 only
     }
 
     /** @return array{kind: string, id: string, environment: string, connection_id: string} */

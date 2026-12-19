@@ -200,6 +200,8 @@ Register it with `SettingKinds::add()` after that service is resolved. Then:
   version of the list.
 - One `SettingKey` per environment, with the whole ordered list as its value: the order of rules matters, so they are
   previewed and replaced together.
+- A setting of one connection names it in the key's fourth argument. Kind, id, environment and connection together
+  identify a setting: the same id for two connections is two settings.
 - Orders that wait because no rule fits are not woken by the change. Wake them in `applied()` if they wait for this very
   setting, and say so in the impact.
 

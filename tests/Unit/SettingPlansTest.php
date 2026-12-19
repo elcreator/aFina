@@ -16,6 +16,8 @@ use Elcreator\aFina\Settings\EffectiveDate;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
 use Elcreator\aFina\Settings\SettingChanges;
+use Elcreator\aFina\Settings\SettingKey;
+use Elcreator\aFina\Settings\SettingKinds;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingReviews;
 use Elcreator\aFina\Settings\SettingSubject;
@@ -267,6 +269,37 @@ it('stops a started transaction when a hidden value was changed past aFina', fun
         ->and($report['review'])->toBe([$plan->id])
         ->and(afinaSettingHistory()->change($plan->id)->code)->toBe('stale');
 });
+
+it('keeps settings apart that differ only in their connection', function (string $id) {
+    [$first, $second, $none] = array_map(static fn (string $connection) => new SettingKey('invoice_routing', $id, 'live', $connection), ['c-1', 'c-2', '']);
+    $rules = static fn (string $provider) => [['provider' => $provider]];
+    $kind = $this->app->make(SettingKinds::class)->get('invoice_routing');
+    afinaDecide([new SettingProposal($first, $rules('books')), new SettingProposal($second, $rules('ledger'))]);
+    $history = afinaSettingHistory();
+
+    expect([$kind->value($first), $kind->value($second), $kind->value($none)])->toBe([$rules('books'), $rules('ledger'), null])
+        ->and(array_column($history->revisions($first), 'value'))->toBe([$rules('books')])
+        ->and(array_column($history->revisions($second), 'value'))->toBe([$rules('ledger')])
+        ->and($history->latest($second)->key->connectionId)->toBe('c-2')
+        ->and($history->latest($none))->toBeNull()
+        ->and(afinaSettings()->preview([new SettingProposal($second, $rules('books'))])->items[0]->current->value)->toBe($rules('ledger'));
+
+    $plan = afinaDecide([new SettingProposal($first, $rules('ledger'))], $this->newYear);
+    expect(array_column($history->open($first), 'id'))->toBe([$plan->id])
+        ->and($history->open($second))->toBe([]);
+
+    $used = array_map(fn (SettingKey $key) => $this->uses->use(($this->order)('70'), $key)->value, [$first, $second, $none]);
+    afinaDecide([new SettingProposal($second, $rules('books'))]);
+    Carbon::setTestNow('2027-01-01 08:00:00');
+    $report = afinaSettings()->activateDue();
+
+    expect($used)->toBe([$rules('books'), $rules('ledger'), null])
+        ->and($report['review'])->toBe([])
+        ->and([$kind->value($first), $kind->value($second), $kind->value($none)])->toBe([$rules('ledger'), $rules('books'), null])
+        ->and($this->uses->use(($this->order)('70'), $first)->value)->toBe($rules('books'))
+        ->and($this->uses->use(($this->order)('70'), $second)->value)->toBe($rules('ledger'))
+        ->and(DB::table('afina_settings')->orderBy('connection_id')->pluck('connection_id')->all())->toBe(['c-1', 'c-2']);
+})->with(['an indexed id' => ['rules'], 'an id kept as its hash' => [str_repeat('r', 300)]]);
 
 it('keeps environments apart and asks outside transactions', function () {
     expect(fn () => $this->uses->use(new SettingSubject('scommerce', 'order', '41', 'test'), $this->tax))->toThrow(InvalidArgumentException::class)

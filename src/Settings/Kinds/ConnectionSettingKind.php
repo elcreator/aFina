@@ -41,6 +41,11 @@ final class ConnectionSettingKind implements SettingKind
 
     public function read(SettingKey $key, bool $lock = false): SettingState
     {
+        // Another key for the same connection would have a history and plans of its own.
+        if ($key->connectionId !== $key->id) {
+            throw new SettingException(SettingException::INVALID, 'The key does not name a connection.', $key);
+        }
+
         try {
             $connection = $lock ? $this->connections()->withLock($key->id, static fn (Connection $c) => $c) : $this->connections()->get($key->id);
         } catch (ConnectionException) {

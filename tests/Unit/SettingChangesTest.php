@@ -286,6 +286,15 @@ it('keeps a change whose check afterwards fails, and refuses to run inside a tra
         ->and(fn () => DB::transaction(fn () => afinaDecide($this->set)))->toThrow(LogicException::class);
 });
 
+it('knows a connection by its full key only', function () {
+    foreach (['', 'another'] as $connectionId) {
+        $wrong = new SettingKey('connection', $this->connection->id(), 'live', $connectionId);
+
+        expect(afinaSettingRefusal(fn () => afinaSettings()->preview([new SettingProposal($wrong, ['timeout' => 5])])))->toBe(SettingException::INVALID)
+            ->and(afinaSettingHistory()->latest($wrong))->toBeNull();
+    }
+});
+
 it('does not reach a setting of another environment', function () {
     $wrong = new SettingKey('connection', $this->connection->id(), 'test', $this->connection->id());
     $mapping = MappingSettingKind::key('tax', 'SK-23', $this->connection->id(), 'test');

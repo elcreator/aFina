@@ -49,7 +49,7 @@ return new class extends Migration {
         if (!Schema::hasTable('afina_setting_revisions')) {
             Schema::create('afina_setting_revisions', function (Blueprint $table) {
                 $table->bigIncrements('id');
-                $table->string('target', 64); // sha256 of kind, environment and target_id
+                $table->string('target', 64); // sha256 of kind, environment, connection_id and target_id
                 $table->string('kind', 64);
                 $table->text('target_id'); // as the kind gave it; a mapping's names its whole scope
                 $table->string('environment', 32)->default('');
@@ -97,11 +97,12 @@ return new class extends Migration {
                 $table->string('kind', 64);
                 IdentityCollation::apply($table->string('setting_id', 191), $driver); // sha256:<hash> for a longer id
                 $table->string('environment', 32)->default('');
+                IdentityCollation::apply($table->string('connection_id', 36)->default(''), $driver);
                 $table->longText('value')->nullable();
                 $table->unsignedBigInteger('version')->default(0);
                 $table->timestamps(3);
 
-                $table->unique(['kind', 'setting_id', 'environment'], 'afina_settings_unique');
+                $table->unique(['kind', 'setting_id', 'environment', 'connection_id'], 'afina_settings_unique');
             });
         }
     }
