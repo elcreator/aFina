@@ -750,6 +750,7 @@ $post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->po
   stored rate record it without one; a review then asks for the historic rate.
 - **Refunds and credit notes.** A credit note is a `CORRECTION` with `corrects`; without a rate it takes the historic
   one. The refund is a `PAYMENT` with the direction `OUT` that settles the credit note.
+  Without a credit note, as for a chargeback, it settles the invoice and reopens it by its amount.
 - **Tax.** Record the VAT as a `TAX` entry with `rateRequired: true` when the report needs the rate itself. The
   `exchangeRate` of `DocumentTotals` stays as it is; `ExchangeRate::forDocument()` gives that shape and throws
   `inexact` rather than round.
@@ -793,7 +794,8 @@ foreach ($order->lines as $line) {
 
 - Send nothing of an order with a gap. Do not leave the tax out, send 0 % or take the jurisdiction from the currency.
 - `TaxTotals::of()` gives the net, taxes, gross, withheld and payable amounts of a line, `TaxTotals::merge()` the sums
-  per tax of a document. An amount is `null` when it depends on an unknown fact.
+  per tax of a document. An amount is `null` when it depends on an unknown fact. A tax whose category, direction,
+  jurisdiction, rate, inclusion or source code is unknown is not summed: each stays an entry to handle by itself.
 - The components of `totals` are the whole order's, lines and shipping included: compare with them, do not add them to
   those of the lines. A tax withheld from the whole order is only there.
 - When the target rounds by document and the shop by line, or the other way round, use `TaxMath::allocate()` and

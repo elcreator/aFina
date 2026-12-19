@@ -185,8 +185,17 @@ final readonly class TaxComponent
     }
 
     /**
-     * Everything but the amounts: only components alike in all of it are the same tax and may be summed. Two taxes
-     * at 0 % with different treatments are not, "21" and "21.0" are.
+     * Whether the source said which tax this is: its code and every fact but the amounts. Without one of them two
+     * taxes can look alike, such as a county's and a city's at one rate, so alike does not mean the same.
+     */
+    public function identified(): bool
+    {
+        return $this->sourceCode !== null && array_diff($this->unknowns(), ['basis', 'amount']) === [];
+    }
+
+    /**
+     * Everything but the amounts: only identified() components alike in all of it are the same tax and may be summed.
+     * Two taxes at 0 % with different treatments are not, "21" and "21.0" are.
      */
     public function identity(): string
     {

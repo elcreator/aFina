@@ -85,7 +85,7 @@ final readonly class ExchangeRate
      * The same rate in the shape of `DocumentTotals::$exchangeRate` for a document in $documentCurrency.
      *
      * @return array{rate: string, source: string, date: string, method?: string}
-     * @throws FxException the currency is not in the pair, or the rate has no exact form with 10 decimals in that direction
+     * @throws FxException the currency is not in the pair, or the rate has no exact form with 12 digits and 10 decimals in that direction
      */
     public function forDocument(string $documentCurrency): array
     {
@@ -96,7 +96,8 @@ final readonly class ExchangeRate
         } else {
             [$scaled, $rest] = $num->multipliedBy('10000000000')->quotientAndRemainder($den);
 
-            if (!$rest->isZero() || $scaled->isZero()) {
+            // DocumentTotals takes 12 digits before the point and 10 after it.
+            if (!$rest->isZero() || $scaled->isZero() || strlen((string) $scaled) > 22) {
                 throw new FxException(FxException::INEXACT, "The rate {$this->text()} has no exact form per unit of {$documentCurrency}; ask the source for that quotation.");
             }
 

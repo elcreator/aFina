@@ -11,12 +11,12 @@ use Elcreator\aFina\Events\Payments\PaymentFee;
  * Fees are never part of it, and the cents the source's own rounding left are told apart.
  *
  * A partial settlement releases its share of the carrying value; the shares are cut from the running total, so
- * together they are exactly the whole value.
+ * together they are exactly the whole value. Money that goes the other way, such as a refund, takes its share back.
  */
 final readonly class FxDifference
 {
     /**
-     * @param Money $carrying the settled entry's value that this part releases
+     * @param Money $carrying the settled entry's value that this part releases or, the other way, takes back
      * @param Money $value what this part is worth, before fees
      * @param Money $total value against carrying, signed by the direction: exchange plus rounding
      * @param Money $exchange the part the rates explain
@@ -43,7 +43,7 @@ final readonly class FxDifference
     }
 
     /**
-     * @param int $before how much of the target's original amount earlier parts settled, in minor units
+     * @param int $before what earlier parts settled of the target's original amount, in minor units, see FxQueries::before()
      * @return self|null null while one of the values is unknown
      * @internal use FxQueries::difference()
      */
@@ -56,12 +56,15 @@ final readonly class FxDifference
             return null;
         }
 
+        // Below zero while a refund is known before its payment: the payment then brings the total back.
+        $limit = $target->original->amount_minor;
         $released = static fn (int $settled): int => ExchangeRate::round(
+            BigInteger::of(max(-$limit, min($settled, $limit))),
             BigInteger::of($whole->amount_minor),
-            BigInteger::of(min($settled, $target->original->amount_minor)),
-            BigInteger::of($target->original->amount_minor),
+            BigInteger::of($limit),
         );
-        $carrying = new Money($released($before + $part->applied->amount_minor) - $released($before), $whole->currency);
+        $sign = $part->direction === FxEntry::OUT ? -1 : 1;
+        $carrying = new Money($sign * ($released($before + $sign * $part->applied->amount_minor) - $released($before)), $whole->currency);
         $signed = static fn (Money $money): Money => $part->direction === FxEntry::OUT ? $money->negate() : $money;
         $total = $signed($value->subtract($carrying));
         $rounding = $part->rate === null ? new Money(0, $value->currency) : $signed($value->subtract($part->rate->convert($part->original)));
@@ -72,7 +75,7 @@ final readonly class FxDifference
                 'settled_original' => $target->original->toArray(),
                 'settled_value' => $whole->toArray(),
                 'settled_rate' => $target->rate?->toArray(),
-                'settled_before' => (new Money($before, $target->original->currency))->toArray(),
+                'settled_before' => (new Money($target->settledBy() === FxEntry::OUT ? -$before : $before, $target->original->currency))->toArray(),
                 'applied' => $part->applied->toArray(),
                 'original' => $part->original->toArray(),
                 'value' => $value->toArray(),
@@ -96,7 +99,8 @@ final readonly class FxDifference
 
     /**
      * What an accounting system needs to calculate the difference itself: the settled entry's original amount, value
-     * and rate, what was settled before, and this part's amounts, rate and direction.
+     * and rate, what was settled before, and this part's amounts, rate and direction. What was settled before is less
+     * what was taken back, so negative when a refund is known before its payment.
      *
      * @return array<string, mixed>
      */

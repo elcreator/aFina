@@ -65,8 +65,9 @@ final readonly class TaxTotals
     }
 
     /**
-     * The components summed per tax, in the order they first appear; nothing is dropped, and unlike taxes are never
-     * merged (TaxComponent::identity()). A sum with an unknown part is unknown. The signed originals stay in the lists given.
+     * The components summed per tax, in the order they first appear; nothing is dropped. Only components that are
+     * surely the same tax are summed: identified() and of one identity(). Each other one stays an entry of its own. A
+     * sum with an unknown part is unknown. The signed originals stay in the lists given.
      *
      * @param list<TaxComponent> ...$lists such as the components of every line, then of the shipping
      * @return list<TaxComponent>
@@ -77,8 +78,8 @@ final readonly class TaxTotals
         TaxComponent::assertList($components);
         $sums = [];
 
-        foreach ($components as $c) {
-            $key = $c->identity();
+        foreach ($components as $i => $c) {
+            $key = $c->identity() . ($c->identified() ? '' : '#' . $i);
             $sum = $sums[$key] ?? null;
             $sums[$key] = $sum === null ? $c : $sum->with(
                 $sum->basis === null || $c->basis === null ? null : $sum->basis->add($c->basis),

@@ -35,10 +35,11 @@ final class FxFindings
 
     /**
      * @param FxRecord|null $target what the entry settles or corrects
-     * @param int $before how much of the target earlier parts settled
+     * @param int $before what earlier parts settled of the target, see FxQueries::before()
+     * @param int $open how much this part may settle or take back
      * @return array<string, array<string, string>>
      */
-    public function of(FxRecord $entry, ?FxRecord $target, int $before): array
+    public function of(FxRecord $entry, ?FxRecord $target, int $before = 0, int $open = 0): array
     {
         $out = [];
         $value = $entry->valued();
@@ -61,23 +62,25 @@ final class FxFindings
         }
 
         if ($target !== null && $entry->settles !== null) {
-            $out += $this->settlement($entry, $target, $before);
+            $out += $this->settlement($entry, $target, $before, $open);
         }
 
         if ($entry->net !== null && $value !== null) {
-            $expected = $value;
+            $fees = new Money(0, $entry->currency);
 
             foreach ($entry->fees ?? [] as $fee) {
-                $expected = $fee->direction === PaymentFee::RETURNED ? $expected->add($fee->money) : $expected->subtract($fee->money);
+                $fees = $fee->direction === PaymentFee::RETURNED ? $fees->subtract($fee->money) : $fees->add($fee->money);
             }
 
+            // A fee makes less of the money that arrives and more of the money that leaves.
+            $expected = $entry->direction === FxEntry::OUT ? $value->add($fees) : $value->subtract($fees);
             $gap = $entry->net->subtract($expected);
 
             // Every cent the source told counts; only aFina's own conversion may be off by its rounding. Unknown fees
             // explain nothing, not even a net equal to the value.
             if ($entry->fees === null || abs($gap->amount_minor) > ($entry->computed() ? $this->tolerance : 0)) {
                 $out[self::NET_VARIANCE] = ['value' => self::text($value), 'net' => self::text($entry->net),
-                    'fees' => $entry->fees === null ? 'unknown' : self::text($value->subtract($expected)), 'unexplained' => self::text($gap)];
+                    'fees' => $entry->fees === null ? 'unknown' : self::text($fees), 'unexplained' => self::text($gap)];
             }
         }
 
@@ -135,7 +138,7 @@ final class FxFindings
     }
 
     /** @return array<string, array<string, string>> */
-    private function settlement(FxRecord $entry, FxRecord $target, int $before): array
+    private function settlement(FxRecord $entry, FxRecord $target, int $before, int $open): array
     {
         $out = [];
         $value = $entry->valued();
@@ -158,10 +161,13 @@ final class FxFindings
             }
         }
 
-        $left = $target->original->amount_minor - $before;
+        $limit = $target->original->amount_minor;
+        $after = $before + ($entry->direction === FxEntry::OUT ? -1 : 1) * $entry->applied->amount_minor;
 
-        if ($entry->applied->amount_minor > $left) {
-            $out[self::OVERSETTLED] = ['applied' => self::text($entry->applied), 'open_before' => self::text(new Money(max(0, $left), $target->original->currency))];
+        // Beyond the whole amount the carrying value is cut off, so the part that brings the total back is in question too.
+        if ($entry->applied->amount_minor > $open || abs($before) > $limit || abs($after) > $limit) {
+            $out[self::OVERSETTLED] = ['applied' => self::text($entry->applied), 'open_before' => self::text(new Money(max(0, $open), $target->original->currency)),
+                'settled_for' => self::text($target->original), 'balance_before' => self::text(new Money($before, $target->original->currency))];
         }
 
         return $out;

@@ -12,10 +12,10 @@
   and connectors that do not call it work as before. Upgrade note: run the migrations (five new tables).
 - Added: tax components. An order line, order totals and document totals can list every tax by itself with category,
   jurisdiction, basis, rate, amount, direction (added or withheld), inclusion in the price, exemption and source code
-  (`Tax\TaxComponent`). An unknown fact stays unknown and is never zero, and equal zero rates with different treatments
-  are never merged. `Tax\TaxTotals` keeps net, taxes, gross, withheld and payable apart, `Tax\TaxMath` rounds and
-  allocates by line or document in minor units, and `Tax\TaxSupport` lets a connector name each tax it cannot pass on
-  with the manual route. The *Documents* tab shows the components. Optional: payloads, fingerprints and content hashes
+  (`Tax\TaxComponent`). An unknown fact stays unknown and is never zero. Equal zero rates with different treatments are
+  never merged, nor are taxes that the source did not fully identify. `Tax\TaxTotals` keeps net, taxes, gross, withheld
+  and payable apart, `Tax\TaxMath` rounds and allocates by line or document in minor units, and `Tax\TaxSupport` lets a
+  connector name each tax it cannot pass on with the manual route. The *Documents* tab shows the components. Optional: payloads, fingerprints and content hashes
   of orders and documents without them do not change, and connectors that do not read them work as before. No migration.
 - Added: exchange-rate evidence. Packages can record with `Fx\FxRegistry` how an invoice, its VAT, a payment, a payout or
   a correction was valued in another currency: the rate as quoted (pair, direction, exact decimal, source, date), the

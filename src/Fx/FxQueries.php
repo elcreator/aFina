@@ -79,7 +79,8 @@ final class FxQueries
     }
 
     /**
-     * How much of its target the parts linked before this one settled, in minor units of the target's currency.
+     * What the parts linked before this one settled of its target, in minor units of the target's currency: money in
+     * less money out, so below zero when more went out.
      *
      * @internal
      * @param bool $lock a locking read: within the registry's transaction an older snapshot could miss a sibling

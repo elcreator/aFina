@@ -91,6 +91,16 @@ final readonly class FxRecord
         return $this->original->currency !== $this->currency && $this->rate === null && ($this->value === null || $this->rateRequired);
     }
 
+    /**
+     * The direction of the money that settles this entry; the other one takes a settlement back.
+     *
+     * @internal
+     */
+    public function settledBy(): string
+    {
+        return $this->purpose === FxEntry::CORRECTION ? FxEntry::OUT : $this->direction;
+    }
+
     /** Whether the value is known, nobody has to look at it first and the accountant did not take it over. */
     public function ready(): bool
     {
