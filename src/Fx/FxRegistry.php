@@ -124,8 +124,7 @@ final class FxRegistry
             match ($action) {
                 FxReviews::APPROVE_RATE => $this->approve($db, $head, $rate ?? throw new ReviewException('An approved rate is needed.'), $who),
                 FxReviews::ACCEPT_CHANGE => $this->promote($db, $head, (int) $review->revision, $who),
-                FxReviews::KEEP_RECORDED => $db->table(FxQueries::REVISIONS)->where('entry_id', $head->id)->where('revision', $review->revision)
-                    ->update(['status' => FxRecord::REJECTED] + $who),
+                FxReviews::KEEP_RECORDED => $this->reject($db, $head, (int) $review->revision, $who),
                 default => null, // explain and external: the closed review is the record
             };
 
@@ -426,6 +425,18 @@ final class FxRegistry
         // A late report may have asked for the rate while the proposal waited.
         if ($required) {
             $this->requireRate($db, $this->head($db, (int) $head->id));
+        }
+    }
+
+    /** @param array{actor: string, reason: ?string} $who */
+    private function reject(DbConnection $db, object $head, int $revision, array $who): void
+    {
+        $refused = $db->table(FxQueries::REVISIONS)->where('entry_id', $head->id)->where('revision', $revision)->lockForUpdate()->first();
+        $db->table(FxQueries::REVISIONS)->where('id', $refused->id)->update(['status' => FxRecord::REJECTED] + $who);
+
+        // The numbers are refused, the requirement is not one of them.
+        if ((self::data($refused)['rate_required'] ?? false) === true) {
+            $this->requireRate($db, $head);
         }
     }
 

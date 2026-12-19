@@ -287,6 +287,17 @@ it('keeps a rate required that only a refused or replaced report asked for', fun
     expect(afinaFxCodes())->toBe([FxFindings::RATE_MISSING]);
 })->with(['refused' => [true], 'replaced' => [false]]);
 
+it('asks for the rate at once when the report that requires it is refused', function () {
+    $invoice = $this->fx->record(afinaFxInvoice(['rate' => null]));
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => null, 'rateRequired' => true]));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::KEEP_RECORDED, 'manager:7', 'checked');
+    $kept = $this->queries->find($invoice->id);
+
+    expect($kept->value->toDecimalString())->toBe('90.00')->and($kept->rateRequired)->toBeTrue()->and($kept->ready())->toBeFalse()
+        ->and(afinaFxCodes())->toBe([FxFindings::RATE_MISSING])
+        ->and(array_map(fn ($r) => $r->status, $this->queries->history($invoice->id)))->toBe([FxRecord::SUPERSEDED, FxRecord::REJECTED, FxRecord::CURRENT]);
+});
+
 it('keeps a contradicting report waiting when the next one only adds to it', function () {
     $invoice = $this->fx->record(afinaFxInvoice());
     $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => afinaFxRate('0.91'), 'rateRequired' => true]));
