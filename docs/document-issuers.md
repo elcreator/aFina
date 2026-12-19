@@ -4,7 +4,7 @@ A shop may need several invoicing services at once: efaktura.sk for Slovak compa
 Slovak buyers, Zoho Books for the rest of the world. Each of them issues an invoice when an order is paid. aFina decides
 which one does it for each order, so a buyer never gets two invoices for one purchase.
 
-- **One invoicing package installed:** nothing to set. It issues for every order, as before.
+- **One invoicing package installed:** nothing to set. It issues for every order that has the buyer's address.
 - **Several:** set the rules below. Until then no invoice is issued for a new order, and each paid order waits in the
   **Reviews** tab.
 
@@ -38,9 +38,10 @@ The rules are read from the top and the first one that matches the order is used
 | `currency` | Three-letter codes such as `EUR`. |
 | `domain` | The site or domain key the shop stores on its orders. |
 
-With rules set, an order without a known country always waits for you, also when no rule looks at the country. A country
-the shop stored as text (`Slovensko`) counts as unknown; the delivery country is not used in its place. The same holds
-for a digital order without the payer's country. When the shop does not say whether anything is shipped, the order is
+An order without a known country of the payer always waits for you, also when no rule looks at the country and when only
+one service is installed; the delivery country is not used in its place. A country the shop stored as text is known when
+the text is the name of exactly one country (`Slovakia`); anything else (`Congo`, `EU`) is not. The rest of the address is needed too once
+[the address rule](scommerce-adapter.md#the-address-every-order-needs) is on. Setting live rules switches it on. When the shop does not say whether anything is shipped, the order is
 not taken for a digital one: a rule on `delivery_country` then needs a delivery address.
 
 A condition takes one value, a list of values, or `*` for any known value. A rule without `match` takes every order and
@@ -84,7 +85,8 @@ and offers the services that can issue:
 | `ISSUER_NOT_CHOSEN` | Several services, no rules. |
 | `ISSUER_RULES_INVALID` | The rules have a mistake. |
 | `ISSUER_NO_RULE` | No rule matches, or every service that matches refused. |
-| `ISSUER_NO_COUNTRY` | The order has no country of the buyer as a two-letter code, or a rule needs a delivery country it does not have. |
+| `ISSUER_NO_COUNTRY` | The country of the buyer is not known, or a rule needs a delivery country the order does not have. Write the address in the order's other review, *Address of an order*. |
+| `ISSUER_NO_ADDRESS` | The street, city or postal code of the buyer is missing. Write it in the same place. |
 | `ISSUER_FACT_MISSING` | Another condition (buyer, domain) is not known for the order. |
 | `ISSUER_UNCLEAR` | The service cannot tell whether it takes the order. |
 | `ISSUER_NOT_CONNECTED` | The service of the rule has no connection that issues documents. |
