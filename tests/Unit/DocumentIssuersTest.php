@@ -371,6 +371,20 @@ it('gives an order from before the update to the service whose document it has',
     'a fiscal receipt' => [LegalDocument::FISCAL_RECEIPT, null, false],
 ]);
 
+it('takes the connection of the newest document, whatever the public ids of the documents are', function (array $uuids) {
+    foreach (['conn-old', 'conn-new'] as $i => $connection) {
+        $id = afinaDocRegistry()->record(afinaDocInvoice(connectionId: $connection, externalId: "ef-{$i}", number: "FA-{$i}"))->document->id;
+        DB::table('afina_documents')->where('uuid', $id)->update(['uuid' => $uuids[$i]]);
+    }
+
+    [$issuers] = ($this->three)();
+
+    expect($issuers->claim(afinaIssuerOrder(), 'fakturoid'))->toMatchObject(['owner' => 'efaktura', 'connectionId' => 'conn-new']);
+})->with([
+    'ascending' => [['00000000-0000-4000-8000-000000000001', 'ffffffff-ffff-4fff-8fff-fffffffffff2']],
+    'descending' => [['ffffffff-ffff-4fff-8fff-fffffffffff1', '00000000-0000-4000-8000-000000000002']],
+]);
+
 it('gives an order to a service that reports a document or an unfinished creation itself, also a disabled one', function (IssuerHolding $holding) {
     [$issuers, $fakes] = ($this->three)();
     $fakes['zoho']->holdings['42'] = $holding;
