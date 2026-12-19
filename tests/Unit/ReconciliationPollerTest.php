@@ -1,0 +1,169 @@
+<?php
+
+require_once __DIR__ . '/../reconciliation.php';
+require_once __DIR__ . '/../documents.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Reconciliation\Classification as C;
+use Elcreator\aFina\Reconciliation\Observation;
+use Elcreator\aFina\Reconciliation\ObserveResult;
+use Elcreator\aFina\Reconciliation\Reconciliation;
+use Elcreator\aFina\Reconciliation\ReconciliationException;
+use Elcreator\aFina\Reconciliation\ReconciliationSources;
+use Elcreator\aFina\Reconciliation\ScanRequest;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    $this->app = afinaDocumentsBoot();
+    Carbon::setTestNow('2027-01-20 10:00:00');
+    [$this->store, $this->queries, $this->poller, $this->source] = afinaReconciliation();
+    $this->schema = afinaInvoiceSchema();
+    $this->scope = new ScanRequest('zoho', 'live', 'invoice', 'c1', 'org-1');
+    // Invoices of the orders with the same id.
+    $this->have = function (array $invoices): void {
+        foreach ($invoices as $id => $invoice) {
+            $this->source->invoices[$id] = $invoice + afinaInvoice();
+            $this->source->links[$id] = (string) $id;
+            $this->source->orders[$id] = afinaInvoice();
+        }
+    };
+    $this->record = fn (string $id) => $this->queries->find(afinaZohoInvoice($id));
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+it('polls page by page, and a page repeated after a crash leaves no trace', function () {
+    ($this->have)(['1' => [], '2' => ['total' => '1'], '3' => [], '99' => []]);
+    unset($this->source->links['99']);
+    $this->source->pages = [['1', '2'], ['3', '99']];
+
+    // Killed after the entities of the first page and before its cursor.
+    DB::unprepared("CREATE TRIGGER crash BEFORE INSERT ON afina_checkpoints BEGIN SELECT RAISE(ABORT, 'killed'); END");
+    expect(fn () => $this->poller->poll($this->scope))->toThrow(Illuminate\Database\QueryException::class);
+    DB::unprepared('DROP TRIGGER crash');
+
+    $rows = static fn () => [DB::table('afina_reconciliation_log')->count(), DB::table('afina_reconciliation_observations')->count(), DB::table('afina_reconciliation_reviews')->count()];
+    $before = $rows();
+    expect($before)->toBe([2, 4, 1]);
+
+    $result = $this->poller->poll($this->scope, maxPages: 1);
+    expect($result->stopped)->toBe('max_pages')->and($result->checked)->toBe(2)->and($result->changed)->toBe(0)->and($rows())->toBe($before);
+
+    // Goes on with the second page.
+    $result = $this->poller->poll($this->scope);
+    expect($result->pages)->toBe(1)->and($result->stopped)->toBeNull()->and($result->unlinked)->toBe(1)
+        ->and($this->source->calls)->toBe(['scan 0', 'scan 0', 'scan 1'])
+        ->and(($this->record)('99'))->toBeNull()->and(($this->record)('3')->classification)->toBe(C::UNCHANGED);
+})->skip(fn () => DB::connection()->getDriverName() !== 'sqlite', 'The crash is a SQLite trigger.');
+
+it('does not take an entity a page leaves out for deleted, also when the page was cut short', function () {
+    ($this->have)(['1' => [], '2' => []]);
+    $this->source->pages = [['1', '2']];
+    $this->poller->poll($this->scope);
+
+    $this->source->pages = [['1']];
+    $this->source->cutShort = true;
+    expect($this->poller->poll($this->scope)->stopped)->toBe('incomplete');
+    $this->source->cutShort = false;
+    $this->poller->poll($this->scope);
+    expect(($this->record)('2')->classification)->toBe(C::UNCHANGED)->and(($this->record)('2')->reviewCode)->toBeNull();
+
+    // Read by its id after a while, the service says so itself.
+    unset($this->source->invoices['2']);
+    Carbon::setTestNow('2027-02-01 10:00:00');
+    $result = $this->poller->poll($this->scope);
+    expect($result->reads)->toBe(1)->and(($this->record)('2')->reviewCode)->toBe(Reconciliation::MISSING);
+});
+
+it('keeps the cursor on a page that was cut short', function () {
+    ($this->have)(['1' => [], '2' => []]);
+    $this->source->pages = [['1'], ['2']];
+    $this->source->cutShort = true;
+    $this->poller->poll($this->scope);
+    $this->source->cutShort = false;
+    $this->poller->poll($this->scope);
+
+    expect($this->source->calls)->toBe(['scan 0', 'scan 0', 'scan 1']);
+});
+
+it('reads an entity when the list does not establish its content, and only when its revision moved', function () {
+    $this->source->detailed = false;
+    $this->source->pages = [['1']];
+    ($this->have)(['1' => ['rev' => 'r1']]);
+
+    expect($this->poller->poll($this->scope)->reads)->toBe(1)->and($this->poller->poll($this->scope)->reads)->toBe(0);
+
+    ($this->have)(['1' => ['rev' => 'r2', 'lines' => [afinaLine(['unit_net' => '120', 'tax_rate' => '0', 'tax_code' => 'Z'])]]]);
+    expect($this->poller->poll($this->scope, maxReads: 0)->reads)->toBe(0)
+        ->and(($this->record)('1')->recheckAt)->not->toBeNull()
+        ->and($this->poller->poll($this->scope)->reads)->toBe(1);
+
+    $record = ($this->record)('1');
+    expect($record->comparison['fields'])->toBe(['lines' => C::EXTERNAL_ONLY])->and($record->externalRevision)->toBe('r2');
+});
+
+it('rechecks one entity on request, and drops a reading an export overtook', function () {
+    ($this->have)(['1' => []]);
+    $id = afinaZohoInvoice('1');
+    expect($this->poller->recheck($id)->comparison->classification)->toBe(C::CONVERGED);
+
+    $this->source->meanwhile = function () use ($id) {
+        $now = Observation::present(afinaInvoice(['total' => '130']));
+        $ticket = $this->store->beginWrite($id, $this->queries->find($id)->revision, 'op-1');
+        $this->store->finishWrite($ticket, $this->schema, $now, $now);
+    };
+    expect($this->poller->recheck($id)->outcome)->toBe(ObserveResult::STALE)->and(($this->record)('1')->reviewCode)->toBeNull();
+
+    $this->source->orders['1'] = $this->source->invoices['1'] = afinaInvoice(['total' => '130']);
+    expect($this->poller->recheck($id)->outcome)->toBe(ObserveResult::SAME);
+
+    $this->store->requestRecheck($id);
+    expect($this->poller->poll($this->scope)->reads)->toBe(1)->and(($this->record)('1')->recheckAt)->toBeNull()
+        ->and(fn () => $this->poller->recheck(afinaZohoInvoice('77')))->toThrow(ReconciliationException::class);
+});
+
+it('stops when the service is down, and opens no review for it', function () {
+    foreach (range(1, 5) as $id) {
+        ($this->have)([$id => []]);
+        $this->source->unreadable[$id] = 'throw';
+        $this->store->requestRecheck(afinaZohoInvoice((string) $id), afinaOrderSubject((string) $id));
+    }
+
+    $result = $this->poller->poll($this->scope);
+    expect($result->stopped)->toBe('failing')->and($result->failed)->toBe(3)
+        ->and(DB::table('afina_reconciliations')->where('failure', 'error')->count())->toBe(3)->and(DB::table('afina_reconciliation_reviews')->count())->toBe(0);
+});
+
+it('does not let one bad entity hold up the others', function () {
+    ($this->have)(['1' => ['total' => 12.5], '2' => []]);
+    $this->source->pages = [['1', '2']];
+    $result = $this->poller->poll($this->scope);
+
+    expect($result->failed)->toBe(1)->and($result->checked)->toBe(1)->and(($this->record)('1')->failure)->toBe('invalid_answer')
+        ->and(($this->record)('1')->recheckAt)->toBe('2027-01-20T10:05:00.000Z');
+});
+
+it('only records: a comparison and a decision make no event, delivery, job, operation or call that writes', function () {
+    $counts = static fn () => array_map(static fn (string $table) => DB::table($table)->count(), ['afina_events', 'afina_deliveries', 'afina_operations', 'afina_jobs', 'afina_wake_signals']);
+    $before = $counts();
+    ($this->have)(['1' => []]);
+    $this->source->pages = [['1']];
+    $this->poller->poll($this->scope);
+    $this->source->orders['1'] = afinaInvoice(['total' => '130']);
+    $this->source->invoices['1'] = afinaInvoice(['total' => '140']);
+    $record = $this->poller->recheck(afinaZohoInvoice('1'))->record;
+    $this->store->decide($record->id, $record->revision, $this->schema, Reconciliation::ACCEPT, 'm', '', true);
+
+    expect($record->reviewCode)->toBe(Reconciliation::CONFLICT)->and($counts())->toBe($before)->and($this->source->calls)->toBe(['scan 0', 'read 1']);
+
+    foreach (glob(afinaPath('src/Reconciliation/*.php')) as $file) {
+        expect(file_get_contents($file))->not->toMatch('/aFina\\\\(Operations|Outbox|Jobs|Transport|Connections)\\\\|Parking|EventPublisher/');
+    }
+});
+
+it('takes one source per provider', function () {
+    $sources = new ReconciliationSources();
+    $sources->add($this->source);
+
+    expect($sources->get('zoho'))->toBe($this->source)->and($sources->get('dolibarr'))->toBeNull()->and(fn () => $sources->add($this->source))->toThrow(InvalidArgumentException::class);
+});
