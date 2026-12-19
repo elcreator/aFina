@@ -68,6 +68,8 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
   `public static function validateSettings(array $fields, string $environment): array` (a message by field key); a payment
   provider adds `accountField`. A package that also supports an older aFina asks first, for example with
   `property_exists(ConnectorManifest::class, 'accountPattern')`.
+- **Help to decide.** `guide: new SettingHelp(...)` on a field, or the key `guide` in a manifest, explains what the setting
+  decides, with worked examples. See [Help beside settings](../settings-help.md).
 - **Links into the service.** Implement `Connections\LinkingConnectionSource`: `connectionLinks(Connection $c)` and
   `documentLinks(Connection $c, LegalDocument $d)` return a list of `label` (text or a translation key) and `url`. The
   document has your `externalId` and `identifiers`. Compute them from stored data; do not call the service.

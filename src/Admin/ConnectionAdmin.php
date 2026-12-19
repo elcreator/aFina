@@ -11,9 +11,13 @@ use Elcreator\aFina\Connections\ConnectionSaved;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Guidance\GuidanceException;
+use Elcreator\aFina\Guidance\SettingHelps;
+use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Support\Label;
 use Illuminate\Container\Container;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -75,7 +79,7 @@ final class ConnectionAdmin
 
         foreach ($schema?->fields ?? [] as $field) {
             $value = $field->secret ? null : ($config[$field->key] ?? null);
-            $fields[] = $this->fieldView($field) + [
+            $fields[] = $this->fieldView($field, $connection->provider(), $field->key) + [
                 // Raw: the form posts it back, so a masked value would be saved. Public settings only, for afina_manage.
                 'value' => $value,
                 'stored' => $field->secret ? in_array($field->key, $stored, true) : null,
@@ -473,7 +477,7 @@ final class ConnectionAdmin
             'name' => $this->label($s->name, $s->provider),
             'type' => $s->type,
             'environments' => $s->environments,
-            'fields' => array_map(fn (ConnectionField $f) => $this->fieldView($f), $s->fields),
+            'fields' => array_map(fn (ConnectionField $f) => $this->fieldView($f, $s->provider, $f->key), $s->fields),
             'deferred_account' => $s->deferredAccount,
             'account_pattern' => $s->accountPattern,
             'account_help' => $s->accountHelp === '' ? '' : $this->label($s->accountHelp, ''),
@@ -483,8 +487,16 @@ final class ConnectionAdmin
         ];
     }
 
-    private function fieldView(ConnectionField $f): array
+    private function fieldView(ConnectionField $f, string $provider, string $path): array
     {
+        try {
+            $id = SettingId::connection($provider, $path);
+            $guide = $this->app->make(SettingHelps::class)->ofField($id, $f);
+        } catch (GuidanceException) {
+            // A provider named outside the form of an id keeps its form, without help.
+            $id = $guide = null;
+        }
+
         return [
             'key' => $f->key,
             'label' => $this->label($f->label, $f->key),
@@ -495,35 +507,19 @@ final class ConnectionAdmin
             'options' => $f->options,
         ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
             + ($f->choicesAfterConnect ? ['choices_after_connect' => true] : [])
-            + ($f->items === null ? [] : ['items' => $this->fieldView($f->items)])
-            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c), $f->fields)])
+            + ($f->items === null ? [] : ['items' => $this->fieldView($f->items, $provider, $path)])
+            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c, $provider, $path . '.' . $c->key), $f->fields)])
             + ($f->pattern === '' ? [] : ['pattern' => $f->pattern])
             + ($f->entersAfterCreate() ? ['after_create' => true] : [])
-            + ($f->default === null ? [] : ['default' => $f->default]);
+            + ($f->default === null ? [] : ['default' => $f->default])
+            + ($id === null ? [] : ['id' => (string) $id])
+            + ($guide === null ? [] : ['guide' => $guide]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */
     private function label(string $key, string $fallback): string
     {
-        if ($key === '') {
-            return $fallback;
-        }
-
-        try {
-            $translator = $this->app->bound('translator') ? $this->app->make('translator') : null;
-
-            foreach ($translator === null ? [] : array_unique([$translator->getLocale(), 'en']) as $locale) {
-                if ($translator->has($key, $locale, false)) {
-                    return (string) $translator->get($key, [], $locale, false);
-                }
-            }
-        } catch (\Throwable) {
-            // Untranslated: decided below.
-        }
-
-        // A bare key like `webhook_secret` or `aDolibarr::global.field_x` without its file reads as the fallback;
-        // a plain word such as a manifest's `Stripe` is already the name.
-        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 && strpbrk($key, '_.:') !== false ? $fallback : $key;
+        return Label::resolve($this->app, $key, $fallback);
     }
 
     private function manager(): ConnectionManager

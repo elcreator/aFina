@@ -118,6 +118,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
+        $this->app->singleton(Guidance\SettingHelps::class);
         $this->app->singleton(Review\ReviewSources::class);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
             ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);

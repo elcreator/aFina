@@ -14,8 +14,8 @@ use Elcreator\aFina\Operations\OperationDescriptor;
  *
  * A settings field is `['key' => string, 'type' => 'string|text|bool|int|select',
  * 'label' => translation key, 'required' => bool, 'help' => translation key, 'options' => list<string> (select),
- * 'pattern' => form of a string value, 'after_create' => bool, 'default' => scalar]`; secret fields are write-only.
- * The last three are those of {@see ConnectionField}.
+ * 'pattern' => form of a string value, 'after_create' => bool, 'default' => scalar,
+ * 'guide' => map of SettingHelp's arguments]`; secret fields are write-only. The last four are those of {@see ConnectionField}.
  *
  * The connector class may have a `public static function validateSettings(array $fields, string $environment): array`
  * that checks the public settings before they are stored, as ValidatingConnectionSource::validate() does.

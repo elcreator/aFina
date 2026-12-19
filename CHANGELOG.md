@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
+  explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
+  examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
+  under the field, for mouse, touch and keyboard, without a script; opening it changes nothing. The amounts and rates
+  are made up and say so; they are split and rounded as sCommerce does for prices with tax. Every setting now has a stable id such as
+  `connection:dolibarr.invoice_on`. Packages without help work as before.
 - Added: every order needs the payer's address: the country as an ISO 3166-1 code, the street, the city and, where the
   country has one, the postal code, also when nothing is shipped. The sCommerce checkout asks for it at each field, a quick order
   without it in the profile is sent to the regular checkout, and the check is repeated before a new payment and before the
