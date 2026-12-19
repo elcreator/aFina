@@ -56,6 +56,7 @@ use Elcreator\aFina\SCommerce\Payments\AFinaPaymentMethod;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\LedgerSubscriber;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aFina\SCommerce\Payments\PaymentOperations;
 use Elcreator\aFina\SCommerce\Payments\SCommerceLedger;
 use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
 use Elcreator\aFina\SCommerce\Payments\LedgerMethods;
@@ -1611,7 +1612,7 @@ function afinaUnbind(FakeOrder $order): void
 {
     $row = DB::table('s_order_payments')->where('order_id', $order->id)->where('kind', 'final')->first();
     $metadata = json_decode($row->metadata, true);
-    unset($metadata['_ledger']);
+    unset($metadata['_ledger']['method_key'], $metadata['_ledger']['method_id']);
     DB::table('s_order_payments')->where('id', $row->id)->update(['metadata' => json_encode($metadata)]);
 }
 
@@ -1670,6 +1671,24 @@ it('gives payments recorded before the binding their method by the scan, once, a
         ->and(PaymentMethodResolver::forPayment(afinaLedgerRow($gift)))->toBeNull()
         ->and(afinaBridgeLedger($order->id))->toBe($before);
 })->skip(fn () => !afinaShopBindsMethods(), 'sCommerce 1.4.2 binds no methods');
+
+it('leaves older payments to the scan after an sCommerce 1.4.2 is updated', function () {
+    [, $order] = afinaBridgePaid();
+    $before = afinaLedgerRow($order)->getAttributes();
+
+    expect($this->app->make(LedgerMethods::class)->bindRecorded())->toBe(0)
+        ->and(DB::table('afina_checkpoints')->where('consumer_id', 'scommerce.ledger-methods')->count())->toBe(0)
+        ->and(afinaLedgerRow($order)->getAttributes())->toBe($before);
+})->skip(fn () => afinaShopBindsMethods(), 'for sCommerce 1.4.2');
+
+it('does not tell sCommerce that nothing is held when Finance is not there to ask', function () {
+    [$key, $order] = afinaBridgePaid();
+    $method = afinaCheckoutMethods()[$key];
+    $this->app->offsetUnset(PaymentOperations::class);
+
+    // sCommerce catches it and lets nothing be refunded.
+    expect(fn () => $method->reservedRefundMinor(afinaLedgerRow($order)))->toThrow(\RuntimeException::class);
+});
 
 it('tells sCommerce what refunds hold that its ledger does not show', function () {
     AfinaTestCore::$loginUserId = 42;

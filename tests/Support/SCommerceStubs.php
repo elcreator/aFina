@@ -172,23 +172,8 @@ namespace Seiger\sCommerce\Payment {
     // AFINA_TEST_SCOMMERCE=1.4 declares the API of sCommerce 1.4.2; otherwise the one after it.
     define('AFINA_STUB_SCOMMERCE_OLD', getenv('AFINA_TEST_SCOMMERCE') === '1.4');
 
-    if (AFINA_STUB_SCOMMERCE_OLD) {
-        final readonly class LedgerEntry
-        {
-            public function __construct(
-                public string $kind,
-                public string $status,
-                public float $amount,
-                public string $currency,
-                public string $provider,
-                public ?string $providerRef = null,
-                public ?string $parentProviderRef = null,
-                public array $metadata = [],
-                public ?\DateTimeImmutable $occurredAt = null,
-            ) {
-            }
-        }
-    } else {
+    // The new API first: PHPStan reads the first declaration.
+    if (!AFINA_STUB_SCOMMERCE_OLD) {
         final readonly class LedgerEntry
         {
             public function __construct(
@@ -217,6 +202,22 @@ namespace Seiger\sCommerce\Payment {
             public function receivableMinor(): int
             {
                 return max(0, $this->collectibleMinor() - $this->authorizedMinor - $this->pendingMinor);
+            }
+        }
+    } else {
+        final readonly class LedgerEntry
+        {
+            public function __construct(
+                public string $kind,
+                public string $status,
+                public float $amount,
+                public string $currency,
+                public string $provider,
+                public ?string $providerRef = null,
+                public ?string $parentProviderRef = null,
+                public array $metadata = [],
+                public ?\DateTimeImmutable $occurredAt = null,
+            ) {
             }
         }
     }

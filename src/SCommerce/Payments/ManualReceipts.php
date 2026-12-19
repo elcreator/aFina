@@ -115,7 +115,7 @@ final class ManualReceipts
         $summary = (new PaymentFlow())->summary($order);
 
         // sCommerce after 1.4.2 takes no more money for a cancelled, returned or deleted order; 1.4.2 has no such rule.
-        if (method_exists($summary, 'receivableMinor')) {
+        if (is_callable([$summary, 'receivableMinor'])) {
             return $summary->receivableMinor();
         }
 

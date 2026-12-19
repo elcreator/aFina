@@ -329,8 +329,10 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   request key and the reason typed on the order page are stored in the refund row, which is how sCommerce recognises a
   form sent again; the reason of a refund started elsewhere stays in aFina.
 - **Closed orders.** sCommerce after 1.4.2 collects nothing for a cancelled, returned or deleted order: no pay button, no
-  pay link and no receipt. Refunds stay possible. Its pay link also takes only the method saved in the order, so a form
-  for another method is answered with "nothing due".
+  pay link and no receipt. Refunds stay possible.
+- **Paying with another method later.** The pay link of sCommerce after 1.4.2 takes only the method saved in the order
+  and answers a form for another one with "nothing due". With 1.4.2 a customer can pay a placed order with any method,
+  so after the update show only the button of the order's own method.
 
 ## Payments the shop takes itself
 
