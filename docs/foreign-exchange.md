@@ -53,6 +53,7 @@ Open questions appear in the **Reviews** tab, the daily digest and `afina.review
 | `FX_CORRECTION_RATE` | a correction uses another rate than what it corrects | the same |
 | `FX_RATE_SUSPECT` | a settlement is valued more than `fx.max_drift_percent` away from what it settles | the same |
 | `FX_OVERSETTLED` | more was settled than the original amount, or more paid back than was settled; also the part that brings such a total back | the same |
+| `FX_SETTLED_CURRENCY` | what it settles was changed to another currency, so the part it covers is not known any more; a new report that says it closes the review | the accountant handles it |
 | `FX_NET_VARIANCE` | value less fees (for money paid out, plus fees) is not the net amount, by any cent, or the fees are unknown | the same |
 | `FX_DIFFERENCE_VARIANCE` | the reported difference is not the calculated one | the same |
 
