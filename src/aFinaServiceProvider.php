@@ -112,6 +112,9 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Review\ReviewSources::class);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
             ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
+            ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
+                $app->bound('translator') ? $app->make('translator') : null)) : null);
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
         $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
             $app->make(Review\ReviewSources::class),
@@ -281,6 +284,10 @@ class aFinaServiceProvider extends ServiceProvider
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
             $app->make(DocumentQueries::class),
         ));
+        $this->app->singleton(Periods\PeriodQueries::class, static fn ($app) => Periods\PeriodQueries::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.periods', []),
+        ));
+        $this->app->singleton(Periods\PeriodRegistry::class, static fn ($app) => new Periods\PeriodRegistry($app->make(Periods\PeriodQueries::class)));
         $this->app->singleton(Fx\FxQueries::class);
         $this->app->singleton(Fx\FxRegistry::class, static fn ($app) => Fx\FxRegistry::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),

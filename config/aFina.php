@@ -209,6 +209,13 @@ return [
         'max_drift_percent' => 15,
     ],
 
+    // Accounting periods that packages report and check their postings against with Periods\PeriodRegistry.
+    'periods' => [
+        // How long an `open` answer of the accounting system is relied on. Older than this the period is unknown until
+        // the package asks again. A locked period stays locked until a newer answer says otherwise.
+        'open_valid_minutes' => 60,
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
