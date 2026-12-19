@@ -89,7 +89,9 @@ it('turns another quotation into the document form only when that is exact', fun
     expect(afinaRate('JPY', 'CZK', '15.23', 100)->forDocument('JPY')['rate'])->toBe('0.1523')
         ->and(afinaRate('EUR', 'USD', '1.25')->forDocument('USD')['rate'])->toBe('0.8')
         ->and(afinaRate('EUR', 'USD', '0.05')->forDocument('USD')['rate'])->toBe('20')
-        ->and(afinaFxReason(fn () => afinaRate('EUR', 'USD', '1.1')->forDocument('USD')))->toBe(FxException::INEXACT);
+        ->and(afinaRate('EUR', 'USD', '0.00000000001')->forDocument('USD')['rate'])->toBe('100000000000')
+        ->and(afinaFxReason(fn () => afinaRate('EUR', 'USD', '1.1')->forDocument('USD')))->toBe(FxException::INEXACT)
+        ->and(afinaFxReason(fn () => afinaRate('EUR', 'USD', '0.000000000001')->forDocument('USD')))->toBe(FxException::INEXACT);
 });
 
 it('keeps the content hash of documents recorded before this contract', function () {
