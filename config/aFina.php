@@ -260,7 +260,7 @@ return [
         // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
-            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],
+            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(14)'],
             'CZ' => ['years' => 10, 'basis' => 'CZ 235/2004 Sb. § 35'],
         ],
         // Watching the deadlines packages record (`afina:documents:deadlines`, from the CMS scheduler). aFina

@@ -20,8 +20,8 @@ for it rather than a guessed one.
 - **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
 - **E-invoices:** § 85o ods. 14 in the text in force on 2027-01-01
   (https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html): "Platiteľ je povinný uchovávať elektronickú
-  faktúru po dobu desiatich rokov od skončenia kalendárneho roka, ktorého sa elektronická faktúra týka." The setting
-  names it § 85o(15), which in that text is about groups.
+  faktúru po dobu desiatich rokov od skončenia kalendárneho roka, ktorého sa elektronická faktúra týka." Documents
+  recorded before this correction keep § 85o(15) as their basis, the number this rule had before it was renumbered.
 - **unverified:** the accounting act's own retention periods.
 - **Used in:** `documents.retention` `SK` in `config/aFina.php`; `KernelCapabilities`. aFina counts from the year of the
   legal issue date. An invoice issued in the year before the one it relates to needs a year more.
