@@ -137,13 +137,14 @@ final readonly class OrderSnapshot
      * K51 added line `gtin`, `totals.discount_net` and `shipping_method`: every earlier fingerprint is computed
      * without them. They are offered only while the snapshot carries none of them: an order whose source fills
      * any of them gets one OrderUpdated after the upgrade (like `payment_method` in K45), so a first change to
-     * only a new field is never taken for "unchanged".
+     * only a new field is never taken for "unchanged". The tax component keys came later and are in the snapshot
+     * only when filled: without them the fingerprint did not change, with them the same rule applies.
      *
      * @return list<string>
      */
     public function priorFingerprints(): array
     {
-        return $this->hasK51Fields() ? [] : $this->olderFingerprints();
+        return $this->hasK51Fields() || $this->hasTaxComponents() ? [] : $this->olderFingerprints();
     }
 
     /**
@@ -186,6 +187,17 @@ final readonly class OrderSnapshot
         return $this->shippingMethod !== null || $this->totals?->discountNet !== null;
     }
 
+    private function hasTaxComponents(): bool
+    {
+        foreach ($this->lines as $line) {
+            if ($line->taxComponents !== null) {
+                return true;
+            }
+        }
+
+        return array_intersect_key($this->totals?->toArray() ?? [], array_flip(OrderTotals::COMPONENT_KEYS)) !== [];
+    }
+
     /** The fingerprint as stored before K22, without the reference, totals, line tax keys, the K40 and K45 keys. */
     public function legacyFingerprint(): string
     {
@@ -203,7 +215,7 @@ final readonly class OrderSnapshot
         $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...self::K51_KEYS, ...$keys]));
 
         if (is_array($data['totals'] ?? null)) {
-            $data['totals'] = array_diff_key($data['totals'], array_flip(OrderTotals::K51_KEYS));
+            $data['totals'] = array_diff_key($data['totals'], array_flip([...OrderTotals::K51_KEYS, ...OrderTotals::COMPONENT_KEYS]));
 
             // The mapper before K51 gave null totals when nothing but the new keys was set.
             if (array_filter($data['totals'], static fn ($v) => $v !== null) === []) {
@@ -211,7 +223,7 @@ final readonly class OrderSnapshot
             }
         }
 
-        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip([...OrderLine::K51_KEYS, ...$lineKeys])), $data['lines']);
+        $data['lines'] = array_map(static fn (array $line) => array_diff_key($line, array_flip([...OrderLine::K51_KEYS, ...OrderLine::COMPONENT_KEYS, ...$lineKeys])), $data['lines']);
 
         return $data;
     }

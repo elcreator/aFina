@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Commerce;
 
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Tax\TaxComponent;
 
 final readonly class OrderLine
 {
@@ -14,6 +15,9 @@ final readonly class OrderLine
 
     /** Keys added in K51; see OrderSnapshot::priorFingerprints(). */
     public const K51_KEYS = ['gtin'];
+
+    /** Present in toArray() only when the source gave them, so a line without them keeps its hash. */
+    public const COMPONENT_KEYS = ['tax_components'];
 
     /**
      * Price semantics: `unitPrice` is the price of one unit before any discount, in the line's price mode
@@ -30,6 +34,8 @@ final readonly class OrderLine
      * @param Money|null $taxNet whole line without tax, as the source stored it
      * @param Money|null $taxGross whole line with tax, as the source stored it
      * @param string|null $gtin EAN/GTIN of the item as the source stored it, digits only; null when it has none
+     * @param list<TaxComponent>|null $taxComponents every tax of the whole line as the source stated it, beside the single
+     *        rate above; an empty list: none applies, null: the source told nothing about them
      */
     public function __construct(
         public string $lineKey,
@@ -54,7 +60,9 @@ final readonly class OrderLine
         public ?Money $taxNet = null,
         public ?Money $taxGross = null,
         public ?string $gtin = null,
+        public ?array $taxComponents = null,
     ) {
+        TaxComponent::assertList($taxComponents, $lineTotal->currency);
     }
 
     /** @return array<string, mixed> */
@@ -83,6 +91,6 @@ final readonly class OrderLine
             'tax_net' => $this->taxNet?->toArray(),
             'tax_gross' => $this->taxGross?->toArray(),
             'gtin' => $this->gtin,
-        ];
+        ] + ($this->taxComponents === null ? [] : ['tax_components' => TaxComponent::arrays($this->taxComponents)]);
     }
 }

@@ -72,13 +72,14 @@ final class DocumentRegistry
             $changed = $created;
 
             if (!$created && $row->content_hash !== $change->contentHash()) {
-                if ($row->lifecycle !== DocumentStatus::DRAFT) {
-                    throw new DocumentConflictException(self::contentDiff($this->hydrate($row), $change),
+                if ($row->lifecycle === DocumentStatus::DRAFT) {
+                    $this->writeContent($db, $row, $change);
+                    $changed = true;
+                } elseif (!$change->sameBesideTaxDetail((string) $row->content_hash, ($issued = $this->hydrate($row))->totals)) {
+                    throw new DocumentConflictException(self::contentDiff($issued, $change),
                         "Document {$change->provider}:{$change->externalId} is issued with other content; record a correcting document that links it instead.");
                 }
-
-                $this->writeContent($db, $row, $change);
-                $changed = true;
+                // Else what was issued stays as it was recorded, with or without the tax detail.
             }
 
             $wakes = [];

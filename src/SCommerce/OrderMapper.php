@@ -14,6 +14,8 @@ use Elcreator\aFina\Commerce\ShippingMethod;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\Tax\TaxComponent;
+use Elcreator\aFina\Tax\TaxMath;
 
 /**
  * Maps a raw `s_orders` row (attributes, JSON columns encoded or decoded) to a snapshot.
@@ -21,6 +23,8 @@ use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
  *
  * Tax data comes only from what sCommerce stored (`sCommerce.ResolveOrderTaxes` listeners:
  * line `tax_*` keys and `s_orders.totals`); a missing or malformed value stays null.
+ * `tax_components` are read in their own shape (TaxComponent::toArray()), never made up from the single rate; one that
+ * cannot be read stays as an unknown tax.
  * The customer comes from `user_info`; `company`, `vat_validated` and the company ids only when a site's checkout
  * added them, under the names of `commerce.customer_fields` (the first non-empty one wins).
  * The payment method is `payment_info.method`, its kind from `commerce.payment_kinds` over PAYMENT_KINDS.
@@ -213,6 +217,7 @@ final class OrderMapper
                 null, // sCommerce stores unit prices net and gross, not line amounts
                 null,
                 self::gtin($line['gtin'] ?? null) ?? self::gtin($line['ean'] ?? null),
+                TaxComponent::read($line['tax_components'] ?? null, $currency),
             );
         }
 
@@ -421,6 +426,11 @@ final class OrderMapper
             self::optionalMoney($totals['grand_total'] ?? null, $currency),
             self::flag($totals['prices_include_tax'] ?? null),
             self::optionalMoney($totals['discount_net'] ?? null, $currency),
+            TaxComponent::read($totals['tax_components'] ?? null, $currency),
+            TaxComponent::read($totals['shipping_tax_components'] ?? null, $currency),
+            self::optionalMoney($totals['withheld_total'] ?? null, $currency),
+            self::optionalMoney($totals['payable_total'] ?? null, $currency),
+            in_array($totals['tax_rounding'] ?? null, TaxMath::LEVELS, true) ? $totals['tax_rounding'] : null,
         );
 
         return array_filter($out->toArray(), static fn ($v) => $v !== null) === [] ? null : $out;

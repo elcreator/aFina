@@ -577,7 +577,8 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   changes.
 - **Legal dates and money.** Give dates as the document prints them, in the issuer's zone, never cut from a UTC
   time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
-  the issue date. Totals are not negative: a credit note says what it is by its kind.
+  the issue date. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
+  differently treated taxes go into `taxComponents`, `gross` and `withheld` ([Passing on taxes](#passing-on-taxes)).
 
 ```php
 <?php
@@ -753,6 +754,73 @@ $post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->po
   `inexact` rather than round.
 - In a transaction that also publishes an event, publish first and record after it.
 
+## Passing on taxes
+
+An order line has one `taxRate`, `taxCode` and `taxAmount`. When the shop states more, `taxComponents` lists every tax
+of the line ([Taxes](../taxes.md)). Read it first: `null` means the shop told nothing and your present path
+applies, an empty list means no tax applies.
+
+Declare what your target system takes and how a person completes the rest. Then map the components one by one:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Tax\TaxComponent;
+use Elcreator\aFina\Tax\TaxSupport;
+
+$support = new TaxSupport(
+    manualRoute: 'aDemo::global.remedy_tax_by_hand',
+    categories: [TaxComponent::STANDARD, TaxComponent::EXEMPT, TaxComponent::REVERSE_CHARGE],
+    perLine: 1,
+);
+
+foreach ($order->lines as $line) {
+    if ($line->taxComponents === null) {
+        continue; // the single rate, as before
+    }
+
+    $mapping = $support->map($line->taxComponents, fn (TaxComponent $tax) => $taxIds[$tax->category][$tax->rate] ?? null);
+
+    if (!$mapping->complete()) {
+        return DeliveryOutcome::permanent("Line {$line->lineKey}: " . $mapping->message(), $support->manualRoute, $mapping->gaps[0]->code);
+    }
+
+    // $mapping->targets has the counterpart of every component, by its position in the list.
+}
+```
+
+- Send nothing of an order with a gap. Do not leave the tax out, send 0 % or take the jurisdiction from the currency.
+- `TaxTotals::of()` gives the net, taxes, gross, withheld and payable amounts of a line, `TaxTotals::merge()` the sums
+  per tax of a document. An amount is `null` when it depends on an unknown fact.
+- The components of `totals` are the whole order's, lines and shipping included: compare with them, do not add them to
+  those of the lines. A tax withheld from the whole order is only there.
+- When the target rounds by document and the shop by line, or the other way round, use `TaxMath::allocate()` and
+  `TaxMath::difference()` instead of an own rounding.
+
+On the document you record, state the taxes as the issuing system printed them:
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Tax\TaxComponent;
+
+// 100.00 plus 21 % VAT, 15 % income tax withheld by the customer: 121.00 gross, 106.00 payable.
+$totals = new DocumentTotals(
+    total: new Money(10600, 'EUR'),
+    taxBase: new Money(10000, 'EUR'),
+    vat: new Money(2100, 'EUR'),
+    taxComponents: [
+        new TaxComponent(TaxComponent::STANDARD, TaxComponent::ADDED, 'ES', new Money(10000, 'EUR'), '21', new Money(2100, 'EUR'), included: false),
+        new TaxComponent(TaxComponent::WITHHOLDING, TaxComponent::WITHHELD, 'ES', new Money(10000, 'EUR'), '15', new Money(1500, 'EUR'), sourceCode: 'IRPF15'),
+    ],
+    gross: new Money(12100, 'EUR'),
+    withheld: new Money(1500, 'EUR'),
+);
+```
+
 ## Reading orders
 
 Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
@@ -847,6 +915,7 @@ filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the 
 - [Operations with an external service](../operations.md#operations)
 - [Document register](../legal-documents.md)
 - [Foreign exchange](../foreign-exchange.md)
+- [Taxes](../taxes.md)
 
 ## Video
 

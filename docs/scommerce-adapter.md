@@ -104,6 +104,10 @@ or `"8.5"`.
   `discount_amount`. `unit_price` is the price of one unit before any discount, and `discount_amount` is positive,
   in the line's price mode (`prices_include_tax`), not yet subtracted from `unit_price` or `line_total`.
   sCommerce keeps no per-line discount, so `discount_amount` is `null` for it.
+- `tax_components` on a line and in `totals`, and in `totals` also `shipping_tax_components`, `withheld_total`,
+  `payable_total` and `tax_rounding`: several taxes per line, in the shape of `TaxComponent::toArray()` ([Taxes](taxes.md)).
+  They are in the snapshot only when the order stores them. sCommerce does not keep them yet: its tax event drops keys
+  it does not know. A stored component that cannot be read stays in the list as an unknown tax.
 - On each line `gtin`: the product's `gtin` (or `ean`) with spaces and hyphens removed, kept only as 8, 12, 13 or 14
   digits, else `null`.
 - `shipping_method`: `{code, name, tax_code}` from `delivery_info` (`method` is the code; `method_name` or `title`
