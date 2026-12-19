@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a delivery that waits for who issues the documents of an order runs as soon as the first claim stores it, for
+  example a refund that came before any service claimed the order. Until now only a later change woke it, so it waited
+  for its safety recheck. The delivery that made the claim is not woken by it.
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed

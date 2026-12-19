@@ -13,6 +13,7 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Documents\Issuers\IssuerHolding;
@@ -63,6 +64,34 @@ final class AfinaIssuingSubscriber implements EventSubscriberInterface
         $this->issued++;
 
         return DeliveryOutcome::succeeded();
+    }
+}
+
+/** A consumer with the answer a test gives it. */
+final class AfinaAnsweringSubscriber implements EventSubscriberInterface
+{
+    public int $runs = 0;
+
+    /** @param Closure(): DeliveryOutcome $answer */
+    public function __construct(private string $id, private Closure $answer)
+    {
+    }
+
+    public function id(): string
+    {
+        return $this->id;
+    }
+
+    public function eventTypes(): array
+    {
+        return [SubscriptionRegistry::ALL];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        $this->runs++;
+
+        return ($this->answer)();
     }
 }
 
@@ -143,6 +172,59 @@ it('runs a delivery again that waited longer than the park limit for the decisio
     expect($expired)->toBe(['fakturoid-orders' => 'dead', 'zoho-orders' => 'dead'])
         ->and(($this->issued)())->toBe(['fakturoid' => 1, 'zoho' => 0]);
 });
+
+it('wakes a delivery that waits for the owner when the first claim stores one', function () {
+    AfinaIssuerRules::test(['provider' => 'fakturoid']);
+    $waits = fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'No invoice yet.', [afinaIssuerIdentity()->issuerSubject()->toArray()]);
+    $this->app->make(SubscriptionRegistry::class)->register($refunds = new AfinaAnsweringSubscriber('zoho-refunds',
+        fn () => $this->issuers->assignment(afinaIssuerIdentity()) === null ? $waits() : DeliveryOutcome::succeeded()));
+    ($this->pay)();
+    DB::table('afina_deliveries')->where('consumer_id', '!=', 'zoho-refunds')->update(['next_at' => Carbon::now()->addSeconds(10)]);
+    ($this->work)();
+    $before = ($this->statuses)()['zoho-refunds'];
+
+    // Before the safety recheck of a minute.
+    Carbon::setTestNow(Carbon::now()->addSeconds(11));
+    ($this->work)();
+    ($this->work)();
+
+    expect($before)->toBe('parked')
+        ->and(($this->issued)())->toBe(['fakturoid' => 1, 'zoho' => 0])
+        ->and(($this->statuses)()['zoho-refunds'])->toBe('succeeded')
+        ->and($refunds->runs)->toBe(2);
+});
+
+it('does not wake the delivery whose own claim made the decision, only for a later change', function (bool $undecidedBefore, bool $parkedBefore, bool $changedToo) {
+    $undecidedBefore && $this->issuers->claim(afinaIssuerOrder(), 'zoho');
+    AfinaIssuerRules::test(['provider' => 'fakturoid']);
+    $park = fn () => DeliveryOutcome::park('AWAITING_PAYMENT', 'Not paid in full yet.', [afinaIssuerIdentity()->issuerSubject()->toArray()]);
+    $claims = !$parkedBefore;
+    $this->app->make(SubscriptionRegistry::class)->register($own = new AfinaAnsweringSubscriber('fakturoid-advances', function () use ($park, $changedToo, &$claims) {
+        if ($claims) {
+            $this->issuers->claim(afinaIssuerOrder(), 'fakturoid');
+            $changedToo && $this->app->make(Parking::class)->wake(afinaIssuerIdentity()->issuerSubject());
+        }
+
+        return $park();
+    }));
+    ($this->pay)();
+    DB::table('afina_deliveries')->where('consumer_id', '!=', 'fakturoid-advances')->update(['next_at' => Carbon::now()->addDay()]);
+    ($this->work)();
+
+    if ($parkedBefore) {
+        $claims = true;
+        Carbon::setTestNow(Carbon::now()->addSeconds(61));
+        ($this->work)();
+    }
+
+    $runs = $own->runs;
+    $claims = false;
+    ($this->work)();
+
+    expect($this->issuers->assignment(afinaIssuerIdentity())->provider)->toBe('fakturoid')
+        ->and(($this->statuses)()['fakturoid-advances'])->toBe('parked')
+        ->and($own->runs - $runs)->toBe($changedToo ? 1 : 0);
+})->with(['first decision' => false, 'decided after a wait' => true], ['new park' => false, 'parked before' => true], ['own change only' => false, 'another change too' => true]);
 
 it('decides waiting orders by new rules after the next check, once per change', function () {
     ($this->pay)();

@@ -223,6 +223,10 @@ One case does need it: a refund or a cancellation of an order you have no docume
 Before you end that delivery, call `claim()`. aFina then remembers the delivery and runs it again when an operator gives
 the order to you; without the claim the refund would be lost.
 
+A refund or a deposit that comes before anybody claimed the order waits with your own code. Add
+`OrderIdentity::of($order)->issuerSubject()->toArray()` to the subjects you park it on: it wakes when the first claim, of any
+package, stores who issues. The delivery that made that claim is not woken by it.
+
 Do not cancel your document because the order belongs to another service.
 
 ## After a change on your side

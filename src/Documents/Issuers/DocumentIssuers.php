@@ -589,7 +589,8 @@ final class DocumentIssuers
         }
 
         // One statement with its own commit: of two workers one inserts, the other waits for it and takes its row.
-        $new && $db->table(self::TABLE)->insertOrIgnore($values + $order->toArray() + ['id' => (string) Str::uuid(), 'created_at' => $now]);
+        $first = $new && $db->table(self::TABLE)->insertOrIgnore($values + $order->toArray() + ['id' => (string) Str::uuid(), 'created_at' => $now]) === 1
+            && $values['state'] === IssuerAssignment::ASSIGNED;
         $decided = false;
         $row = $db->transaction(function () use ($db, $order, $values, &$decided) {
             $row = $this->row($order, true);
@@ -609,8 +610,9 @@ final class DocumentIssuers
             return self::unresolved(IssuerDecision::CHECK_FAILED, 'The decision changed while it was read.') + ['country' => null];
         }
 
-        if ($decided) {
-            $this->wake($order->issuerSubject());
+        // Also the first decision: a refund of the order may wait for it without a claim of its own.
+        if ($decided || $first) {
+            $this->wake($order->issuerSubject(), others: true);
         }
 
         return $row;
@@ -702,11 +704,15 @@ final class DocumentIssuers
         return $this->db()->table(self::TABLE)->where($order->toArray())->when($lock, static fn ($q) => $q->lockForUpdate())->first();
     }
 
-    /** A missed wake is not lost: a parked delivery checks again by itself. */
-    private function wake(Subject $subject): int
+    /**
+     * A missed wake is not lost: a parked delivery checks again by itself.
+     *
+     * @param bool $others not the delivery that claims: it gets the decision as its answer
+     */
+    private function wake(Subject $subject, bool $others = false): int
     {
         try {
-            return Parking::wakeKey($this->db(), $subject->key(), Carbon::now());
+            return Parking::wakeKey($this->db(), $subject->key(), Carbon::now(), others: $others);
         } catch (\Throwable $e) {
             $this->logger->warning('aFina could not wake the deliveries that wait for a document issuer.', ['exception' => $e::class]);
 
