@@ -44,6 +44,7 @@ use Elcreator\aFina\Documents\Issuers\AddressDuty;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerReviews;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
@@ -314,9 +315,11 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(Fx\FxQueries::class),
         ));
         $this->app->singleton(IssuerRegistry::class);
+        $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
             $app->make(IssuerRegistry::class),
-            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'),
+            static fn (string $environment) => $app->make(IssuerRuleStore::class)->setting($environment),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryOperations::class),
             $app->make(CheckpointRepository::class),
@@ -392,7 +395,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Addresses\PaymentAddresses::class, static fn ($app) => new Addresses\PaymentAddresses(
             $app->make(Addresses\AddressRule::class), $app->make(Addresses\AddressRequests::class), $orders));
         $this->app->bind(AddressDuty::class, static fn ($app) => new AddressDuty($app->make(Addresses\AddressRule::class), $app->make(DocumentIssuers::class),
-            $app->make(ConnectionRepository::class), static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
+            $app->make(ConnectionRepository::class), static fn () => $app->make(IssuerRuleStore::class)->setting('live'), self::logger($app)));
         $this->app->bind(Addresses\AddressReviews::class, static fn ($app) => new Addresses\AddressReviews(
             $app->make(Addresses\AddressRule::class),
             $app->make(Addresses\AddressRequests::class),

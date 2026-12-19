@@ -8,7 +8,7 @@ use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Illuminate\Console\Command;
 
 /**
- * Shows which services issue documents and checks `document_issuers.rules`. Scheduled every minute: when the rules or
+ * Shows which services issue documents and checks the rules (IssuerRuleStore). Scheduled every minute: when the rules or
  * the services changed, the orders that wait for a decision are decided again, and orders need the payer's address from
  * then on (AddressDuty). Safe to run by hand.
  */

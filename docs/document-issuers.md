@@ -29,7 +29,21 @@ issued in time, for reporting and for keeping them.
 
 ## Rules
 
-In the site config file `core/custom/config/cms/settings/aFina.php`, separately for live and test orders:
+Set them in **Modules > aFina > Invoicing**, separately for live and test orders. The tab shows the services that can
+issue, the rules in their order, and warns while several services have no rules: new orders then get no invoice. Add,
+change, move and delete rules there; every change needs `afina_manage` and a reason, and the tab keeps who changed
+what and when.
+
+Before it saves, aFina refuses a rule with a mistake and asks you to confirm a change that
+
+- leaves buyers without a rule who had one, such as every buyer from CZ: their orders would wait for you;
+- makes orders wait that lack a value, such as the domain or the buyer, because a rule now asks for it;
+- makes the buyer's address required with every order from now on, as the first live rule does in a shop that ran before
+  aFina had this requirement. It cannot be switched off again, so make sure that your checkout asks for the address;
+- makes a rule useless, because the rules above it already offer the same orders to the same service;
+- cannot be checked for this, because the list has too many rules and values. The tab then says so for the saved rules too.
+
+**Or keep them in the site config file** `core/custom/config/cms/settings/aFina.php`:
 
 ```php
 'document_issuers' => [
@@ -43,12 +57,16 @@ In the site config file `core/custom/config/cms/settings/aFina.php`, separately 
 ],
 ```
 
+An environment uses one of the two places, never a mix. As long as nothing was saved in the manager, the config file
+counts and the tab shows its rules read-only. *Copy from the config file* takes them over; from then on the file is
+not used for that environment, also when you delete every rule in the manager. *Use the config file again* goes back.
+
 The rules are read from the top and the first one that matches the order is used. All conditions of a rule must hold.
 
 | Condition | Values |
 | --- | --- |
 | `country` | Country of the payer (billing address), or the delivery country when the order has no payer's country. Two-letter codes such as `SK`. |
-| `billing_country` | Country of the payer only. An order without one waits for you, also when the delivery country is known. |
+| `billing_country` | Country of the payer only. An order without one waits for you, also when the delivery country is known; the Invoicing tab warns about these orders. |
 | `delivery_country` | Country the goods go to. For an order where nothing is shipped (digital goods, services), the country of the payer. An order with both kinds of goods has the country its shipped part goes to. |
 | `buyer` | `business` or `consumer`. Business is an order with a company name, a company id or a VAT id. It is what the order says, not a check. |
 | `currency` | Three-letter codes such as `EUR`. |
@@ -58,7 +76,7 @@ An order always waits for you when its `country` is not known, also when no rule
 service is installed or when a legal duty applies. A country the shop stored as text is known when the text is the name
 of exactly one country (`Slovakia`). Any other text (`Congo`, `EU`) is not known, and the delivery country is not used
 in its place. The rest of the address is needed too once
-[the address rule](scommerce-adapter.md#the-address-every-order-needs) is on; setting live rules switches it on. When
+[the address rule](scommerce-adapter.md#the-address-every-order-needs) is on; setting live rules, here or in the config file, switches it on. When
 the shop does not say whether anything is shipped, the order is not taken for a digital one: a rule on
 `delivery_country` then needs a delivery address.
 
@@ -74,8 +92,8 @@ otherwise Fakturoid":
 A service that issues for anyone belongs at the end: no order gets past its rule without `match`. Naming the same
 service again after such a rule is a mistake, because it would refuse the same orders again.
 
-`provider` is the id of the package: `efaktura`, `fakturoid`, `zoho`. `php artisan afina:documents:issuers` lists the
-ones your site has and every mistake in the rules. **A mistake stops all rules of that environment,** not only the wrong
+`provider` is the id of the package: `efaktura`, `fakturoid`, `zoho`. The Invoicing tab and `php artisan afina:documents:issuers`
+list the ones your site has and every mistake in the rules. **A mistake stops all rules of that environment,** not only the wrong
 one: leaving it out would send its orders to another service without a word. Only a legal duty still decides then.
 
 What happens when the chosen service cannot take the order:
@@ -87,11 +105,19 @@ What happens when the chosen service cannot take the order:
 
 ### When a change applies
 
-Waiting orders are decided again within a minute after you change the rules, connect or disable a service. Restart a
-long-running `afina:deliver` after a change of the config file, then run `php artisan afina:documents:issuers --wake`:
-the old process may have looked at the waiting orders with the old rules.
+Rules saved in the manager apply at once, and the waiting orders are decided again. After a change of the config file,
+or when you connect or disable a service, that takes up to a minute. Restart a long-running `afina:deliver` after a
+change of the config file, then run `php artisan afina:documents:issuers --wake`: the old process may have looked at the
+waiting orders with the old rules.
 
 A change never touches an order that already has its service.
+
+### Check an order
+
+*Check an order* in the Invoicing tab takes the order id and says which service issues for it and why: the only one, a
+rule with its number and conditions, a legal duty with its reason, a document it already has, or an operator's choice. For
+an order nobody asked about yet it says who would get it now. It also shows the six facts the rules see. It changes
+nothing.
 
 ## The decision stays
 
@@ -130,15 +156,20 @@ the service that keeps the order.
 
 ## Giving an order to another service
 
+Check the order in the Invoicing tab and open *Give the order to another service*, or use the console:
+
 ```
 php artisan afina:documents:issuer 1042
 php artisan afina:documents:issuer 1042 --to=zoho --actor=jana --reason="Fakturoid account closed"
 ```
 
 The first line shows the service of the order and why it was chosen: `rule:2`, `only`, `document` (it already had one),
-`operator`, or `required` with the legal duty. The second changes it; nothing stops you from moving an order away from a
-service that has to issue by law, so ask your accountant first. Add `--environment=test` for a test order.
+`operator`, or `required` with the legal duty. The second changes it. Add `--environment=test` for a test order.
 `--to=nobody` stops automatic invoices for the order. Who, when and why is kept.
+
+**When the present service has to issue by law,** both show why and change nothing until you confirm that you still
+give the order away (`--against-duty` in the console). Ask your accountant first: a required invoice may be missing
+otherwise. The duty stays in the history of the order, next to your reason.
 
 It is refused while the present service has a document that is not cancelled or has not finished creating one, and for
 about 15 minutes after that service last started to issue, because the document may be on its way. The new service

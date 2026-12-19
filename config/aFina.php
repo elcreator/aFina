@@ -222,7 +222,8 @@ return [
     ],
 
     // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,
-    // aFinaEfaktura). Rules per environment, the first match wins:
+    // aFinaEfaktura). Easier in the manager (Invoicing tab); an environment with rules there does not use these.
+    // Rules per environment, the first match wins:
     //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
     //     ['provider' => 'fakturoid'],
     // Fields: country (the payer's, else the delivery country), billing_country (the payer's only), delivery_country

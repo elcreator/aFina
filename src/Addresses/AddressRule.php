@@ -75,6 +75,12 @@ final class AddressRule
         return ['rules' => ($before['rules'] ?? false) === true, 'connections' => array_map('strval', (array) ($before['connections'] ?? []))];
     }
 
+    /** Whether live rules for who issues documents would switch it on (AddressDuty): it is off and there were none before. */
+    public function awaitsIssuerRules(): bool
+    {
+        return $this->row() !== null && !$this->enforced() && !$this->before()['rules'];
+    }
+
     private function installed(): bool
     {
         return $this->installed = $this->installed || Schema::hasTable(self::TABLE);

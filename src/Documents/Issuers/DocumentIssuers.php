@@ -27,7 +27,7 @@ use Psr\Log\NullLogger;
  * trigger has fired, before the first write to its service and before every later attempt to create a document.
  *
  * The first claim fixes the owner, whichever service asks: the service that already has a document of the order, else
- * the one that has to issue by law (IssuerAnswer::required()), else the first matching rule (`document_issuers.rules`),
+ * the one that has to issue by law (IssuerAnswer::required()), else the first matching rule (IssuerRuleStore),
  * else the only service there is. From then on rules, addresses, disabled connections and time change nothing; only
  * assign() does, while no document exists. An order nobody can be chosen for stays unresolved, one item in the
  * reviews, and is decided again at every later claim.
@@ -49,7 +49,7 @@ final class DocumentIssuers
     private LoggerInterface $logger;
 
     /**
-     * @param \Closure(): mixed $rules reads `document_issuers.rules`
+     * @param \Closure(string): mixed $rules the rules by environment as an environment uses them now (IssuerRuleStore::setting())
      * @param int $leaseSeconds the longer of the delivery and operation leases; a claim counts as running for twice as
      *                          long, at least MIN_CLAIM_SECONDS
      */
@@ -160,10 +160,12 @@ final class DocumentIssuers
      * @param string $actor `manager:5`, `console`, ...
      * @param string $reason kept in the audit; empty when the operator gave none
      * @param bool $openOnly only while the order is undecided (a review)
+     * @param bool $againstDuty the operator read the duty (IssuerAssignment::duty()) and still takes the order from the
+     *        service that has to issue by law; without it that is refused
      * @throws IssuerException
      * @throws \InvalidArgumentException for a bad operator id
      */
-    public function assign(OrderIdentity $order, string $provider, string $actor, string $reason, bool $openOnly = false): IssuerAssignment
+    public function assign(OrderIdentity $order, string $provider, string $actor, string $reason, bool $openOnly = false, bool $againstDuty = false): IssuerAssignment
     {
         $provider = trim($provider);
         $actor = trim($actor);
@@ -175,12 +177,13 @@ final class DocumentIssuers
             throw new \InvalidArgumentException('An operator id is 1 to 64 bytes.');
         }
 
-        if (!$this->installed()) {
+        // The audit of a decision got its columns later than the tables.
+        if (!$this->installed() || !$this->db()->getSchemaBuilder()->hasColumn(self::ACTIONS, 'from_reason')) {
             throw new IssuerException('Run the aFina migrations first.');
         }
 
         $db = $this->db();
-        $row = $db->transaction(function () use ($db, $order, $provider, $actor, $reason, $why, $openOnly) {
+        $row = $db->transaction(function () use ($db, $order, $provider, $actor, $reason, $why, $openOnly, $againstDuty) {
             $now = Carbon::now();
             // A row to lock when no service asked yet; a refusal below rolls it back.
             $db->table(self::TABLE)->insertOrIgnore(self::values(self::unresolved(IssuerDecision::NOT_CHOSEN, '')) + $order->toArray()
@@ -207,7 +210,15 @@ final class DocumentIssuers
             }
 
             $connectionId = $this->assertAssignable($order, $provider);
-            $db->table(self::TABLE)->where('id', $row->id)->update([
+            $duty = IssuerAssignment::fromRow($row)->duty();
+
+            if ($duty !== '' && $provider !== $row->provider && !$againstDuty) {
+                throw new IssuerException("Giving the order away needs a confirmation of its own, because {$row->provider} has to issue for it by law: {$duty}");
+            }
+
+            // Choosing the same service again does not end its duty.
+            $kept = $duty !== '' && $provider === $row->provider ? ['rule' => IssuerDecision::REQUIRED, 'reason' => $duty] : [];
+            $db->table(self::TABLE)->where('id', $row->id)->update($kept + [
                 'rule' => 'operator', 'assigned_by' => $actor, 'assigned_at' => $now, 'claimed_at' => null, 'updated_at' => $now,
             ] + self::assigned($provider, 'operator', $connectionId));
             $db->table(self::ACTIONS)->insert([
@@ -215,6 +226,8 @@ final class DocumentIssuers
                 'issuer_id' => $row->id,
                 'from_state' => $row->state,
                 'from_provider' => (string) $row->provider,
+                'from_rule' => $row->rule === '' ? null : $row->rule,
+                'from_reason' => $row->reason, // the duty, or why it was undecided: the row forgets it
                 'to_provider' => $provider,
                 'actor_id' => $actor,
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 500),
@@ -245,6 +258,19 @@ final class DocumentIssuers
         }
     }
 
+    /**
+     * The operators' decisions about the order, the newest first.
+     *
+     * @return list<array{from: string, from_rule: string, from_reason: string, to: string, actor: string, reason: string, at: ?Carbon}>
+     */
+    public function decisions(IssuerAssignment $assignment, int $limit = 20): array
+    {
+        return $this->db()->table(self::ACTIONS)->where('issuer_id', $assignment->id)->orderByDesc('created_at')->orderByDesc('id')->limit($limit)->get()
+            ->map(static fn (object $r) => ['from' => (string) $r->from_provider, 'from_rule' => (string) ($r->from_rule ?? ''), 'from_reason' => (string) ($r->from_reason ?? ''),
+                'to' => (string) $r->to_provider, 'actor' => (string) $r->actor_id, 'reason' => (string) $r->reason,
+                'at' => $r->created_at === null ? null : Carbon::parse((string) $r->created_at)])->values()->all();
+    }
+
     /** @return list<string> what is wrong with the rules of the environment; empty when they can be used */
     public function ruleErrors(string $environment): array
     {
@@ -269,7 +295,7 @@ final class DocumentIssuers
      */
     public function refresh(string $environment): bool
     {
-        $state = hash('sha256', json_encode([($this->rules)(), array_keys($this->issuing($environment)), array_keys($this->registry->all())],
+        $state = hash('sha256', json_encode([($this->rules)($environment), array_keys($this->issuing($environment)), array_keys($this->registry->all())],
             JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '');
         $scope = new CheckpointScope('afina.document_issuers', 'rules', environment: $environment);
 
@@ -389,12 +415,12 @@ final class DocumentIssuers
         $rules = $this->rules($environment);
 
         if ($rules->errors !== []) {
-            return self::unresolved(IssuerDecision::RULES_INVALID, 'document_issuers.rules: ' . implode('; ', $rules->errors) . '.');
+            return self::unresolved(IssuerDecision::RULES_INVALID, 'The rules for who issues invoices have a mistake: ' . implode('; ', $rules->errors) . '.');
         }
 
         if ($rules->rules === []) {
             return count($active) === 1 ? self::assigned($active[0], 'only') : self::unresolved(IssuerDecision::NOT_CHOSEN,
-                "Several services issue documents in the {$environment} environment (" . implode(', ', $active) . ') and document_issuers.rules does not choose between them.');
+                "Several services issue documents in the {$environment} environment (" . implode(', ', $active) . ') and no rule chooses between them.');
         }
 
         // Also for rules that do not look at it: the owner is fixed for good, and which service may issue is a matter of the country.
@@ -661,7 +687,7 @@ final class DocumentIssuers
 
     private function rules(string $environment): IssuerRules
     {
-        return IssuerRules::fromConfig(($this->rules)(), $environment, array_keys($this->registry->all()));
+        return IssuerRules::fromConfig(($this->rules)($environment), $environment, array_keys($this->registry->all()));
     }
 
     private function registered(string $provider): void

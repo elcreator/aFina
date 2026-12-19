@@ -30,8 +30,10 @@ final readonly class IssuerRules
     /**
      * @param list<array{match: array<string, list<string>>, provider: string}> $rules
      * @param list<string> $errors what is wrong, for the operator
+     * @param list<array{rule: mixed, valid: bool, error: ?string}> $entries every rule as listed, also of an unusable
+     *        list; `rule` is in the form of $rules where it is valid
      */
-    private function __construct(public array $rules, public array $errors)
+    private function __construct(public array $rules, public array $errors, public array $entries = [])
     {
     }
 
@@ -60,6 +62,7 @@ final readonly class IssuerRules
 
         $rules = [];
         $errors = [];
+        $entries = [];
         // Rule number by provider. Another provider may follow: it gets the orders this one refuses (IssuerAnswer::no()).
         $all = [];
 
@@ -70,20 +73,23 @@ final readonly class IssuerRules
                 $rules[] = $rule = self::rule($rule, $providers);
             } catch (\InvalidArgumentException $e) {
                 $errors[] = "rule {$number}: {$e->getMessage()}";
+                $entries[] = ['rule' => $rule, 'valid' => false, 'error' => $e->getMessage()];
 
                 continue;
             }
 
             $provider = $rule['provider'];
+            $error = isset($all[$provider]) ? "never applies, because rule {$all[$provider]} already offers every order to {$provider}" : null;
+            $entries[] = ['rule' => $rule, 'valid' => true, 'error' => $error];
 
-            if (isset($all[$provider])) {
-                $errors[] = "rule {$number} never applies, because rule {$all[$provider]} already offers every order to {$provider}";
+            if ($error !== null) {
+                $errors[] = "rule {$number} {$error}";
             } elseif (self::matchesAll($rule['match'])) {
                 $all[$provider] = $number;
             }
         }
 
-        return new self($errors === [] ? $rules : [], $errors);
+        return new self($errors === [] ? $rules : [], $errors, $entries);
     }
 
     /**

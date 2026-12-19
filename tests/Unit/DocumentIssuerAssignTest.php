@@ -111,7 +111,7 @@ it('shows one review for an order two services wait for, and one of them issues 
         ->and($this->reviews->openCount())->toBe(1)
         ->and($item)->toMatchArray(['code' => 'ISSUER_NOT_CHOSEN', 'subject' => 'order:42', 'closable_by' => 'actions_only',
             'title' => 'No invoice is issued for order 42 yet: no service is chosen'])
-        ->and($item['remedy'])->toContain('document_issuers.rules')
+        ->and($item['remedy'])->toContain('Invoicing tab')
         ->and($item['details'])->toMatchArray(['environment' => 'test', 'country' => 'SK'])
         ->and(array_column($item['actions'], 'key'))->toBe(['assign.fakturoid', 'assign.zoho', 'nobody'])
         ->and($item['actions'][0]['label'])->toBe('Fakturoid issues')

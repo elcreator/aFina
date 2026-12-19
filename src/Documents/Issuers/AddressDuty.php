@@ -13,7 +13,7 @@ use Psr\Log\LoggerInterface;
  */
 final class AddressDuty
 {
-    /** @param \Closure(): mixed $rules reads `document_issuers.rules` */
+    /** @param \Closure(): mixed $rules the live rules in use, by environment (IssuerRuleStore::setting()) */
     public function __construct(
         private AddressRule $rule,
         private DocumentIssuers $issuers,
@@ -46,7 +46,7 @@ final class AddressDuty
         $before = $this->rule->before();
         $rules = ($this->rules)();
 
-        if (!$before['rules'] && is_array($rules) && ($rules['live'] ?? []) !== []) {
+        if ($this->rule->awaitsIssuerRules() && is_array($rules) && ($rules['live'] ?? []) !== []) {
             return 'document_issuers.rules';
         }
 

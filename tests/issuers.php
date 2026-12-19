@@ -1,6 +1,7 @@
 <?php
 
 use Elcreator\aFina\Addresses\AddressRule;
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderCustomer;
 use Elcreator\aFina\Commerce\OrderSnapshot;
@@ -14,6 +15,7 @@ use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
 use Elcreator\aFina\Documents\Issuers\IssuerHolding;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Security\Crypt;
@@ -66,7 +68,18 @@ class AfinaFakeIssuer implements DocumentIssuer
     }
 }
 
-/** The rules of both environments, changed by a test as a site changes its config. */
+/** @return list<array<string, mixed>> a rule for each of 100 countries and 99 delivery countries: too many combinations for IssuerRuleCheck */
+function afinaManyIssuerRules(string $provider): array
+{
+    $code = static fn (int $i) => Countries::codes()[$i];
+
+    return [
+        ...array_map(static fn (int $i) => ['match' => ['country' => $code($i)], 'provider' => $provider], range(0, 99)),
+        ...array_map(static fn (int $i) => ['match' => ['delivery_country' => $code($i), 'buyer' => 'business', 'currency' => 'EUR'], 'provider' => $provider], range(0, 98)),
+    ];
+}
+
+/** The rules of both environments in the config file, changed by a test as a site changes its config. */
 final class AfinaIssuerRules
 {
     public static mixed $rules = [];
@@ -98,8 +111,14 @@ function afinaIssuers(string ...$providers): array
 /** The service on another database connection, as a second worker has it. */
 function afinaIssuersOn(?string $connection): DocumentIssuers
 {
-    return new DocumentIssuers(Container::getInstance()->make(IssuerRegistry::class), static fn () => AfinaIssuerRules::$rules, new DocumentQueries($connection),
+    return new DocumentIssuers(Container::getInstance()->make(IssuerRegistry::class), static fn (string $environment) => afinaIssuerStore($connection)->setting($environment), new DocumentQueries($connection),
         new DeliveryOperations($connection), new CheckpointRepository($connection), connection: $connection);
+}
+
+/** The rules of the site: AfinaIssuerRules stands for its config file. */
+function afinaIssuerStore(?string $connection = null): IssuerRuleStore
+{
+    return new IssuerRuleStore(Container::getInstance()->make(IssuerRegistry::class), static fn () => AfinaIssuerRules::$rules, connection: $connection);
 }
 
 /** A paid test order with the payer's address; `country` is the payer's and null leaves the address out. */

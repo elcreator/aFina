@@ -21,7 +21,8 @@ class DocumentIssuerCommand extends Command
         {--source=scommerce : The shop the order belongs to}
         {--type=order : The order type in that shop}
         {--actor= : Who decides (recorded in the audit)}
-        {--reason= : Why (recorded in the audit)}';
+        {--reason= : Why (recorded in the audit)}
+        {--against-duty : Take the order from a service that has to issue by law, after you read why}';
 
     protected $description = 'Show or change the service that issues the invoices of an order.';
 
@@ -45,7 +46,20 @@ class DocumentIssuerCommand extends Command
                     throw new \InvalidArgumentException('--to needs --actor and --reason.');
                 }
 
-                $assignment = $issuers->assign($order, $to, (string) $this->option('actor'), (string) $this->option('reason'));
+                $present = $issuers->assignment($order);
+                $duty = $present?->provider === $to ? '' : (string) $present?->duty();
+
+                if ($duty !== '') {
+                    $this->warn("[afina:documents:issuer] {$present->provider} has to issue for this order by law: {$duty}");
+
+                    if (!$this->option('against-duty')) {
+                        $this->error('Nothing was changed. Ask your accountant; add --against-duty to give the order away all the same.');
+
+                        return self::FAILURE;
+                    }
+                }
+
+                $assignment = $issuers->assign($order, $to, (string) $this->option('actor'), (string) $this->option('reason'), againstDuty: $duty !== '');
             }
         } catch (\InvalidArgumentException|IssuerException $e) {
             $this->error($e->getMessage());

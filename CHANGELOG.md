@@ -97,6 +97,18 @@
   when two services have to issue, the order waits for a person, also in a shop with one service and no rules. The
   reason is kept with the decision and shown in the review, the preview and `afina:documents:issuer`. aFina itself knows
   no duty of any country. `DocumentIssuer::accepts()` is now asked of every connected service while an order is undecided.
+- Added: the **Invoicing** tab in the manager. It shows the services that issue invoices and the rules of live and test
+  orders, and lets a manager with `afina_manage` add, change, move and delete them. Rules saved there replace those of
+  the config file for that environment; until then the config file counts, and one button copies its rules. A wrong rule
+  is refused, and a change that leaves buyers without a rule, makes orders wait that lack a value, makes a rule useless, makes an address required with every order, or is too large to check for this, is
+  saved only after a confirmation.
+  Every change keeps who, when, why and the rules before, and the waiting orders are decided again at once. *Check an
+  order* says who issues for an order and why, without changing anything. The tab and the overview warn while several
+  services have no usable rules.
+  Upgrade note: run the migrations (two new tables, two new columns).
+- Changed: an order is taken from a service that has to issue for it by law only after a confirmation
+  (`--against-duty` in `afina:documents:issuer`, `$againstDuty` in `DocumentIssuers::assign()`), in the manager below the
+  stored reason. That reason is kept in the order's history.
 - Added: the rule condition `billing_country`, the payer's country without the fallback to the delivery country that
   `country` has.
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce

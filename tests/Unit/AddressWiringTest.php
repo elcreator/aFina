@@ -11,9 +11,11 @@ use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Console\OrderAddressRuleCommand;
+use Elcreator\aFina\Documents\Issuers\AddressDuty;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerDecision;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\Payments\AddressRequiredException;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -84,4 +86,16 @@ it('offers the address reviews and the command in the container of the service p
     [$code, $out] = afinaRunCommand(new OrderAddressRuleCommand(), [], $this->app->make(AddressRule::class), $this->app->make(AddressReviews::class));
 
     expect($code)->toBe(0)->and($out)->toContain('on since');
+});
+
+it('requires an address once live rules are saved in the manager', function () {
+    DB::table('afina_order_address_rule')->where('id', 1)->update(['enforced_at' => null, 'enforced_by' => null, 'before' => json_encode(['rules' => false, 'connections' => []])]);
+    $store = $this->app->make(IssuerRuleStore::class);
+
+    $store->save('test', [['provider' => 'fakturoid']], 0, 'add', 'manager:5', 'why');
+    expect($this->app->make(AddressDuty::class)->check())->toBeNull();
+
+    $store->save('live', [['provider' => 'fakturoid']], 0, 'add', 'manager:5', 'why');
+    expect($this->app->make(AddressDuty::class)->check())->toBe('document_issuers.rules')
+        ->and($this->app->make(AddressRule::class)->enforced())->toBeTrue();
 });

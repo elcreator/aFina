@@ -6,6 +6,7 @@
     session's CSRF token.
 
     View data: $ui (Ui), $tab, $filters, $data, $badges (tab => count), $canManage, $notice, $count, $failure (?AdminFailure),
+    $old (the fields of a refused change), $issuerProblems (why new orders get no invoice, by environment),
     $theme (?array), $oauth (connections tab: the OAuth callback URL, whether it is local, the outcome to explain),
     $packageTabs (PackageTab list this manager may see), $package (?PackageTab shown) and $packageHtml (its HTML, escaped by its package).
 --}}
