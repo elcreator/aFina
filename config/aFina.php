@@ -159,6 +159,11 @@ return [
         // Methods a manager can choose for money received on an order, besides the active methods of sCommerce: codes,
         // or code => label. Map them in the connectors like any other method code. One the shop has is not repeated.
         'manual_methods' => ['cash', 'card', 'cheque'],
+        // An order with nothing to ship gets the delivery method "Electronically" (code `electronic`) instead of an
+        // empty one: `auto`, or `off` to leave such orders as sCommerce stores them.
+        'electronic_delivery' => 'auto',
+        // Products of the type Service are done on site, so they are not electronic. True when yours are online.
+        'electronic_services' => false,
     ],
 
     // Order snapshots of any shop adapter.
@@ -199,6 +204,16 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // Exchange-rate evidence that packages record with Fx\FxRegistry.
+    'fx' => [
+        // Minor units a converted amount may differ from its rate, or a reported difference from the calculated one,
+        // before a review opens. It shows as rounding either way. A net amount must always add up exactly.
+        'tolerance_minor' => 1,
+        // A settlement valued this many percent away from the entry it settles opens a review: usually a rate read the
+        // wrong way round or a misplaced decimal point. 0 turns the check off.
+        'max_drift_percent' => 15,
+    ],
+
     // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,
     // aFinaEfaktura). Rules per environment, the first match wins:
     //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
@@ -226,6 +241,7 @@ return [
         // How long a document is kept: `years` after the end of the calendar year of its legal issue date,
         // per jurisdiction (ISO country) or per jurisdiction and kind (`SK.fiscal_receipt`), else `default`.
         // `years` null keeps it with no end date. The basis is recorded on each document.
+        // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
             'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],

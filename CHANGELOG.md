@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Added: exchange-rate evidence. Packages can record with `Fx\FxRegistry` how an invoice, its VAT, a payment, a payout or
+  a correction was valued in another currency: the rate as quoted (pair, direction, exact decimal, source, date), the
+  original amount, fees, rounding and net. `Fx\FxQueries::difference()` tells the realized difference apart from fees,
+  also for partial payments, and names an amount to post only when the connector posts it and not the accounting system.
+  Missing rates, contradicting reports and unexplained differences open reviews of the new source *Exchange rates*;
+  nothing recorded is overwritten. Settings: `fx.tolerance_minor` (1), `fx.max_drift_percent` (15). Documents and their
+  exchange rates, events and hashes do not change, and connectors that do not call it work as before.
+  Upgrade note: run the migrations (three new tables). `brick/math`, which the CMS core already installs, is now a direct
+  requirement.
+- Added: accounting capabilities. A package can declare with `Capabilities\CapabilityRegistry` what it does for
+  invoices, refunds, payments, taxes and other records, per transaction type, jurisdiction, kind of legal entity and
+  API edition: automated, assisted, external only, unsupported or unverified. A claim needs a source and a
+  reproducible test. The answer for a connection takes its status, settings and permissions into account, and
+  everything unknown is unverified. What a law asks for is kept apart. aFina's own lines are in [Accounting
+  capabilities](docs/accounting-capabilities.md). Optional: packages without a declaration work as before and show as
+  unverified. No migration, no new settings.
+- Added: an order with nothing to ship gets the delivery method *Electronically* (code `electronic`) instead of an empty
+  one, with the reason on each electronic line: `gift_card`, `subscription` or `digital`. Products of the type Virtual
+  are electronic; a Service is not, unless `scommerce.electronic_services` is on. Packages declare their lines with
+  `Commerce\ElectronicReasons`, templates print the text with `SCommerce\ElectronicDelivery`, and snapshots carry
+  `electronic_delivery` and `OrderLine::$electronicReason`. Older orders are read by the same rule without a write, a new
+  event or a changed fingerprint. Switch it off with `scommerce.electronic_delivery` = `off`. sCommerce needs no change.
+  See [Electronic delivery](docs/scommerce-adapter.md#electronic-delivery).
 - Added: one service issues the invoices of an order. Packages that issue documents register a `DocumentIssuer` in
   `IssuerRegistry` and ask `DocumentIssuers::claim()` before the first write to their service; aFina gives each order to
   one of them, by `document_issuers.rules` (the buyer's country, delivery country, business or consumer, currency, domain),
