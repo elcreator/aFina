@@ -127,7 +127,10 @@ final class PendingPayments
 
         $attempts = (int) ($row->poll_attempts ?? 0);
 
-        return Carbon::parse((string) $row->poll_next_at)->subMinutes($this->pause($attempts, (string) $row->provider))->gte($since);
+        $asked = Carbon::parse((string) $row->poll_next_at)->subMinutes($this->pause($attempts, (string) $row->provider));
+
+        // A time in the future is impossible: the pause was shortened since this lookup was scheduled, so ask.
+        return !$asked->isFuture() && $asked->gte($since);
     }
 
     /** The longest pause is the smaller of the global one and the provider's manifest limit poll_max_minutes. */

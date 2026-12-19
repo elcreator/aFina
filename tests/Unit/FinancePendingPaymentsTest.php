@@ -269,6 +269,35 @@ it('derives when it was last asked from the same provider limit', function () {
         ->and(afinaPolled(AfinaCappedPollProvider::ID)->asked)->toBe([]);
 });
 
+it('asks at once when a lower poll_max_minutes made the inferred last lookup lie in the future, and not again within the window', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaCappedPollProvider::manifestDefinition(), AfinaCappedPollProvider::class);
+    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange(AfinaCappedPollProvider::ID, 'payment', 'test', 'acct_capped', 'active'));
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $capped = afinaCappedPay('914');
+    // Scheduled six hours out under the old 360-minute pause; the 30-minute cap came later.
+    DB::table('afina_payments')->where('uuid', $capped)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 16:15:00']);
+    $pending = $this->app->make(PendingPayments::class);
+
+    $pending->refresh($capped, 60);
+    $pending->refresh($capped, 60);
+
+    expect(afinaPolled(AfinaCappedPollProvider::ID)->asked)->toHaveCount(1)
+        ->and((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:45:00');
+});
+
+it('asks once more than needed when the cap was raised, then not again within the window', function () {
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $payment = afinaPolledPay('915');
+    // Asked at 10:14 under a 30-minute pause that no longer applies (360 minutes now).
+    DB::table('afina_payments')->where('uuid', $payment)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:44:00']);
+    $pending = $this->app->make(PendingPayments::class);
+
+    $pending->refresh($payment, 120);
+    $pending->refresh($payment, 120);
+
+    expect(afinaPolled()->asked)->toHaveCount(1);
+});
+
 it('rejects a poll_max_minutes limit that is not a whole number of minutes from 1', function (mixed $value) {
     new ProviderManifest(id: 'bad_poll', name: 'Bad', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card'],
         limits: [ProviderManifest::LIMIT_POLL_MAX_MINUTES => $value]);
