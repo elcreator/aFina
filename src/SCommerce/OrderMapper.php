@@ -342,22 +342,28 @@ final class OrderMapper
             return [$required, $required === false ? $this->electronic?->derivedMethod($lines, $lang) : null];
         }
 
-        if ($method->code !== ShippingMethod::ELECTRONIC || $lines === []) {
+        if ($method->code !== ShippingMethod::ELECTRONIC || $lines === [] || !self::isMarked($delivery, $lines)) {
             return [$required, $method];
         }
 
-        $stored = self::flag($delivery['required'] ?? null);
-
         if (array_filter($lines, static fn (OrderLine $line) => $line->requiresShipping) === []) {
-            return [$stored ?? false, $method];
+            return [self::flag($delivery['required'] ?? null) ?? false, $method];
         }
 
-        // aFina's mark on an order that got a shipped line later. Without a mark it is a method of the shop's own
-        // that happens to have this code, and stays as stored.
-        $ours = $stored === false
-            || array_filter($lines, static fn (OrderLine $line) => $line->electronicReason !== null && !$line->reasonDerived) !== [];
+        return [true, null]; // The order got a shipped line after aFina marked it.
+    }
 
-        return $ours ? [true, null] : [$required, $method];
+    /**
+     * Whether a method `electronic` is the one ElectronicDelivery::applyTo() stores, not a method of the shop's own
+     * that happens to have this code: a line holds its reason, or `delivery_info` is as written there. sCommerce
+     * itself never stores `required` next to a method.
+     *
+     * @param list<OrderLine> $lines
+     */
+    private static function isMarked(array $delivery, array $lines): bool
+    {
+        return (self::flag($delivery['required'] ?? null) === false && self::text($delivery['title'] ?? null) !== null)
+            || array_filter($lines, static fn (OrderLine $line) => $line->electronicReason !== null && !$line->reasonDerived) !== [];
     }
 
     /**
