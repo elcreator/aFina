@@ -503,8 +503,10 @@ final class FxRegistry
     {
         $head = $this->head($db, $id);
         $record = $head->settles_id === null ? null : $this->queries->current($db, $head, true);
-        $applied = $record === null ? null : $record->applied->amount_minor * ($record->direction === FxEntry::OUT ? -1 : 1);
-        $moved = $applied !== null && ($head->applied_minor === null || (int) $head->applied_minor !== $applied);
+        // Not in the currency of the target any more: such minor units must not be added to those of other parts.
+        $applied = $record === null || $record->applied->currency !== $this->queries->current($db, $this->head($db, (int) $head->settles_id), true)->original->currency
+            ? null : $record->applied->amount_minor * ($record->direction === FxEntry::OUT ? -1 : 1);
+        $moved = ($head->applied_minor === null ? null : (int) $head->applied_minor) !== $applied;
         $db->table(FxQueries::ENTRIES)->where('id', $id)->update(['applied_minor' => $applied]);
         $this->review($db, $this->head($db, $id));
         $touched = [$id];

@@ -502,6 +502,8 @@ return [
     'review_fx_rate_suspect_remedy' => 'Check whether the rate was read the wrong way round or a decimal point is misplaced. If the rate really moved that far, explain it.',
     'review_fx_oversettled' => 'More than the open amount was settled or paid back with :original',
     'review_fx_oversettled_remedy' => 'Check whether a payment or refund was counted twice or belongs to another document.',
+    'review_fx_settled_currency' => 'What :original settles is in another currency now',
+    'review_fx_settled_currency_remedy' => 'The settled entry was changed to another currency. Have the settlement reported again with the part it covers in that currency, or leave both to the accountant.',
     'review_fx_net_variance' => 'The net amount for :original does not add up',
     'review_fx_net_variance_remedy' => 'The value less its fees is not the amount that arrived. Find the missing fee or adjustment at the provider, then explain it.',
     'review_fx_difference_variance' => 'The exchange difference reported for :original is not the calculated one',

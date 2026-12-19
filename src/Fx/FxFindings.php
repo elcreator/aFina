@@ -20,10 +20,11 @@ final class FxFindings
     public const CORRECTION_RATE = 'FX_CORRECTION_RATE';
     public const RATE_SUSPECT = 'FX_RATE_SUSPECT';
     public const OVERSETTLED = 'FX_OVERSETTLED';
+    public const SETTLED_CURRENCY = 'FX_SETTLED_CURRENCY';
     public const NET_VARIANCE = 'FX_NET_VARIANCE';
     public const DIFFERENCE_VARIANCE = 'FX_DIFFERENCE_VARIANCE';
     public const CODES = [self::RATE_MISSING, self::RATE_CHANGED, self::VALUE_VARIANCE, self::CORRECTION_RATE, self::RATE_SUSPECT,
-        self::OVERSETTLED, self::NET_VARIANCE, self::DIFFERENCE_VARIANCE];
+        self::OVERSETTLED, self::SETTLED_CURRENCY, self::NET_VARIANCE, self::DIFFERENCE_VARIANCE];
 
     /**
      * @param int $tolerance minor units a conversion may be off without a review; it still shows as rounding
@@ -145,7 +146,8 @@ final class FxFindings
         $whole = $target->valued();
 
         if ($entry->applied->currency !== $target->original->currency) {
-            return []; // the target was changed to another currency; its own review tells
+            // The target was changed to another currency: what this part covers of it is not known any more.
+            return [self::SETTLED_CURRENCY => ['applied' => self::text($entry->applied), 'settled_for' => self::text($target->original)]];
         }
 
         // Per unit of the settled amount, against the carrying value: |v/a - V/O| > drift% of V/O, without a division.

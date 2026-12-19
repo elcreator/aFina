@@ -42,6 +42,8 @@ final class FxReviews implements ResolvesWithActionInputs
         return match ($code) {
             FxFindings::RATE_MISSING => [self::APPROVE_RATE, self::EXTERNAL],
             FxFindings::RATE_CHANGED => [self::ACCEPT_CHANGE, self::KEEP_RECORDED],
+            // No explanation makes the difference known.
+            FxFindings::SETTLED_CURRENCY => [self::EXTERNAL],
             default => [self::EXPLAIN, self::EXTERNAL],
         };
     }
