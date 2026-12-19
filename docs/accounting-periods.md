@@ -1,0 +1,92 @@
+# Accounting periods
+
+A sale of December is refunded in January, and the accountant has closed December meanwhile. One date cannot describe
+that, and neither the shop nor a connector may decide which period the correction belongs to. `Periods\PeriodRegistry`
+keeps the dates apart, knows which periods are locked and asks a person when a posting meets one. See [Posting into
+open periods](integration/accounting-erp.md#posting-into-open-periods) for the calls.
+
+It is optional. A connector that does not call it works as before, and documents, their dates, events and content
+hashes do not change.
+
+## Six dates
+
+| Date | Meaning |
+| --- | --- |
+| `issue` | printed on the document as its date of issue |
+| `supply` | when the goods or the service were supplied |
+| `tax` | when the tax became chargeable |
+| `payment` | when the money moved |
+| `posting` | the day the entry gets in the ledger; its period decides whether it can be posted |
+| `correction` | when the reason for a correction arose, such as a return |
+
+- **A date is a calendar day in a named time zone**, with its source and its origin: `stated` by the source, `derived`
+  from a recorded instant, which is kept with it, or `entered` by a person. 23:30 UTC on 31 December is already
+  1 January in Bratislava, and the zone of the books decides.
+- **A missing date stays missing.** It is never taken from another date and never today. A posting that cannot do
+  without it waits until the source gives it.
+- **A recorded date never changes.** Missing ones can be added. A corrected source is a posting of its own.
+- Legal dates printed on a document stay in the [document register](legal-documents.md) as they are. It has no posting
+  or correction date, because a document does not print them.
+
+## Open, locked, unknown
+
+A connector reports the periods of a ledger as its accounting system tells them: per connection, environment, legal entity
+and ledger, such as `general`, `sales` or `vat`. A report replaces the one before; replaced ones are kept.
+
+- `unknown` is neither open nor locked: nothing was reported, the report does not cover the day, or the open answer is
+  older than `periods.open_valid_minutes`. A day that was open is also unknown once the system has refused a posting on it.
+- A locked period stays locked until a newer report says otherwise. Where periods overlap, the stricter one wins.
+- aFina computes no fiscal year. A year from April to March is what the system reports.
+- A day is not converted to another time zone. When the zone of a posting has another midnight than that of the ledger,
+  a day next to a lock is unknown.
+
+## A posting on its way
+
+| Status | Meaning |
+| --- | --- |
+| `ready` | nothing stands against it; the period is checked once more right before the write |
+| `waiting` | a person has to decide, or the period has to open; nothing is sent |
+| `sending` | handed over, the outcome may be unknown; day and idempotency key are frozen |
+| `posted` | the accounting system has it |
+| `external` | the accountant's own entry stands for it; no package posts it |
+
+A period can be locked between the check and the write. The accounting system then refuses the entry, the connector
+reports that, and the posting waits with all its dates unchanged. Only a known refusal gives a new idempotency key, so
+a retry after a lost answer finds the first entry and makes no second one.
+
+Each posting keeps what the period looked like when it was checked, also `unknown`, and a history of what happened to it.
+
+## Reviews
+
+Waiting postings appear in the **Reviews** tab, the daily digest and `afina.review.list` as the source *Accounting
+periods* (`periods`). They close with a named decision only, never with Resolve or Dismiss.
+
+| Code | Meaning | Decisions |
+| --- | --- | --- |
+| `POSTING_DATE_MISSING` | a date the posting needs is unknown | link the accountant's entry |
+| `PERIOD_LOCKED` | the period is reported as locked | adjust on a later day, link the accountant's entry |
+| `PERIOD_REFUSED` | the accounting system refused the posting after the check | post on the original day, adjust on a later day, link the accountant's entry |
+| `PERIOD_UNKNOWN` | nobody knows, and the system would not refuse by itself | the same |
+
+- **Post on the original day** is for a period the accountant has opened. It is refused while the newest report says locked.
+- **Adjust on a later day** is offered only when the connector can do it and the rules of the ledger permit it. The
+  person chooses the day; a day in a locked period is refused. The source's dates stay.
+- **Link the accountant's entry** records its number and finishes the posting.
+
+Each decision keeps who took it, the reason when one was given, and its evidence. Write no customer names in them.
+
+**aFina never opens a period** and never moves a posting to another day by itself. When the accountant opens the
+period in the accounting system, the next report lets the postings that waited for it go. A refused one still needs a
+decision, since the check was wrong about it once.
+
+**Deadlines keep running.** The review shows the deadlines of the posting and those of its document first, with the
+rule they follow, and says when one is overdue. Waiting moves none of them. Events are published for the [deadlines of a
+document](legal-documents.md#deadlines) only.
+
+## What aFina does not decide
+
+Which period a correction belongs to, whether an adjustment is permitted and by when it is due follows from the law and
+the accounting rules of each country. No such rule was read for this feature and none is built in: the connector
+declares the routes and gives the deadlines with their basis, and the accountant decides.
+
+Nothing is deleted automatically, and rolling the migration back leaves the records.

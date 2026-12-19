@@ -29,7 +29,8 @@ issuing package reports and refuses to let issued evidence change. See
   credentials or secret parameters.
 - **Links, dates, money, recipient.** A document links any number of orders, payments (`payment`, `advance`,
   `refund`) and documents. Legal dates (issue, supply, tax point, payment) are calendar dates in the issuer's time
-  zone, never cut from a UTC time. Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
+  zone, never cut from a UTC time; the day of posting and locked periods are apart ([Accounting
+  periods](accounting-periods.md)). Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
   and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
   method; other events and rates: [Foreign exchange](foreign-exchange.md)). What one rate per line cannot tell, such as
   stacked or withheld taxes and different treatments at 0 %, goes into the optional tax components, gross and
