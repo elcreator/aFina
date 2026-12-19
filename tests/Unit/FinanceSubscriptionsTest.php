@@ -1192,6 +1192,42 @@ it('hands the payer\'s address to the provider only, and refuses an incomplete o
         ->and(AfinaSubsBasicRecurringProvider::$last->billingAddress)->toBeNull();
 });
 
+it('returns the checkout a key has opened whatever address a retry gives, and asks for one where nothing was sent', function () {
+    $this->app->singleton(AddressRule::class);
+    (new FinanceServiceProvider($this->app))->register();
+    $context = afinaSubsBasicContext();
+    $partial = new PostalAddress(city: 'Kosice', country: 'SK');
+    $open = static fn (string $key) => afinaSubsRecurring()->checkout($context, 'member-42', 'price_gold_m',
+        'https://shop.example/thanks', 'https://shop.example/plans', $key, billingAddress: $partial);
+    DB::table('afina_order_address_rule')->where('id', 1)->update(['enforced_at' => null]);
+    $open('before');
+    $this->app->make(AddressRule::class)->switchOn('manager:5');
+
+    expect($open('before')->checkoutRef)->toBe('cs_basic');
+
+    // The outcome of the call is not known: it may have opened a checkout.
+    DB::table('afina_operations')->update(['state' => 'unknown', 'result' => null]);
+    expect($open('before')->status)->toBe(OutcomeStatus::UNKNOWN);
+
+    // The provider refused it before any effect, so the next call would send the address.
+    DB::table('afina_operations')->update(['state' => 'pending']);
+    expect(fn () => $open('before'))->toThrow(AddressRequiredException::class, 'street, postcode');
+
+    // The same, but the first call ended only after the state was read.
+    DB::table('afina_operations')->update(['state' => 'unknown']);
+    $done = false;
+    DB::listen(function ($query) use (&$done): void {
+        if (!$done && str_contains($query->sql, 'select "idempotency_key", "state"')) {
+            $done = true;
+            DB::table('afina_operations')->update(['state' => 'pending']);
+        }
+    });
+    expect(fn () => $open('before'))->toThrow(AddressRequiredException::class, 'street, postcode')
+        ->and($done)->toBeTrue()
+        ->and(DB::table('afina_operations')->value('state'))->toBe('pending')
+        ->and(AfinaSubsBasicRecurringProvider::$calls)->toBe(1);
+});
+
 it('tells when a checkout expires, keeps it for a repeated key and reads an answer stored before the field', function () {
     $open = static fn () => afinaSubsRecurring()->checkout(afinaSubsContext(), 'member-42', 'price_gold_m', 'https://shop.example/thanks',
         'https://shop.example/plans', 'join:42');
