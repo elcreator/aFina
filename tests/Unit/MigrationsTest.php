@@ -114,6 +114,19 @@ it('adds the list indexes, repeats, continues a partial run and removes them', f
     expect($present())->toBe(array_keys($indexes));
 });
 
+it('adds the event index of the source journal, repeats and removes it', function () {
+    $migration = require afinaPath('database/migrations/2026_12_30_000001_add_afina_source_journal_event_index.php');
+    $columns = static fn () => array_column(Schema::getIndexes('afina_source_journal'), 'columns', 'name')['afina_source_journal_event'] ?? null;
+
+    $migration->up();
+    expect($columns())->toBe(['event_id']);
+    $migration->down();
+    $migration->down();
+    expect($columns())->toBeNull();
+    $migration->up();
+    expect($columns())->toBe(['event_id']);
+});
+
 it('rejects a duplicate default-scope mapping', function () {
     $row = fn (string $id) => ['id' => $id, 'domain' => 'tax', 'source_key' => 'vat20'];
 

@@ -3,6 +3,8 @@
 namespace Elcreator\aFina;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Commerce\JournalOrderStatusHistory;
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -157,6 +159,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(SubscriptionRegistry::class);
         $this->app->singleton(EventStore::class);
         $this->app->singleton(CheckpointRepository::class);
+        $this->app->bindIf(OrderStatusHistoryInterface::class, static fn () => new JournalOrderStatusHistory());
         $this->app->singleton(Minimiser::class, static fn ($app) => Minimiser::fromConfig(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation', []),
         ));

@@ -20,7 +20,8 @@ change by `updated_at`, so a write that does not move `updated_at` is seen only 
 Its first run publishes nothing: it starts at the orders that exist at that moment (see "Existing orders"). Every path re-reads or passes the order row to `OrderIngest`. A change has one mutation identity
 (`scommerce:<environment>:order:<id>:<revision>`, the unique `afina_source_journal.mutation_key`), so an event is
 published once however many paths see it. The scan cannot see intermediate transitions or hard deletions. Source
-state and the journal live in kernel tables.
+state and the journal live in kernel tables. Packages read the status changes in the journal through
+`Commerce\OrderStatusHistoryInterface`: see [What an event did to the order status](integration/accounting-erp.md#what-an-event-did-to-the-order-status).
 
 ## Existing orders
 
