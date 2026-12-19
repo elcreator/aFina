@@ -743,3 +743,18 @@ it('shows the same twenty check details whatever order the database returns the 
 
     expect(array_keys($reordered))->toBe(array_keys($original))->and(array_key_first($original))->toBe('check_00');
 });
+
+it('shows the advice notice where settings are decided, and reading it changes nothing', function () {
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $before = [DB::table('afina_connections')->count(), DB::table('afina_events')->count()];
+
+    foreach (['connections', 'mappings', 'reviews'] as $tab) {
+        $html = (string) afinaManagerGet(['tab' => $tab])->getContent();
+        expect($html)->toContain('id="afina-advice-notice"')->toContain('data-advice-version="1"')
+            ->toContain('Confirm your settings with a qualified accountant or tax lawyer')
+            ->toContain('<details>')->toContain('not legal, tax or accounting advice');
+    }
+
+    expect(afinaManagerGet(['tab' => 'deliveries'])->getContent())->not->toContain('afina-advice-notice')
+        ->and([DB::table('afina_connections')->count(), DB::table('afina_events')->count()])->toBe($before);
+});

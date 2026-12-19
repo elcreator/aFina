@@ -361,7 +361,7 @@ return [
     'ui_document_recipient' => 'Recipient',
     'ui_document_retain_until' => 'Kept until',
     'ui_document_retain_open' => 'no end date set',
-    'ui_document_restricted' => 'Restricted by an erasure: renderings and copies of personal data were removed; the original stays for the legal period.',
+    'ui_document_restricted' => 'Restricted by an erasure: renderings and copies of personal data were removed; the original is kept under the retention rule recorded with it.',
     'ui_document_files' => 'Files',
     'ui_document_download' => 'Download',
     'ui_document_erased' => 'removed',
@@ -732,4 +732,13 @@ return [
     'manual_method_card' => 'Card',
     'manual_method_cheque' => 'Cheque',
     'capability_manual_route' => 'Until this is settled, do it in the accounting service itself or ask your accountant.',
+
+    // The notice about the limits of guidance (Support\AdviceNotice). Bump AdviceNotice::VERSION when its meaning changes.
+    'advice_notice_title' => 'About examples and settings',
+    'advice_notice_summary' => 'These examples explain how the software works. Rules vary and can change. Confirm your settings with a qualified accountant or tax lawyer who knows your business.',
+    'advice_notice_full_link' => 'Read the full notice',
+    'advice_notice_p1' => 'The examples, labels and help in aFina and its connected packages are educational. They explain how the software behaves, not what applies to your business.',
+    'advice_notice_p2' => 'The material may be incomplete or out of date. Rules differ between countries, products and kinds of customer, and they change. It is not legal, tax or accounting advice.',
+    'advice_notice_p3' => 'Before you apply a setting, check the requirements that apply to you with a qualified accountant or tax lawyer who knows your business. A connection that works or a test that passes shows that the software and the service talk to each other, not that a setting suits your case.',
+    'advice_notice_p4' => 'Reading this notice changes no setting and records no approval. Where an example uses made-up rates or amounts, it says so.',
 ];

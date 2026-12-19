@@ -420,6 +420,9 @@ manifest, connection, credentials or webhook, and it never appears among the pro
 methods. Its package registers it with `app(ProviderRegistry::class)->registerInternalSource('giftcard')`. The id has
 2 to 27 lowercase letters, digits or underscores and must not be a provider id.
 
+aFina records the payment, not its tax treatment. For gift cards, ask your accountant when tax is recorded (when the card
+is sold or when it is spent) and which account holds the unused balances. Payments are recorded either way.
+
 The source records a capture inside the same database transaction that takes the money, e.g. the card debit:
 
 ```php

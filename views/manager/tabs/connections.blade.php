@@ -7,6 +7,7 @@
     $editSecrets = $edit === null ? [] : array_values(array_filter($edit['fields'], static fn ($f) => $f['secret']));
     $addSecrets = $add === null ? [] : array_values(array_filter($add['fields'], static fn ($f) => $f['secret']));
 @endphp
+@include('aFina::manager.partials.advice-notice')
 @if(($oauth['outcome'] ?? null) !== null)
     <div class="af-alert {{ $oauth['outcome'] === 'connected' ? 'af-ok' : 'af-error' }}" role="status">{{ $ui->t('oauth_outcome_' . $oauth['outcome']) }}</div>
 @endif
