@@ -6,12 +6,13 @@ use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
+use Elcreator\aFina\Delivery\ConsumerPauses;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\DB;
 
 /**
  * A fingerprint of the settings the checks look at: connections with their last check, mappings, the rules for who
- * issues, the address rule and what packages declare. A result of another fingerprint is out of date. What a package
+ * issues, the address rule, paused consumers and what packages declare. A result of another fingerprint is out of date. What a package
  * keeps in settings of its own is not part of it; the regular run picks that up.
  */
 class SetupState
@@ -40,6 +41,8 @@ class SetupState
                 $rules,
                 array_keys($this->app->make(IssuerRegistry::class)->all()),
                 $this->app->make(AddressRule::class)->enforced(),
+                // The delivery worker pauses and resumes by itself.
+                array_map(static fn (array $p) => [$p['consumer_id'], $p['reason']], array_values(array_filter($this->app->make(ConsumerPauses::class)->all(), static fn (array $p) => $p['paused']))),
                 array_map(static fn ($d) => [$d->provider, $d->revision], $this->app->make(CapabilityRegistry::class)->all()),
                 array_keys($checks->all()),
                 $checks->describedProviders(),

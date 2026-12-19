@@ -166,6 +166,22 @@ it('notices a change of a status, of the rules and of the last check', function 
     expect(array_unique(array_filter($seen)))->toHaveCount(7)->and($state->current())->toBe(end($seen));
 });
 
+it('takes the answers for out of date once a consumer is paused or resumed, also by the delivery worker', function () {
+    $state = new SetupState($this->app);
+    $before = $state->current();
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => 'demo.orders', 'waits' => 3, 'updated_at' => Carbon::now()]);
+    $waiting = $state->current();
+    DB::table('afina_consumer_pauses')->update(['paused_at' => Carbon::now(), 'reason' => 'RATE_LIMITED']);
+    $paused = $state->current();
+    DB::table('afina_consumer_pauses')->update(['waits' => 9]);
+
+    expect($before)->not->toBeNull()->and($waiting)->toBe($before)
+        ->and($paused)->not->toBeNull()->not->toBe($before)->and($state->current())->toBe($paused);
+
+    DB::table('afina_consumer_pauses')->update(['paused_at' => null, 'reason' => null]);
+    expect($state->current())->toBe($before);
+});
+
 it('remembers since when an answer is the same and drops the answers of a connection that is gone', function () {
     $connection = afinaFakeConnection();
     afinaSetupHealth()->run('console');
