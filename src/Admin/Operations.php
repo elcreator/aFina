@@ -19,6 +19,7 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
+use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\MissingMappings;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\Subject;
@@ -113,7 +114,7 @@ final class Operations
     public const REFUND_REQUEST_OLD_DAYS = 'cms.settings.aFina.finance.refund_request_old_days';
 
     /** A worker whose last heartbeat is older than this is reported stale. */
-    public const WORKER_STALE_SECONDS = 600;
+    public const WORKER_STALE_SECONDS = Heartbeat::STALE_SECONDS;
 
     /** Bytes of one string a review row shows over the admin surfaces; longer ones are cut. */
     private const REVIEW_LEAF = 20000;
@@ -419,6 +420,12 @@ final class Operations
     public function issuerAdmin(): IssuerAdmin
     {
         return new IssuerAdmin($this->app, $this->access, $this->gate);
+    }
+
+    /** The setup checks, with this manager, channel and gate. */
+    public function setupAdmin(): SetupAdmin
+    {
+        return new SetupAdmin($this->app, $this->access, $this->gate);
     }
 
     /** @param array<string, mixed> $a */

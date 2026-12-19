@@ -503,7 +503,9 @@ final class ConnectionManager
             }
         }
 
-        $connection = $this->connections->recordCheck($id, $check->toArray(), $check->status);
+        $connection = $this->connections->recordCheck($id, $check->toArray()
+            // What was checked: a later change of the settings makes the check say nothing about them.
+            + ['config_revision' => $connection->configRevision(), 'credentials_revision' => $connection->credentialsRevision()], $check->status);
 
         return new ConnectionSaved($connection, $check, $missing);
     }

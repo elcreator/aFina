@@ -1,0 +1,62 @@
+<?php
+
+namespace Elcreator\aFina\Setup\Checks;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Setup\SetupResult;
+use Elcreator\aFina\Setup\SetupRole;
+use Elcreator\aFina\Setup\SetupStatus;
+
+/** Whether the service took the connection as it is set up now, and how long ago that was seen. */
+final class ConnectionStatusCheck extends ConnectionKernelCheck
+{
+    /** Findings by the status of the connection. */
+    private const BAD = [
+        'pending_auth' => [SetupStatus::BLOCKED, 'connection_pending'],
+        'needs_reauth' => [SetupStatus::BLOCKED, 'connection_reauth'],
+        'error' => [SetupStatus::BLOCKED, 'connection_error'],
+        'paused' => [SetupStatus::BLOCKED, 'connection_paused'],
+        'degraded' => [SetupStatus::ATTENTION, 'connection_degraded'],
+    ];
+
+    public function key(): string
+    {
+        return 'connection';
+    }
+
+    protected function inspect(Connection $connection): SetupResult
+    {
+        $findings = [];
+        $edit = self::edit($connection);
+        $check = $this->app->make(ConnectionRepository::class)->lastCheck($connection->id());
+        $at = is_string($check['checked_at'] ?? null) ? Carbon::parse($check['checked_at']) : null;
+
+        if ($connection->hasCredentials() && in_array(Crypt::source(), ['missing', 'unreadable', 'invalid'], true)) {
+            $findings[] = $this->finding(SetupStatus::BLOCKED, 'secret_missing', false, [], null, SetupRole::DEVELOPER);
+        }
+
+        if ($connection->status() !== 'active') {
+            [$status, $code] = self::BAD[$connection->status()];
+            $findings[] = $this->finding($status, $code, $status === SetupStatus::ATTENTION, [], $edit);
+        }
+
+        // A status alone may come from a configuration file: only a check by the service shows that it works.
+        if (in_array($connection->status(), ['active', 'degraded'], true)) {
+            $days = $this->setting('evidence_days', 30);
+            $code = match (true) {
+                $at === null, ($check['checked'] ?? true) !== true, !in_array($check['status'] ?? null, ['active', 'degraded'], true) => 'connection_unchecked',
+                // A check from before aFina stored the revisions with it has none.
+                ($check['config_revision'] ?? $connection->configRevision()) !== $connection->configRevision(),
+                ($check['credentials_revision'] ?? $connection->credentialsRevision()) !== $connection->credentialsRevision() => 'connection_changed',
+                $at->lessThan(Carbon::now()->subDays($days)) => 'connection_check_old',
+                default => null,
+            };
+            $code === null || $findings[] = $this->unknown($code, ['days' => $days], $edit);
+        }
+
+        return SetupResult::of($findings, 'aFina::setup.ok_connection', $at);
+    }
+}

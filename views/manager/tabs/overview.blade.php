@@ -20,6 +20,18 @@
                 @endif
             </div>
         @endforeach
+        @if(($data['setup'] ?? null) !== null && $data['setup']['installed'])
+            <div class="af-card">
+                <h3>{{ $ui->t('ui_setup_title') }}</h3>
+                @if($data['setup']['ran_at'] === null)
+                    <p>{{ $ui->t('ui_setup_never') }}</p>
+                @else
+                    @include('aFina::manager.partials.setup-counts', ['summary' => $data['setup'], 'link' => false])
+                    @if($data['setup']['stale'])<p class="af-small">{{ $ui->t('ui_setup_stale') }}</p>@endif
+                @endif
+                <p class="af-small"><a href="{{ $ui->url(['tab' => 'setup']) }}">{{ $ui->t('ui_setup_link') }}</a></p>
+            </div>
+        @endif
         <div class="af-card">
             <h3>{{ $ui->t('ui_queue') }}</h3>
             <dl>
