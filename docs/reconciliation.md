@@ -130,7 +130,9 @@ stores the cursor after every page and goes on there next time; a page repeated 
 whose list row does not hold every required field is read by its id, unless its revision is the one already known and the
 shop's side did not change either. After the list it reads the entities that are due: asked for, dropped, failed before, or not checked for `staleDays`.
 
-`maxPages`, `maxReads` and `goOn` bound a run. Failed readings wait 5 minutes, then twice as long each time, up to a day.
+`maxPages`, `maxReads` and `goOn` bound a run. What `maxReads` leaves over is due in the next run. `goOn` is asked before
+each request; a run it ends inside a page lists that page again, so let it allow at least one page with its readings.
+Failed readings wait 5 minutes, then twice as long each time, up to a day.
 
 For one entity there are two ways: `Reconciliation::requestRecheck()` asks for a reading at the next poll and fits a
 webhook; `ReconciliationPoller::recheck()` reads it now.

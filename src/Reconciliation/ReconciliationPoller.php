@@ -114,7 +114,11 @@ final class ReconciliationPoller
 
             $token = $this->reconciliation->token();
             $page = $source->scan($scope->from($cursor));
-            $this->page($source, $scope, $page, $token, $result, $run);
+
+            if (!$this->page($source, $scope, $page, $token, $result, $run, $go)) {
+                return; // the cursor stays, so the page is listed again
+            }
+
             $result->pages++;
 
             if (!$page->complete) {
@@ -139,7 +143,11 @@ final class ReconciliationPoller
         }
     }
 
-    private function page(ReconciliationSource $source, ScanRequest $scope, ScanPage $page, int $token, PollResult $result, object $run): void
+    /**
+     * @param \Closure(): bool $go
+     * @return bool false when the run was cancelled before every entity was handled
+     */
+    private function page(ReconciliationSource $source, ScanRequest $scope, ScanPage $page, int $token, PollResult $result, object $run, \Closure $go): bool
     {
         $identities = [];
 
@@ -166,12 +174,18 @@ final class ReconciliationPoller
             if ($seen->state === Observation::DELETED || $schema->covers($seen)) {
                 $this->count($result, $run, $this->guarded($source, $identity, $links[$stableId], fn () => $this->compare($source, $identity, $links[$stableId], $seen, $token)));
             } elseif ($run->readsLeft > 0 && $run->failedInRow < self::MAX_FAILED) {
+                if (!$go()) {
+                    return false;
+                }
+
                 $this->read($source, $identity, $links[$stableId], $result, $run);
             } else {
                 // Left for the next run, so that the cursor can go on.
                 $this->guarded($source, $identity, $links[$stableId], fn () => $this->reconciliation->requestRecheck($identity, $links[$stableId]));
             }
         }
+
+        return true;
     }
 
     private function read(ReconciliationSource $source, EntityIdentity $identity, Subject $local, PollResult $result, object $run): void

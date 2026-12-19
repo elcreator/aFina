@@ -198,6 +198,41 @@ it('keeps the link of a record, and its failure, when the source names another l
     expect($this->poller->poll($this->scope)->failed)->toBe(1)->and(($this->record)('1')->failure)->toBe('invalid_answer')->and(($this->record)('1')->local->entityId)->toBe('1');
 });
 
+it('stops inside a page when it is cancelled, and lists the page again', function () {
+    $this->source->detailed = false;
+    $this->source->pages = [['1', '2', '3'], ['4']];
+    ($this->have)(['1' => ['rev' => 'r1'], '2' => ['rev' => 'r1'], '3' => ['rev' => 'r1'], '4' => ['rev' => 'r1']]);
+
+    // A budget of two requests: the list and one reading.
+    $budget = 2;
+    $result = $this->poller->poll($this->scope, goOn: function () use (&$budget) {
+        return $budget-- > 0;
+    });
+    expect($this->source->calls)->toBe(['scan 0', 'read 1'])->and($result->stopped)->toBe('cancelled')->and($result->pages)->toBe(0)
+        ->and(DB::table('afina_checkpoints')->count())->toBe(0)->and(($this->record)('2'))->toBeNull();
+
+    $this->source->calls = [];
+    expect($this->poller->poll($this->scope)->stopped)->toBeNull()
+        ->and($this->source->calls)->toBe(['scan 0', 'read 2', 'read 3', 'scan 1', 'read 4']);
+});
+
+it('leaves the rest of a page for later when the service fails, and the cursor goes on', function () {
+    $this->source->detailed = false;
+    $this->source->pages = [['1', '2', '3', '4'], ['5']];
+
+    foreach (range(1, 5) as $id) {
+        ($this->have)([$id => []]);
+        $this->source->unreadable[$id] = 'throw';
+    }
+
+    $result = $this->poller->poll($this->scope);
+    expect($result->stopped)->toBe('failing')->and($result->pages)->toBe(1)->and($result->reads)->toBe(3)->and(($this->record)('4')->recheckAt)->not->toBeNull();
+
+    $this->source->calls = [];
+    $this->poller->poll($this->scope);
+    expect($this->source->calls[0])->toBe('scan 1');
+});
+
 it('only records: a comparison and a decision make no event, delivery, job, operation or call that writes', function () {
     $counts = static fn () => array_map(static fn (string $table) => DB::table($table)->count(), ['afina_events', 'afina_deliveries', 'afina_operations', 'afina_jobs', 'afina_wake_signals']);
     $before = $counts();
