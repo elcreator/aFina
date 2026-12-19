@@ -173,11 +173,18 @@ final class WordingCheck
         }));
     }
 
-    /** "does not certify", "never says one is legally right": a denial earlier in the same clause. */
+    /**
+     * "is not certified", "never says one is legally right": the denial stands right before the claim, or before a word
+     * for claiming whose object it is. Any other denial ("not slow and ...") leaves the finding.
+     */
     private static function negated(string $before): bool
     {
-        return (bool) preg_match('/(?:\b(?:not|never|cannot|nor|neither|none|nothing|no\s+(?:claim|proof|promise|guarantee|package|connector))\b|n[\'’]t\b)'
-            . '(?!\s+(?:only|just|worry|fear|miss|again)\b)[^.,;:!?]{0,100}$/iu', $before);
+        $denial = '(?:\b(?:not|never|cannot|nor|neither|none|nothing|no\s+(?:package|connector))|n[\'’]t|\bno(?=\s+(?:claim|proof|promise|guarantee)))\b';
+        $small = '(?:\s+(?:an?|the|any|this|these|it|its|here|of|to|be|been|is|are|was|were|has|have|can|may|yet|always|necessarily))*';
+        $claiming = '\s+(?:certif|guarantee|ensure|assure|promise|claim|pro(?:of|ve)|say|state|mean|imply|implies|decide|determine|know|judge|confirm|check)\w*';
+        $object = '(?:(?!\b(?:and|but|yet|while|whereas|because|since|so|though|although|which)\b|\s-\s)[^.,;:!?()|&–—]){0,100}';
+
+        return (bool) preg_match('/' . $denial . $small . '(?:' . $claiming . '\b' . $object . ')?\s*$/iu', $before);
     }
 
     /** @param list<string> $unless */

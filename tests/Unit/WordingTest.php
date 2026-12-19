@@ -44,6 +44,12 @@ it('refuses a claim the software cannot support', function (string $text, string
     'a "not only" is no denial' => ['Not only fast but legally compliant.', 'compliance'],
     'a "never miss" is no denial' => ['Never miss a deadline with fully compliant invoices.', 'compliance'],
     'a denial of something else' => ['Never open a spreadsheet again: guaranteed accurate books.', 'accuracy'],
+    'a denied quality beside the claim' => ['Not slow and legally compliant.', 'compliance'],
+    'a denied quality before the claim' => ['Not a slow tool for legally compliant invoices.', 'compliance'],
+    'a claim after a denial' => ['aFina does not certify anything and is legally compliant.', 'compliance'],
+    'a reason after a denial' => ['Does not promise discounts because prices have the correct tax.', 'tax'],
+    'a claim after a dash' => ["Doesn't guarantee speed \u{2013} guaranteed accurate books.", 'accuracy'],
+    'a claim after a hyphen' => ["Doesn't guarantee speed - guaranteed accurate books.", 'accuracy'],
 ]);
 
 it('accepts facts, API requirements, sourced obligations, denials and questions', function (string $text) {
@@ -55,6 +61,8 @@ it('accepts facts, API requirements, sourced obligations, denials and questions'
     'sourced obligation' => ['The invoice is legally required within 15 days (SK 222/2004 § 73).'],
     'sourced certification' => ['The access point is certified by OpenPeppol: https://example.com/register'],
     'denial' => ["aFina does **not** certify or guarantee compliance with any\nlaw, and never says a deadline is legally right."],
+    'denied result' => ['The module is not certified, nor is it legally binding. A PDF is not yet legally valid.'],
+    'denied object' => ['It does not certify an invoice as legally valid. No promise that a rate is the correct tax rate.'],
     'denied tax' => ["aFina doesn't decide the correct tax rate."],
     'question to an adviser' => ['Ask your accountant for the correct tax rate on digital goods.'],
     'question' => ['Which is the right VAT rate for a voucher?'],

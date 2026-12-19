@@ -62,7 +62,8 @@ For every new label, help text, email, export or page of docs:
 obligations without a source and texts that make the accountant unnecessary. It works on phrases and in English only, so it cannot replace
 the checklist. It accepts:
 
-- a denial in the same clause: "aFina does not certify compliance with any law";
+- a denial of the claim itself: "is not certified", "does not certify compliance with any law". A denial of something
+  else, or one before "and" or "but", does not count: repeat it beside the claim or write two sentences;
 - an obligation, a legal result or a certification with a provision or a link in the same paragraph;
 - a tax or legal question, or one sent to an adviser;
 - a limit of an API, which matches no phrase.
