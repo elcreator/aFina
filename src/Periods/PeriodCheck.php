@@ -13,7 +13,7 @@ final readonly class PeriodCheck
     public const STALE = 'stale';
     /** The day was open, and the accounting system has refused a posting on it since. */
     public const REFUSED_SINCE = 'refused_since';
-    /** The day begins at another moment in the time zone of the ledger. */
+    /** The day begins or ends at another moment in the time zone of the ledger. */
     public const OTHER_ZONE = 'other_zone';
 
     /**

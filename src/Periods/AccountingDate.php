@@ -73,11 +73,14 @@ final readonly class AccountingDate
         return $this->date === $other->date && $this->timeZone === $other->timeZone;
     }
 
-    /** Whether the day starts at the same moment in another zone, as Prague's does in Bratislava. */
+    /** Whether the day starts and ends at the same moments in another zone, as Prague's does in Bratislava. */
     public function sameMidnightIn(string $timeZone): bool
     {
-        return $timeZone === $this->timeZone || (new \DateTimeImmutable($this->date, new \DateTimeZone($this->timeZone)))->getTimestamp()
-            === (new \DateTimeImmutable($this->date, new \DateTimeZone($timeZone)))->getTimestamp();
+        // One expression, not modify('+1 day'): after a midnight that does not exist that would give 01:00 of the next day.
+        $bounds = fn (string $zone): array => array_map(static fn (string $at) => (new \DateTimeImmutable($at, new \DateTimeZone($zone)))->getTimestamp(),
+            [$this->date, "{$this->date} +1 day"]);
+
+        return $timeZone === $this->timeZone || $bounds($this->timeZone) === $bounds($timeZone);
     }
 
     /** @return array{date: string, time_zone: string, source: string, origin: string, instant: ?string} */

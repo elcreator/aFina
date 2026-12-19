@@ -93,7 +93,7 @@ final class PeriodQueries
         $periods = self::periodsOf($report);
         $found = [];
 
-        // In a zone with another midnight the day touches its neighbours: it has a state only when they share it.
+        // In a zone where it begins or ends at another moment the day touches its neighbours: it has a state only when they share it.
         foreach ($date->sameMidnightIn((string) $report->time_zone) ? [0] : [0, -1, 1] as $offset) {
             $found[] = self::covering($periods, (new \DateTimeImmutable($date->date, new \DateTimeZone('UTC')))->modify("{$offset} days")->format('Y-m-d'));
         }

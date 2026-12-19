@@ -268,6 +268,21 @@ it('does not convert a day to the zone of the ledger: near the lock it is unknow
         ->and($state('2026-12-30', 'America/New_York')->locked())->toBeTrue()->and($state('2027-01-02', 'America/New_York')->open())->toBeTrue();
 });
 
+it('compares both ends of a day with the zone of the ledger', function (string $day, string $zone, string $ledgerZone, string $lockedFrom, bool $same) {
+    $before = (new DateTimeImmutable($lockedFrom))->modify('-1 day')->format('Y-m-d');
+    $this->periods->report($this->ledger, [new Period(Period::OPEN, null, $before), new Period(Period::LOCKED, $lockedFrom)], $ledgerZone, 'x');
+    $check = $this->queries->state($this->ledger, afinaDay($day, $zone));
+
+    expect($check->open())->toBe($same)->and($check->why)->toBe($same ? null : PeriodCheck::OTHER_ZONE)
+        ->and(afinaDay($day, $zone)->sameMidnightIn($ledgerZone))->toBe($same)->and(afinaDay($day, $ledgerZone)->sameMidnightIn($zone))->toBe($same);
+})->with([
+    'only the ledger springs forward during the day' => ['2026-03-08', 'America/Lima', 'America/New_York', '2026-03-09', false],
+    'the day before, with the same offset' => ['2026-03-07', 'America/Lima', 'America/New_York', '2026-03-08', true],
+    'only the zone of the posting falls back during the day' => ['2026-11-01', 'America/New_York', 'America/Puerto_Rico', '2026-11-02', false],
+    'the day starts at 01:00 in the ledger, its midnight does not exist' => ['2026-09-06', 'America/La_Paz', 'America/Santiago', '2026-09-07', false],
+    'the day ends at a midnight that does not exist' => ['2026-09-05', 'America/La_Paz', 'America/Santiago', '2026-09-06', true],
+]);
+
 it('leaves a missing date missing until its source gives it', function () {
     $this->periods->report($this->ledger, [new Period(Period::OPEN)], 'Europe/Bratislava', 'x');
     $dates = AccountingDates::ofDocument(new DocumentDates('Europe/Bratislava', issue: '2026-12-28'), 'zoho_invoice');

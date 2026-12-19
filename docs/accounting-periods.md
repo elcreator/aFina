@@ -37,8 +37,8 @@ and ledger, such as `general`, `sales` or `vat`. A report replaces the one befor
   older than `periods.open_valid_minutes`. A day that was open is also unknown once the system has refused a posting on it.
 - A locked period stays locked until a newer report says otherwise. Where periods overlap, the stricter one wins.
 - aFina computes no fiscal year. A year from April to March is what the system reports.
-- A day is not converted to another time zone. When the zone of a posting has another midnight than that of the ledger,
-  a day next to a lock is unknown.
+- A day is not converted to another time zone. When the day begins or ends at another moment in the zone of the posting
+  than in that of the ledger, also because only one of them changes its clocks that day, a day next to a lock is unknown.
 
 ## A posting on its way
 
