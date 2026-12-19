@@ -19,6 +19,13 @@
   invoicing package, and `country` and `delivery_country` in the rules must be ISO codes (`GB`, not `UK`).
   For packages: pass `PaymentInitiation::$billingAddress` for orders of a source without an order provider, and expect
   `AddressRequiredException` (`AFINA_ADDRESS_REQUIRED`) from `PaymentInitiator::initiate()`.
+- Added: accounting capabilities. A package can declare with `Capabilities\CapabilityRegistry` what it does for
+  invoices, refunds, payments, taxes and other records, per transaction type, jurisdiction, kind of legal entity and
+  API edition: automated, assisted, external only, unsupported or unverified. A claim needs a source and a
+  reproducible test. The answer for a connection takes its status, settings and permissions into account, and
+  everything unknown is unverified. What a law asks for is kept apart. aFina's own lines are in [Accounting
+  capabilities](docs/accounting-capabilities.md). Optional: packages without a declaration work as before and show as
+  unverified. No migration, no new settings.
 - Added: an order with nothing to ship gets the delivery method *Electronically* (code `electronic`) instead of an empty
   one, with the reason on each electronic line: `gift_card`, `subscription` or `digital`. Products of the type Virtual
   are electronic; a Service is not, unless `scommerce.electronic_services` is on. Packages declare their lines with
@@ -40,6 +47,13 @@
   the new `OperationQueries::states()`.
   Upgrade note: run the migrations (three new, empty tables). It takes effect for a package from the version that
   registers itself; update all invoicing packages of a shop together, and set the rules before that when there are several.
+- Added: a legal duty to issue goes before `document_issuers.rules`. A package answers `IssuerAnswer::required()` when its
+  service has to issue for the order by law and gets it whatever the rules say; after `IssuerAnswer::mayBeRequired()`, or
+  when two services have to issue, the order waits for a person, also in a shop with one service and no rules. The
+  reason is kept with the decision and shown in the review, the preview and `afina:documents:issuer`. aFina itself knows
+  no duty of any country. `DocumentIssuer::accepts()` is now asked of every connected service while an order is undecided.
+- Added: the rule condition `billing_country`, the payer's country without the fallback to the delivery country that
+  `country` has.
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund

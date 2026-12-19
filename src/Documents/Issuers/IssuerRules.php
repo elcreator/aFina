@@ -16,9 +16,10 @@ final readonly class IssuerRules
 {
     /**
      * `country` is the payer's country, or the delivery country when the order has no payer's country.
+     * `billing_country` is the payer's country only.
      * `delivery_country` is where the goods go, or the payer's country when nothing is shipped.
      */
-    public const FIELDS = ['country', 'delivery_country', 'buyer', 'currency', 'domain'];
+    public const FIELDS = ['country', 'billing_country', 'delivery_country', 'buyer', 'currency', 'domain'];
 
     public const BUSINESS = 'business';
     public const CONSUMER = 'consumer';
@@ -59,7 +60,8 @@ final readonly class IssuerRules
 
         $rules = [];
         $errors = [];
-        $all = null;
+        // Rule number by provider. Another provider may follow: it gets the orders this one refuses (IssuerAnswer::no()).
+        $all = [];
 
         foreach ($list as $index => $rule) {
             $number = $index + 1;
@@ -72,10 +74,12 @@ final readonly class IssuerRules
                 continue;
             }
 
-            if ($all !== null) {
-                $errors[] = "rule {$number} never applies, because rule {$all} takes every order";
-            } elseif (self::takesAll($rule['match'])) {
-                $all = $number;
+            $provider = $rule['provider'];
+
+            if (isset($all[$provider])) {
+                $errors[] = "rule {$number} never applies, because rule {$all[$provider]} already offers every order to {$provider}";
+            } elseif (self::matchesAll($rule['match'])) {
+                $all[$provider] = $number;
             }
         }
 
@@ -122,6 +126,7 @@ final readonly class IssuerRules
 
         return [
             'country' => $country,
+            'billing_country' => trim((string) $stored) !== '' ? $country : null,
             'delivery_country' => $delivery,
             'buyer' => $order->customer === null ? null : ($order->customer->type === OrderCustomer::COMPANY ? self::BUSINESS : self::CONSUMER),
             'currency' => strtoupper($order->currency),
@@ -188,7 +193,7 @@ final readonly class IssuerRules
         }
 
         [$value, $valid, $what] = match ($field) {
-            'country', 'delivery_country' => [strtoupper($value), Countries::has(strtoupper($value)), 'two-letter country codes such as SK'],
+            'country', 'billing_country', 'delivery_country' => [strtoupper($value), Countries::has(strtoupper($value)), 'two-letter country codes such as SK'],
             'currency' => [strtoupper($value), preg_match('/^[A-Z]{3}$/iD', $value) === 1, 'three-letter currency codes such as EUR'],
             'buyer' => [strtolower($value), in_array(strtolower($value), [self::BUSINESS, self::CONSUMER], true), 'business or consumer'],
             default => [strtolower($value), $value !== '', 'the domain keys orders carry'],
@@ -198,7 +203,7 @@ final readonly class IssuerRules
     }
 
     /** @param array<string, list<string>> $match */
-    private static function takesAll(array $match): bool
+    private static function matchesAll(array $match): bool
     {
         foreach ($match as $field => $values) {
             // `*` never leaves an order to a later rule: a missing value waits for a person.

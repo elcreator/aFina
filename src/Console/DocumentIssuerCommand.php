@@ -55,7 +55,8 @@ class DocumentIssuerCommand extends Command
 
         $this->info('[afina:documents:issuer] ' . match (true) {
             $assignment === null => 'no service asked to issue for this order yet.',
-            $assignment->isAssigned() => "{$assignment->provider} ({$assignment->rule}), since {$assignment->assignedAt?->toDateTimeString()} by {$assignment->assignedBy}.",
+            $assignment->isAssigned() => "{$assignment->provider} ({$assignment->rule}), since {$assignment->assignedAt?->toDateTimeString()} by {$assignment->assignedBy}."
+                . ($assignment->reason === '' ? '' : " It has to issue by law: {$assignment->reason}"),
             default => "not decided: {$assignment->code}. {$assignment->reason}",
         });
 

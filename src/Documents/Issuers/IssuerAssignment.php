@@ -15,6 +15,7 @@ final readonly class IssuerAssignment
     /**
      * @param string $provider the owner, IssuerDecision::NOBODY, or '' while not assigned
      * @param string $code why it is not assigned, else ''
+     * @param string $reason why it is not assigned, or the duty behind the rule `required`; else ''
      * @param list<string> $providers the services that hold documents, for a conflict
      * @param Carbon|null $claimedAt the owner's last claim before a write to its service
      */

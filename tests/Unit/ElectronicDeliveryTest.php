@@ -50,6 +50,21 @@ const AFINA_PRE_K86 = [
         'sha256:220af98a5f02d7ff83c38554a33a910d7c79d3ea23292f39753b7c30df209adb', '9f76ec3f7ca85c05ad98ae4fcf69065411f9a8852b20378c5ef46910a02c0131'],
 ];
 
+/**
+ * The same for orders with a method of the shop's own named `electronic`, without aFina's mark: delivery info,
+ * whether a shipped line follows the license, both hashes before K86 and `deliveryRequired`.
+ */
+const AFINA_PRE_K86_OWN = [
+    'nothing shipped' => [['method' => 'electronic', 'cost' => 0], false,
+        'sha256:692ff9d55431cb6e944463d6f599dbf64646638dabd9c36c0e46c8c86f041d7f', '8d2e66287c3e8b172129f6c48c0e272b93df20f447e13110e54d030146491caa', true],
+    'with a title, nothing shipped' => [['method' => 'electronic', 'title' => 'E-mail', 'cost' => 0], false,
+        'sha256:bf7f1b13f11f1c70ef23d7c19c1235c9e6c981a274bc94dc4a6b9d01452caa77', 'cacd8b8f8874ab8dd209f466f7a3cd15f5a07e3dbd954cba6fa5b628ebfb166f', true],
+    'with a shipped line' => [['method' => 'electronic', 'cost' => 0], true,
+        'sha256:def8cd2f0047b4ca56a0a0d1abf14a5cd97d55b2ad7d97eadb0f7457ab191919', '415171345b09ca83aa6d43b1a911e420276190e3eb6bdb9331f68c9785be0cbb', true],
+    'with a shipped line, stored as not required' => [['method' => 'electronic', 'cost' => 0, 'required' => false], true,
+        'sha256:a2831a4d34b96ff26a2e1e3b34f5cbecb3f91915870bca06c512fe04afbd2125', 'c75767779b156e782d49700811a2a3c5ee36ad31e57cda76f158e4a701b99131', false],
+];
+
 /** Products: 1 a book (simple), 2 an installation (Service), 3 a license and 4 a gift card (Virtual), 5 a plan (Service). */
 function afinaK86Line(int $product, array $override = []): array
 {
@@ -290,6 +305,20 @@ it('reads an older order as electronic without changing what consumers compare',
         });
 })->with(AFINA_PRE_K86);
 
+it("keeps the shop's own method named electronic as stored", function (array $delivery, bool $ships, string $fingerprint, string $consumerHash, bool $required) {
+    $row = afinaK86Row($delivery, ['requires_shipping' => false, 'tracks_inventory' => false]);
+    $row['products'] = json_encode([...json_decode($row['products'], true), ...($ships ? [afinaK86Line(1)] : [])]);
+    $snapshot = afinaK86Boot()->make(OrderMapper::class)->snapshot($row);
+
+    // The license is Virtual, so its line has a derived reason: no mark of aFina's on the order.
+    expect($snapshot->lines[0]->reasonDerived)->toBeTrue()
+        ->and($snapshot->fingerprint())->toBe($fingerprint)
+        ->and(afinaK86ConsumerHash($snapshot))->toBe($consumerHash)
+        ->and($snapshot->deliveryRequired)->toBe($required)
+        ->and($snapshot->shipping)->toBe($delivery)
+        ->and($snapshot->shippingMethod)->toEqual(new ShippingMethod('electronic', $delivery['title'] ?? null));
+})->with(AFINA_PRE_K86_OWN);
+
 it('publishes nothing for an unchanged older order, also when settings or the catalogue change later', function () {
     $app = afinaK86Boot();
     $row = afinaK86Row(AFINA_K86_NO_DELIVERY, ['requires_shipping' => false, 'tracks_inventory' => false]);
@@ -339,8 +368,18 @@ it('follows a repeated or edited order', function () {
         $snapshot = $mapper->snapshot($with($delivery));
         expect($snapshot->deliveryRequired)->toBeTrue()
             ->and($snapshot->shippingMethod)->toBeNull()
+            // The flat fields say the same.
+            ->and($snapshot->shipping)->toBe(['required' => true, 'cost' => 0])
             ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => null, 'country' => 'SK', 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]]);
     }
+
+    // The electronic line was replaced: only `delivery_info` still holds the mark.
+    $replaced = $mapper->snapshot(['products' => json_encode([afinaK86Line(1)])]
+        + afinaK86Row(['method' => 'electronic', 'title' => 'Electronically', 'required' => false, 'cost' => 0], []));
+
+    expect($replaced->deliveryRequired)->toBeTrue()
+        ->and($replaced->shippingMethod)->toBeNull()
+        ->and($replaced->shipping)->toBe(['required' => true, 'cost' => 0]);
 });
 
 it('lets a package mark the orders it creates itself', function () {

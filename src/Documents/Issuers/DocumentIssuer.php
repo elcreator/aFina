@@ -26,7 +26,10 @@ interface DocumentIssuer
      */
     public function issuesIn(string $environment): bool;
 
-    /** Whether the service can issue for this order. Asked only when a rule picks the service. */
+    /**
+     * Whether the service can issue for this order, and whether it has to by law. Asked of every service that issues in
+     * the environment while the order has no owner and no document, before the rules and also when there are none.
+     */
     public function accepts(OrderSnapshot $order): IssuerAnswer;
 
     /**

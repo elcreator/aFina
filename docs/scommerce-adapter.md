@@ -268,7 +268,11 @@ sent again, and a consumer that hashes `shipping_method` or `lines` does not tak
 `electronic_delivery`, which may follow a product's type or a translation.
 
 An order repeated in the manager keeps the method, and the snapshot still says that nothing is shipped. When a shipped
-line is added to an electronic order, the snapshot has no shipping method and `deliveryRequired` is `true`.
+line is added to an electronic order, the snapshot has no shipping method and `deliveryRequired` is `true`; the flat
+`shipping` then has `required: true` and no `method` or `title`.
+
+A delivery method of the shop's own that happens to have the code `electronic` stays as stored, as long as aFina did not
+mark the order.
 
 ### Declaring the reason from a package
 
