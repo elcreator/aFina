@@ -46,6 +46,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [An address for every order](docs/scommerce-adapter.md#the-address-every-order-needs): the checkout, payments and invoices ask for the payer's country and address, also for digital goods.
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
 - [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
+- [Reconciliation](docs/reconciliation.md): what an accountant changed in the service is found, kept and decided by a person, never overwritten.
 - [Taxes](docs/taxes.md): several taxes per line, withheld ones and equal zero rates kept apart; unknown is never zero.
 - [Accounting periods](docs/accounting-periods.md): posting dates apart from legal ones, locked periods, corrections decided by a person.
 
@@ -54,6 +55,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Connecting with OAuth](docs/connections.md#connecting-with-oauth): the provider's consent flow, no secrets typed by hand.
 - [Status and throttling](docs/connections.md#connection-status-and-throttling): a failing service pauses itself.
 - [Secrets](docs/connections.md#secrets): stored encrypted, never shown again.
+- [Versions of settings](docs/settings-history.md): who changed which accounting setting and why; changes are previewed, dated and taken back.
 
 ### Operator
 - [Manager module](docs/manager.md): overview, deliveries, mappings, payments and retries without a console.
@@ -110,7 +112,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Integrating a package](docs/integration.md), [Integration by case](docs/integration/README.md)
 - [Events](docs/events.md), [Payment events and facts](docs/payment-events.md)
 - [Delivery](docs/delivery.md), [Operations and background jobs](docs/operations.md)
-- [Connections and secrets](docs/connections.md)
+- [Connections and secrets](docs/connections.md), [Versions of accounting settings](docs/settings-history.md)
 - [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md), [Foreign exchange](docs/foreign-exchange.md), [One invoicing service per order](docs/document-issuers.md)
 - [Taxes](docs/taxes.md), [Accounting periods](docs/accounting-periods.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
 - [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
