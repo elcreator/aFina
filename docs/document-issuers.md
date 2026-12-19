@@ -59,8 +59,17 @@ the shop stored as text (`Slovensko`) counts as unknown; the delivery country is
 for a digital order without the payer's country. When the shop does not say whether anything is shipped, the order is
 not taken for a digital one: a rule on `delivery_country` then needs a delivery address.
 
-A condition takes one value, a list of values, or `*` for any known value. A rule without `match` takes every order and
-has to be the last one.
+A condition takes one value, a list of values, or `*` for any known value. A rule without `match` matches every order.
+The rules after it get only the orders its service never issues for, so this is "efaktura.sk for everyone it accepts,
+otherwise Fakturoid":
+
+```php
+['provider' => 'efaktura'],
+['provider' => 'fakturoid'],
+```
+
+A service that issues for anyone belongs at the end: no order gets past its rule without `match`. Naming the same
+service again after such a rule is a mistake, because it would refuse the same orders again.
 
 `provider` is the id of the package: `efaktura`, `fakturoid`, `zoho`. `php artisan afina:documents:issuers` lists the
 ones your site has and every mistake in the rules. **A mistake stops all rules of that environment,** not only the wrong

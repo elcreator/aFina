@@ -177,6 +177,19 @@ it('goes on to the next matching rule after a no, and to a person after an uncle
         ->and($nobody->message)->toContain('efaktura (rule 1) does not take it: not a Peppol buyer');
 });
 
+it('gives the orders a service refuses to the rule after its rule for every order', function (array $match) {
+    [$issuers, $fakes] = afinaIssuers('efaktura', 'fakturoid');
+    AfinaIssuerRules::test(['match' => $match, 'provider' => 'efaktura'], ['provider' => 'fakturoid']);
+
+    $accepted = $issuers->claim(afinaIssuerOrder('1'), 'fakturoid');
+    $fakes['efaktura']->answer = IssuerAnswer::no('not a Peppol buyer');
+    $refused = $issuers->claim(afinaIssuerOrder('2'), 'fakturoid');
+
+    expect($issuers->ruleErrors('test'))->toBe([])
+        ->and($accepted)->toMatchObject(['owner' => 'efaktura', 'rule' => 'rule:1'])
+        ->and($refused)->toMatchObject(['owner' => 'fakturoid', 'rule' => 'rule:2']);
+})->with(['no conditions' => [[]], 'any country' => [['country' => '*']]]);
+
 it('does not fall through to another service when the one a rule picks is not connected', function () {
     [$issuers, $fakes] = ($this->three)();
     $fakes['fakturoid']->issues = false;
@@ -193,8 +206,8 @@ it('refuses a list of rules with any mistake', function (mixed $rules, string $e
     'unknown provider' => [[['provider' => 'efaktura']], 'efaktura is not a service that issues documents here; known: fakturoid, zoho'],
     'no provider' => [[['match' => ['country' => 'SK']]], 'it names no provider'],
     'unknown key' => [[['when' => [], 'provider' => 'zoho']], 'unknown keys when'],
-    'unreachable' => [[['match' => ['country' => '*', 'buyer' => ['business', 'consumer']], 'provider' => 'zoho'], ['provider' => 'fakturoid']], 'rule 2 never applies, because rule 1 takes every order'],
-    'unreachable after any delivery country' => [[['match' => ['delivery_country' => '*'], 'provider' => 'zoho'], ['provider' => 'fakturoid']], 'rule 2 never applies, because rule 1 takes every order'],
+    'the same service after its rule for every order' => [[['match' => ['country' => '*', 'buyer' => ['business', 'consumer']], 'provider' => 'zoho'], ['provider' => 'fakturoid'], ['match' => ['country' => 'SK'], 'provider' => 'zoho']], 'rule 3 never applies, because rule 1 already offers every order to zoho'],
+    'the same service after any delivery country' => [[['match' => ['delivery_country' => '*'], 'provider' => 'zoho'], ['provider' => 'zoho']], 'rule 2 never applies, because rule 1 already offers every order to zoho'],
     'a country name' => [[['match' => ['country' => 'Slovakia'], 'provider' => 'zoho']], 'country takes two-letter country codes'],
     'an unknown buyer' => [[['match' => ['buyer' => 'company'], 'provider' => 'zoho']], 'buyer takes business or consumer'],
     'a star beside values' => [[['match' => ['country' => ['*', 'SK']], 'provider' => 'zoho']], 'lists * beside other values'],
@@ -356,6 +369,20 @@ it('gives an order from before the update to the service whose document it has',
     'a proforma' => [LegalDocument::ADVANCE_INVOICE, null, true],
     'a cancelled invoice' => [LegalDocument::INVOICE, DocumentStatus::CANCELLED, false],
     'a fiscal receipt' => [LegalDocument::FISCAL_RECEIPT, null, false],
+]);
+
+it('takes the connection of the newest document, whatever the public ids of the documents are', function (array $uuids) {
+    foreach (['conn-old', 'conn-new'] as $i => $connection) {
+        $id = afinaDocRegistry()->record(afinaDocInvoice(connectionId: $connection, externalId: "ef-{$i}", number: "FA-{$i}"))->document->id;
+        DB::table('afina_documents')->where('uuid', $id)->update(['uuid' => $uuids[$i]]);
+    }
+
+    [$issuers] = ($this->three)();
+
+    expect($issuers->claim(afinaIssuerOrder(), 'fakturoid'))->toMatchObject(['owner' => 'efaktura', 'connectionId' => 'conn-new']);
+})->with([
+    'ascending' => [['00000000-0000-4000-8000-000000000001', 'ffffffff-ffff-4fff-8fff-fffffffffff2']],
+    'descending' => [['ffffffff-ffff-4fff-8fff-fffffffffff1', '00000000-0000-4000-8000-000000000002']],
 ]);
 
 it('gives an order to a service that reports a document or an unfinished creation itself, also a disabled one', function (IssuerHolding $holding) {
