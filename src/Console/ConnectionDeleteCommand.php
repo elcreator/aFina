@@ -21,7 +21,7 @@ class ConnectionDeleteCommand extends ConnectionCommand
         }
 
         $id = (string) $this->argument('connection');
-        $manager->delete($id);
+        $manager->delete($id, null, self::ACTOR);
         $this->line("Connection {$id} deleted.");
 
         return self::SUCCESS;

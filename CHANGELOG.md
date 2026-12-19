@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: versions of accounting settings. Every change of a connection's public settings or of a mapping is kept with its
+  actor, reason, time and difference, without secrets. Changes from configuration files and writes past aFina are recorded
+  as such. Packages can preview a set of changes with what it affects, apply it all or not at all, plan it for a business
+  date in a named time zone, take it back as a new version, and keep the version each transaction started with
+  (`SettingChanges`, `SettingUses`). Packages add settings of their own with `SettingKinds`. A previewed change wakes and
+  retries nothing; the connection and mapping forms work as before. New command `afina:settings:activate`, run every
+  minute by the CMS scheduler; a plan that could not be applied appears under *Reviews*. While a fault keeps a due plan
+  from being applied, `afina:deliver` hands out nothing, for 15 minutes at most. Run the migrations after updating. See [Versions of accounting settings](docs/settings-history.md).
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
