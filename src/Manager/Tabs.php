@@ -101,7 +101,7 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function documents(array $filters): array
     {
-        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'deadline', 'page'])) + ['limit' => Operations::PAGE_LIMIT]));
+        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'deadline', 'changed', 'page'])) + ['limit' => Operations::PAGE_LIMIT]));
 
         // The only refusal of documents(): no documents table yet.
         if ($failure !== null && $failure->error !== 'refused') {

@@ -2,6 +2,7 @@
     $list = $data['list'] ?? null;
     $tone = ['issued' => 'is-ok', 'accepted' => 'is-ok', 'delivered' => 'is-ok', 'reported' => 'is-ok', 'rejected' => 'is-bad', 'failed' => 'is-bad', 'cancelled' => 'is-bad', 'unknown' => 'is-warn', 'pending' => 'is-warn'];
     $deadlineTone = ['warned' => 'is-warn', 'overdue' => 'is-bad', 'fulfilled' => 'is-ok'];
+    $observed = static fn (mixed $value): string => $value === null ? $ui->t('ui_observed_empty') : (is_array($value) ? $ui->money($value['amount_minor'], $value['currency']) : (string) $value);
 @endphp
 @if(!($data['installed'] ?? false))
     <p class="af-muted">{{ $ui->t('ui_documents_none') }}</p>
@@ -15,6 +16,7 @@
                 @foreach(['approaching', 'overdue'] as $filter)<option value="{{ $filter }}" @selected(($filters['deadline'] ?? '') === $filter)>{{ $ui->t('ui_deadline_filter_' . $filter) }}</option>@endforeach
             </select>
         </label>
+        <label><input type="checkbox" name="changed" value="1" @checked(($filters['changed'] ?? '') !== '')> {{ $ui->t('ui_documents_changed') }}</label>
         <button type="submit" class="af-btn is-plain">{{ $ui->t('ui_filter') }}</button>
         <a href="{{ $ui->url(['tab' => 'documents']) }}">{{ $ui->t('ui_reset') }}</a>
     </form>
@@ -35,6 +37,9 @@
                 @if($d['totals']) · {{ $ui->money($d['totals']['total']['amount_minor'], $d['totals']['total']['currency']) }}@endif
                 @foreach($d['statuses'] as $dimension => $status)
                     @if($status !== null)<span class="af-badge {{ $tone[$status] ?? '' }}" title="{{ $ui->t('ui_document_dimension_' . $dimension) }}">{{ $ui->t('ui_document_dimension_' . $dimension) }}: {{ $status }}</span>@endif
+                @endforeach
+                @foreach($d['observations'] as $o)
+                    @if($o['standing'])<span class="af-badge is-warn">{{ $ui->t('ui_observed_' . $o['kind']) }}</span>@endif
                 @endforeach
             </h3>
             <p class="af-small af-muted">
@@ -86,6 +91,7 @@
                 @foreach($d['orders'] as $o) {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $o['id']]) }}">{{ $o['id'] }}</a>@endforeach
                 @foreach($d['payments'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
                 @foreach($d['documents'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
+                @foreach($d['followed_by'] as $p) · {{ $ui->t('ui_document_followed_' . $p['relation']) }} {{ $p['kind'] }} <code>{{ $p['number'] ?? $p['id'] }}</code> ({{ $p['lifecycle'] }})@endforeach
                 @if($d['identifiers'] !== []) · {{ $ui->t('ui_document_identifiers') }}: @foreach($d['identifiers'] as $key => $value){{ $key }} <code>{{ $value }}</code> @endforeach @endif
             </p>
             @if(($d['links'] ?? []) !== [])<p class="af-small">{{ $ui->t('ui_document_open_in') }}: @include('aFina::manager.partials.links', ['links' => $d['links']])</p>@endif
@@ -123,6 +129,7 @@
                     </tbody>
                 </table>
             @endif
+            @if($d['issued_at'] !== null && !in_array('original', array_column($d['files'], 'role'), true))<p class="af-small"><span class="af-badge is-warn">{{ $ui->t('ui_document_no_original') }}</span></p>@endif
             @if($d['files'] !== [])
                 <table class="af-table">
                     <thead><tr><th>{{ $ui->t('ui_document_files') }}</th><th>{{ $ui->t('ui_type') }}</th><th>SHA-256</th><th class="num">{{ $ui->t('ui_size') }}</th><th></th></tr></thead>
@@ -133,11 +140,38 @@
                             <td><code class="af-small">{{ $f['mime'] }}</code></td>
                             <td><code class="af-small">{{ substr($f['sha256'], 0, 16) }}…</code></td>
                             <td class="num">{{ $f['size'] }}</td>
-                            <td>@if(!$f['available'])<span class="af-muted">{{ $ui->t('ui_document_erased') }}</span>@elseif($list['can_download'])<a href="{{ $ui->action('documents/file') }}?{{ http_build_query(['document' => $d['id'], 'file' => $f['id']]) }}">{{ $ui->t('ui_document_download') }}</a>@endif</td>
+                            <td>@if(!$f['available'])<span class="af-muted">{{ $ui->t('ui_document_erased') }}</span>@elseif($list['can_download'])<a href="{{ $ui->action('documents/file') }}?{{ http_build_query(['document' => $d['id'], 'file' => $f['id']]) }}">{{ $ui->t('ui_document_download') }}</a>@endif
+                                @if(in_array($f['stored'] ?? null, ['missing', 'unknown'], true)) <span class="af-badge {{ $f['stored'] === 'missing' ? 'is-bad' : 'is-warn' }}">{{ $ui->t('ui_document_file_' . $f['stored']) }}</span>@endif</td>
                         </tr>
                     @endforeach
                     </tbody>
                 </table>
+            @endif
+            @if($d['observations'] !== [])
+                <details open><summary class="af-small">{{ $ui->t('ui_document_observations') }}</summary>
+                    <p class="af-small af-muted">{{ $ui->t('ui_document_observations_note') }}</p>
+                    <table class="af-table">
+                        <thead><tr><th>{{ $ui->t('ui_observed_seen') }}</th><th>{{ $ui->t('ui_observed_what') }}</th><th>{{ $ui->t('ui_source') }}</th><th>{{ $ui->t('ui_observed_evidence') }}</th></tr></thead>
+                        <tbody>
+                        @foreach($d['observations'] as $o)
+                            <tr>
+                                <td class="af-small">{{ $ui->time($o['seen_at']) }}<br>{{ $ui->t('ui_observed_happened') }}: {{ $o['occurred_at'] === null ? $ui->t('ui_observed_not_told') : $ui->time($o['occurred_at']) }}</td>
+                                <td><span class="af-badge {{ $o['standing'] ? 'is-warn' : '' }}">{{ $ui->t('ui_observed_' . $o['kind']) }}</span>@if(!$o['applied']) <span class="af-small af-muted">{{ $ui->t('ui_document_late') }}</span>@endif
+                                    @if($o['kind'] === 'edited')
+                                        @foreach($o['data'] as $field => $value)<br><span class="af-small"><code>{{ $field }}</code>@if(array_key_exists('observed', $value)): {{ $ui->t('ui_observed_issued') }} {{ $observed($value['issued']) }}, {{ $ui->t('ui_observed_now') }} {{ $observed($value['observed']) }}@endif</span>@endforeach
+                                    @elseif($o['kind'] === 'file_replaced')
+                                        <br><span class="af-small">{{ $o['data']['role'] }}: {{ $ui->t('ui_observed_issued') }} <code>{{ substr($o['data']['issued_sha256'], 0, 16) }}…</code>, {{ $ui->t('ui_observed_now') }} <code>{{ substr($o['data']['sha256'], 0, 16) }}…</code></span>
+                                    @elseif($o['kind'] === 'followed')
+                                        <br><span class="af-small">{{ $ui->t('ui_document_followed_' . $o['data']['relation']) }} <code>{{ $o['data']['number'] ?? $o['data']['external_id'] }}</code></span>
+                                    @endif
+                                </td>
+                                <td class="af-small">{{ $o['source'] }}@if($o['actor'] ?? null) · {{ $o['actor'] }}@endif</td>
+                                <td class="af-small">@if($o['reason'] ?? null){{ $o['reason'] }} @endif @if($o['evidence_kind']){{ $o['evidence_kind'] }} @endif @if($o['evidence'])<code>{{ $o['evidence'] }}</code> @endif @if($o['reconciliation_id']){{ $ui->t('ui_observed_reconciliation') }} <code>{{ $o['reconciliation_id'] }}</code>@endif</td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </details>
             @endif
             @if($d['history'] !== [])
                 <details><summary class="af-small">{{ $ui->t('ui_document_history') }}</summary>

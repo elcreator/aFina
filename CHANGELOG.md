@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
+  documents again can record with `DocumentRegistry::observe()` that one was edited, voided, deleted, given another file or
+  followed by another document in its service, with source, time and evidence. The issued record and its files stay as issued, no
+  event is published and nothing issues a new document. The Documents tab shows the observations, filters by *Changed after
+  issue*, and says when aFina holds no original file or a stored file is missing on the disk. `afina.document.list` gives them too, without persons and reasons.
+  Optional: packages that do not call it work as before. Upgrade note: run the migrations (one new table).
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed

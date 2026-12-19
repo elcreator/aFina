@@ -1,0 +1,48 @@
+<?php
+
+use Elcreator\aFina\Database\IdentityCollation;
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * What was seen of an issued legal document later, where its service keeps it (Documents\ObservationStore). Rows are only
+ * added; an erasure blanks the reason and the actor. The document itself never takes a value from here.
+ */
+return new class extends Migration {
+    public function up(): void
+    {
+        if (Schema::hasTable('afina_document_observations')) {
+            return;
+        }
+
+        $driver = Schema::getConnection()->getDriverName();
+
+        Schema::create('afina_document_observations', function (Blueprint $table) use ($driver) {
+            $table->bigIncrements('id');
+            $table->char('uuid', 36)->unique();
+            $table->unsignedBigInteger('document_id');
+            $table->string('aspect', 16); // content|state|file|follower
+            IdentityCollation::apply($table->string('subject', 191), $driver)->default(''); // the file's role, the follower's external id
+            $table->string('kind', 16);
+            $table->json('data');
+            $table->string('source', 64);
+            $table->string('actor', 64)->nullable();
+            $table->string('reason', 500)->nullable();
+            $table->string('evidence_kind', 32)->nullable();
+            $table->string('evidence', 191)->nullable();
+            $table->char('reconciliation_id', 36)->nullable(); // uuid of an afina_reconciliations row
+            $table->dateTime('seen_at', 3); // UTC, when the package read it
+            $table->dateTime('occurred_at', 3)->nullable(); // UTC, as the service says; NULL: not told
+            $table->boolean('applied')->default(true); // false: read before a later one that is recorded already
+            $table->dateTime('created_at', 3);
+
+            $table->index(['document_id', 'aspect', 'id'], 'afina_document_observations_document');
+        });
+    }
+
+    public function down(): void
+    {
+        // Intentionally empty: evidence of legal documents is never dropped by a rollback.
+    }
+};

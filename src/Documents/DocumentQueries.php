@@ -119,6 +119,23 @@ final class DocumentQueries
     }
 
     /**
+     * What was seen later of a document in the service that keeps it, in the order it was recorded: never the issued
+     * content, which is the document itself. `standing` marks what differs now.
+     *
+     * @return list<RecordedObservation>
+     */
+    public function observations(string $id): array
+    {
+        if (!$this->installed()) {
+            return [];
+        }
+
+        $documentId = $this->db()->table('afina_documents')->where('uuid', $id)->value('id');
+
+        return $documentId === null ? [] : ObservationStore::forDocuments($this->db(), [(int) $documentId])[(int) $documentId] ?? [];
+    }
+
+    /**
      * The deadlines of a document with where each stands (WatchedDeadline), the earliest end first.
      *
      * @return list<WatchedDeadline>
