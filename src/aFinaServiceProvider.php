@@ -41,6 +41,7 @@ use Elcreator\aFina\Documents\DocumentRetention;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerReviews;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
@@ -287,9 +288,11 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(DocumentQueries::class),
         ));
         $this->app->singleton(IssuerRegistry::class);
+        $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
             $app->make(IssuerRegistry::class),
-            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'),
+            static fn (string $environment) => $app->make(IssuerRuleStore::class)->setting($environment),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryOperations::class),
             $app->make(CheckpointRepository::class),

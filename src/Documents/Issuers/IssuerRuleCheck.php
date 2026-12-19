@@ -1,0 +1,215 @@
+<?php
+
+namespace Elcreator\aFina\Documents\Issuers;
+
+/**
+ * What a correct list of rules may still get wrong, for the manager's warnings: rules no order reaches and buyers no
+ * rule matches. Looks at the rules only, not at what a service refuses.
+ */
+final class IssuerRuleCheck
+{
+    /** The service of the rule was already offered every order the rule matches. */
+    public const COVERED = 'covered';
+    /** `country` and `billing_country` name different countries. */
+    public const CONTRADICTS = 'contradicts';
+
+    /** Stands for every value no rule names; no real fact is empty. */
+    private const OTHER = '';
+
+    /** Combinations looked at; a list beyond it gets no warnings. */
+    private const MAX_COMBINATIONS = 20000;
+
+    /**
+     * Rules that decide nothing. A rule of another service does not count: it may refuse the order.
+     *
+     * @param list<array{match: array<string, list<string>>, provider: string}> $rules
+     * @return array<int, string> COVERED or CONTRADICTS by index of the rule
+     */
+    public static function unreached(array $rules): array
+    {
+        $out = [];
+
+        foreach ($rules as $index => $rule) {
+            $match = $rule['match'];
+
+            if (isset($match['country'], $match['billing_country']) && !in_array([IssuerRules::ANY], [$match['country'], $match['billing_country']], true)
+                && array_intersect($match['country'], $match['billing_country']) === []) {
+                $out[$index] = self::CONTRADICTS;
+
+                continue;
+            }
+
+            $earlier = array_filter(array_slice($rules, 0, $index), static fn (array $r) => $r['provider'] === $rule['provider']);
+
+            if ($earlier === [] || array_product(array_map('count', $match)) > self::MAX_COMBINATIONS) {
+                continue;
+            }
+
+            foreach (self::product($match) as $values) {
+                if (array_filter($earlier, static fn (array $r) => self::offers($r['match'], $values)) === []) {
+                    continue 2;
+                }
+            }
+
+            $out[$index] = self::COVERED;
+        }
+
+        return $out;
+    }
+
+    /**
+     * The buyers no rule matches, by country of the payer.
+     *
+     * @param list<array{match: array<string, list<string>>, provider: string}> $rules
+     * @param bool $single one service issues, so without rules it gets every order
+     * @param array{rules: list<array{match: array<string, list<string>>, provider: string}>, single: bool}|null $before only buyers these
+     *        rules did match
+     * @return list<array{countries: list<string>, others: bool, any: bool, partly: bool, example: array<string, list<string>>}> `others`: also
+     *         every country no rule names; `any`: no rule names a country; `partly`: only some orders, such as `example`
+     *         (an empty list there: any value no rule names)
+     */
+    public static function gaps(array $rules, bool $single, ?array $before = null): array
+    {
+        $dimensions = self::dimensions([...$rules, ...($before['rules'] ?? [])]);
+
+        if (array_product(array_map('count', $dimensions)) > self::MAX_COMBINATIONS) {
+            return [];
+        }
+
+        $gaps = [];
+
+        foreach ($dimensions['country'] as $countries) {
+            $open = [];
+            $new = false;
+            $total = 0;
+
+            foreach (self::product(['country' => [$countries]] + $dimensions) as $classes) {
+                $facts = array_map(static fn (array $class) => $class[0], $classes);
+                $facts['billing_country'] = $facts['country'];
+                $total++;
+
+                if (!self::matched($rules, $single, $facts)) {
+                    $open[] = $classes;
+                    $new = $new || $before === null || self::matched($before['rules'], $before['single'], $facts);
+                }
+            }
+
+            if (!$new) {
+                continue;
+            }
+
+            $partly = count($open) < $total;
+            $example = $partly ? array_filter($open[0], static fn (string $field) => $field !== 'country' && count($dimensions[$field]) > 1, ARRAY_FILTER_USE_KEY) : [];
+            $example = array_map(static fn (array $class) => in_array(self::OTHER, $class, true) ? [] : $class, $example);
+            $key = json_encode($example) . ($partly ? '' : '!');
+            $gaps[$key] ??= ['countries' => [], 'others' => false, 'any' => count($dimensions['country']) === 1, 'partly' => $partly, 'example' => $example];
+            $gaps[$key]['countries'] = [...$gaps[$key]['countries'], ...array_values(array_diff($countries, [self::OTHER]))];
+            $gaps[$key]['others'] = $gaps[$key]['others'] || in_array(self::OTHER, $countries, true);
+        }
+
+        return array_values($gaps);
+    }
+
+    /** @param array<string, string> $facts all of them known */
+    private static function matched(array $rules, bool $single, array $facts): bool
+    {
+        if ($rules === []) {
+            return $single;
+        }
+
+        foreach ($rules as $rule) {
+            if (IssuerRules::matches($rule['match'], $facts) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Per fact, the values the rules tell apart: two countries every rule treats alike are one class.
+     *
+     * @return array<string, list<list<string>>>
+     */
+    private static function dimensions(array $rules): array
+    {
+        $out = [];
+
+        foreach (['country' => ['country', 'billing_country'], 'delivery_country' => ['delivery_country'], 'buyer' => ['buyer'],
+            'currency' => ['currency'], 'domain' => ['domain']] as $fact => $fields) {
+            $named = [];
+
+            foreach ($rules as $rule) {
+                foreach ($fields as $field) {
+                    $named = [...$named, ...($rule['match'][$field] ?? [])];
+                }
+            }
+
+            $values = $fact === 'buyer' ? [IssuerRules::BUSINESS, IssuerRules::CONSUMER] : [...array_diff(array_unique($named), [IssuerRules::ANY]), self::OTHER];
+            $classes = [];
+
+            foreach ($values as $value) {
+                $signature = '';
+
+                foreach ($rules as $rule) {
+                    foreach ($fields as $field) {
+                        $signature .= IssuerRules::matches(array_intersect_key($rule['match'], [$field => true]), [$field => $value]) === true ? '1' : '0';
+                    }
+                }
+
+                $classes[$signature][] = $value;
+            }
+
+            $out[$fact] = array_values($classes);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Whether an earlier rule stops every order with these values: it matches them, or waits for a value they lack.
+     *
+     * @param array<string, list<string>> $match
+     * @param array<string, string> $values one per condition of the later rule
+     */
+    private static function offers(array $match, array $values): bool
+    {
+        foreach ($match as $field => $allowed) {
+            // With rules an order always has `country`: the payer's, or the delivery one, for which a `billing_country` rule waits.
+            $value = $values[$field] ?? match ($field) {
+                'country' => $values['billing_country'] ?? null,
+                'billing_country' => $values['country'] ?? null,
+                default => null,
+            };
+
+            if ($allowed !== [IssuerRules::ANY] && !($field === 'buyer' && count($allowed) === 2) && !in_array($value, $allowed, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @template T
+     * @param array<string, list<T>> $lists
+     * @return \Generator<array<string, T>>
+     */
+    private static function product(array $lists): \Generator
+    {
+        if ($lists === []) {
+            yield [];
+
+            return;
+        }
+
+        $field = array_key_first($lists);
+        $values = array_shift($lists);
+
+        foreach ($values as $value) {
+            foreach (self::product($lists) as $rest) {
+                yield [$field => $value] + $rest;
+            }
+        }
+    }
+}

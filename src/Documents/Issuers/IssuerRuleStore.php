@@ -1,0 +1,203 @@
+<?php
+
+namespace Elcreator\aFina\Documents\Issuers;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Security\SecretMask;
+use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+
+/**
+ * The rules for who issues invoices, per environment. An environment uses its list from the database when it has one,
+ * also an empty one, else the list of the config file (`document_issuers.rules`); the two are never mixed. save() is
+ * the only place that writes rules. Nothing is cached: a long-running worker has to see a change.
+ */
+final class IssuerRuleStore
+{
+    public const ACTIONS = ['add', 'change', 'move', 'delete', 'copy', 'reset'];
+    public const MAX_RULES = 200;
+
+    private const TABLE = 'afina_document_issuer_rules';
+    private const CHANGES = 'afina_document_issuer_rule_changes';
+
+    private bool $installed = false;
+    private LoggerInterface $logger;
+
+    /** @param \Closure(): mixed $config reads `document_issuers.rules` */
+    public function __construct(private IssuerRegistry $registry, private \Closure $config, ?LoggerInterface $logger = null, private ?string $connection = null)
+    {
+        $this->logger = $logger ?? new NullLogger();
+    }
+
+    /** The rules the environment uses now, by environment, for IssuerRules::fromConfig(). */
+    public function setting(string $environment): mixed
+    {
+        $row = $this->row($environment);
+
+        return $row === null || $row->rules === null ? ($this->config)() : [$environment => self::decoded($row->rules)];
+    }
+
+    /** The rules the environment uses now. */
+    public function rules(string $environment): IssuerRules
+    {
+        return $this->read($this->setting($environment), $environment);
+    }
+
+    /** The rules of the config file, used or not. */
+    public function configured(string $environment): IssuerRules
+    {
+        return $this->read(($this->config)(), $environment);
+    }
+
+    /** @return array{own: bool, revision: int, updated_by: ?string, updated_at: ?Carbon} `own`: the environment does not use the config file */
+    public function state(string $environment): array
+    {
+        $row = $this->row($environment);
+
+        return [
+            'own' => $row !== null && $row->rules !== null,
+            'revision' => (int) ($row->revision ?? 0),
+            'updated_by' => $row?->updated_by,
+            'updated_at' => $row?->updated_at === null ? null : Carbon::parse((string) $row->updated_at),
+        ];
+    }
+
+    /**
+     * The last changes, the newest first.
+     *
+     * @return list<array{revision: int, action: string, before: mixed, after: mixed, actor: string, reason: string, at: ?Carbon}> a list is
+     *         null where the config file was used
+     */
+    public function changes(string $environment, int $limit = 10): array
+    {
+        if (!$this->installed()) {
+            return [];
+        }
+
+        $list = static fn (?string $json) => $json === null ? null : self::decoded($json);
+
+        return $this->db()->table(self::CHANGES)->where('environment', $environment)->orderByDesc('revision')->limit($limit)->get()
+            ->map(static fn (object $r) => ['revision' => (int) $r->revision, 'action' => (string) $r->action, 'before' => $list($r->rules_before),
+                'after' => $list($r->rules_after), 'actor' => (string) $r->actor_id, 'reason' => (string) $r->reason,
+                'at' => $r->created_at === null ? null : Carbon::parse((string) $r->created_at)])->values()->all();
+    }
+
+    /**
+     * Replaces the list of an environment, records who, when, why and what it was, and has the waiting orders decided
+     * again. A mistake that was not there before is refused; one that was may stay, so a list with two can be mended
+     * one by one (until then it decides nothing, IssuerRules::$errors).
+     *
+     * @param list<mixed>|null $rules null: the environment uses the config file again
+     * @param int $expectedRevision the revision the change was made from, 0 for the first one
+     * @param string $action one of ACTIONS
+     * @param string $actor `manager:5`, ...
+     * @return int deliveries woken
+     * @throws \InvalidArgumentException for a wrong rule
+     * @throws IssuerException when somebody changed the rules meanwhile, or the migrations have not run
+     */
+    public function save(string $environment, ?array $rules, int $expectedRevision, string $action, string $actor, string $reason): int
+    {
+        $actor = trim($actor);
+
+        if (!in_array($environment, ['live', 'test'], true) || !in_array($action, self::ACTIONS, true) || $actor === '' || strlen($actor) > 64) {
+            throw new \InvalidArgumentException('A change of the rules needs live or test, an action and an operator id of 1 to 64 bytes.');
+        }
+
+        if ($rules !== null && (!array_is_list($rules) || count($rules) > self::MAX_RULES)) {
+            throw new \InvalidArgumentException('The rules are a list of at most ' . self::MAX_RULES . '.');
+        }
+
+        if (!$this->installed()) {
+            throw new IssuerException('Run the aFina migrations first.');
+        }
+
+        $db = $this->db();
+        $db->transaction(function () use ($db, $environment, $rules, $expectedRevision, $action, $actor, $reason) {
+            $now = Carbon::now();
+            // A row to lock for the first change; a refusal below rolls it back.
+            $db->table(self::TABLE)->insertOrIgnore(['environment' => $environment, 'revision' => 0, 'created_at' => $now, 'updated_at' => $now]);
+            $row = $db->table(self::TABLE)->where('environment', $environment)->lockForUpdate()->first();
+
+            if ((int) $row->revision !== $expectedRevision) {
+                throw new IssuerException('Somebody changed the rules meanwhile. Nothing was saved.');
+            }
+
+            $before = $this->read($row->rules === null ? ($this->config)() : [$environment => self::decoded($row->rules)], $environment);
+            $after = $rules === null ? $this->configured($environment) : $this->read([$environment => $rules], $environment);
+            self::assertNoNewMistake($before, $after);
+            // As IssuerRules reads them, so the stored list has one spelling.
+            $stored = $rules === null ? null : self::encoded(array_column($after->entries, 'rule'));
+            $db->table(self::TABLE)->where('environment', $environment)->update(['rules' => $stored, 'revision' => $expectedRevision + 1, 'updated_by' => $actor, 'updated_at' => $now]);
+            $db->table(self::CHANGES)->insert([
+                'id' => (string) Str::uuid(),
+                'environment' => $environment,
+                'revision' => $expectedRevision + 1,
+                'action' => $action,
+                'rules_before' => $row->rules,
+                'rules_after' => $stored,
+                'actor_id' => $actor,
+                'reason' => trim($reason) === '' ? null : SecretMask::redact(trim($reason), 500),
+                'created_at' => $now,
+            ]);
+        }, 3);
+
+        try {
+            return Parking::wakeKey($db, DocumentIssuers::rulesSubject($environment)->key(), Carbon::now());
+        } catch (\Throwable $e) {
+            // The rules are stored; DocumentIssuers::refresh() sees the change within a minute.
+            $this->logger->warning('aFina could not wake the deliveries that wait for a document issuer.', ['exception' => $e::class]);
+
+            return 0;
+        }
+    }
+
+    public function installed(): bool
+    {
+        return $this->installed = $this->installed || $this->db()->getSchemaBuilder()->hasTable(self::TABLE);
+    }
+
+    private static function assertNoNewMistake(IssuerRules $before, IssuerRules $after): void
+    {
+        if ($after->errors !== [] && $after->entries === []) {
+            throw new \InvalidArgumentException(implode('; ', $after->errors));
+        }
+
+        $known = array_map(self::encoded(...), array_column(array_filter($before->entries, static fn (array $e) => $e['error'] !== null), 'rule'));
+
+        foreach ($after->entries as $index => $entry) {
+            if ($entry['error'] !== null && !in_array(self::encoded($entry['rule']), $known, true)) {
+                throw new \InvalidArgumentException('Rule ' . ($index + 1) . ": {$entry['error']}.");
+            }
+        }
+    }
+
+    private function read(mixed $setting, string $environment): IssuerRules
+    {
+        return IssuerRules::fromConfig($setting, $environment, array_keys($this->registry->all()));
+    }
+
+    /** What cannot be read is a mistake in the rules, never "no rules of its own". */
+    private static function decoded(string $json): mixed
+    {
+        return json_decode($json, true) ?? 'unreadable';
+    }
+
+    private static function encoded(mixed $value): string
+    {
+        return (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    }
+
+    private function row(string $environment): ?object
+    {
+        return $this->installed() ? $this->db()->table(self::TABLE)->where('environment', $environment)->first() : null;
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection($this->connection);
+    }
+}
