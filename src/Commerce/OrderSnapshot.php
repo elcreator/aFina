@@ -108,7 +108,9 @@ final readonly class OrderSnapshot
             return is_string($country) ? Countries::code($country) : null;
         }
 
-        return Countries::code($this->billingAddress?->country ?? $this->billingAddress?->countryText);
+        $payer = $this->billingAddress;
+
+        return $payer === null ? null : Countries::code($payer->country ?? $payer->countryText);
     }
 
     /**

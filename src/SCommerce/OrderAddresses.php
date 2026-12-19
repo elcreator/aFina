@@ -5,6 +5,7 @@ namespace Elcreator\aFina\SCommerce;
 use Carbon\Carbon;
 use Elcreator\aFina\Addresses\OrderAddressWriter;
 use Elcreator\aFina\Commerce\NotFoundException;
+use Illuminate\Database\Eloquent\Model;
 
 /** Writes the payer's address into `user_info.address` of an sCommerce order, with a manager note about it. */
 final class OrderAddresses implements OrderAddressWriter
@@ -24,7 +25,7 @@ final class OrderAddresses implements OrderAddressWriter
         $this->adapter->orders()->getConnection()->transaction(function () use ($localId, $fields, $actor): void {
             $order = $this->adapter->orders()->whereKey($localId)->lockForUpdate()->first();
 
-            if ($order === null || $order->getAttribute('deleted_at') !== null) {
+            if (!$order instanceof Model || $order->getAttribute('deleted_at') !== null) {
                 throw new NotFoundException("sCommerce order {$localId} does not exist.");
             }
 

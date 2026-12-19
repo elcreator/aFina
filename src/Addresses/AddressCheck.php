@@ -19,7 +19,7 @@ final class AddressCheck
     /** @return list<string> the fields the address lacks, in the order of FIELDS; empty when it is complete */
     public static function missing(?PostalAddress $address): array
     {
-        $country = $address?->country ?? Countries::code($address?->countryText);
+        $country = $address === null ? null : $address->country ?? Countries::code($address->countryText);
 
         return array_values(array_filter(self::FIELDS, static fn (string $field) => match ($field) {
             self::COUNTRY => !Countries::has($country),

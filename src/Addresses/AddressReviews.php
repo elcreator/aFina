@@ -248,7 +248,9 @@ final class AddressReviews implements ResolvesWithActionInputs
             $address = (array) ($order['billing_address'] ?? []);
             $text = static fn (string $key): ?string => is_scalar($address[$key] ?? null) ? (string) $address[$key] : null;
             $missing = AddressCheck::missing(new PostalAddress(line1: $text('line1'), city: $text('city'), postcode: $text('postcode'),
-                country: PostalAddress::codeIn($text('country')), countryText: $text('country_text')));
+                
+                // Read again: an order from before the update is stored without the code of a country written as text.
+                country: Countries::fromProfile($text('country_text')) ?? Countries::code($text('country'))));
             $missing !== [] && $incomplete[] = $order;
 
             foreach ($missing as $field) {

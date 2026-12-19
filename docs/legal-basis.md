@@ -40,8 +40,8 @@ that person is established, has a permanent address or usually resides (Directiv
 - **One item for small sellers.** Article 24b, second paragraph (added by Implementing Regulation (EU) 2017/2459): while
   such supplies from one member state do not exceed EUR 100 000 without VAT in the current and the preceding calendar
   year, one item is enough, "provided by a person involved in the supply of the services other than the supplier or the
-  customer", from points (a) to (e) of Article 24f. An address the buyer types in is not such an item by itself; a
-  payment provider's answer can be.
+  customer", from points (a) to (e) of Article 24f. Whether a payment
+  provider's answer about the card or account is such an item is `unverified`: ask your accountant.
 - **What it means for a shop:** the billing address that aFina requires is one item. A shop that sells digital services
   to consumers in other member states needs a second one, or one from a third party under the threshold. aFina does not
   collect, compare or store it, so keep it elsewhere, for example in the payment provider's records.

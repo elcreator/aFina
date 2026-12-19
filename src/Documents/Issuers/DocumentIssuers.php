@@ -159,6 +159,7 @@ final class DocumentIssuers
      * @param string $reason kept in the audit; empty when the operator gave none
      * @param bool $openOnly only while the order is undecided (a review)
      * @throws IssuerException
+     * @throws \InvalidArgumentException for a bad operator id
      */
     public function assign(OrderIdentity $order, string $provider, string $actor, string $reason, bool $openOnly = false): IssuerAssignment
     {

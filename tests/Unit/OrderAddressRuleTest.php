@@ -271,14 +271,6 @@ it('gives no first document to an order without a country, also with one service
         ->and($this->issuers->claim(afinaStreetless('43'), 'fakturoid')->isMine())->toBeTrue();
 });
 
-function afinaStreetless(string $id): OrderSnapshot
-{
-    $order = (new ReflectionClass(OrderSnapshot::class))->getConstructor()->getParameters();
-    $from = afinaIssuerOrder($id);
-
-    return new OrderSnapshot(...array_map(static fn ($p) => $p->getName() === 'billingAddress' ? new PostalAddress(country: 'SK') : $from->{$p->getName()}, $order));
-}
-
 it('gives no first document to an order without the complete address while every order needs one', function () {
     $decision = $this->issuers->claim(afinaStreetless('42'), 'fakturoid');
 
@@ -389,10 +381,18 @@ it('warns with what the newest orders lack until the owner switches the rule on'
             'last_fingerprint' => $order->fingerprint(), 'last_snapshot' => json_encode($snapshot)]);
     }
 
+    // Read in before the update: complete, with the country as the shop stored it.
+    foreach (['8' => ['Slovakia', null], '9' => ['189', null], '10' => ['uk', 'UK']] as $id => [$text, $code]) {
+        $old = afinaIssuerOrder((string) $id)->toArray();
+        $old['billing_address'] = ['country' => $code, 'country_text' => $text] + $old['billing_address'];
+        DB::table('afina_source_state')->insert(['source' => 'scommerce', 'environment' => 'test', 'local_type' => 'order', 'local_id' => $id, 'revision' => 1,
+            'last_fingerprint' => str_repeat('0', 71), 'last_snapshot' => json_encode(['created_at' => '2027-01-01T09:00:00.000Z'] + $old)]);
+    }
+
     $review = $this->reviews->open(1)[0];
 
     expect($review)->toMatchObject(['id' => 'rule', 'code' => 'ADDRESS_RULE_OFF', 'closableBy' => 'actions_only'])
-        ->and($review->details)->toBe(['newest_orders' => 3, 'without_address' => 2, 'without_country' => 1, 'without_street' => 2, 'without_city' => 2, 'without_postcode' => 1,
+        ->and($review->details)->toBe(['newest_orders' => 6, 'without_address' => 2, 'without_country' => 1, 'without_street' => 2, 'without_city' => 2, 'without_postcode' => 1,
             'last_without_address' => 'order 3, 2027-01-13T09:00:00.000Z'])
         ->and($review->actions[0]->needsConfirm)->toBeTrue()
         ->and(fn () => $this->reviews->dismiss('rule', 'manager:5', ''))->toThrow(ReviewException::class);

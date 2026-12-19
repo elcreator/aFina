@@ -113,6 +113,15 @@ function afinaIssuerOrder(string $id = '42', ?string $country = 'SK', string $bu
         deliveryRequired: $delivery, domain: $domain);
 }
 
+/** The same order with only the payer's country. */
+function afinaStreetless(string $id): OrderSnapshot
+{
+    $order = (new ReflectionClass(OrderSnapshot::class))->getConstructor()->getParameters();
+    $from = afinaIssuerOrder($id);
+
+    return new OrderSnapshot(...array_map(static fn ($p) => $p->getName() === 'billingAddress' ? new PostalAddress(country: 'SK') : $from->{$p->getName()}, $order));
+}
+
 function afinaIssuerIdentity(string $id = '42', string $environment = 'test'): OrderIdentity
 {
     return new OrderIdentity($environment, 'scommerce', $id);

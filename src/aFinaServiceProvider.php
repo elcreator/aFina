@@ -360,7 +360,8 @@ class aFinaServiceProvider extends ServiceProvider
     /** Every order needs the payer's address: one check for checkout, payments and documents of all order sources. */
     private function registerAddresses(): void
     {
-        $orders = static fn () => $this->app->bound(Commerce\OrderProviderInterface::class) ? $this->app->make(Commerce\OrderProviderInterface::class) : null;
+        $app = $this->app;
+        $orders = static fn () => $app->bound(Commerce\OrderProviderInterface::class) ? $app->make(Commerce\OrderProviderInterface::class) : null;
         $this->app->singletonIf(Commerce\OrderSources::class);
         $this->app->singleton(Addresses\AddressRule::class);
         $this->app->singleton(Addresses\AddressRequests::class);

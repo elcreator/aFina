@@ -116,7 +116,7 @@ final readonly class IssuerRules
         $delivery = $order->deliveryCountry();
         $billing = $order->billingAddress;
         // A payer's country the shop stored as free text is still the payer's: the delivery country would be a guess.
-        $stored = $billing?->country ?? $billing?->countryText;
+        $stored = $billing === null ? null : $billing->country ?? $billing->countryText;
         $country = trim((string) $stored) !== '' ? Countries::code($stored) : $delivery;
         $domain = strtolower(trim((string) $order->domain));
 
