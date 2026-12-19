@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Console;
 
+use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingHistory;
 use Illuminate\Console\Command;
@@ -12,8 +13,6 @@ use Illuminate\Console\Command;
  */
 class SettingsActivateCommand extends Command
 {
-    use WaitsForSecret;
-
     protected $signature = 'afina:settings:activate';
 
     protected $description = 'Apply planned changes of accounting settings that are due, and record changes made outside aFina.';
@@ -27,7 +26,12 @@ class SettingsActivateCommand extends Command
         }
 
         $report = $changes->activateDue();
-        $changes->observe();
+
+        // Reading connections needs the key; Overview and health report a missing one.
+        if (Crypt::isConfigured()) {
+            $changes->observe();
+        }
+
         $this->info(sprintf('[afina:settings:activate] applied %d, waiting for review %d.', count($report['applied']), count($report['review'])));
 
         return self::SUCCESS;

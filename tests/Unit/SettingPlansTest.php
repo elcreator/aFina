@@ -234,12 +234,17 @@ it('keeps environments apart and asks outside transactions', function () {
 it('runs from the command and from the delivery run', function () {
     afinaDecide([new SettingProposal($this->tax, 'S23')], $this->newYear);
     Carbon::setTestNow('2027-01-01 08:00:00');
+    $c = afinaFakeConnection();
+    DB::table('afina_connections')->update(['config' => '{"base_url":"https://moved.example.test"}']);
+    putenv('AFINA_SECRET=' . Elcreator\aFina\Security\Crypt::generateKey());
     [$code, $text] = afinaRunCommand(new SettingsActivateCommand(), [], afinaSettings(), afinaSettingHistory());
+    putenv('AFINA_SECRET');
     afinaDecide([new SettingProposal($this->tax, 'S5')], EffectiveDate::on('2027-02-01', 'Europe/Bratislava'));
     Carbon::setTestNow('2027-02-01 08:00:00');
     $worker = new Elcreator\aFina\Delivery\DeliveryWorker(new Elcreator\aFina\Events\SubscriptionRegistry(), new Elcreator\aFina\Outbox\EventStore(),
         Elcreator\aFina\Delivery\Backoff::fromConfig([]), new Elcreator\aFina\Delivery\Heartbeat());
     afinaRunCommand(new Elcreator\aFina\Console\DeliverCommand(), [], $worker, afinaSettings());
 
-    expect([$code, $text])->toBe([0, '[afina:settings:activate] applied 1, waiting for review 0.'])->and(($this->taxCode)())->toBe('S5');
+    expect([$code, $text])->toBe([0, '[afina:settings:activate] applied 1, waiting for review 0.'])->and(($this->taxCode)())->toBe('S5')
+        ->and(afinaSettingHistory()->latest(ConnectionSettingKind::key($c))->value)->toBe(['base_url' => 'https://moved.example.test']);
 });

@@ -201,7 +201,7 @@ it('skips the scheduled Finance runs with one line while no key is configured', 
         ->and($output)->toContain('skipped: no encryption key is configured')->toContain('php artisan afina:secret:create');
 })->with(['receipts' => [ProcessReceiptsCommand::class], 'recover' => [RecoverCommand::class]]);
 
-it('applies planned settings and delivers without a key, and skips the comparison of connections', function () {
+it('applies planned settings and delivers without a key, and compares no connections', function () {
     Illuminate\Support\Carbon::setTestNow('2026-12-31 10:00:00');
     $app = afinaSecretApp($this->file);
     $changes = $app->make(Elcreator\aFina\Settings\SettingChanges::class);
@@ -210,12 +210,12 @@ it('applies planned settings and delivers without a key, and skips the compariso
     $changes->apply($plan, $changes->preview($plan, $day)->token, 'manager:5', null, $day);
     Illuminate\Support\Carbon::setTestNow('2027-01-01 10:00:00');
     [$code] = afinaSecretRun($app, new Elcreator\aFina\Console\DeliverCommand());
-    $skipped = afinaSecretRun($app, new Elcreator\aFina\Console\SettingsActivateCommand());
+    $run = afinaSecretRun($app, new Elcreator\aFina\Console\SettingsActivateCommand());
     Illuminate\Support\Carbon::setTestNow();
 
     expect($code)->toBe(0)
         ->and(Illuminate\Support\Facades\DB::table('afina_mappings')->value('target_value'))->toBe('"S23"')
-        ->and($skipped[0])->toBe(0)->and($skipped[1])->toContain('skipped: no encryption key');
+        ->and($run)->toBe([0, '[afina:settings:activate] applied 0, waiting for review 0.']);
 });
 
 it('runs the scheduled Finance runs once a key is there', function () {
