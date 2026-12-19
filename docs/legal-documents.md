@@ -4,7 +4,8 @@ Packages that issue legal documents (an efaktura.sk invoice sent through Peppol,
 an ERP invoice) record them in aFina with `Documents\DocumentRegistry`, so the shop, the manager and other
 packages see one history per document. aFina builds, numbers and validates nothing itself: it keeps what the
 issuing package reports and refuses to let issued evidence change. See
-[Recording legal documents](integration/accounting-erp.md#recording-legal-documents) for the calls.
+[Recording legal documents](integration/accounting-erp.md#recording-legal-documents) for the calls. Which package issues the
+documents of an order when several are installed: [One invoicing service per order](document-issuers.md).
 
 - **Issued evidence is frozen.** A document is found again by provider, connection, environment and the issuing
   system's id, so recording the same report twice changes nothing. Once issued, its content (issuer, jurisdiction,
@@ -29,7 +30,7 @@ issuing package reports and refuses to let issued evidence change. See
   `refund`) and documents. Legal dates (issue, supply, tax point, payment) are calendar dates in the issuer's time
   zone, never cut from a UTC time. Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
   and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
-  method). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  method; other events and rates: [Foreign exchange](foreign-exchange.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
   and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
   (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
   falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,

@@ -12,7 +12,10 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 4. Call the service through recoverable operations: [Operations with an external service](#operations-with-an-external-service).
 5. Remember what you created there: [Mappings](#mappings) and [External references](#external-references).
 6. Read orders: [Reading orders](#reading-orders).
-7. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
+8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+9. Record the exchange rates of amounts in another currency: [Recording exchange rates](#recording-exchange-rates).
+10. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 
@@ -647,6 +650,112 @@ foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
   dated at the end of the last day. aFina sends no e-mail: an alert is your subscriber's choice.
 
 
+## Recording exchange rates
+
+When an amount is valued in another currency, tell aFina with `Fx\FxRegistry` beside what you already do (see
+[Foreign exchange](../foreign-exchange.md)). It is optional: a connector that does not call it works as before.
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentFee;
+use Elcreator\aFina\Fx\ExchangeRate;
+use Elcreator\aFina\Fx\FxEntry;
+use Elcreator\aFina\Fx\FxQueries;
+use Elcreator\aFina\Fx\FxRegistry;
+
+$registry = app(FxRegistry::class);
+$order = Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId]);
+
+// 1. The invoice: USD 100 booked at EUR 90, with the rate as the accounting system quotes it.
+$invoice = $registry->record(new FxEntry(
+    provider: 'zoho',
+    environment: 'live',
+    purpose: FxEntry::DOCUMENT,
+    eventKey: 'invoice:' . $zohoInvoiceId,   // the same key on every retry
+    original: new Money(10000, 'USD'),
+    currency: 'EUR',
+    value: new Money(9000, 'EUR'),           // null when the source tells none; never a guess
+    rate: new ExchangeRate('USD', 'EUR', '0.9', 'zoho_invoice', '2027-01-15'),
+    connectionId: $connection->id(),
+    documentId: $documentId,
+    orders: [$order],
+    asOf: $lastModified,                     // orders two reports; without it a value that returns is taken for a retry
+));
+
+// 2. In the payment provider's package: what the payout was worth. It knows its payment and no invoice.
+$registry->record(new FxEntry(
+    provider: 'stripe',
+    environment: 'live',
+    purpose: FxEntry::SETTLEMENT,
+    eventKey: 'balance_transaction:' . $transactionId,
+    original: new Money(10000, 'USD'),
+    currency: 'EUR',
+    value: new Money(9200, 'EUR'),
+    fees: [new PaymentFee(new Money(300, 'EUR'))],   // [] for no fees, null when nobody told
+    net: new Money(8900, 'EUR'),
+    paymentId: $paymentId,
+    orders: [$order],
+));
+
+// 3. In the accounting connector, which knows the invoices: one PAYMENT entry per invoice the payment covers.
+$settlement = array_values(array_filter(app(FxQueries::class)->forPayment($paymentId, 'live'),
+    fn ($entry) => $entry->purpose === FxEntry::SETTLEMENT && $entry->currency === 'EUR'))[0] ?? null;
+
+if ($settlement?->ready() !== true) {
+    return $parkOnTheOrder;                          // the provider's entry wakes it; recording now would ask an operator
+}
+
+$payment = $registry->record(new FxEntry(
+    provider: 'zoho',
+    environment: 'live',
+    purpose: FxEntry::PAYMENT,
+    eventKey: "payment:{$paymentId}:invoice:{$zohoInvoiceId}",
+    original: new Money(10000, 'USD'),               // the part of the payment this invoice gets
+    currency: 'EUR',
+    value: $settlement->valued(),                    // its share, when the payment covers more
+    connectionId: $connection->id(),
+    settles: $invoice->id,
+    differenceBy: FxEntry::BY_CONNECTOR,             // BY_ERP when the accounting system calculates it
+    paymentId: $paymentId,
+    orders: [$order],
+));
+
+// 4. Post only what is ready and yours: a gain of EUR 2, apart from the fee.
+$post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->postable() : null;
+```
+
+- **Who links.** The package that knows the settled entry records the entry that settles it. A provider records its
+  payout alone, with `paymentId`, fees and net; the accounting connector finds it with `forPayment()`. When one
+  payment covers several invoices, each gets its own `PAYMENT` entry with its part of the amount and of the value;
+  cut the values from the running total, so that they add up to the payout. Fees stay on the provider's entry.
+- **Wait for `ready()`.** False means the value is unknown, a review is open or the accountant handles the entry
+  elsewhere. Park the delivery on the order (see [Waiting for a business condition](#waiting-for-a-business-condition));
+  an operator's decision wakes it. For `decision` `external`, finish without posting.
+- **Who posts.** `postable()` is null unless the entry says `BY_CONNECTOR`. For `BY_ERP` pass `inputs()` on, or
+  nothing at all when the system has the rates already, and report what it calculated as `difference`. Post through an
+  [operation](#operations-with-an-external-service) keyed by the entry id, so a lost answer does not post twice.
+  An accepted change can move a difference you posted already: compare with what you posted and leave the rest to the
+  accountant, do not post the new amount on top.
+- **Quote the rate as you got it.** "1 EUR = 1.1111 USD" is base EUR, quote USD, also for a USD invoice. Pass the
+  decimal string of the raw answer, not a float. A value that fits the inverse of its rate throws `FxException` with
+  the reason `inverted` and stores nothing: fix the mapping, do not retry.
+- **Partial payments** each name the same `settles`. A payment recorded before its invoice gets its `settles` with a
+  later report. When the payment is in another currency than the invoice, `applied` says how much of the invoice it
+  covers.
+- **Documents from before.** A correction or payment of an invoice that has no entry yet needs one first: record the
+  invoice as a `DOCUMENT` entry with the rate `ExchangeRate::ofDocument()` reads from its stored totals. Without a
+  stored rate record it without one; a review then asks for the historic rate.
+- **Refunds and credit notes.** A credit note is a `CORRECTION` with `corrects`; without a rate it takes the historic
+  one. The refund is a `PAYMENT` with the direction `OUT` that settles the credit note.
+  Without a credit note, as for a chargeback, it settles the invoice and reopens it by its amount.
+- **Tax.** Record the VAT as a `TAX` entry with `rateRequired: true` when the report needs the rate itself. The
+  `exchangeRate` of `DocumentTotals` stays as it is; `ExchangeRate::forDocument()` gives that shape and throws
+  `inexact` rather than round.
+- In a transaction that also publishes an event, publish first and record after it.
+
 ## Reading orders
 
 Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
@@ -713,6 +822,11 @@ never guessed:
   (`/customer/vat_id`, `/billing_address/country`) in your allowlist. `country` is ISO 3166-1 alpha-2 or `null`;
   `countryText` keeps what the buyer entered. `vatValidated` is only a flag the site stored; aFina validates nothing.
 - `deliveryRequired`: whether anything is shipped; `null` when the source cannot tell.
+- `shippingMethod` with the code `ShippingMethod::ELECTRONIC`: nothing is shipped and something is delivered
+  electronically. `electronicReason` on a line says why (`ElectronicReason::ALL`: `gift_card`, `subscription`,
+  `digital`), also in a mixed order. The delivery country of such lines is `electronicCountry()`, the payer's. To tell a
+  changed order, compare `lines` and `shipping_method` of `toArray()`, not `electronic_delivery`. See [Electronic
+  delivery](../scommerce-adapter.md#electronic-delivery).
 - `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order
   paid in one payment.
 - `meta` (allowlisted, non-personal keys only), `lang` and `domain`.
@@ -740,6 +854,7 @@ filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the 
 - [Parked deliveries](../delivery.md#parked-deliveries)
 - [Operations with an external service](../operations.md#operations)
 - [Document register](../legal-documents.md)
+- [Foreign exchange](../foreign-exchange.md)
 
 ## Video
 

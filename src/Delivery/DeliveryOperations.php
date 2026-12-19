@@ -35,6 +35,7 @@ final class DeliveryOperations
     public const WAKE_PARKED = 'wake_parked';
     /** Recorded beside a wake that found matching deliveries running: `affected` is how many were marked. */
     public const WAKE_DEFERRED = 'wake_deferred';
+    public const REQUEUE_SKIPPED = 'requeue_skipped';
 
     /** Most parked deliveries one wakeParked() call makes due; a repeat takes the next ones. */
     public const WAKE_PARKED_BATCH = 500;
@@ -350,6 +351,37 @@ final class DeliveryOperations
             $subscriptions->consumers(),
             static fn (string $id) => $subscriptions->environment($id) === $environment && ($consumerId === null || $id === $consumerId),
         ));
+    }
+
+    /**
+     * Queues deliveries again that succeeded without doing their work, because the reason to skip it no longer holds.
+     * Others of the ids are left alone. Joins the caller's transaction.
+     *
+     * @param list<string> $ids
+     * @return int deliveries changed
+     * @internal for the kernel (Documents\Issuers\DocumentIssuers)
+     */
+    public function requeueSkipped(array $ids, string $actorId, string $reason): int
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $db = $this->db();
+
+        return $db->transaction(function () use ($db, $ids, $actorId, $reason) {
+            $now = Carbon::now();
+            $changed = 0;
+
+            foreach ($ids as $id) {
+                $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first(['consumer_id', 'status']);
+
+                if ($row !== null && $row->status === DeliveryStatus::SUCCEEDED) {
+                    $db->table('afina_deliveries')->where('id', $id)->update(self::requeued($now) + ['updated_at' => $now]);
+                    $this->record($db, $id, (string) $row->consumer_id, self::REQUEUE_SKIPPED, (string) $row->status, $actorId, $reason, $now);
+                    $changed++;
+                }
+            }
+
+            return $changed;
+        });
     }
 
     /**
