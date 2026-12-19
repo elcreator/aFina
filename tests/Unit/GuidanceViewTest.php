@@ -97,6 +97,15 @@ it('explains the gap for an unsupported country and for an entry it cannot read'
         ->toContain('An entry of guidance.registrations is not readable')->not->toContain('slov-lex');
 });
 
+it('says that guidance could not be read when no other is left to show', function () {
+    $library = new GuidanceLibrary();
+    $library->register('broken', static fn () => throw new RuntimeException('a secret'));
+    $this->app->instance(GuidanceLibrary::class, $library);
+
+    expect(($this->view)('invoice/sale')['contexts'])->toBe([])
+        ->and(($this->page)())->toContain('The guidance of an installed package could not be read')->not->toContain('a secret');
+});
+
 it('does not follow the language of the page and says when a text is not translated', function () {
     $refs = static fn (array $view) => array_map(static fn (array $c) => array_map(static fn (array $case) => array_column($case['records'], 'ref'), $c['cases']), $view['contexts']);
     $english = ($this->view)('invoice/sale', 'adjustment/refund');

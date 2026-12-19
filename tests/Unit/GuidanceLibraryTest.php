@@ -204,6 +204,13 @@ it('leaves out the guidance of a package that is refused and says that something
         ->and(afinaGuideAsk($library, jurisdiction: 'AT')->gaps)->toBe([Gap::NOT_COVERED, Gap::UNREADABLE]);
 });
 
+it('takes a blank reviewer for nobody', function (string $blank) {
+    $answer = afinaGuideAsk(afinaGuideLibrary(afinaGuide(1, ['reviewer' => $blank])));
+
+    expect($answer->records[0]->reviewer)->toBe('')->and($answer->gaps)->toContain(Gap::UNREVIEWED)
+        ->and(afinaGuide(1, ['reviewer' => ' J. Example ', 'reviewedOn' => '2026-12-01'])->reviewer)->toBe('J. Example');
+})->with([' ', "\t\n", "\u{A0}", "\u{200B}"]);
+
 it('refuses guidance that could mislead', function (array $override, string $message) {
     expect(static fn () => afinaGuide(1, $override))->toThrow(GuidanceException::class, $message);
 })->with([
@@ -219,6 +226,7 @@ it('refuses guidance that could mislead', function (array $override, string $mes
     'no limits' => [['limits' => []], 'does not cover'],
     'no question' => [['question' => ' '], 'question for the adviser'],
     'a review by nobody' => [['reviewedOn' => '2026-12-01'], 'a reviewer and a day'],
+    'a blank reviewer with a day' => [['reviewer' => " \u{A0}\t", 'reviewedOn' => '2026-12-01'], 'a reviewer and a day'],
     'a reviewer without a day' => [['reviewer' => 'J. Example'], 'a reviewer and a day'],
     'an end before the start' => [['effectiveUntil' => '2025-12-31'], 'ends before'],
     'an impossible day' => [['reviewBy' => '2027-02-30'], 'calendar dates'],

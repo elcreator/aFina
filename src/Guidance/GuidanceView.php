@@ -54,6 +54,11 @@ final class GuidanceView
             ];
         }
 
+        // Each case says it; without any case nothing would.
+        if ($contexts === [] && $this->library->errors() !== []) {
+            $notes[] = $this->t('gap_' . GuidanceGap::UNREADABLE->value);
+        }
+
         return ['notes' => $notes, 'elsewhere' => $stated === [], 'contexts' => $contexts];
     }
 

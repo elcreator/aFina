@@ -19,6 +19,8 @@ final readonly class GuidanceRecord
     /** @var list<string> */
     public array $limits;
 
+    public string $reviewer;
+
     /**
      * @param string $id stable, starting with the package's name: `afina.sk_vat_payer.invoice_date`
      * @param int $version from 1; on a day that several versions of an id cover, the highest one applies
@@ -48,7 +50,7 @@ final readonly class GuidanceRecord
         public string $effectiveFrom,
         public string $reviewBy,
         public ?string $effectiveUntil = null,
-        public string $reviewer = '',
+        string $reviewer = '',
         public ?string $reviewedOn = null,
     ) {
         if (preg_match('/^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/D', $id) !== 1 || strlen($id) > 120 || $version < 1) {
@@ -56,6 +58,8 @@ final readonly class GuidanceRecord
         }
 
         $name = "{$id}@{$version}";
+        // Blanks name nobody, also a no-break space.
+        $this->reviewer = (string) preg_replace('/^[\s\p{Z}\p{C}]+|[\s\p{Z}\p{C}]+$/u', '', $reviewer);
 
         if ($jurisdiction === '' || !Capability::jurisdiction($jurisdiction) || $registration === '' || !Capability::entity($registration)) {
             throw new GuidanceException("{$name}: guidance names the jurisdiction by its ISO 3166 code and the registration there, such as SK and vat_payer.");
@@ -83,7 +87,7 @@ final readonly class GuidanceRecord
             throw new GuidanceException("{$name}: it ends before it starts.");
         }
 
-        if ((trim($reviewer) === '') !== ($reviewedOn === null)) {
+        if (($this->reviewer === '') !== ($reviewedOn === null)) {
             throw new GuidanceException("{$name}: a review has a reviewer and a day.");
         }
 
