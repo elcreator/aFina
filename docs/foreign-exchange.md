@@ -31,9 +31,10 @@ the source reports the rate, or an operator approves one.
 ## Nothing is overwritten
 
 Each report that says something new is a new revision. What it leaves out stays known, an operator's rate included,
-and a rate once required stays required.
-One that contradicts a recorded amount, rate, fee or net waits as a proposal: the recorded revision stays in effect
-until an operator decides or a later report takes it back; a report that only adds to it does not. The replaced, refused and late revisions stay in the history with who decided and why.
+and a rate once required stays required. One that contradicts a recorded amount, rate, fee or net waits as a proposal:
+the recorded revision stays in effect until an operator decides or a later report takes the change back; a report that
+only adds to the proposal does not. The replaced, refused and late revisions stay in the history with who decided and
+why.
 Entries have no automatic deletion, and rolling the migration back leaves them.
 
 ## Reviews

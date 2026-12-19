@@ -257,6 +257,20 @@ it('keeps what a changed amount does not concern', function (string $original, ?
     'all of it, not told' => ['USD', null, '101.00 USD'],
 ]);
 
+it('keeps a rate required that only a refused or replaced report asked for', function (bool $refused) {
+    $this->fx->record(afinaFxInvoice(['rate' => null]));
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => null, 'rateRequired' => true]));
+
+    if ($refused) {
+        $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::KEEP_RECORDED, 'manager:7', '');
+    }
+
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('92'), 'rate' => null]));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+
+    expect(afinaFxCodes())->toBe([FxFindings::RATE_MISSING]);
+})->with(['refused' => [true], 'replaced' => [false]]);
+
 it('keeps a contradicting report waiting when the next one only adds to it', function () {
     $invoice = $this->fx->record(afinaFxInvoice());
     $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => afinaFxRate('0.91'), 'rateRequired' => true]));

@@ -267,6 +267,11 @@ final class FxRegistry
         $report = $open === null || self::contradicts($open, $entry->content()) ? $entry->content() : $this->complete($entry->content(), $open);
         $data = $this->complete($report, $current);
 
+        // No report can lift the requirement: one that leaves it out looks the same.
+        if ($reports->contains(static fn (object $r) => (json_decode((string) $r->reported, true, 16, JSON_THROW_ON_ERROR)['rate_required'] ?? false) === true)) {
+            $data['rate_required'] = true;
+        }
+
         if ($late) {
             $this->insert($db, $head, $data, $row + ['status' => FxRecord::SUPERSEDED]);
 
@@ -306,8 +311,8 @@ final class FxRegistry
             return $report;
         }
 
-        // These hold whatever the amounts become. A report cannot lift a required rate: leaving it out looks the same.
-        $keep = ['rate_required', 'date', 'difference_by'];
+        // These hold whatever the amounts become.
+        $keep = ['date', 'difference_by'];
 
         if ($current['original'] !== $report['original'] || $current['currency'] !== $report['currency']) {
             // All of the old amount is all of the new one; a part, or an amount in another currency, stays what it was.
