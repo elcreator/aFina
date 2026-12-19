@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: [setup checks](docs/setup-checks.md). The new Setup tab shows per connection and environment what is missing for
+  the accounting work: expired or missing permissions, invoices no service or more than one may issue, mappings without a value,
+  refunds that are not recorded, runs that stopped and decisions nobody has taken. Each finding says what it affects,
+  whether that goes on, who can settle it and the next step. Passed, needs attention, blocked, unknown and not
+  applicable are kept apart; a check that fails or is out of date is unknown. The checks run after a change, on
+  schedule (`afina:setup:check`) and on request, call no service and stop no sale, payment or delivery. Packages describe
+  their setup with `Setup\SetupChecks::describe()`; until they do, those answers are unknown.
+  Upgrade note: run the migrations (one new table).
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
