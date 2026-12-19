@@ -5,6 +5,7 @@ require_once __DIR__ . '/../documents.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderLine;
+use Elcreator\aFina\Commerce\OrderTotals;
 use Elcreator\aFina\Documents\DocumentConflictException;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\DocumentTotals;
@@ -215,6 +216,15 @@ it('keeps every unreadable tax of an order in the sums of its document', functio
         // Whether a withheld tax is in the price is no question, so it can be summed.
         ->and(TaxTotals::merge([afinaWithheld()], [afinaWithheld(150, 1000)]))->toEqual([afinaWithheld(1650, 11000)]);
 });
+
+it('refuses order totals and taxes in several currencies', function (array $facts) {
+    expect(fn () => new OrderTotals(...$facts))->toThrow(InvalidArgumentException::class);
+})->with([
+    'payable' => [['grandTotal' => new Money(100, 'EUR'), 'payableTotal' => new Money(100, 'CZK')]],
+    'withheld' => [['subtotalNet' => new Money(100, 'EUR'), 'withheldTotal' => new Money(10, 'CZK')]],
+    'two lists' => [['taxComponents' => [afinaTax(21)], 'shippingTaxComponents' => [afinaTax(21, currency: 'CZK')]]],
+    'a list beside a total' => [['shippingGross' => new Money(100, 'EUR'), 'taxComponents' => [afinaTax(21, currency: 'CZK')]]],
+]);
 
 it('splits a price that contains its taxes without losing a minor unit', function (int $gross, string $currency, array $rates, int $net, array $taxes) {
     $split = TaxMath::split(new Money($gross, $currency), $rates);

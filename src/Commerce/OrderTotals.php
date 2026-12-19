@@ -47,12 +47,34 @@ final readonly class OrderTotals
         public ?Money $payableTotal = null,
         public ?string $taxRounding = null,
     ) {
-        $currency = ($grandTotal ?? $taxTotal ?? $withheldTotal ?? $payableTotal)?->currency;
-        TaxComponent::assertList($taxComponents, $currency);
-        TaxComponent::assertList($shippingTaxComponents, $currency);
+        $this->assertCurrency();
 
         if ($taxRounding !== null && !in_array($taxRounding, TaxMath::LEVELS, true)) {
             throw new \InvalidArgumentException('The tax rounding is line or document.');
+        }
+    }
+
+    /** One currency for the tax facts. Totals without them stay as accepted before: a source may have stored them wrong. */
+    private function assertCurrency(): void
+    {
+        $lists = [$this->taxComponents, $this->shippingTaxComponents];
+        $currency = null;
+
+        if ($this->withheldTotal !== null || $this->payableTotal !== null || array_filter($lists) !== []) {
+            $totals = array_filter([$this->grandTotal, $this->taxTotal, $this->subtotalNet, $this->subtotalGross, $this->shippingNet, $this->shippingGross,
+                $this->discountGross, $this->discountNet, $this->withheldTotal, $this->payableTotal]);
+            $components = array_filter(array_map(static fn (TaxComponent $tax) => $tax->amount ?? $tax->basis, array_merge(...array_filter($lists, is_array(...)))));
+            $currencies = array_unique(array_map(static fn (Money $money) => $money->currency, [...array_values($totals), ...array_values($components)]));
+
+            if (count($currencies) > 1) {
+                throw new \InvalidArgumentException('The totals and taxes of an order are in one currency.');
+            }
+
+            $currency = array_values($currencies)[0] ?? null;
+        }
+
+        foreach ($lists as $list) {
+            TaxComponent::assertList($list, $currency);
         }
     }
 
