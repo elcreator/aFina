@@ -42,7 +42,8 @@ issuing package reports and refuses to let issued evidence change. See
   the legal number or reasons.
 - **Retention and privacy.** On issue a document gets its retention basis and last day from
   `documents.retention`: 10 years after the end of the year of the legal issue date for SK and CZ (the setting
-  names the provision of each), an open end elsewhere until configured. Ask your accountant which other periods apply. aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
+  names the provision of each), an open end elsewhere until configured. Ask your accountant which other periods apply.
+  aFina deletes no document (`DocumentRetention::mayDelete()` is for whatever may
   later). A data subject erasure keeps the legal original, receipts and evidence (GDPR Art. 6(1)(c), 17(3)(b)),
   restricts the document (its files then need `afina_manage` too), blanks the recipient, the checks and status actors and
   reasons, and removes visual renderings.
