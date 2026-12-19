@@ -137,6 +137,8 @@ return [
     'ui_open_dead' => 'Open failed deliveries',
     'ui_worker_hint_title' => 'Background work is not running, so orders and payments are not sent to the connected services.',
     'ui_worker_hint_deliver' => 'afina:deliver is not started by the CMS scheduler. Add its own cron line (or keep it running under a supervisor):',
+    'ui_jobs_unhandled_title' => 'Background jobs are waiting for a handler. Their package is probably switched off; they continue once it is on.',
+    'ui_jobs_unhandled' => ':n waiting for a handler: :type',
     'ui_worker_hint_jobs' => 'afina:jobs:drain runs from the CMS scheduler. Make sure the CMS cron line is installed:',
     'ui_paused_title' => 'Paused consumers',
     'ui_paused_none' => 'No consumer is paused.',

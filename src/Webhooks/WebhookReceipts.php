@@ -37,7 +37,7 @@ final class WebhookReceipts
     public function record(string $connectionId, string $provider, VerifiedWebhook $webhook, string $rawBody, bool $storeBody): array
     {
         $hash = 'sha256:' . hash('sha256', $rawBody);
-        $stored = $storeBody ? self::storedBody($webhook, $rawBody) : null;
+        $stored = $storeBody ? self::storableBody($webhook, $rawBody) : null;
         $dedup = $webhook->eventId ?? $hash;
         $id = (string) Str::uuid();
         $now = Carbon::now();
@@ -76,7 +76,11 @@ final class WebhookReceipts
      */
     public function restoreBody(string $id, VerifiedWebhook $webhook, string $rawBody): void
     {
-        $stored = self::storedBody($webhook, $rawBody);
+        $stored = self::storableBody($webhook, $rawBody);
+
+        if ($stored === null) {
+            return;
+        }
 
         $restore = static fn (array $states) => DB::table(self::TABLE)->where('id', $id)->whereIn('state', $states)->whereNull('body')
             ->where('body_hash', '!=', self::erasedHash($id));
@@ -216,6 +220,14 @@ final class WebhookReceipts
     public static function storedBody(VerifiedWebhook $webhook, string $rawBody): string
     {
         return $webhook->storedBody ?? $rawBody;
+    }
+
+    /** The body to keep in the text column, or null when it is not valid UTF-8 (PostgreSQL and MySQL reject it, and the sender would retry forever). */
+    public static function storableBody(VerifiedWebhook $webhook, string $rawBody): ?string
+    {
+        $body = self::storedBody($webhook, $rawBody);
+
+        return mb_check_encoding($body, 'UTF-8') ? $body : null;
     }
 
     /** The `body_hash` a subject erasure leaves on a receipt. */

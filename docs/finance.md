@@ -69,7 +69,8 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
   provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
   confirmed refund answer (`RefundResult::confirmed()` argument `fees`) go into the event's `fees` and the journal
-  row's metadata. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
+  row's metadata. A fee the provider gives back has the direction
+  `PaymentFee::RETURNED`, never a negative amount. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. A capture id journaled for another payment (`capture_fact_conflict`) or for another amount or currency
   (`capture_mismatch`) is quarantined, never read as a duplicate; when a status lookup reports it, the payment keeps
@@ -142,7 +143,8 @@ money went back: only a provider fact records a refund.
   refund started in its dashboard: it reserves the amount on a `pending` refund (origin `provider`) without a journal
   row, `refunded_minor` or an event. Its later `REFUND` fact confirms that refund and publishes the one
   `PaymentRefunded`; `REFUND_FAILED` releases it. A pending refund that would hold back more than is left is
-  quarantined (`over_refund`). `afina:finance:recover` never looks such a refund up, since aFina did not send it;
+  quarantined (`over_refund`). `afina:finance:recover` looks such a refund up only at a provider with `ReportsRefunds` (see **Refund
+  reconciliation**), since aFina did not send it;
   one still pending after `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired`
   for the operator, keeps its amount, and its later `REFUND` or `REFUND_FAILED` fact still settles it. A replayed
   pending notice does not revive it. Those it looks at count against the run's `--limit`.
@@ -259,6 +261,29 @@ What happens to a refund whose outcome is `unknown` (or `pending`) until the pro
   **Payments** above). `afina:finance:recover` also looks up pending payments (see **Pending payments** below) and
   runs the captures approved payments owe (see **Capture after approval** below).
 
+## Refund reconciliation
+
+A refund made in the provider's dashboard reaches aFina only through its notification. When that is lost for good
+(PayPal gives up after three days), `refunded_minor` stays too low and the site may try to return the money again.
+
+- **What is asked.** `afina:finance:recover` asks a provider that implements the optional
+  `Finance\Contracts\ReportsRefunds` which refunds a captured or partially captured payment has
+  (`refundsOf(RefundScanRequest): ProviderFacts`). A fully refunded payment, one recorded without a provider and one
+  whose connection is no longer active and bound as the payment was are not asked about.
+- **When.** First `finance.refund_scan_first_hours` (24) after a capture, then after 1 day, 2, 4 and so on, at most
+  `finance.refund_scan_max_days` (3) apart; a refund found starts the pauses over (`afina_payments.refund_scan_attempts`,
+  `refund_scan_next_at`). No more than `--limit` payments per run, those never asked first. The next question is
+  scheduled before the provider is called, so two runs never ask about one payment at once, and a provider that throws is
+  asked again after the pause (a warning is logged).
+- **The limit of 30 days.** Asking stops `finance.refund_scan_days` (30) after the payment's last capture. A refund made
+  later whose notification is lost as well is not found: record it by replaying the notification at the provider, or
+  raise the setting. 0 turns the questions off.
+- **Recording.** `REFUND`, `REFUND_PENDING` and `REFUND_FAILED` facts go through the same journal as notifications, under
+  the payment's row lock, so a refund found here and its late notification, in either order, give one journal row and
+  one `PaymentRefunded`. One aFina sent whose answer was lost confirms its own refund (`refundRef`). Other kinds
+  and facts of another payment are skipped. A refund that cannot be recorded safely, such as one over the captured
+  amount (`over_refund`), changes nothing and logs a warning with the reason; the payment stays in the schedule.
+
 ## Pending payments
 
 Some providers notify only on success (Przelewy24) or say nothing when an unpaid checkout expires (PayPal). A pending
@@ -282,7 +307,8 @@ payment of such a provider would wait for ever, and the order could not be paid 
   old, and about partially captured ones until the rest is captured (also after a failure; an expiry or
   cancel reported for one leaves it partially captured and changes nothing, so it is asked ever more rarely), no more than `--limit` per run, those never
   asked first. A lookup that changed nothing waits 1 minute, then 2,
-  4 and so on up to `finance.recover_max_minutes` (360); a change starts over (`afina_payments.poll_attempts`,
+  4 and so on up to the smaller of `finance.recover_max_minutes` (360) and the provider's manifest limit `poll_max_minutes`
+  (a new limit applies from the next scheduling; lookups already scheduled keep their time); a change starts over (`afina_payments.poll_attempts`,
   `poll_next_at`). The next lookup is scheduled before the provider is called, so of a poll and a checkout retry
   that read the same payment due only one asks. A provider that throws or a connection no longer active and bound as the payment was is asked
   again after the pause.

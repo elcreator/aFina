@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
+  payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
+  capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
+  `finance.refund_scan_first_hours`, `finance.refund_scan_max_days`. Run the migrations after updating.
+- Added: a payment fee has a direction. A provider package reports a fee the provider gave back, e.g. on a refund, as
+  `new PaymentFee($money, direction: PaymentFee::RETURNED)`; the event's `fees` item then has `direction: returned`. A
+  charged fee has no `direction`, so existing events and hashes do not change and the payment contract stays version 1.
+  An older aFina refuses the new member, so a package that reports returned fees must require this release.
+- Changed: `PaymentFact::feesIn()` is the net cost, charged minus returned, and can be negative; the new
+  `chargedFeesIn()` and `returnedFeesIn()` give the two sums. The result is the same for events without returned fees.
+- Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
+  caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
+  and this limit.
 - Added: review actions can ask for input fields. `ReviewAction` takes `inputs` (`ReviewActionInput`: `text`, `enum`, `date`,
   `bool`), a source that implements the new `ResolvesWithActionInputs` receives the checked values in
   `resolveWithInputs()`, the Reviews tab draws the fields and `afina.review.act` takes an `inputs` object. A source without
@@ -115,6 +128,12 @@
   scheduled run with one line instead of failing every minute with "No encryption key is configured"; a malformed key
   still fails. `afina.health` and the Overview tab report the key's state (`secret`: `env`, `file`, `missing`,
   `unreadable` or `invalid`), never the key. Packages name columns they encrypt in `Security\EncryptedColumns`.
+- Fixed: jobs of a type without a registered handler (a switched-off package) no longer spend attempts or go dead;
+  they wait and run once the handler is back. Health and the Manager overview show them as `jobs_unhandled`.
+- Fixed: with `webhooks.store_body`, a verified webhook whose body is not valid UTF-8 no longer fails the receipt insert
+  on PostgreSQL and MySQL (and so the provider's endless retries). The receipt is recorded without a stored body
+  (hash and size as usual) and the event is accepted; the inline processor still gets the raw bytes, while a queued
+  job finds no body and ends `failed` (`body_unavailable`). The body is not base64-encoded: no new column, lower risk.
 - Docs: the README shows the drawn architecture diagram (SVG); its Mermaid version moved to
   `docs/architecture.md`.
 - Changed: a pending payment status lookup (`ReportsPaymentStatus`) now applies `APPROVED` from a provider with

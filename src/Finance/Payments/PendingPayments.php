@@ -12,6 +12,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Data\PaymentStatusRequest;
 use Elcreator\aFina\Finance\Data\ProviderFact;
+use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\Data\ScopedCredentials;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Illuminate\Support\Facades\DB;
@@ -126,12 +127,28 @@ final class PendingPayments
 
         $attempts = (int) ($row->poll_attempts ?? 0);
 
-        return Carbon::parse((string) $row->poll_next_at)->subMinutes(self::pause($attempts, $this->maxMinutes))->gte($since);
+        $asked = Carbon::parse((string) $row->poll_next_at)->subMinutes($this->pause($attempts, (string) $row->provider));
+
+        // A time in the future is impossible: the pause was shortened since this lookup was scheduled, so ask.
+        return !$asked->isFuture() && $asked->gte($since);
     }
 
-    private static function pause(int $attempts, int $maxMinutes): int
+    /** The longest pause is the smaller of the global one and the provider's manifest limit poll_max_minutes. */
+    private function pause(int $attempts, string $provider): int
     {
-        return $attempts === 0 ? 1 : min($maxMinutes, 2 ** min($attempts - 1, 20));
+        $max = $this->maxMinutes;
+
+        try {
+            $declared = $this->providers->manifest($provider)->limits[ProviderManifest::LIMIT_POLL_MAX_MINUTES] ?? null;
+        } catch (\Throwable) {
+            $declared = null; // unknown provider or broken manifest: the global value
+        }
+
+        if (is_int($declared) && $declared >= 1) {
+            $max = min($max, $declared);
+        }
+
+        return $attempts === 0 ? 1 : min($max, 2 ** min($attempts - 1, 20));
     }
 
     private function ask(object $row): bool
@@ -157,7 +174,7 @@ final class PendingPayments
         }
 
         if ($changed) {
-            $this->schedule($row->id, 0);
+            $this->schedule($row->id, 0, (string) $row->provider);
         }
 
         return $changed;
@@ -173,7 +190,7 @@ final class PendingPayments
             ->whereIn('status', [PaymentStatus::PENDING, PaymentStatus::PARTIALLY_CAPTURED])
             ->where('poll_attempts', $row->poll_attempts ?? null)
             ->where('poll_next_at', $row->poll_next_at ?? null)
-            ->update($this->next((int) ($row->poll_attempts ?? 0) + 1)) === 1;
+            ->update($this->next((int) ($row->poll_attempts ?? 0) + 1, (string) $row->provider)) === 1;
     }
 
     private function lookup(object $row, ReportsPaymentStatus $provider): bool
@@ -298,15 +315,15 @@ final class PendingPayments
     }
 
     /** A change starts the backoff over; a lookup that changed nothing waits longer each time. */
-    private function schedule(int|string $id, int $attempts): void
+    private function schedule(int|string $id, int $attempts, string $provider): void
     {
-        DB::table('afina_payments')->where('id', $id)->update($this->next($attempts));
+        DB::table('afina_payments')->where('id', $id)->update($this->next($attempts, $provider));
     }
 
     /** @return array{poll_attempts: int, poll_next_at: Carbon} */
-    private function next(int $attempts): array
+    private function next(int $attempts, string $provider): array
     {
-        return ['poll_attempts' => $attempts, 'poll_next_at' => Carbon::now()->addMinutes(self::pause($attempts, $this->maxMinutes))];
+        return ['poll_attempts' => $attempts, 'poll_next_at' => Carbon::now()->addMinutes($this->pause($attempts, $provider))];
     }
 }
 

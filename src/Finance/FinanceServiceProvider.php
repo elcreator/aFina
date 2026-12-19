@@ -20,6 +20,7 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Payments\PendingPayments;
+use Elcreator\aFina\Finance\Payments\RefundReconciliation;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRequests;
@@ -103,6 +104,15 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(PaymentJournal::class),
             recoverMaxMinutes: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.recover_max_minutes', 360) : 360),
             providerPendingMaxDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.provider_pending_max_days', 30) : 30),
+            logger: aFinaServiceProvider::logger($app),
+        ));
+        $this->app->singleton(RefundReconciliation::class, static fn ($app) => new RefundReconciliation(
+            $app->make(ConnectionRepository::class),
+            $app->make(ProviderRegistry::class),
+            $app->make(PaymentJournal::class),
+            days: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.refund_scan_days', 30) : 30),
+            firstAfterHours: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.refund_scan_first_hours', 24) : 24),
+            maxDays: (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.refund_scan_max_days', 3) : 3),
             logger: aFinaServiceProvider::logger($app),
         ));
         $this->app->singleton(RefundRequests::class, static fn ($app) => new RefundRequests(

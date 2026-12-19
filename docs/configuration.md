@@ -94,9 +94,12 @@ See [Finance](finance.md).
 | --- | --- | --- | --- |
 | `finance.max_failed_attempts` | config file | `5` | Declined or refused attempts after which one payment intent opens no further payment. 0: no limit. |
 | `finance.failed_attempts_window_minutes` | config file | `1440` | Window in which those attempts are counted. |
-| `finance.recover_max_minutes` | config file | `360` | Longest pause between lookups of an unclear refund or a pending payment. |
+| `finance.recover_max_minutes` | config file | `360` | Longest pause between lookups of an unclear refund or a pending payment; a provider may shorten it for payments with the manifest limit `poll_max_minutes`. |
 | `finance.pending_poll_after_minutes` | config file | `10` | Age at which a pending payment is first looked up at its provider. |
 | `finance.provider_pending_max_days` | config file | `30` | Days after which a refund started at the provider is marked unknown. |
+| `finance.refund_scan_days` | config file | `30` | Days after the last capture during which the provider is asked for refunds no notification reported. 0: never. |
+| `finance.refund_scan_first_hours` | config file | `24` | Hours after a capture before it is first asked. |
+| `finance.refund_scan_max_days` | config file | `3` | Longest pause in days between these questions. |
 | `finance.refund_request_old_days` | config file | `7` | Days after which a refund request is marked old in the Payments tab. |
 | `finance.refund_bank_days` | config file | `10` | Business days a refund usually takes; sent to the buyer's email as `bank_days`. |
 | `finance.awaiting_binding_days` | config file | `7` | Days a verified webhook waits for the account key binding before it is quarantined. |

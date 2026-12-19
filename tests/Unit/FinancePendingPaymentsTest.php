@@ -49,7 +49,7 @@ use Symfony\Component\Console\Output\BufferedOutput;
 require_once __DIR__ . '/../finance.php';
 
 /** A provider that reports the status of a pending payment (ReportsPaymentStatus) and sends no notifications. */
-final class AfinaPolledPaymentProvider implements PaymentProviderInterface, ReportsPaymentStatus
+class AfinaPolledPaymentProvider implements PaymentProviderInterface, ReportsPaymentStatus
 {
     public const ID = 'polled';
 
@@ -98,9 +98,33 @@ final class AfinaPolledPaymentProvider implements PaymentProviderInterface, Repo
     }
 }
 
-function afinaPolled(): AfinaPolledPaymentProvider
+/** The same provider under another id, declaring poll_max_minutes 30. */
+final class AfinaCappedPollProvider extends AfinaPolledPaymentProvider
 {
-    return Container::getInstance()->make(ProviderRegistry::class)->provider(AfinaPolledPaymentProvider::ID);
+    public const ID = 'capped_poll';
+
+    public static function manifestDefinition(): ProviderManifest
+    {
+        return new ProviderManifest(id: self::ID, name: 'Capped', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card'],
+            limits: [ProviderManifest::LIMIT_POLL_MAX_MINUTES => 30]);
+    }
+
+    public function manifest(): ProviderManifest
+    {
+        return self::manifestDefinition();
+    }
+}
+
+function afinaCappedPay(string $order): string
+{
+    $list = Container::getInstance()->make(ConnectionRepository::class)->list(AfinaCappedPollProvider::ID);
+
+    return afinaPolledPay($order, $list[0]);
+}
+
+function afinaPolled(string $id = AfinaPolledPaymentProvider::ID): AfinaPolledPaymentProvider
+{
+    return Container::getInstance()->make(ProviderRegistry::class)->provider($id);
 }
 
 function afinaPolledConnection(): Connection
@@ -110,9 +134,9 @@ function afinaPolledConnection(): Connection
     return $list[0];
 }
 
-function afinaPolledPay(string $order = '901'): string
+function afinaPolledPay(string $order = '901', ?Connection $connection = null): string
 {
-    $connection = afinaPolledConnection();
+    $connection ??= afinaPolledConnection();
     $context = new ExecutionContext('test', $connection->id(), $connection->accountKey(), AFINA_FINANCE_CORRELATION);
 
     return Container::getInstance()->make(PaymentInitiator::class)->initiate(new PaymentInitiation(
@@ -207,6 +231,84 @@ it('caps the pause between lookups and asks payments never looked up first', fun
 
     expect(afinaPolled()->asked[1]->payment->id)->toBe($old)
         ->and((string) afinaFinancePayment($old)->poll_next_at)->toStartWith('2026-12-06 16:15:00');
+});
+
+it('caps the pause at the provider limit when it is below the global one, and not above it', function () {
+    $registry = $this->app->make(ProviderRegistry::class);
+    $registry->registerProvider(AfinaCappedPollProvider::manifestDefinition(), AfinaCappedPollProvider::class);
+    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange(AfinaCappedPollProvider::ID, 'payment', 'test', 'acct_capped', 'active'));
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $capped = afinaCappedPay('911');
+    $plain = afinaPolledPay('912');
+    DB::table('afina_payments')->whereIn('uuid', [$capped, $plain])->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:10:00']);
+
+    $this->app->make(PendingPayments::class)->poll();
+
+    expect((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:45:00')
+        ->and((string) afinaFinancePayment($plain)->poll_next_at)->toBe('2026-12-06 16:15:00');
+
+    // A limit above the global pause does not stretch it.
+    $this->app->instance(PendingPayments::class, new PendingPayments(
+        $this->app->make(ConnectionRepository::class), $registry, $this->app->make(PaymentJournal::class), 10, 20,
+    ));
+    DB::table('afina_payments')->where('uuid', $capped)->update(['poll_next_at' => '2026-12-06 10:10:00']);
+    $this->app->make(PendingPayments::class)->poll();
+
+    expect((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:35:00');
+});
+
+it('derives when it was last asked from the same provider limit', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaCappedPollProvider::manifestDefinition(), AfinaCappedPollProvider::class);
+    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange(AfinaCappedPollProvider::ID, 'payment', 'test', 'acct_capped', 'active'));
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $capped = afinaCappedPay('913');
+    // Asked at 10:14 with the 30-minute pause: due 10:44. Without the limit the schedule would imply 04:44 (360 minutes).
+    DB::table('afina_payments')->where('uuid', $capped)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:44:00']);
+
+    expect($this->app->make(PendingPayments::class)->refresh($capped, 120))->toBeFalse()
+        ->and(afinaPolled(AfinaCappedPollProvider::ID)->asked)->toBe([]);
+});
+
+it('asks at once when a lower poll_max_minutes made the inferred last lookup lie in the future, and not again within the window', function () {
+    $this->app->make(ProviderRegistry::class)->registerProvider(AfinaCappedPollProvider::manifestDefinition(), AfinaCappedPollProvider::class);
+    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange(AfinaCappedPollProvider::ID, 'payment', 'test', 'acct_capped', 'active'));
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $capped = afinaCappedPay('914');
+    // Scheduled six hours out under the old 360-minute pause; the 30-minute cap came later.
+    DB::table('afina_payments')->where('uuid', $capped)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 16:15:00']);
+    $pending = $this->app->make(PendingPayments::class);
+
+    $pending->refresh($capped, 60);
+    $pending->refresh($capped, 60);
+
+    expect(afinaPolled(AfinaCappedPollProvider::ID)->asked)->toHaveCount(1)
+        ->and((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:45:00');
+});
+
+it('asks once more than needed when the cap was raised, then not again within the window', function () {
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $payment = afinaPolledPay('915');
+    // Asked at 10:14 under a 30-minute pause that no longer applies (360 minutes now).
+    DB::table('afina_payments')->where('uuid', $payment)->update(['poll_attempts' => 30, 'poll_next_at' => '2026-12-06 10:44:00']);
+    $pending = $this->app->make(PendingPayments::class);
+
+    $pending->refresh($payment, 120);
+    $pending->refresh($payment, 120);
+
+    expect(afinaPolled()->asked)->toHaveCount(1);
+});
+
+it('rejects a poll_max_minutes limit that is not a whole number of minutes from 1', function (mixed $value) {
+    new ProviderManifest(id: 'bad_poll', name: 'Bad', sdkVersion: '1.0', package: 'tests', version: '0.0.0', paymentMethods: ['card'],
+        limits: [ProviderManifest::LIMIT_POLL_MAX_MINUTES => $value]);
+})->with([0, -5, 'x', true])->throws(\Elcreator\aFina\Finance\ProviderException::class);
+
+it('falls back to the global pause for a provider no longer registered', function () {
+    Carbon::setTestNow('2026-12-06 10:15:00');
+    $id = afinaPolledPay('914');
+    DB::table('afina_payments')->where('uuid', $id)->update(['provider' => 'gone', 'poll_attempts' => 30, 'poll_next_at' => '2026-12-06 04:00:00']);
+
+    expect($this->app->make(PendingPayments::class)->refresh($id, 60))->toBeFalse();
 });
 
 it('records money a lookup proves once, even when the notification of it arrives too', function () {

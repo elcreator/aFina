@@ -626,3 +626,20 @@ it('raises on an out-of-range value instead of reporting the insert as done', fu
         ->toThrow(QueryException::class)
         ->and(DB::table('afina_jobs')->count())->toBe(0);
 })->skip(fn () => !afinaOnServer(), 'SQLite integers have no column range');
+
+it('keeps a job of a type without a handler waiting without spending attempts', function () {
+    $id = $this->queue->enqueue(afinaJob());
+    $bare = new JobWorker(new JobHandlerRegistry(), new Heartbeat(), 60);
+    $lease = ($this->worker)()->claimNext();
+
+    expect($bare->run()->claimed)->toBe(0)
+        ->and($bare->process($lease))->toBe(JobStatus::RETRY);
+
+    $row = afinaJobRow($id);
+    expect($row->status)->toBe(JobStatus::RETRY)->and((int) $row->attempts)->toBe(0);
+
+    Carbon::setTestNow('2026-12-06 10:10:00');
+    $report = ($this->worker)()->run();
+
+    expect($report->succeeded)->toBe(1)->and($this->queue->status($id)->state)->toBe(JobStatus::SUCCEEDED);
+});

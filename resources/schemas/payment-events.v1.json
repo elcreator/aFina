@@ -136,7 +136,8 @@
         "properties": {
           "amount_minor": {"$ref": "#/$defs/minor"},
           "currency": {"$ref": "#/$defs/currency"},
-          "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "processing, platform or another lowercase code."}
+          "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "processing, platform or another lowercase code."},
+          "direction": {"enum": ["charged", "returned"], "description": "Absent means charged; returned is a fee the provider gave back."}
         }
       }
     },
