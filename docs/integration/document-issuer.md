@@ -219,6 +219,10 @@ Work on documents you already issued: recording a payment on your invoice, sendi
 cancellation, deadlines, PDF files, inbound status changes. Look for your own document first, and do this work whatever
 the owner is: in a conflict each service looks after its own documents.
 
+One case does need it: a refund or a cancellation of an order you have no document for, and that another service has.
+Before you end that delivery, call `claim()`. aFina then remembers the delivery and runs it again when an operator gives
+the order to you; without the claim the refund would be lost.
+
 Do not cancel your document because the order belongs to another service.
 
 ## After a change on your side
