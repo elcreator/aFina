@@ -65,6 +65,8 @@ the checklist. It accepts:
 - a denial of the claim itself: "is not certified", "does not certify compliance with any law". A denial of something
   else, or one before "and" or "but", does not count: repeat it beside the claim or write two sentences;
 - an obligation, a legal result or a certification with a provision or a link in the same paragraph;
+- an obligation or a legal result in an `LB-` entry of `docs/legal-basis.md` that has a provision or a link anywhere in
+  the entry, or is marked **unverified**. The ID of an entry is no source inside that file;
 - a tax or legal question, or one sent to an adviser;
 - a limit of an API, which matches no phrase.
 

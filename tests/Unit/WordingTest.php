@@ -111,7 +111,36 @@ it('checks another package by its folder', function () {
     $files = [
         'README.md' => "# Example\r\n\r\nFully compliant.\r\n",
         'lang/en/global.php' => "<?php\n\nreturn ['a' => 'The API requires a tax code.'];\n",
-        'docs/legal-basis.md' => "## LB-EX-1\n\n- § 1 of the act\n- The law requires a number.\n- Certified by the tax office.\n",
+        'docs/legal-basis.md' => <<<'MD'
+            # Legal basis
+
+            **unverified** marks an entry that was not checked. The law requires it.
+
+            ## LB-EX-1: sourced
+
+            - § 1 of the act
+            - The law requires a number.
+            - Certified by the tax office.
+
+            ## Country
+
+            ### LB-EX-2: legally required, no source
+
+            - The law requires a date (§ to be found), see LB-EX-1 in docs/legal-basis.md.
+
+            ### LB-EX-3: no source either (**unverified**)
+
+            - The law requires a name.
+
+            ### LB-EX-4: a link
+
+            - The law requires an address.
+            - **Source:** https://example.com/act
+
+            ## Owner questions
+
+            - The law requires a stamp.
+            MD,
         'composer.json' => '{"description": "Audit-proof invoices"}',
     ];
 
@@ -130,8 +159,15 @@ it('checks another package by its folder', function () {
         array_map('rmdir', array_filter([$root . '/lang/en', $root . '/lang', $root . '/docs', $root], 'is_dir'));
     }
 
-    expect($found)->toHaveCount(3)
-        ->and($found[0])->toStartWith('README.md:3 [compliance]')
-        ->and($found[1])->toStartWith('docs/legal-basis.md:5 [certification]')
-        ->and($found[2])->toStartWith('composer.json description:1 [accuracy]');
+    $places = array_map(static fn (string $hit): string => preg_replace('/\].*$/s', ']', $hit), $found);
+
+    expect($places)->toBe([
+        'README.md:3 [compliance]',
+        'docs/legal-basis.md:3 [obligation]',
+        'docs/legal-basis.md:9 [certification]',
+        'docs/legal-basis.md:13 [obligation]',
+        'docs/legal-basis.md:15 [obligation]',
+        'docs/legal-basis.md:28 [obligation]',
+        'composer.json description:1 [accuracy]',
+    ]);
 });

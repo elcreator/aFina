@@ -22,6 +22,9 @@ final class WordingCheck
 
     private const ADVISER = '(?:accountants?|bookkeepers?|lawyers?|(?:(?:tax|legal|data[- ]protection) )?advis[eo]rs?|tax (?:office|authority))';
 
+    /** A provision, a link or an entry of the register. */
+    private const SOURCE = '§\s*\d|\bArt(?:\.|icles?)\s*\d|\bLB-[A-Z]|\b\d{3,4}/(?:19|20)\d\d\b|https?://|legal-basis\.md';
+
     /**
      * A space stands for any whitespace. `unless` lists what makes the phrase acceptable: `source` (a provision or a
      * link in the same paragraph), `question` (asked, or sent to an adviser), `condition` ("if the law requires").
@@ -98,9 +101,16 @@ final class WordingCheck
         $found = [];
 
         foreach (self::files($root) as $file => $format) {
-            foreach (self::text((string) file_get_contents($root . '/' . $file), $format) as $hit) {
-                // The register of sources names the provision once per entry, not in every paragraph.
-                if ($file !== 'docs/legal-basis.md' || !preg_match('/^\d+ \[(?:obligation|legal-result)\]/', $hit)) {
+            $text = (string) file_get_contents($root . '/' . $file);
+            $register = $file === 'docs/legal-basis.md';
+
+            if ($register) {
+                // An entry cannot be its own source.
+                $text = str_replace(['LB-', 'legal-basis.md'], ['Entry ', ''], $text);
+            }
+
+            foreach (self::text($text, $format) as $hit) {
+                if (!$register || !preg_match('/^(\d+) \[(?:obligation|legal-result)\]/', $hit, $m) || !self::sourcedEntry($text, (int) $m[1])) {
                     $found[] = $file . ':' . $hit;
                 }
             }
@@ -113,6 +123,26 @@ final class WordingCheck
         }
 
         return $found;
+    }
+
+    /** The register names a source once per entry. Does the entry around a line have one, or the mark "unverified"? */
+    private static function sourcedEntry(string $register, int $line): bool
+    {
+        $entry = '';
+
+        foreach (self::markdown($register) as [$start, $unit]) {
+            if (preg_match('/^\s*#{1,6}\s/', $unit)) {
+                if ($start > $line) {
+                    break;
+                }
+
+                $entry = '';
+            }
+
+            $entry .= $unit . "\n";
+        }
+
+        return preg_match('/^\s*#{1,6}\s+\W*Entry [A-Z]/', $entry) && preg_match('~' . self::SOURCE . '|(?:\*\*|`)[Uu]nverified\b|\A.*\b[Uu]nverified\b~u', $entry);
     }
 
     /**
@@ -196,7 +226,7 @@ final class WordingCheck
 
         foreach ($unless as $reason) {
             $accepted = match ($reason) {
-                'source' => preg_match('~§|\bArt(?:\.|icles?)\s*\d|\bLB-[A-Z]|\b\d{3,4}/(?:19|20)\d\d\b|https?://|legal-basis\.md~u', $unit),
+                'source' => preg_match('~' . self::SOURCE . '~u', $unit),
                 'question' => preg_match('/^(?:is|are|do|does|should|must|which|what|when|who|how|whether)\b.*\?$/isu', $sentence)
                     || preg_match('/\b(?:ask|confirm|check|agree|clarify)\b.{0,40}\b' . str_replace(' ', '\s+', self::ADVISER) . '\b/isu', $sentence),
                 'condition' => preg_match('/\b(?:if|when|where|whether|unless|until)\b[^,;:]*$/iu', $start[0]),
