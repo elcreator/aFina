@@ -95,7 +95,7 @@ it('adds, changes, moves and deletes rules, each with who and why', function () 
     expect($edit)->toContain('Change rule 1')->toContain('value="SK, CZ"')->toContain('value="business" selected')->toContain('value="efaktura" selected');
 
     // Orders with only a delivery address went to rule 2 so far; now they wait for the billing country.
-    $refused = ($this->rule)('change', ['rule' => '1', 'provider' => 'efaktura', 'billing_country' => 'SK']);
+    $refused = ($this->rule)('change', ['rule' => '1', 'provider' => 'efaktura', 'billing_country' => 'SK', 'return' => 'environment=test&edit=1']);
     expect($refused->getStatusCode())->toBe(422)
         ->and((string) $refused->getContent())->toContain('Orders that have only a delivery address and no billing country wait for you in Reviews')->toContain('Delivery to: SK, CZ, every other country.');
 
