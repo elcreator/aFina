@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance\Data;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 
 /**
  * The subscription invoice a provider fact settles (ProviderFact::$invoice). A CAPTURE that carries one opens
@@ -19,6 +20,8 @@ final readonly class SubscriptionInvoice
      * @param string $billingReason create (first period), cycle (renewal), update (price change top-up) or other
      * @param int $attempt for a failure: the provider's attempt number, from 1
      * @param string|null $localRef the subscriber reference the site passed at checkout, echoed back
+     * @param list<ServicePeriod>|null $servicePeriods the service intervals of the invoice lines as the provider states them, credits
+     *        of a plan change included; null when it told nothing. `periodStart` and `periodEnd` stay the billing period
      */
     public function __construct(
         public string $invoiceRef,
@@ -31,7 +34,14 @@ final readonly class SubscriptionInvoice
         public ?string $localRef = null,
         public int $attempt = 1,
         public ?string $nextAttemptAt = null,
+        public ?array $servicePeriods = null,
     ) {
+        try {
+            ServicePeriod::assertList($servicePeriods);
+        } catch (\InvalidArgumentException $e) {
+            throw new FinanceException($e->getMessage());
+        }
+
         foreach ([$invoiceRef, $subscriptionRef] as $ref) {
             if ($ref === '' || strlen($ref) > SubscriptionContract::MAX_REF) {
                 throw new FinanceException('Invoice and subscription ids are 1 to ' . SubscriptionContract::MAX_REF . ' bytes.');
