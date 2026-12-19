@@ -30,8 +30,9 @@ else: no wire format, signatures or HTTP.
 - **History.** When the transport is connected, the adapter asks the site owner whether the service may have
   events from before the connection, and records the answer with `RemoteBackfill::decideHistory()`:
   `HistoryDecision::none($actorId)` or `HistoryDecision::days($n, $actorId)`, with `$n` at most
-  `transport.history.max_days` (30 by default). The site owner decides whether sharing older data is lawful for
-  their data. There is no silent default: until a decision is recorded, no older event is sent, while current
+  `transport.history.max_days` (30 by default). aFina does not check whether older data may be
+  shared: that is a question for the owner's data-protection adviser. There is no silent default: until a
+  decision is recorded, no older event is sent, while current
   events go as usual. `none` puts the start mark at the stream head at that moment. `days(N)` sends events recorded
   in the N days before it. The decision, actor and time are kept in `afina_checkpoints` (`RemoteBackfill::history()`)
   and in `afina_delivery_actions` (action `history`, the earlier decision in `from_status`). History rows are

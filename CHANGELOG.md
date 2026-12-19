@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: a [wording guide](docs/wording.md) for text that shop owners read, and `Support\WordingCheck`, which finds
+  unsupported legal and tax claims in a package's published files or in a generated page, email or export. Packages can
+  run it in their own suite, or with `php tests/wording.php <path>`.
+- Changed: texts about retention, personal data and gift cards name the setting or the question for an adviser instead of
+  stating a legal result.
 - Added: tax components. An order line, order totals and document totals can list every tax by itself with category,
   jurisdiction, basis, rate, amount, direction (added or withheld), inclusion in the price, exemption and source code
   (`Tax\TaxComponent`). An unknown fact stays unknown and is never zero. Equal zero rates with different treatments are

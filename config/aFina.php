@@ -284,7 +284,7 @@ return [
         // eMCP server handle the tools join.
         'server' => 'content',
         // Personal data tools (afina.subject.find|export|erase). They send customers' personal
-        // data to the AI provider; the shop owner is responsible for that (GDPR). Off by default.
+        // data to the AI provider. Ask your data-protection adviser first on which basis you may share it. Off by default.
         'subject_tools' => false,
         // Let agents enter connection secrets (afina.connection.save with credentials). They then pass through
         // the AI provider. Off by default: the tool answers where to enter them instead.
@@ -344,10 +344,10 @@ return [
         'auto_delete' => false,
         'approval' => ['approved_by' => '', 'approved_at' => '', 'policy_version' => ''],
         'categories' => [
-            // Event records, canonical facts: set by your jurisdiction and accountant.
+            // Event records, canonical facts. Ask your accountant how long they must be kept.
             'financial_evidence' => ['days' => null],
-            // Legal documents and their files, kept for the period the tax law sets (10 years in Slovakia, for
-            // example). An erasure never deletes them.
+            // Legal documents and their files. Each document also carries its own last day and the provision it
+            // follows, from `documents.retention` above. An erasure never deletes them.
             'legal_documents' => ['days' => null],
             // Aliases, idempotency keys, operation records.
             'replay_safety' => ['days' => null],

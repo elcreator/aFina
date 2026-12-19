@@ -116,6 +116,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [sCommerce adapter](docs/scommerce-adapter.md), [Optional transport](docs/transport.md)
 - [Configuration reference](docs/configuration.md): every option and where it is set
 - [Development](docs/development.md): running the tests
+- [Wording](docs/wording.md): how to write about tax, law and money without claiming what the software cannot know
 
 ## Videos
 

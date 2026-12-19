@@ -482,7 +482,8 @@ the local side of a remote id; `reverseMany()` and `existsForConnection()` are i
 A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the
 shop and other packages see one history per document (see [Legal documents](../legal-documents.md#legal-documents)). aFina
 builds, numbers and validates nothing: your package does, and reports what happened. An efaktura.sk package
-sending a Peppol BIS 3 invoice does this:
+sending a Peppol BIS 3 invoice does this (the ids, the amounts and the 23 % rate are made up; take yours from the issued
+document, never from this example):
 
 ```php
 <?php
