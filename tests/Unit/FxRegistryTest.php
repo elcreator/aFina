@@ -283,6 +283,26 @@ it('posts nothing the accountant handles elsewhere', function () {
 
     expect($this->queries->find($settled->id)->decision)->toBe(FxRecord::EXTERNAL)->and($this->queries->find($settled->id)->ready())->toBeFalse()
         ->and($this->queries->difference($settled->id)->postable())->toBeNull()->and(afinaFxCodes())->toBe([]);
+
+    // The rate arrives after all: posting now would book it twice.
+    $late = $this->fx->record(afinaFxSettlement($invoice->id, ['rate' => afinaFxRate('0.92'), 'rateRequired' => true, 'differenceBy' => FxEntry::BY_CONNECTOR]));
+    expect($late->rate->rate)->toBe('0.92')->and($late->ready())->toBeFalse()->and($this->queries->difference($settled->id)->postable())->toBeNull();
+});
+
+it('names every contradicting fact and keeps the age of an unchanged question', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $this->fx->record(afinaFxSettlement($invoice->id, ['fees' => [new PaymentFee(afinaFxMoney('3'))]]));
+    $this->fx->record(afinaFxSettlement($invoice->id, ['fees' => [new PaymentFee(afinaFxMoney('4'))]]));
+    $details = $this->reviews->open(1)[0]->details;
+    expect($details['recorded_fees'])->toBe('processing charged 3.00 EUR')->and($details['reported_fees'])->toBe('processing charged 4.00 EUR')
+        ->and($details)->not->toHaveKey('recorded_net');
+
+    $this->fx->record(afinaFxInvoice(['eventKey' => 'invoice:2', 'value' => null, 'rate' => null]));
+    $opened = $this->reviews->open(1, ['code' => FxFindings::RATE_MISSING])[0];
+    Carbon::setTestNow('2027-02-05 10:00:00');
+    $this->fx->record(afinaFxInvoice(['eventKey' => 'invoice:2', 'value' => null, 'rate' => null, 'date' => '2027-01-15']));
+    $later = $this->reviews->open(1, ['code' => FxFindings::RATE_MISSING])[0];
+    expect($later->id)->toBe($opened->id)->and($later->createdAt->format('Y-m-d'))->toBe('2027-02-01');
 });
 
 it('keeps the historic rate on a correction and questions another one', function () {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: exchange-rate evidence. Packages can record with `Fx\FxRegistry` how an invoice, its VAT, a payment, a payout or
+  a correction was valued in another currency: the rate as quoted (pair, direction, exact decimal, source, date), the
+  original amount, fees, rounding and net. `Fx\FxQueries::difference()` tells the realized difference apart from fees,
+  also for partial payments, and names an amount to post only when the connector posts it and not the accounting system.
+  Missing rates, contradicting reports and unexplained differences open reviews of the new source *Exchange rates*;
+  nothing recorded is overwritten. Settings: `fx.tolerance_minor` (1), `fx.max_drift_percent` (15). Documents and their
+  exchange rates, events and hashes do not change, and connectors that do not call it work as before.
+  Upgrade note: run the migrations (three new tables). `brick/math`, which the CMS core already installs, is now a direct
+  requirement.
 - Added: indexes for the lists, counters and last-task lookups of packages: `afina_operations_list` (`connection_id`,
   `scope`, `created_at`, `id`), `afina_jobs_last` (`job_type`, `deduplication_key`, `created_at`, `updated_at`) and
   `afina_deliveries_consumer_status` (`consumer_id`, `status`). The newest operations of a connection and the last task

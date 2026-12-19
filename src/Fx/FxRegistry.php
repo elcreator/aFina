@@ -486,9 +486,19 @@ final class FxRegistry
         $hash = Jcs::hash($findings);
         $reviews = $db->table(FxQueries::REVIEWS)->where('entry_id', $head->id)->orderBy('id')->lockForUpdate()->get();
         $open = $reviews->whereNull('closed_at')->first();
-        // An operator's answer holds as long as the same numbers are in question.
-        $decided = $proposal !== null || $code === null ? null : $reviews->whereNotNull('closed_at')->where('findings_hash', $hash)
-            ->whereIn('action', [FxReviews::EXPLAIN, FxReviews::EXTERNAL])->last();
+        // What the accountant took over stays there: a rate that arrives later must not get it posted a second time.
+        $decided = $reviews->firstWhere('action', FxReviews::EXTERNAL);
+
+        // An explanation holds as long as the same numbers are in question.
+        if ($decided === null && $proposal === null && $code !== null) {
+            $decided = $reviews->where('action', FxReviews::EXPLAIN)->where('findings_hash', $hash)->last();
+        }
+
+        if ($open !== null && $proposal === null && $open->findings_hash === $hash && (int) $open->revision !== $revision) {
+            // The same question about a newer revision keeps its age.
+            $db->table(FxQueries::REVIEWS)->where('id', $open->id)->update(['revision' => $revision]);
+            $open->revision = $revision;
+        }
 
         if ($open !== null && ($code === null || $decided !== null || $open->findings_hash !== $hash || (int) $open->revision !== $revision)) {
             $db->table(FxQueries::REVIEWS)->where('id', $open->id)
@@ -517,14 +527,25 @@ final class FxRegistry
     /** @return array<string, string> the numbers of a proposal beside the recorded ones */
     private function change(FxRecord $recorded, FxRecord $proposed): array
     {
+        $text = static fn (?Money $money): string => $money === null ? 'unknown' : FxFindings::text($money);
+        $facts = static fn (FxRecord $r): array => [
+            'value' => $text($r->valued()),
+            'original' => $text($r->original),
+            'rate' => $r->rate?->text() ?? 'unknown',
+            'applied' => $text($r->applied),
+            'direction' => $r->direction,
+            'fees' => $r->fees === null ? 'unknown' : (implode(', ', array_map(static fn ($f) => "{$f->kind} {$f->direction} {$text($f->money)}", $r->fees)) ?: 'none'),
+            'rounding' => $text($r->rounding),
+            'net' => $text($r->net),
+        ];
+        $new = $facts($proposed);
         $out = [];
 
-        foreach (['recorded' => $recorded, 'reported' => $proposed] as $name => $record) {
-            $value = $record->valued();
-            $out["{$name}_original"] = FxFindings::text($record->original);
-            $out["{$name}_value"] = $value === null ? 'unknown' : FxFindings::text($value);
-            $out["{$name}_rate"] = $record->rate?->text() ?? 'unknown';
-            $out["{$name}_net"] = $record->net === null ? 'unknown' : FxFindings::text($record->net);
+        foreach ($facts($recorded) as $name => $old) {
+            if ($name === 'value' || $old !== $new[$name]) {
+                $out["recorded_{$name}"] = $old;
+                $out["reported_{$name}"] = $new[$name];
+            }
         }
 
         return $out;

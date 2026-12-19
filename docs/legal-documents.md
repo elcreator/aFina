@@ -29,7 +29,7 @@ issuing package reports and refuses to let issued evidence change. See
   `refund`) and documents. Legal dates (issue, supply, tax point, payment) are calendar dates in the issuer's time
   zone, never cut from a UTC time. Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
   and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
-  method). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  method; other events and rates: [Foreign exchange](foreign-exchange.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
   and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
   (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
   falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,

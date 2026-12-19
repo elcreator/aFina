@@ -13,6 +13,7 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 5. Remember what you created there: [Mappings](#mappings) and [External references](#external-references).
 6. Read orders: [Reading orders](#reading-orders).
 7. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+8. Record the exchange rates of amounts in another currency: [Recording exchange rates](#recording-exchange-rates).
 
 ## Connection kinds of other packages
 
@@ -647,6 +648,84 @@ foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
   dated at the end of the last day. aFina sends no e-mail: an alert is your subscriber's choice.
 
 
+## Recording exchange rates
+
+When an amount is valued in another currency, tell aFina with `Fx\FxRegistry` beside what you already do (see
+[Foreign exchange](../foreign-exchange.md)). It is optional: a connector that does not call it works as before.
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Payments\PaymentFee;
+use Elcreator\aFina\Fx\ExchangeRate;
+use Elcreator\aFina\Fx\FxEntry;
+use Elcreator\aFina\Fx\FxQueries;
+use Elcreator\aFina\Fx\FxRegistry;
+
+$registry = app(FxRegistry::class);
+$order = Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId]);
+
+// 1. The invoice: USD 100 booked at EUR 90, with the rate as the accounting system quotes it.
+$invoice = $registry->record(new FxEntry(
+    provider: 'zoho',
+    environment: 'live',
+    purpose: FxEntry::DOCUMENT,
+    eventKey: 'invoice:' . $zohoInvoiceId,   // the same key on every retry
+    original: new Money(10000, 'USD'),
+    currency: 'EUR',
+    value: new Money(9000, 'EUR'),           // null when the source tells none; never a guess
+    rate: new ExchangeRate('USD', 'EUR', '0.9', 'zoho_invoice', '2027-01-15'),
+    connectionId: $connection->id(),
+    documentId: $documentId,
+    orders: [$order],
+    asOf: $lastModified,                     // orders two reports; without it a value that returns is taken for a retry
+));
+
+// 2. The payout: worth EUR 92, EUR 3 fee, EUR 89 arrived. This connector posts the difference itself.
+$payout = $registry->record(new FxEntry(
+    provider: 'stripe',
+    environment: 'live',
+    purpose: FxEntry::SETTLEMENT,
+    eventKey: 'balance_transaction:' . $transactionId,
+    original: new Money(10000, 'USD'),
+    currency: 'EUR',
+    value: new Money(9200, 'EUR'),
+    settles: $invoice->id,
+    fees: [new PaymentFee(new Money(300, 'EUR'))],   // [] for no fees, null when nobody told
+    net: new Money(8900, 'EUR'),
+    differenceBy: FxEntry::BY_CONNECTOR,             // BY_ERP when the accounting system calculates it
+    paymentId: $paymentId,
+    orders: [$order],
+));
+
+// 3. Post only what is ready and yours: a gain of EUR 2, apart from the fee.
+$post = $payout->ready() ? app(FxQueries::class)->difference($payout->id)?->postable() : null;
+```
+
+- **Wait for `ready()`.** False means the value is unknown, a review is open or the accountant handles the entry
+  elsewhere. Park the delivery on the order (see [Waiting for a business condition](#waiting-for-a-business-condition));
+  an operator's decision wakes it. For `decision` `external`, finish without posting.
+- **Who posts.** `postable()` is null unless the entry says `BY_CONNECTOR`. For `BY_ERP` pass `inputs()` on, or
+  nothing at all when the system has the rates already, and report what it calculated as `difference`. Post through an
+  [operation](#operations-with-an-external-service) keyed by the entry id, so a lost answer does not post twice.
+  An accepted change can move a difference you posted already: compare with what you posted and leave the rest to the
+  accountant, do not post the new amount on top.
+- **Quote the rate as you got it.** "1 EUR = 1.1111 USD" is base EUR, quote USD, also for a USD invoice. Pass the
+  decimal string of the raw answer, not a float. A value that fits the inverse of its rate throws `FxException` with
+  the reason `inverted` and stores nothing: fix the mapping, do not retry.
+- **Partial payments** each name the same `settles`. Link one chain, not both ends: the payment settles the invoice and
+  the payout settles the payment, or the payout settles the invoice directly. A payment recorded before its invoice
+  gets its `settles` with a later report. When the payment is in another currency than the invoice, `applied` says how
+  much of the invoice it covers.
+- **Refunds and credit notes.** A credit note is a `CORRECTION` with `corrects`; without a rate it takes the historic
+  one. The refund is a `PAYMENT` with the direction `OUT` that settles the credit note.
+- **Tax.** Record the VAT as a `TAX` entry with `rateRequired: true` when the report needs the rate itself. The
+  `exchangeRate` of `DocumentTotals` stays as it is; `ExchangeRate::forDocument()` gives that shape and throws
+  `inexact` rather than round.
+- In a transaction that also publishes an event, publish first and record after it.
+
 ## Reading orders
 
 Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
@@ -740,6 +819,7 @@ filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the 
 - [Parked deliveries](../delivery.md#parked-deliveries)
 - [Operations with an external service](../operations.md#operations)
 - [Document register](../legal-documents.md)
+- [Foreign exchange](../foreign-exchange.md)
 
 ## Video
 
