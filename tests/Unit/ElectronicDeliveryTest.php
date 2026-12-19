@@ -143,7 +143,7 @@ function afinaK86Declare(Container $app): void
 /** An unsaved order as sCommerce's checkout passes it to the last hook before the save. */
 function afinaK86Checkout(Container $app, array $lines, ?array $delivery = AFINA_K86_NO_DELIVERY, array $attributes = []): FakeOrder
 {
-    $order = new FakeOrder($attributes + ['user_info' => ['email' => 'a@example.com'], 'products' => $lines, 'cost' => 15, 'currency' => 'EUR', 'lang' => 'en']
+    $order = new FakeOrder($attributes + ['user_info' => ['email' => 'a@example.com', 'address' => ['country' => 'SK', 'street' => 'Hlavna 1', 'city' => 'Kosice', 'zip' => '04001']], 'products' => $lines, 'cost' => 15, 'currency' => 'EUR', 'lang' => 'en']
         + ($delivery === null ? [] : ['delivery_info' => $delivery]));
     $app['events']->dispatch('sCommerce.BeforeOrderCreate', [['order' => $order, 'data' => [], 'source' => 'storefront']]);
 
@@ -177,7 +177,7 @@ it('stores the electronic delivery of an order with nothing to ship, with the re
         ->and($snapshot->toArray()['shipping_method'])->toBe(['code' => 'electronic', 'name' => 'Electronically', 'tax_code' => null])
         ->and($snapshot->toArray()['lines'][0]['electronic_reason'])->toBe('digital')
         ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => ['code' => 'electronic', 'name' => 'Electronically'],
-            'lines' => [['line_key' => '3:0', 'reason' => 'digital']]])
+            'country' => 'SK', 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]])
         ->and(DB::table('afina_events')->pluck('event_type')->all())->toBe(['OrderCreated']);
 })->with(['checkout' => [AFINA_K86_NO_DELIVERY], 'deliveries switched off' => [[]], 'quick order' => [null]]);
 
@@ -213,7 +213,7 @@ it('keeps the chosen method of an order that ships something, and marks its elec
         ->and($order->products[1]['electronic_reason'])->toBe('gift_card')
         ->and($snapshot->shippingMethod->code)->toBe('courier')
         ->and($snapshot->deliveryRequired)->toBeTrue()
-        ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => null, 'lines' => [['line_key' => '4:0', 'reason' => 'gift_card']]]);
+        ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => null, 'country' => 'SK', 'lines' => [['line_key' => '4:0', 'reason' => 'gift_card']]]);
 });
 
 it('does not call an on-site service or a shipped line electronic', function () {
@@ -252,7 +252,7 @@ it('counts services as electronic when the shop says so, and nothing when switch
     // A reason a package stored on its line is read as any stored value, but no method is worked out of it.
     $marked = $app->make(OrderMapper::class)->snapshot(afinaK86Row([], ['requires_shipping' => false, 'electronic_reason' => 'subscription']));
     expect($marked->shippingMethod)->toBeNull()
-        ->and($marked->toArray()['electronic_delivery'])->toBe(['method' => null, 'lines' => [['line_key' => '3:0', 'reason' => 'subscription']]]);
+        ->and($marked->toArray()['electronic_delivery'])->toBe(['method' => null, 'country' => 'SK', 'lines' => [['line_key' => '3:0', 'reason' => 'subscription']]]);
 });
 
 it('places the order when a package or the marking fails', function () {
@@ -282,7 +282,7 @@ it('reads an older order as electronic without changing what consumers compare',
         ->and($snapshot->deliveryRequired)->toBe(!$electronic)
         ->and($snapshot->electronicCountry())->toBe($electronic ? 'SK' : null)
         ->and($snapshot->toArray()['electronic_delivery'] ?? null)->toBe($electronic
-            ? ['method' => ['code' => 'electronic', 'name' => 'Electronically'], 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]] : null)
+            ? ['method' => ['code' => 'electronic', 'name' => 'Electronically'], 'country' => 'SK', 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]] : null)
         ->and($snapshot->shippingMethod?->derived)->toBe(match (true) {
             $electronic => true,
             ($delivery['method'] ?? '') !== '' => false,
@@ -339,7 +339,7 @@ it('follows a repeated or edited order', function () {
         $snapshot = $mapper->snapshot($with($delivery));
         expect($snapshot->deliveryRequired)->toBeTrue()
             ->and($snapshot->shippingMethod)->toBeNull()
-            ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => null, 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]]);
+            ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => null, 'country' => 'SK', 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]]);
     }
 });
 

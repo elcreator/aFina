@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Finance;
 use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Addresses\PaymentAddresses;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
@@ -75,6 +76,7 @@ class FinanceServiceProvider extends ServiceProvider
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.max_failed_attempts', 5) : 5),
             (int) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.finance.failed_attempts_window_minutes', 1440) : 1440),
             $app->make(PendingPayments::class),
+            $app->bound(PaymentAddresses::class) ? $app->make(PaymentAddresses::class) : null,
         ));
         $this->app->singleton(PendingPayments::class, static fn ($app) => new PendingPayments(
             $app->make(ConnectionRepository::class),

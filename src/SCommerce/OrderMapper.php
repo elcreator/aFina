@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\SCommerce;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Commerce\ElectronicReason;
 use Elcreator\aFina\Commerce\OrderCustomer;
 use Elcreator\aFina\Commerce\OrderLine;
@@ -321,9 +322,10 @@ final class OrderMapper
             return null;
         }
 
-        $country = $countryText !== null && preg_match('/\A[A-Za-z]{2}\z/', $countryText) === 1 ? strtoupper($countryText) : null;
+        $stored = PostalAddress::codeIn($countryText);
+        $country = Countries::fromProfile($countryText) ?? $stored;
 
-        return new PostalAddress($customer?->name, $customer?->company, $line1, null, $city, $postcode, $region, $country, $countryText);
+        return new PostalAddress($customer?->name, $customer?->company, $line1, null, $city, $postcode, $region, $country, $countryText, $country !== $stored);
     }
 
     /**

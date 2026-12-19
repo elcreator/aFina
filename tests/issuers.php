@@ -1,11 +1,14 @@
 <?php
 
+use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderCustomer;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Commerce\PostalAddress;
+use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\Issuers\AddressDuty;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuer;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
@@ -13,7 +16,9 @@ use Elcreator\aFina\Documents\Issuers\IssuerHolding;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Security\Crypt;
 use Illuminate\Container\Container;
+use Psr\Log\NullLogger;
 
 /** Document issuer wiring, required by the issuer test files. Demo values only. */
 
@@ -97,18 +102,23 @@ function afinaIssuersOn(?string $connection): DocumentIssuers
         new DeliveryOperations($connection), new CheckpointRepository($connection), connection: $connection);
 }
 
-/** A paid test order; `country` is the payer's and null leaves the address out. */
+/** A paid test order with the payer's address; `country` is the payer's and null leaves the address out. */
 function afinaIssuerOrder(string $id = '42', ?string $country = 'SK', string $buyer = OrderCustomer::PERSON, array $shipping = [],
     ?bool $delivery = null, string $currency = 'EUR', ?string $domain = null, ?string $countryText = null, string $environment = 'test', array $lines = []): OrderSnapshot
 {
     return new OrderSnapshot('scommerce', $id, null, 1, $environment, null, null, [], $shipping, 1, 2, '2027-01-15T09:00:00.000Z',
         '2027-01-15T09:00:00.000Z', $currency, new Money(12300, $currency), $lines, false,
         customer: new OrderCustomer($buyer),
-        billingAddress: $country === null && $countryText === null ? null : new PostalAddress(country: $country, countryText: $countryText ?? $country),
+        billingAddress: $country === null && $countryText === null ? null : new PostalAddress(line1: 'Hlavna 1', city: 'Kosice', postcode: '04001', country: $country, countryText: $countryText ?? $country),
         deliveryRequired: $delivery, domain: $domain);
 }
 
 function afinaIssuerIdentity(string $id = '42', string $environment = 'test'): OrderIdentity
 {
     return new OrderIdentity($environment, 'scommerce', $id);
+}
+
+function afinaAddressDuty(DocumentIssuers $issuers): AddressDuty
+{
+    return new AddressDuty(new AddressRule(), $issuers, new ConnectionRepository(new Crypt(Crypt::generateKey())), static fn () => AfinaIssuerRules::$rules, new NullLogger());
 }
