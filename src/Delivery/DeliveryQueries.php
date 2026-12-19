@@ -5,7 +5,6 @@ namespace Elcreator\aFina\Delivery;
 use Carbon\Carbon;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
-use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\Query\Builder;
@@ -139,7 +138,7 @@ final class DeliveryQueries
             (int) $row->attempts,
             // Rows from before the error_code column carry the code only in the text.
             $code !== '' ? $code : ErrorCode::of($failure['error']),
-            $failure['error'] === '' ? '' : SecretMask::redact($failure['error']),
+            $failure['error'] === '' ? '' : ErrorCode::redact($failure['error']),
             $failure['remedy'],
             is_array($receipt) ? $receipt : null,
             in_array($row->status, DeliveryStatus::DUE, true) ? self::time($row->next_at) : null,
@@ -159,7 +158,7 @@ final class DeliveryQueries
 
         return new DeliveryPark(
             (string) $row->park_code,
-            SecretMask::redact((string) $row->park_reason),
+            ErrorCode::redact((string) $row->park_reason),
             Parking::subjectsOf($row->wake_on),
             self::time($row->parked_at),
             self::time($row->parked_until),

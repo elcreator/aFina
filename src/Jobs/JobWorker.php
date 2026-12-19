@@ -3,11 +3,11 @@
 namespace Elcreator\aFina\Jobs;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
-use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
@@ -361,7 +361,7 @@ final class JobWorker
     /** Masked and capped at 1000 bytes. */
     private static function error(string $message): string
     {
-        return SecretMask::redact($message);
+        return ErrorCode::redact($message);
     }
 
     /** Class and message only: traces and payloads stay out of the stored error. */

@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Operations;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -284,7 +285,7 @@ final class DatabaseOperationRunner implements OperationRunner
             'state' => $to->value,
             'lease_token' => null,
             'lease_until' => null,
-            'last_error' => $error === null ? null : SecretMask::redact($error),
+            'last_error' => $error === null ? null : ErrorCode::redact($error),
             'updated_at' => $now,
         ];
 

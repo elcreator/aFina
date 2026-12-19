@@ -234,9 +234,8 @@ credentials and `config_revision` alone, so a form the owner has open still save
   is returned unchanged with its first reason, so several workers that hit the same failure change it once.
 - The reason is a short code or a plain sentence, never a provider response body. aFina masks every value of the
   connection's credentials in it, scrubs other secret-looking text and cuts it to 255 bytes. Keep codes under 32
-  characters: a longer run of letters, digits and underscores looks like a token and is masked, unless it is a code of
-  upper-case words joined by single underscores. The next status change, also one from a manager check or an
-  `upsert()`, replaces or clears it.
+  characters: a longer run of letters, digits and underscores looks like a token and is masked. The next status
+  change, also one from a manager check or an `upsert()`, replaces or clears it.
 - `ConnectionRepository::throttle($id, $until)` records that the provider asked to wait until `$until` (a daily
   quota, a 429 with a long Retry-After). The window only grows: an earlier `$until` than a stored one that has not
   passed changes nothing. `throttle($id, null)` lifts it. Read it back with `Connection::throttledUntil()` and

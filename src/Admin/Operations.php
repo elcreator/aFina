@@ -491,7 +491,7 @@ final class Operations
                 'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
             ],
             'error_code' => self::rowCode($row),
-            'error' => $failure['error'] === '' ? null : SecretMask::redact($failure['error']),
+            'error' => $failure['error'] === '' ? null : ErrorCode::redact($failure['error']),
             'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
             'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
             'created_at' => self::time($row->created_at),
@@ -518,7 +518,7 @@ final class Operations
 
         return [
             'code' => (string) $row->park_code,
-            'reason' => SecretMask::redact((string) $row->park_reason),
+            'reason' => ErrorCode::redact((string) $row->park_reason),
             'waits_for' => array_values(array_map(
                 static fn (array $s) => ($s['source'] ?? '') . '/' . ($s['entity_type'] ?? '') . '/' . ($s['entity_id'] ?? ''),
                 array_filter(is_array($wakeOn) ? $wakeOn : [], 'is_array'),

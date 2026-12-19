@@ -11,7 +11,6 @@ use Elcreator\aFina\Minimisation\ForbiddenDataException;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
-use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Query\Builder;
@@ -692,7 +691,7 @@ final class DeliveryWorker
             && $this->releasedBy($outcome->release) !== null
             && ($released = $this->release($lease, $outcome->release, [
                 'park_code' => $outcome->code,
-                'park_reason' => SecretMask::redact($outcome->error, 500),
+                'park_reason' => ErrorCode::redact($outcome->error, 500),
                 'wake_on' => self::wakeOnJson($outcome),
                 'parked_at' => $lease->parkedAt === null ? $now : Carbon::instance($lease->parkedAt),
             ])) !== null) {
@@ -723,7 +722,7 @@ final class DeliveryWorker
             $status = DeliveryStatus::DEAD;
             $values = [
                 'completed_at' => $now,
-                'last_error' => SecretMask::redact($outcome->error),
+                'last_error' => ErrorCode::redact($outcome->error),
                 'remedy' => Remedy::store($outcome->remedy),
             ] + $values;
             $code = $code === '' ? DeliveryOutcome::PERMANENT : $code;
@@ -736,21 +735,21 @@ final class DeliveryWorker
                 'next_at' => $now->copy()->addSeconds($outcome->retryAfterSeconds === null
                     ? $this->pauses->probeSeconds()
                     : $this->backoff->delay($lease->attempts, $outcome->retryAfterSeconds)),
-                'last_error' => SecretMask::redact($outcome->error),
+                'last_error' => ErrorCode::redact($outcome->error),
             ];
         } elseif ($this->backoff->exhausted($lease->attempts)) {
             $status = DeliveryStatus::DEAD;
             $waited = $outcome->waits ? ' and ' . ($lease->waits + 1) . ' waits' : '';
             $values += [
                 'completed_at' => $now,
-                'last_error' => SecretMask::redact("{$outcome->error} Gave up after {$lease->attempts} attempts{$waited}."),
+                'last_error' => ErrorCode::redact("{$outcome->error} Gave up after {$lease->attempts} attempts{$waited}."),
             ];
             $code = $outcome->waits ? 'waits_exhausted' : 'attempts_exhausted';
         } else {
             $status = DeliveryStatus::RETRY;
             $values += [
                 'next_at' => $now->copy()->addSeconds($this->backoff->delay($lease->attempts, $outcome->retryAfterSeconds)),
-                'last_error' => SecretMask::redact($outcome->error),
+                'last_error' => ErrorCode::redact($outcome->error),
             ];
         }
 
@@ -879,7 +878,7 @@ final class DeliveryWorker
         // Never later than the deadline of an earlier park, so a subscriber that parks again with a later $until cannot move it.
         $deadline = $this->parking->deadline($lease->consumerId, $parkedAt, $outcome->until);
         $deadline = $lease->parkedUntil !== null && $deadline->greaterThan($lease->parkedUntil) ? Carbon::instance($lease->parkedUntil) : $deadline;
-        $reason = SecretMask::redact($outcome->error, 500);
+        $reason = ErrorCode::redact($outcome->error, 500);
         $park = [
             'attempts' => max(0, $lease->attempts - 1),
             'park_code' => $outcome->code,
@@ -893,7 +892,7 @@ final class DeliveryWorker
         if ($deadline->lessThanOrEqualTo($now)) {
             return [DeliveryStatus::DEAD, [
                 'completed_at' => $now,
-                'last_error' => SecretMask::redact("PARKED_EXPIRED: parked as {$outcome->code} since {$parkedAt->copy()->utc()->format('Y-m-d H:i')} UTC"
+                'last_error' => ErrorCode::redact("PARKED_EXPIRED: parked as {$outcome->code} since {$parkedAt->copy()->utc()->format('Y-m-d H:i')} UTC"
                     . " until {$deadline->copy()->utc()->format('Y-m-d H:i')} UTC: {$reason}"),
                 'error_code' => 'PARKED_EXPIRED',
                 'remedy' => Remedy::store('aFina::global.remedy_parked_expired'),
@@ -907,7 +906,7 @@ final class DeliveryWorker
         return [DeliveryStatus::PARKED, $park + [
             'park_checks' => $wakeAt === null ? $lease->parkChecks + 1 : $lease->parkChecks,
             'next_at' => $recheck->lessThan($deadline) ? $recheck : $deadline->copy(),
-            'last_error' => SecretMask::redact("{$outcome->code}: {$reason}"),
+            'last_error' => ErrorCode::redact("{$outcome->code}: {$reason}"),
             'error_code' => $outcome->code,
             'remedy' => Remedy::store($outcome->remedy),
         ] + $values, $outcome->code];
