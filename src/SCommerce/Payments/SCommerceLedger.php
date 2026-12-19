@@ -6,6 +6,7 @@ use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\MoneyException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Seiger\sCommerce\Payment\LedgerEntry;
 use Seiger\sCommerce\Payment\PaymentFlow;
 
@@ -50,6 +51,14 @@ final class SCommerceLedger
         return (float) $decimal;
     }
 
+    /** Minor units as the ledger counts them, in hundredths; part of one counts as a whole. */
+    public static function hundredths(int $minor, string $currency): int
+    {
+        $exponent = CurrencyTable::exponent($currency) ?? 2;
+
+        return $exponent <= 2 ? $minor * 10 ** (2 - $exponent) : (int) ceil($minor / 10 ** ($exponent - 2));
+    }
+
     /** sCommerce request amounts are decimals with two places. */
     public static function money(float|int|string $amount, string $currency): Money
     {
@@ -64,12 +73,13 @@ final class SCommerceLedger
 
     /**
      * @param array<string, scalar> $metadata no personal data
+     * @param array{methodKey?: string, methodId?: int} $method LedgerMethods; empty for sCommerce 1.4.2
      * @return array{created: bool, overpaid_minor: int} overpaid in ledger hundredths: received money above the order cost
      */
-    public function captured(Model $order, string $kind, Money $money, string $provider, string $providerRef, array $metadata, ?\DateTimeImmutable $occurredAt = null): array
+    public function captured(Model $order, string $kind, Money $money, string $provider, string $providerRef, array $metadata, ?\DateTimeImmutable $occurredAt = null, array $method = []): array
     {
         $flow = new PaymentFlow();
-        $result = $flow->record($order, new LedgerEntry($kind, 'captured', self::amount($money), $money->currency, $provider, $providerRef, null, $metadata, $occurredAt));
+        $result = $flow->record($order, new LedgerEntry($kind, 'captured', self::amount($money), $money->currency, $provider, $providerRef, null, $metadata, $occurredAt, ...$method));
 
         return ['created' => $result->created, 'overpaid_minor' => $flow->summary($order)->overpaidMinor()];
     }
@@ -87,6 +97,23 @@ final class SCommerceLedger
         $result = (new PaymentFlow())->recordRefunded($order, self::amount($money), $money->currency, $provider, $refundRef, $parentRef, $metadata);
 
         return ['created' => $result->created];
+    }
+
+    /**
+     * Key and reason of a refund started on the order screen: sCommerce knows a form sent again by the two in the refund
+     * row. Empty for any other refund, whose reason stays in aFina.
+     *
+     * @return array{operation_key?: string, reason?: string}
+     */
+    public static function orderScreenRequest(?string $refundUuid): array
+    {
+        $refund = $refundUuid === null ? null : DB::table('afina_refunds')->where('uuid', $refundUuid)->first(['request_key', 'reason']);
+
+        if ($refund === null || preg_match('~\Arefund/\d+/\d+/~', (string) $refund->request_key) !== 1) {
+            return [];
+        }
+
+        return ['operation_key' => (string) $refund->request_key] + ((string) $refund->reason === '' ? [] : ['reason' => (string) $refund->reason]);
     }
 
     public function has(string $provider, string $providerRef): bool

@@ -35,6 +35,11 @@ A borrowed core does not carry `elcreator/hybridauth`. The bootstrap finds it th
 Where Composer is run on this package, `composer phpstan` does the same. The MySQL/MariaDB test lane is the server
 database switch of the suite itself, not a separate setup.
 
+The sCommerce tests run on stubs of the sCommerce after 1.4.2. `AFINA_TEST_SCOMMERCE=1.4` gives the stubs the API of
+1.4.2; run `tests/Unit/SCommercePaymentBridgeTest.php` both ways after a change there. With PHP 8.4 and the real
+`Seiger\sCommerce` classes on the autoload path the same file uses those, and then also refunds through the order
+page's own service.
+
 Tests use an isolated in-memory SQLite database by default, whose schema comes from the package's migrations as they
 are added.
 
