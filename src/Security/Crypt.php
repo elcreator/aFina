@@ -204,6 +204,24 @@ final class Crypt
         return hash_hmac('sha256', $data, hash_hmac('sha256', 'afina-keyed-hash:' . $purpose, $key, true));
     }
 
+    /**
+     * keyedHash() under the current key and every previous one, by a short id of the key and the current one first:
+     * two stored results are comparable when they share a key id, also across a rotation.
+     *
+     * @return non-empty-array<string, string>
+     */
+    public function keyedHashes(string $data, string $purpose): array
+    {
+        $hashes = [];
+
+        foreach ([$this->currentKey, ...$this->previous] as $key) {
+            $crypt = new self(bin2hex($key));
+            $hashes['k' . substr($crypt->keyedHash('key-id', $purpose), 0, 8)] = $crypt->keyedHash($data, $purpose);
+        }
+
+        return $hashes;
+    }
+
     /** @return array{0: string, 1: int} plaintext and the index of the key that opened it (0 = current) */
     private function open(string $payload, string $context): array
     {
