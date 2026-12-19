@@ -98,8 +98,8 @@ final class ReconciliationPoller
     {
         $checkpoint = $this->scope($scope);
         $saved = $this->checkpoints->get($checkpoint);
-        $revision = $saved?->revision ?? 0;
-        $cursor = $saved?->cursor ?? [];
+        $revision = $saved->revision ?? 0;
+        $cursor = $saved->cursor ?? [];
 
         while (true) {
             if ($result->pages >= $maxPages) {

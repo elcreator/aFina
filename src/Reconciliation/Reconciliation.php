@@ -121,6 +121,7 @@ final class Reconciliation
     /**
      * Announces a write of the local side, right before it. Until it ends or its time is over, readings of the entity
      * are dropped: they could show one half of it. The same key again, as after a crash, gives the same ticket.
+     * Commit it before the write, as others see it only then.
      *
      * A difference that waits for a person refuses the write, unless a decision stands on exactly that difference and
      * the caller names its action.
