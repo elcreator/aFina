@@ -35,6 +35,8 @@ Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWai
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
 Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
+// Changes nothing; a POST so that no link, reload or other site can have personal values read.
+Route::post('/reviews/personal', [ModuleController::class, 'reviewPersonal'])->name('afina.manager.review_personal');
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
 Route::post('/issuers/assign', [ModuleController::class, 'issuerAssign'])->name('afina.manager.issuer_assign');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');

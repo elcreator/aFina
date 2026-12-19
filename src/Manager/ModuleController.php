@@ -42,7 +42,7 @@ final class ModuleController
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
         'documents' => ['order', 'number', 'deadline', 'page'],
         'issuers' => ['environment', 'edit', 'order'],
-        'reviews' => ['source', 'code', 'page'],
+        'reviews' => ['source', 'code', 'page', 'case'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
@@ -222,8 +222,23 @@ final class ModuleController
     public function reviewAct(Request $request): HttpResponse
     {
         return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
-            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]), 'review_acted',
+            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]), 'review_acted', null, ['case' => null],
         ]);
+    }
+
+    /** Shows one review with the personal values of both sides, read for this answer only. */
+    public function reviewPersonal(Request $request): HttpResponse
+    {
+        $in = self::pick($request->request->all(), ['source', 'case']);
+        $query = ['tab' => 'reviews'] + $in;
+
+        try {
+            $case = $this->operations()->reviewCase($in, true);
+        } catch (AdminFailure $e) {
+            return $this->page($request, $query, $e);
+        }
+
+        return $this->page($request, $query, data: $case === null ? [] : ['case' => $case]);
     }
 
     /** Every change of the rules for who issues invoices. */
@@ -382,8 +397,9 @@ final class ModuleController
     /**
      * @param array<string, mixed> $query
      * @param array<string, mixed> $old the form of a refused change, for a tab that fills it in again
+     * @param array<string, mixed> $data what the tab shows, when it was read already
      */
-    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = []): Response
+    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = [], array $data = []): Response
     {
         $access = Access::current(Access::MANAGER);
 
@@ -396,13 +412,12 @@ final class ModuleController
         $tab = $package?->key ?? (in_array($query['tab'] ?? null, self::TABS, true) ? (string) $query['tab'] : 'overview');
         $filters = self::filters($tab, $query);
         $operations = new Operations(Container::getInstance(), $access);
-        $data = [];
         $packageHtml = null;
 
         try {
             if ($package !== null) {
                 $packageHtml = ($package->render)($filters, $this->ui($request, $tab, $filters));
-            } else {
+            } elseif ($data === []) {
                 $data = (new Tabs($operations))->{$tab}($filters);
             }
         } catch (AdminFailure $e) {

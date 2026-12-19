@@ -19,8 +19,11 @@ final class Values
     {
     }
 
-    /** @throws \InvalidArgumentException for a field the schema does not have, or a value that does not fit its type */
-    public function snapshot(EntitySchema $schema, Observation $observation): Snapshot
+    /**
+     * @param bool $reveal keeps a hidden text as `p` beside its fingerprint; such a snapshot is only shown, never stored
+     * @throws \InvalidArgumentException for a field the schema does not have, or a value that does not fit its type
+     */
+    public function snapshot(EntitySchema $schema, Observation $observation, bool $reveal = false): Snapshot
     {
         $unknown = array_diff_key($observation->fields, $schema->fields);
 
@@ -31,21 +34,21 @@ final class Values
         $values = [];
 
         foreach ($observation->state === Observation::PRESENT ? $schema->fields : [] as $key => $field) {
-            $values[$field->storageKey] = $this->stored($field, array_key_exists($key, $observation->fields) ? $observation->fields[$key] : new Unavailable());
+            $values[$field->storageKey] = $this->stored($field, array_key_exists($key, $observation->fields) ? $observation->fields[$key] : new Unavailable(), $reveal);
         }
 
         return new Snapshot($observation->state, $values);
     }
 
     /** @return array<string, mixed> */
-    private function stored(FieldSpec $field, mixed $value): array
+    private function stored(FieldSpec $field, mixed $value, bool $reveal): array
     {
         if ($value instanceof Unavailable) {
             return ['u' => $value->reason];
         }
 
         if ($field->type === FieldSpec::ROWS) {
-            return ['r' => $this->rows($field, $value ?? [])];
+            return ['r' => $this->rows($field, $value ?? [], $reveal)];
         }
 
         $text = self::normal($field, $value);
@@ -56,11 +59,11 @@ final class Values
 
         // What looks like a credential or is too long to show is never kept as it is.
         return $field->clear && ($field->type !== FieldSpec::TEXT || (mb_strlen($text) <= self::MAX_TEXT && !str_contains(SecretMask::redact($text, 4 * self::MAX_TEXT + 100), SecretMask::MASK)))
-            ? ['v' => $text] : ['h' => ($this->crypt)()->keyedHashes($text, self::PURPOSE)];
+            ? ['v' => $text] : ['h' => ($this->crypt)()->keyedHashes($text, self::PURPOSE)] + ($reveal ? ['p' => $text] : []);
     }
 
     /** @return list<array<string, array<string, mixed>>> */
-    private function rows(FieldSpec $field, mixed $rows): array
+    private function rows(FieldSpec $field, mixed $rows, bool $reveal): array
     {
         if (!is_array($rows) || !array_is_list($rows) || count($rows) > self::MAX_ROWS) {
             throw new \InvalidArgumentException("The field {$field->key} is a list of at most " . self::MAX_ROWS . ' rows.');
@@ -76,7 +79,7 @@ final class Values
 
             $out[] = array_combine(
                 array_column($field->columns, 'storageKey'),
-                array_map(fn (FieldSpec $column) => $this->stored($column, array_key_exists($column->key, $row) ? $row[$column->key] : new Unavailable()), $field->columns),
+                array_map(fn (FieldSpec $column) => $this->stored($column, array_key_exists($column->key, $row) ? $row[$column->key] : new Unavailable(), $reveal), $field->columns),
             );
         }
 
@@ -245,7 +248,7 @@ final class Values
         return match (true) {
             $value === null => null,
             isset($value['u']) => '(' . $value['u'] . ')',
-            isset($value['h']) => SecretMask::MASK,
+            isset($value['h']) => $value['p'] ?? SecretMask::MASK,
             isset($value['r']) => self::shownRows($value['r']),
             default => $value['v'] ?? '',
         };

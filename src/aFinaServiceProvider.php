@@ -314,7 +314,8 @@ class aFinaServiceProvider extends ServiceProvider
         ));
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Reconciliation\ReconciliationReviews::KEY) === null
             && $sources->add(new Reconciliation\ReconciliationReviews($app->make(Reconciliation\Reconciliation::class), $app->make(Reconciliation\ReconciliationQueries::class),
-                $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null)));
+                $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null,
+                self::logger($app))));
         $this->app->singleton(DocumentQueries::class);
         $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
             $app->make(EventPublisher::class),
