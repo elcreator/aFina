@@ -344,7 +344,7 @@ final class PeriodRegistry
         return $date;
     }
 
-    /** The day of the accountant's own entry, in the time zone of the books; null when not given or no zone is known. */
+    /** The day of the accountant's own entry, in the time zone of the books; null when not given. */
     private function entered(DbConnection $db, object $ledger, object $row, string $day): ?AccountingDate
     {
         if ($day === '') {
@@ -358,7 +358,11 @@ final class PeriodRegistry
         $zone = AccountingDates::fromArray(PeriodQueries::decode($row->dates))->posting->timeZone
             ?? ($ledger->report_id === null ? null : $db->table(PeriodQueries::REPORTS)->where('id', $ledger->report_id)->lockForUpdate()->value('time_zone'));
 
-        return $zone === null ? null : new AccountingDate($day, (string) $zone, 'operator', AccountingDate::ENTERED);
+        if ($zone === null) {
+            throw new ReviewException('The time zone of the books is not known yet, so the date cannot be kept. Leave it empty and write it in the reference or the reason.');
+        }
+
+        return new AccountingDate($day, (string) $zone, 'operator', AccountingDate::ENTERED);
     }
 
     /** Checks a posting that is not on its way or settled, and opens, replaces or closes its review. */

@@ -283,6 +283,17 @@ it('compares both ends of a day with the zone of the ledger', function (string $
     'the day ends at a midnight that does not exist' => ['2026-09-05', 'America/La_Paz', 'America/Santiago', '2026-09-06', true],
 ]);
 
+it('does not lose the date of the accountant\'s entry while the time zone of the books is unknown', function () {
+    $posting = $this->periods->plan(afinaPosting(['dates' => new AccountingDates(supply: afinaDay('2026-12-27'))]));
+    $link = fn (array $inputs) => $this->reviews->resolveWithInputs($this->reviews->open(1)[0]->id, PeriodReviews::LINK_EXTERNAL, 'manager:7', 'booked by hand', $inputs + ['reference' => 'JE-5']);
+
+    expect(fn () => $link(['date' => '2027-01-18']))->toThrow(ReviewException::class, 'time zone')
+        ->and(afinaPeriodCodes())->toBe([PeriodRegistry::DATE_MISSING]);
+
+    $link(['date' => '']);
+    expect($this->queries->find($posting->id))->toMatchObject(['status' => PostingRecord::EXTERNAL, 'reference' => 'JE-5', 'postingDate' => null]);
+});
+
 it('leaves a missing date missing until its source gives it', function () {
     $this->periods->report($this->ledger, [new Period(Period::OPEN)], 'Europe/Bratislava', 'x');
     $dates = AccountingDates::ofDocument(new DocumentDates('Europe/Bratislava', issue: '2026-12-28'), 'zoho_invoice');
