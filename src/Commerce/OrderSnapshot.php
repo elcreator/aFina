@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Commerce;
 
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Money;
 
@@ -88,6 +89,30 @@ final readonly class OrderSnapshot
         return $this->electronicDelivery() === null ? null : $this->billingAddress?->country;
     }
 
+    /** Whether the order is known to ship nothing. It can get a shipped line after the checkout stored that it needs no delivery. */
+    public function shipsNothing(): bool
+    {
+        return $this->deliveryRequired === false
+            && array_filter($this->lines, static fn (OrderLine $line) => $line->requiresShipping) === [];
+    }
+
+    /**
+     * Where the order goes: the country of the shipping address, or the payer's when nothing is shipped, whatever
+     * address such an order still carries. The electronic lines of an order that also ships have electronicCountry().
+     */
+    public function deliveryCountry(): ?string
+    {
+        if (!$this->shipsNothing()) {
+            $country = $this->shipping['country'] ?? null;
+
+            return is_string($country) ? Countries::code($country) : null;
+        }
+
+        $payer = $this->billingAddress;
+
+        return $payer === null ? null : Countries::code($payer->country ?? $payer->countryText);
+    }
+
     /**
      * `lines` and `shipping_method` hold what the order stores. `electronic_delivery`, present only when something is
      * delivered electronically, also holds what aFina worked out for orders that store nothing about it.
@@ -129,12 +154,24 @@ final readonly class OrderSnapshot
         ] + (($electronic = $this->electronicDelivery()) === null ? [] : ['electronic_delivery' => $electronic]);
     }
 
+    /** @return array<string, mixed> toArray() without what was worked out about the payer's country */
+    private function stored(): array
+    {
+        $data = $this->toArray();
+
+        if ($this->billingAddress?->countryResolved === true) {
+            $data['billing_address']['country'] = PostalAddress::codeIn($this->billingAddress->countryText);
+        }
+
+        return $data;
+    }
+
     private function storedShippingMethod(): ?ShippingMethod
     {
         return $this->shippingMethod?->derived === true ? null : $this->shippingMethod;
     }
 
-    /** @return array{method: array{code: string, name: ?string}|null, lines: list<array{line_key: string, reason: string}>}|null `method` is null when something else is shipped */
+    /** @return array{method: array{code: string, name: ?string}|null, country: ?string, lines: list<array{line_key: string, reason: string}>}|null `method` is null when something else is shipped */
     private function electronicDelivery(): ?array
     {
         $lines = [];
@@ -148,16 +185,17 @@ final readonly class OrderSnapshot
         $method = $this->shippingMethod?->code === ShippingMethod::ELECTRONIC && $this->deliveryRequired !== true
             ? ['code' => $this->shippingMethod->code, 'name' => $this->shippingMethod->name] : null;
 
-        return $lines === [] && $method === null ? null : ['method' => $method, 'lines' => $lines];
+        return $lines === [] && $method === null ? null : ['method' => $method, 'country' => $this->billingAddress?->country, 'lines' => $lines];
     }
 
     /**
      * Content identity: ignores the revision and the touch time, so a no-op save is not a change, and
      * `electronic_delivery`, whose derived part follows settings, translations and the catalogue, not the order.
+     * A country worked out from its stored text counts as stored, so recognising more of them publishes nothing.
      */
     public function fingerprint(): string
     {
-        $data = $this->toArray();
+        $data = $this->stored();
         unset($data['revision'], $data['updated_at'], $data['electronic_delivery']);
 
         return Jcs::hash($data);
@@ -252,7 +290,7 @@ final readonly class OrderSnapshot
     private function withoutKeys(array $keys, array $lineKeys): array
     {
         // Every caller computes a fingerprint of a version before K51.
-        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', 'electronic_delivery', ...self::K51_KEYS, ...$keys]));
+        $data = array_diff_key($this->stored(), array_flip(['revision', 'updated_at', 'electronic_delivery', ...self::K51_KEYS, ...$keys]));
 
         if (is_array($data['totals'] ?? null)) {
             $data['totals'] = array_diff_key($data['totals'], array_flip([...OrderTotals::K51_KEYS, ...OrderTotals::COMPONENT_KEYS]));

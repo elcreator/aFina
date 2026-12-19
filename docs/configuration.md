@@ -162,6 +162,14 @@ See [Foreign exchange](foreign-exchange.md).
 | `fx.tolerance_minor` | config file | `1` | Minor units a value may differ from its rate, or a reported difference from the calculated one, without a review. It shows as rounding. |
 | `fx.max_drift_percent` | config file | `15` | A settlement valued further than this from the entry it settles opens a review. 0: off. |
 
+## Accounting periods
+
+See [Accounting periods](accounting-periods.md).
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `periods.open_valid_minutes` | config file | `60` | How long an `open` answer of the accounting system is relied on. Later the period is unknown until the package asks again. Locked stays locked. |
+
 ## Document issuers
 
 See [One invoicing service per order](document-issuers.md).
@@ -171,10 +179,12 @@ See [One invoicing service per order](document-issuers.md).
 | `document_issuers.rules.live` | config file | empty list | Ordered rules for which service issues the documents of a live order when several packages can. Needed only with more than one. |
 | `document_issuers.rules.test` | config file | empty list | The same for test orders. |
 
+These rules count until the manager (Invoicing tab) has its own for that environment; the two are never mixed.
+
 The rules choose only who issues. They do not decide VAT, OSS, the place of supply or a legal duty to issue; a service
 that has to issue by law goes before them.
 
-The service of a single order is chosen in the manager (Reviews tab) or with `afina:documents:issuer`.
+The service of a single order is chosen in the manager (Reviews tab, or Invoicing once it has one) or with `afina:documents:issuer`.
 
 ## Reviews
 

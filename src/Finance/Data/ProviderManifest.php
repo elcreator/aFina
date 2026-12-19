@@ -14,8 +14,8 @@ use Elcreator\aFina\Finance\ProviderException;
  *
  * A configuration field is `['key' => string, 'type' => string|secret|enum|bool|int,
  * 'label' => translation key, 'required' => bool, 'options' => list<string> (enum),
- * 'help' => translation key, 'pattern' => form of a string or secret value, 'after_create' => bool, 'default' => scalar]`.
- * Secret fields are write-only. The last three are those of {@see ConnectionField}.
+ * 'help' => translation key, 'pattern' => form of a string or secret value, 'after_create' => bool, 'default' => scalar,
+ * 'guide' => map of SettingHelp's arguments]`. Secret fields are write-only. The last four are those of {@see ConnectionField}.
  */
 final readonly class ProviderManifest
 {
@@ -41,7 +41,7 @@ final readonly class ProviderManifest
     public const WEBHOOK_AUTH = ['none', 'signature', 'status_fetch'];
 
     private const FIELD_TYPES = ['string', 'secret', 'enum', 'bool', 'int'];
-    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help', 'pattern', 'after_create', 'default'];
+    private const FIELD_KEYS = ['key', 'type', 'label', 'required', 'options', 'help', 'pattern', 'after_create', 'default', 'guide'];
 
     /**
      * @param list<array<string, mixed>> $configSchema

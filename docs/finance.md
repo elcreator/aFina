@@ -36,6 +36,15 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   provider has no such interface. The contact is not part of the operation body, the payment row,
   `PaymentRequest::toArray()` or any event, so a contact changed between retries keeps the same payment. A missing
   field is the provider's to refuse; Finance never refuses or fills one in. See [privacy](privacy.md#payer-contact-for-payment-providers).
+
+- **The payer's address.** Once the [address rule](scommerce-adapter.md#the-address-every-order-needs) is on, `initiate()`
+  throws `AddressRequiredException` (`AFINA_ADDRESS_REQUIRED`) instead of opening a new attempt for an order without the
+  payer's complete address; nothing is stored in the payment tables and the provider is not called. The address is
+  `PaymentInitiation::$billingAddress`, or else the order snapshot's `billingAddress`. An order of a source without an order
+  provider has no address unless the caller passes it. A payment that is already open goes on, and its capture, refunds and
+  notifications never ask for an address. A payment without an order is not
+  checked, and neither is a subscription opened with `RecurringPayments::checkout()`: ask for the address before you call it.
+
 ## Webhook receipts
 
 - **Webhooks.** Providers post to `POST /afina/finance/webhooks/{public connection id}`. The route sits outside the

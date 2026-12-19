@@ -3,7 +3,9 @@
 namespace Elcreator\aFina\Finance\Payments;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\PaymentAddresses;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
@@ -48,6 +50,9 @@ use Illuminate\Support\Str;
  * expired or canceled checkout) within the last $windowMinutes, the intent opens no more
  * (TooManyAttemptsException) and fires `afina.PaymentAttemptRefused` (too_many_attempts).
  *
+ * While every order needs an address (Addresses\AddressRule), no new attempt is opened for an order without the payer's
+ * complete one (AddressRequiredException). A live attempt goes on as before: the customer may be paying it.
+ *
  * A create the provider refuses fails the payment with its error code and publishes
  * one PaymentFailed with outcome `rejected`, like a failure fact does.
  */
@@ -63,6 +68,7 @@ final class PaymentInitiator
     /**
      * @param int $maxFailedAttempts counted failures after which an intent opens no more; 0: no limit
      * @param int $windowMinutes how far back failures count, by their failed_at
+     * @param PaymentAddresses|null $addresses checks the payer's address; null: never asked for
      * @param PendingPayments|null $pending asks a ReportsPaymentStatus provider about a payment still waiting for the customer
      */
     public function __construct(
@@ -73,13 +79,17 @@ final class PaymentInitiator
         private int $maxFailedAttempts = 5,
         private int $windowMinutes = 1440,
         private ?PendingPayments $pending = null,
+        private ?PaymentAddresses $addresses = null,
     ) {
         if ($maxFailedAttempts < 0 || $windowMinutes < 1) {
             throw new \InvalidArgumentException('The failed attempts limit is 0 or more and its window at least a minute.');
         }
     }
 
-    /** @throws TooManyAttemptsException when the intent has failed $maxFailedAttempts times */
+    /**
+     * @throws TooManyAttemptsException when the intent has failed $maxFailedAttempts times
+     * @throws AddressRequiredException when the order has no complete address of the payer and needs one
+     */
     public function initiate(PaymentInitiation $in): InitiatedPayment
     {
         $context = $in->context;
@@ -251,6 +261,14 @@ final class PaymentInitiator
                 SoftEvents::paymentAttemptRefused('too_many_attempts', $in->orderLocalId, $in->methodCode);
 
                 throw new TooManyAttemptsException("This payment intent failed {$failed} times in {$this->windowMinutes} minutes; no further attempt is opened.");
+            }
+        }
+
+        if ($in->orderLocalId !== '' && $this->addresses !== null) {
+            $missing = $this->addresses->missing(new OrderIdentity($in->context->environment, $in->commerceSource, $in->orderLocalId, $in->orderLocalType), $in->billingAddress);
+
+            if ($missing !== []) {
+                throw new AddressRequiredException($missing);
             }
         }
 

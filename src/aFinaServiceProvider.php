@@ -40,9 +40,11 @@ use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentRetention;
+use Elcreator\aFina\Documents\Issuers\AddressDuty;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerReviews;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
@@ -117,9 +119,13 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Crypt::class, static fn () => Crypt::fromEnvironment());
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
+        $this->app->singleton(Guidance\SettingHelps::class);
         $this->app->singleton(Review\ReviewSources::class);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
             ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
+            ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
+                $app->bound('translator') ? $app->make('translator') : null)) : null);
         // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
         $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
@@ -315,21 +321,30 @@ class aFinaServiceProvider extends ServiceProvider
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
             $app->make(DocumentQueries::class),
         ));
+        $this->app->singleton(Periods\PeriodQueries::class, static fn ($app) => Periods\PeriodQueries::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.periods', []),
+        ));
+        $this->app->singleton(Periods\PeriodRegistry::class, static fn ($app) => new Periods\PeriodRegistry($app->make(Periods\PeriodQueries::class)));
         $this->app->singleton(Fx\FxQueries::class);
         $this->app->singleton(Fx\FxRegistry::class, static fn ($app) => Fx\FxRegistry::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
             $app->make(Fx\FxQueries::class),
         ));
         $this->app->singleton(IssuerRegistry::class);
+        $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
             $app->make(IssuerRegistry::class),
-            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'),
+            static fn (string $environment) => $app->make(IssuerRuleStore::class)->setting($environment),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryOperations::class),
             $app->make(CheckpointRepository::class),
             max((int) $app['config']->get('cms.settings.' . self::NAME . '.delivery.lease_seconds', 300), (int) $app['config']->get('cms.settings.' . self::NAME . '.operations.lease_seconds', 300)),
             self::logger($app),
+            addressRule: $app->make(Addresses\AddressRule::class),
+            addressRequests: $app->make(Addresses\AddressRequests::class),
         ));
+        $this->registerAddresses();
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(IssuerReviews::KEY) === null
             && $sources->add(new IssuerReviews($app->make(DocumentIssuers::class), $app->make(IssuerRegistry::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
@@ -385,6 +400,31 @@ class aFinaServiceProvider extends ServiceProvider
         return $logger instanceof LoggerInterface ? $logger : new NullLogger();
     }
 
+    /** Every order needs the payer's address: one check for checkout, payments and documents of all order sources. */
+    private function registerAddresses(): void
+    {
+        $app = $this->app;
+        $orders = static fn () => $app->bound(Commerce\OrderProviderInterface::class) ? $app->make(Commerce\OrderProviderInterface::class) : null;
+        $this->app->singletonIf(Commerce\OrderSources::class);
+        $this->app->singleton(Addresses\AddressRule::class);
+        $this->app->singleton(Addresses\AddressRequests::class);
+        $this->app->singleton(Addresses\PaymentAddresses::class, static fn ($app) => new Addresses\PaymentAddresses(
+            $app->make(Addresses\AddressRule::class), $app->make(Addresses\AddressRequests::class), $orders));
+        $this->app->bind(AddressDuty::class, static fn ($app) => new AddressDuty($app->make(Addresses\AddressRule::class), $app->make(DocumentIssuers::class),
+            $app->make(ConnectionRepository::class), static fn () => $app->make(IssuerRuleStore::class)->setting('live'), self::logger($app)));
+        $this->app->bind(Addresses\AddressReviews::class, static fn ($app) => new Addresses\AddressReviews(
+            $app->make(Addresses\AddressRule::class),
+            $app->make(Addresses\AddressRequests::class),
+            $app->make(DocumentIssuers::class),
+            $orders,
+            static fn () => $app->bound(Addresses\OrderAddressWriter::class) ? $app->make(Addresses\OrderAddressWriter::class) : null,
+            $app->make(Commerce\OrderSources::class),
+            $app->bound('translator') ? $app->make('translator') : null,
+        ));
+        $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Addresses\AddressReviews::KEY) === null
+            && $sources->add($app->make(Addresses\AddressReviews::class)));
+    }
+
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
@@ -393,7 +433,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
-            DocumentIssuersCommand::class, DocumentIssuerCommand::class,
+            DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class,
             Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::every($this->app, 'afina:documents:deadlines',

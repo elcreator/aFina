@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Connections;
 
 use Elcreator\aFina\Connectors\ConnectorManifest;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Guidance\SettingHelp;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 
@@ -37,13 +38,14 @@ final class ConnectorConnectionSource implements ValidatingConnectionSource
             };
             $fields[] = new ConnectionField($field['key'], $type, (bool) ($field['required'] ?? false), false,
                 $type === 'enum' ? $options : [], (string) ($field['label'] ?? ''), (string) ($field['help'] ?? ''),
-                pattern: (string) ($field['pattern'] ?? ''), afterCreate: (bool) ($field['after_create'] ?? false), default: $field['default'] ?? null);
+                pattern: (string) ($field['pattern'] ?? ''), afterCreate: (bool) ($field['after_create'] ?? false), default: $field['default'] ?? null,
+                guide: SettingHelp::from($field['guide'] ?? null));
         }
 
         foreach ($manifest->secretSettings as $field) {
             $fields[] = new ConnectionField($field['key'], $field['type'] === 'text' ? 'text' : 'string', (bool) ($field['required'] ?? false), true,
                 [], (string) ($field['label'] ?? ''), (string) ($field['help'] ?? ''),
-                pattern: (string) ($field['pattern'] ?? ''), afterCreate: (bool) ($field['after_create'] ?? false));
+                pattern: (string) ($field['pattern'] ?? ''), afterCreate: (bool) ($field['after_create'] ?? false), guide: SettingHelp::from($field['guide'] ?? null));
         }
 
         return new ConnectionSchema($manifest->id, $manifest->type, array_values($manifest->environments), $fields, $manifest->labelKey,

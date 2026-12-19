@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Manager;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
+use Elcreator\aFina\Guidance\SettingHelps;
 
 /**
  * What each tab of the module shows: the shared reads of {@see Operations}, called with the tab's
@@ -39,6 +40,7 @@ final class Tabs
             'connections' => $list['connections'],
             'providers' => $list['providers'],
             'add' => $add,
+            'examples' => $this->operations->settingHelps()->view(SettingHelps::EXAMPLES),
             'edit' => $edit,
             'edit_failure' => $failure?->error === 'forbidden' ? null : $failure,
             'payment_methods' => Operations::scommerceActive() ? $this->operations->paymentMethods([]) : null,
@@ -68,7 +70,10 @@ final class Tabs
         $connection = $filters['connection'] ?? (string) ($connections[0]['id'] ?? '');
         [$mappings, $failure] = $connection === '' ? [null, null] : self::attempt(fn () => $this->operations->mappings(['connection' => $connection]));
 
-        return ['connections' => $connections, 'connection' => $connection, 'mappings' => $mappings, 'mappings_failure' => $failure];
+        $provider = (string) (array_column($connections, 'provider', 'id')[$connection] ?? '');
+
+        return ['connections' => $connections, 'connection' => $connection, 'mappings' => $mappings, 'mappings_failure' => $failure,
+            'examples' => $this->operations->settingHelps()->view(SettingHelps::EXAMPLES), 'guides' => $this->operations->settingHelps()->mappings($provider)];
     }
 
     /** @param array<string, string> $filters */
@@ -104,6 +109,15 @@ final class Tabs
         }
 
         return ['installed' => $failure === null, 'list' => $list];
+    }
+
+    /** @param array<string, string> $filters */
+    public function issuers(array $filters): array
+    {
+        $admin = $this->operations->issuerAdmin();
+        [$check, $failure] = isset($filters['order']) ? self::attempt(static fn () => $admin->check(['order' => $filters['order']])) : [null, null];
+
+        return $admin->rules(array_intersect_key($filters, ['environment' => true])) + ['check' => $check, 'check_failure' => $failure];
     }
 
     /** @param array<string, string> $filters */

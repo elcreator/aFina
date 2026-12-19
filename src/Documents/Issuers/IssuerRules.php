@@ -2,8 +2,8 @@
 
 namespace Elcreator\aFina\Documents\Issuers;
 
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Commerce\OrderCustomer;
-use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 
 /**
@@ -30,8 +30,10 @@ final readonly class IssuerRules
     /**
      * @param list<array{match: array<string, list<string>>, provider: string}> $rules
      * @param list<string> $errors what is wrong, for the operator
+     * @param list<array{rule: mixed, valid: bool, error: ?string}> $entries every rule as listed, also of an unusable
+     *        list; `rule` is in the form of $rules where it is valid
      */
-    private function __construct(public array $rules, public array $errors)
+    private function __construct(public array $rules, public array $errors, public array $entries = [])
     {
     }
 
@@ -60,6 +62,7 @@ final readonly class IssuerRules
 
         $rules = [];
         $errors = [];
+        $entries = [];
         // Rule number by provider. Another provider may follow: it gets the orders this one refuses (IssuerAnswer::no()).
         $all = [];
 
@@ -70,20 +73,23 @@ final readonly class IssuerRules
                 $rules[] = $rule = self::rule($rule, $providers);
             } catch (\InvalidArgumentException $e) {
                 $errors[] = "rule {$number}: {$e->getMessage()}";
+                $entries[] = ['rule' => $rule, 'valid' => false, 'error' => $e->getMessage()];
 
                 continue;
             }
 
             $provider = $rule['provider'];
+            $error = isset($all[$provider]) ? "never applies, because rule {$all[$provider]} already offers every order to {$provider}" : null;
+            $entries[] = ['rule' => $rule, 'valid' => true, 'error' => $error];
 
-            if (isset($all[$provider])) {
-                $errors[] = "rule {$number} never applies, because rule {$all[$provider]} already offers every order to {$provider}";
+            if ($error !== null) {
+                $errors[] = "rule {$number} {$error}";
             } elseif (self::matchesAll($rule['match'])) {
                 $all[$provider] = $number;
             }
         }
 
-        return new self($errors === [] ? $rules : [], $errors);
+        return new self($errors === [] ? $rules : [], $errors, $entries);
     }
 
     /**
@@ -117,30 +123,21 @@ final readonly class IssuerRules
      */
     public static function facts(OrderSnapshot $order): array
     {
-        $digital = self::digital($order);
-        $delivery = $order->shipping['country'] ?? null;
-        // Nothing goes to an address that a digital order still carries.
-        $delivery = !$digital && is_string($delivery) ? self::country($delivery) : null;
+        $delivery = $order->deliveryCountry();
         $billing = $order->billingAddress;
         // A payer's country the shop stored as free text is still the payer's: the delivery country would be a guess.
-        $country = $billing?->country ?? (trim((string) $billing?->countryText) !== '' ? null : $delivery);
+        $stored = $billing === null ? null : $billing->country ?? $billing->countryText;
+        $country = trim((string) $stored) !== '' ? Countries::code($stored) : $delivery;
         $domain = strtolower(trim((string) $order->domain));
 
         return [
             'country' => $country,
-            'billing_country' => $billing?->country,
-            'delivery_country' => $digital ? $country : $delivery,
+            'billing_country' => trim((string) $stored) !== '' ? $country : null,
+            'delivery_country' => $delivery,
             'buyer' => $order->customer === null ? null : ($order->customer->type === OrderCustomer::COMPANY ? self::BUSINESS : self::CONSUMER),
             'currency' => strtoupper($order->currency),
             'domain' => $domain === '' ? null : $domain,
         ];
-    }
-
-    /** Known to ship nothing. An order can get a shipped line after the checkout stored that it needs no delivery. */
-    private static function digital(OrderSnapshot $order): bool
-    {
-        return $order->deliveryRequired === false
-            && array_filter($order->lines, static fn (OrderLine $line) => $line->requiresShipping) === [];
     }
 
     /**
@@ -202,18 +199,13 @@ final readonly class IssuerRules
         }
 
         [$value, $valid, $what] = match ($field) {
-            'country', 'billing_country', 'delivery_country' => [strtoupper($value), self::country($value) !== null, 'two-letter country codes such as SK'],
+            'country', 'billing_country', 'delivery_country' => [strtoupper($value), Countries::has(strtoupper($value)), 'two-letter country codes such as SK'],
             'currency' => [strtoupper($value), preg_match('/^[A-Z]{3}$/iD', $value) === 1, 'three-letter currency codes such as EUR'],
             'buyer' => [strtolower($value), in_array(strtolower($value), [self::BUSINESS, self::CONSUMER], true), 'business or consumer'],
             default => [strtolower($value), $value !== '', 'the domain keys orders carry'],
         };
 
         return $valid ? $value : throw new \InvalidArgumentException("{$field} takes {$what}, or *");
-    }
-
-    private static function country(string $value): ?string
-    {
-        return preg_match('/^[A-Z]{2}$/iD', trim($value)) === 1 ? strtoupper(trim($value)) : null;
     }
 
     /** @param array<string, list<string>> $match */
