@@ -261,7 +261,11 @@ final class FxRegistry
         $late = $timed && $entry->asOf < $latest->as_of;
         $row = ['origin' => FxRecord::REPORTED, 'reported' => self::json($entry->content()), 'reported_hash' => $hash, 'as_of' => $entry->asOf, 'late' => $late];
         $current = $head->current_revision === null ? null : self::data($revisions->firstWhere('revision', (int) $head->current_revision));
-        $data = $this->complete($entry->content(), $current);
+        $open = $revisions->firstWhere('status', FxRecord::PROPOSED);
+        $open = $open === null || $late ? null : self::data($open);
+        // A report that only adds to an open proposal says nothing against it: the proposal goes on with the addition.
+        $report = $open === null || self::contradicts($open, $entry->content()) ? $entry->content() : $this->complete($entry->content(), $open);
+        $data = $this->complete($report, $current);
 
         if ($late) {
             $this->insert($db, $head, $data, $row + ['status' => FxRecord::SUPERSEDED]);
@@ -295,7 +299,7 @@ final class FxRegistry
     private function complete(array $report, ?array $current): array
     {
         if (isset($report['rate'])) {
-            $report['rate_origin'] = FxRecord::REPORTED;
+            $report['rate_origin'] ??= FxRecord::REPORTED;
         }
 
         if ($current === null) {

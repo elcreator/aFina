@@ -257,6 +257,20 @@ it('keeps what a changed amount does not concern', function (string $original, ?
     'all of it, not told' => ['USD', null, '101.00 USD'],
 ]);
 
+it('keeps a contradicting report waiting when the next one only adds to it', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => afinaFxRate('0.91'), 'rateRequired' => true]));
+    $next = $this->fx->record(afinaFxInvoice(['value' => null, 'rate' => null, 'date' => '2027-01-15']));
+
+    expect($next->ready())->toBeFalse()->and($next->value->toDecimalString())->toBe('90.00')->and(afinaFxCodes())->toBe([FxFindings::RATE_CHANGED]);
+
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+    $accepted = $this->queries->find($invoice->id);
+
+    expect($accepted->value->toDecimalString())->toBe('91.00')->and($accepted->rate->rate)->toBe('0.91')->and($accepted->rateRequired)->toBeTrue()
+        ->and($accepted->date)->toBe('2027-01-15')->and($accepted->ready())->toBeTrue();
+});
+
 it('orders reports by the time of the source', function () {
     $at = fn (string $time, string $value) => afinaFxInvoice(['value' => afinaFxMoney($value), 'rate' => null, 'asOf' => "2027-01-15T{$time}:00.000Z"]);
     $this->fx->record($at('10:00', '90'));
