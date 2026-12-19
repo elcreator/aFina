@@ -15,6 +15,11 @@
 - Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
   caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
   and this limit.
+- Added: review actions can ask for input fields. `ReviewAction` takes `inputs` (`ReviewActionInput`: `text`, `enum`, `date`,
+  `bool`), a source that implements the new `ResolvesWithActionInputs` receives the checked values in
+  `resolveWithInputs()`, the Reviews tab draws the fields and `afina.review.act` takes an `inputs` object. A source without
+  the interface does not show such actions.
+
 - Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
   every single read in `.get`.
 

@@ -47,7 +47,7 @@ explicit even for it.
 | `afina.refund_request.approve` | destructive, money | `afina_refund` | `confirm=true`; `amount_minor` at most the requested amount; repeats the same refund |
 | `afina.payment.cancel` | destructive, money | `afina_manage` | pending payment, provider with `CancelsPayment`; `reason`, `confirm=true`; repeats the same cancel |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
-| `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `confirm=true`; `reason` optional (omit it when the owner skips it) |
+| `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `inputs` (values by key for the action's `inputs` fields); `confirm=true`; `reason` optional (omit it when the owner skips it) |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |

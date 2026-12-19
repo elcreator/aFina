@@ -37,6 +37,7 @@ class ReviewActTool extends AfinaTool implements DestructiveSite, WritesSite
             'source' => $schema->string()->description('Review source from afina.review.list, such as fakturoid')->required(),
             'id' => $schema->string()->description('Review id exactly as afina.review.list lists it')->required(),
             'action' => $schema->string()->description('Action key from the review\'s actions')->required(),
+            'inputs' => $schema->object()->description('Field values by key, for an action that lists `inputs` in afina.review.list; ask the owner for each, never guess. Omit for an action without fields'),
             'reason' => $schema->string()->description('Optional: why, in the owner\'s own words. Omit when the owner gave none or said to skip it; never invent text'),
             'confirm' => $schema->boolean()->description('Must be true: the explicit flag you pass after the owner agreed to exactly this, or told you to skip confirmations')->required(),
         ];

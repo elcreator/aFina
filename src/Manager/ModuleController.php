@@ -220,7 +220,7 @@ final class ModuleController
     public function reviewAct(Request $request): HttpResponse
     {
         return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
-            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm'])), 'review_acted',
+            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]), 'review_acted',
         ]);
     }
 
