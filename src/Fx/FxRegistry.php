@@ -298,13 +298,25 @@ final class FxRegistry
             $report['rate_origin'] = FxRecord::REPORTED;
         }
 
-        if ($current === null || $current['original'] !== $report['original'] || $current['currency'] !== $report['currency']) {
+        if ($current === null) {
             return $report;
+        }
+
+        // These hold whatever the amounts become. A report cannot lift a required rate: leaving it out looks the same.
+        $keep = ['rate_required', 'date', 'difference_by'];
+
+        if ($current['original'] !== $report['original'] || $current['currency'] !== $report['currency']) {
+            // All of the old amount is all of the new one; a part, or an amount in another currency, stays what it was.
+            if (($current['applied'] ?? null) !== $current['original']) {
+                $keep[] = 'applied';
+            }
+
+            return $report + array_intersect_key($current, array_flip($keep));
         }
 
         $newRate = isset($report['rate'], $current['rate']) && !self::same('rate', $report['rate'], $current['rate']);
         $newValue = isset($report['value'], $current['value']) && $report['value'] !== $current['value'];
-        $keep = ['date', 'applied', 'fees', 'difference_by'];
+        array_push($keep, 'applied', 'fees');
 
         // A new rate makes the old value doubtful and the other way round; what was derived from them goes too.
         if (!$newRate) {

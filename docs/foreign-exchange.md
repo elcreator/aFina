@@ -30,7 +30,8 @@ the source reports the rate, or an operator approves one.
 
 ## Nothing is overwritten
 
-Each report that says something new is a new revision. What it leaves out stays known, an operator's rate included.
+Each report that says something new is a new revision. What it leaves out stays known, an operator's rate included,
+and a rate once required stays required.
 One that contradicts a recorded amount, rate, fee or net waits as a proposal: the recorded revision stays in effect
 until an operator decides, and the replaced, refused and late revisions stay in the history with who decided and why.
 Entries have no automatic deletion, and rolling the migration back leaves them.
