@@ -918,6 +918,53 @@ fields](../scommerce-adapter.md#order-snapshot-fields). After upgrading to the r
 filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the payment method that has one gets one
 `OrderUpdated` on its next save, carrying the method. Other orders whose content is otherwise unchanged publish none.
 
+### What an event did to the order status
+
+`OrderUpdated` says that the order changed, not what changed. An order cancelled a month ago sends one too when its
+note is edited. Before an action you cannot take back, such as a credit note, ask `OrderStatusHistoryInterface`. aFina
+binds it on every site, also without a shop. Do not read the `afina_source_journal` table yourself.
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
+
+$history = $app->make(OrderStatusHistoryInterface::class);
+$cancelled = [6]; // the shop's own codes, from your settings
+
+$change = $history->change($event);
+
+if ($change->entered($cancelled) === true) {
+    // This event cancelled the order, at $change->at (UTC).
+} elseif ($change->entered($cancelled) === null) {
+    // Not known: leave it to a person.
+}
+
+// Without an event, e.g. in a reconcile; $order is an OrderSnapshot.
+$last = $history->lastEntered($order->source, $order->environment, $order->localId, $cancelled);
+```
+
+- `change(IntegrationEvent)` always returns an `OrderStatusChange`: `before` and `after` (the shop's own status
+  codes), `at`, `eventId`, `environment` and `revision`. It does not read the payload, so it works with a minimised
+  event.
+- `before` is `null` for the first change aFina recorded of an order. `before` and `after` are `null` after a subject
+  erasure. Every field is `null` for an event without a recorded change: one that is not about an order, or one from a
+  source that keeps no journal.
+- `entered($statuses)` is `true` when the change took the order from a status outside the list into it, `false` when it
+  did not, and `null` when that is not known. Do not treat `null` as `false`.
+- `lastEntered($source, $environment, $localId, $statuses)` returns the order's latest such change, or `null` when the
+  records do not show it. A change from one listed status to another does not count. The order may have left the
+  statuses since, so check its current status too. An erased change that could be a later one also gives `null`, not an
+  older cancellation. It looks at the newest 1,000 changes of the order.
+- `at` is when aFina recorded the change. For a write that only the scan sees, that is up to a minute or more after it,
+  and several changes between two scans are one change. Entries written before this interface existed hold only the
+  site's local time: their `at` can be an hour off when the clocks went back, and is off by the difference if the
+  site's time zone was changed since.
+- A soft-deleted order keeps its status: look at `deleted` in the snapshot.
+- Missing data never throws. A failing database does, so let the delivery retry.
+- Another order source gets both methods by writing its changes to the journal as the bundled adapter does
+  (`aggregate_key` `order:<local id>`, snapshots with `status`, the time in UTC in `recorded_at`), or by binding its own `OrderStatusHistoryInterface`.
+
 ## Reference
 
 - [Delivery to consumers](../delivery.md)
