@@ -13,6 +13,8 @@ documents of an order when several are installed: [One invoicing service per ord
   refused with `DocumentConflictException`; so is a second original file or another value of a provider identifier.
   A correction or cancellation is a new document linked to the original (`corrects`, `cancels`); only a draft may
   change.
+  One exception: a repeated report that differs only by having [tax detail](taxes.md#data-recorded-before) the recorded
+  one lacks, or lacking what it has, is accepted and changes nothing. The recorded detail stays as it was.
 - **Numbering belongs to the issuer.** The legal number is stored with the issuer id, jurisdiction and series, unique
   per environment, issuer and series, apart from the order number, the issuing system's id and the ids other systems
   give it (`ksef_number`, `peppol_message_id`, `payment_reference`), which are set once per key.
@@ -30,7 +32,9 @@ documents of an order when several are installed: [One invoicing service per ord
   `refund`) and documents. Legal dates (issue, supply, tax point, payment) are calendar dates in the issuer's time
   zone, never cut from a UTC time. Totals keep the document currency, tax base, VAT total, the VAT breakdown per rate
   and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
-  method; other events and rates: [Foreign exchange](foreign-exchange.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  method; other events and rates: [Foreign exchange](foreign-exchange.md)). What one rate per line cannot tell, such as
+  stacked or withheld taxes and different treatments at 0 %, goes into the optional tax components, gross and
+  withheld amount ([Taxes](taxes.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
   and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
   (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
   falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,
