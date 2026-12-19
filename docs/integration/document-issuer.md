@@ -91,6 +91,19 @@ its class goes to the log, its message does not.
   - a creation that started and is not settled: an operation still running, or one whose answer was lost. Not one the
     service refused for certain, and not a route or a number you only reserved locally.
 
+  For a creation that goes through `OperationRunner`, `OperationQueries` tells where it stands, by the idempotency keys
+  you use for this order, one per connection. `RUNNING` and `UNKNOWN` are unfinished. `SUCCEEDED` without a document in
+  your own records is a document too: the process ended before it could store it.
+
+  ```php
+  use Elcreator\aFina\Operations\OperationQueries;
+  use Elcreator\aFina\Operations\OperationState;
+
+  $key = "example/{$connectionId}/invoice/create/{$order->localId}";
+  $state = app(OperationQueries::class)->states([$key])[$key] ?? null; // null: never started
+  $unfinished = in_array($state, [OperationState::RUNNING, OperationState::UNKNOWN], true);
+  ```
+
 Register it in `register()`, through the `whenResolved()` helper of the
 [package skeleton](../integration.md#service-provider):
 

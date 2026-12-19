@@ -127,6 +127,13 @@ it('does not guess a missing country, not even with a rule for everyone after it
     'free text, though the delivery country is known' => [['country' => null, 'countryText' => 'Slovensko', 'shipping' => ['country' => 'CZ']]],
 ]);
 
+it('waits for a person without a country also when no rule looks at it', function () {
+    [$issuers] = afinaIssuers('fakturoid', 'zoho');
+    AfinaIssuerRules::test(['match' => ['currency' => 'CZK'], 'provider' => 'fakturoid'], ['provider' => 'zoho']);
+
+    expect($issuers->claim(afinaIssuerOrder(country: null), 'zoho')->code)->toBe('ISSUER_NO_COUNTRY');
+});
+
 it('goes on to the next matching rule after a no, and to a person after an unclear answer', function () {
     [$issuers, $fakes] = ($this->three)();
     $company = afinaIssuerOrder(buyer: OrderCustomer::COMPANY);

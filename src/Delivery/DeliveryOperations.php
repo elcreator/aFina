@@ -374,7 +374,7 @@ final class DeliveryOperations
                 $row = $db->table('afina_deliveries')->where('id', $id)->lockForUpdate()->first(['consumer_id', 'status']);
 
                 if ($row !== null && $row->status === DeliveryStatus::SUCCEEDED) {
-                    $db->table('afina_deliveries')->where('id', $id)->update(self::requeued($now) + ['remote_receipt' => null, 'updated_at' => $now]);
+                    $db->table('afina_deliveries')->where('id', $id)->update(self::requeued($now) + ['updated_at' => $now]);
                     $this->record($db, $id, (string) $row->consumer_id, self::REQUEUE_SKIPPED, (string) $row->status, $actorId, $reason, $now);
                     $changed++;
                 }

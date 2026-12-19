@@ -57,6 +57,7 @@ use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationHandlers;
+use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationSourceInterface;
@@ -271,6 +272,7 @@ class aFinaServiceProvider extends ServiceProvider
         });
         $this->app->singleton(OperationRegistry::class);
         $this->app->singleton(OperationHandlers::class);
+        $this->app->singleton(OperationQueries::class);
         $this->app->alias(OperationRegistry::class, OperationSourceInterface::class);
 
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);

@@ -11,8 +11,9 @@
   shown as a conflict and nothing is cancelled. New commands: `afina:documents:issuers` (scheduled every minute) checks
   the rules, `afina:documents:issuer` shows or changes the service of one order. See
   [One invoicing service per order](docs/document-issuers.md) and, for packages,
-  [Issuing documents for orders](docs/integration/document-issuer.md).
-  Upgrade note: run the migrations (four new, empty tables). It takes effect for a package from the version that
+  [Issuing documents for orders](docs/integration/document-issuer.md). Packages can read where an operation stands with
+  the new `OperationQueries::states()`.
+  Upgrade note: run the migrations (three new, empty tables). It takes effect for a package from the version that
   registers itself; update all invoicing packages of a shop together, and set the rules before that when there are several.
 - Added: indexes for the lists, counters and last-task lookups of packages: `afina_operations_list` (`connection_id`,
   `scope`, `created_at`, `id`), `afina_jobs_last` (`job_type`, `deduplication_key`, `created_at`, `updated_at`) and

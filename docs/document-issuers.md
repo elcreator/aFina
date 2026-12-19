@@ -38,6 +38,9 @@ The rules are read from the top and the first one that matches the order is used
 | `currency` | Three-letter codes such as `EUR`. |
 | `domain` | The site or domain key the shop stores on its orders. |
 
+With rules set, an order without a known country always waits for you, also when no rule looks at the country. A country
+the shop stored as text (`Slovensko`) counts as unknown; the delivery country is not used in its place.
+
 A condition takes one value, a list of values, or `*` for any known value. A rule without `match` takes every order and
 has to be the last one.
 
@@ -79,7 +82,7 @@ and offers the services that can issue:
 | `ISSUER_NOT_CHOSEN` | Several services, no rules. |
 | `ISSUER_RULES_INVALID` | The rules have a mistake. |
 | `ISSUER_NO_RULE` | No rule matches, or every service that matches refused. |
-| `ISSUER_NO_COUNTRY` | The country a rule needs is missing in the order or is not a two-letter code. |
+| `ISSUER_NO_COUNTRY` | The order has no country of the buyer as a two-letter code, or a rule needs a delivery country it does not have. |
 | `ISSUER_FACT_MISSING` | Another condition (buyer, domain) is not known for the order. |
 | `ISSUER_UNCLEAR` | The service cannot tell whether it takes the order. |
 | `ISSUER_NOT_CONNECTED` | The service of the rule has no connection that issues documents. |

@@ -210,7 +210,12 @@ final class DocumentIssuers
 
         $this->wake($order->issuerSubject());
         // Those that waited longer than `delivery.park.max_days`: dead, but still listed under what they waited for.
-        $this->deliveries->retryCode('PARKED_EXPIRED', $actor, $why, null, $order->issuerSubject());
+        try {
+            $this->deliveries->retryCode('PARKED_EXPIRED', $actor, $why, null, $order->issuerSubject());
+        } catch (\Throwable $e) {
+            // The decision is stored; an operator can still retry the dead ones by that code.
+            $this->logger->warning('aFina could not queue the expired deliveries of an order again.', ['exception' => $e::class]);
+        }
 
         return IssuerAssignment::fromRow($row);
     }
@@ -326,6 +331,11 @@ final class DocumentIssuers
         if ($rules->rules === []) {
             return count($active) === 1 ? self::assigned($active[0], 'only') : self::unresolved(IssuerDecision::NOT_CHOSEN,
                 "Several services issue documents in the {$environment} environment (" . implode(', ', $active) . ') and document_issuers.rules does not choose between them.');
+        }
+
+        // Also for rules that do not look at it: the owner is fixed for good, and which service may issue is a matter of the country.
+        if ($facts['country'] === null) {
+            return self::unresolved(IssuerDecision::NO_COUNTRY, 'The order does not say the country of the buyer as a two-letter code.');
         }
 
         $refused = [];
