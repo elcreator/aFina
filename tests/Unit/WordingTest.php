@@ -44,6 +44,12 @@ it('refuses a claim the software cannot support', function (string $text, string
     'a "not only" is no denial' => ['Not only fast but legally compliant.', 'compliance'],
     'a "never miss" is no denial' => ['Never miss a deadline with fully compliant invoices.', 'compliance'],
     'a denial of something else' => ['Never open a spreadsheet again: guaranteed accurate books.', 'accuracy'],
+    'a denied quality beside the claim' => ['Not slow and legally compliant.', 'compliance'],
+    'a denied quality before the claim' => ['Not a slow tool for legally compliant invoices.', 'compliance'],
+    'a claim after a denial' => ['aFina does not certify anything and is legally compliant.', 'compliance'],
+    'a reason after a denial' => ['Does not promise discounts because prices have the correct tax.', 'tax'],
+    'a claim after a dash' => ["Doesn't guarantee speed \u{2013} guaranteed accurate books.", 'accuracy'],
+    'a claim after a hyphen' => ["Doesn't guarantee speed - guaranteed accurate books.", 'accuracy'],
 ]);
 
 it('accepts facts, API requirements, sourced obligations, denials and questions', function (string $text) {
@@ -55,6 +61,8 @@ it('accepts facts, API requirements, sourced obligations, denials and questions'
     'sourced obligation' => ['The invoice is legally required within 15 days (SK 222/2004 § 73).'],
     'sourced certification' => ['The access point is certified by OpenPeppol: https://example.com/register'],
     'denial' => ["aFina does **not** certify or guarantee compliance with any\nlaw, and never says a deadline is legally right."],
+    'denied result' => ['The module is not certified, nor is it legally binding. A PDF is not yet legally valid.'],
+    'denied object' => ['It does not certify an invoice as legally valid. No promise that a rate is the correct tax rate.'],
     'denied tax' => ["aFina doesn't decide the correct tax rate."],
     'question to an adviser' => ['Ask your accountant for the correct tax rate on digital goods.'],
     'question' => ['Which is the right VAT rate for a voucher?'],
@@ -90,12 +98,49 @@ it('reads language files, comments and views, and names the line', function () {
         ->and(WordingCheck::text($view, WordingCheck::HTML)[0])->toContain('[legal-result] "Legally valid"');
 });
 
+it('names the line of a claim that follows long links and emphasis', function () {
+    $text = "See [the reference](https://example.com/a/very/long/address/that/is/no/prose), **read** `it`\nand note this:\ninvoices are legally\ncompliant.\n";
+    $view = "<p>See <a href=\"https://example.com/a/very/long/address/that/is/no/prose\">it</a>\nand note this:\ninvoices are legally compliant.</p>";
+
+    expect(WordingCheck::text($text)[0])->toStartWith('3 [compliance] "legally compliant"')
+        ->and(WordingCheck::text($view, WordingCheck::HTML)[0])->toStartWith('3 [compliance]');
+});
+
 it('checks another package by its folder', function () {
     $root = sys_get_temp_dir() . '/afina-wording-' . getmypid();
     $files = [
         'README.md' => "# Example\r\n\r\nFully compliant.\r\n",
         'lang/en/global.php' => "<?php\n\nreturn ['a' => 'The API requires a tax code.'];\n",
-        'docs/legal-basis.md' => "## LB-EX-1\n\n- § 1 of the act\n- The law requires a number.\n- Certified by the tax office.\n",
+        'docs/legal-basis.md' => <<<'MD'
+            # Legal basis
+
+            **unverified** marks an entry that was not checked. The law requires it.
+
+            ## LB-EX-1: sourced
+
+            - § 1 of the act
+            - The law requires a number.
+            - Certified by the tax office.
+
+            ## Country
+
+            ### LB-EX-2: legally required, no source
+
+            - The law requires a date (§ to be found), see LB-EX-1 in docs/legal-basis.md.
+
+            ### LB-EX-3: no source either (**unverified**)
+
+            - The law requires a name.
+
+            ### LB-EX-4: a link
+
+            - The law requires an address.
+            - **Source:** https://example.com/act
+
+            ## Owner questions
+
+            - The law requires a stamp.
+            MD,
         'composer.json' => '{"description": "Audit-proof invoices"}',
     ];
 
@@ -114,8 +159,15 @@ it('checks another package by its folder', function () {
         array_map('rmdir', array_filter([$root . '/lang/en', $root . '/lang', $root . '/docs', $root], 'is_dir'));
     }
 
-    expect($found)->toHaveCount(3)
-        ->and($found[0])->toStartWith('README.md:3 [compliance]')
-        ->and($found[1])->toStartWith('docs/legal-basis.md:5 [certification]')
-        ->and($found[2])->toStartWith('composer.json description:1 [accuracy]');
+    $places = array_map(static fn (string $hit): string => preg_replace('/\].*$/s', ']', $hit), $found);
+
+    expect($places)->toBe([
+        'README.md:3 [compliance]',
+        'docs/legal-basis.md:3 [obligation]',
+        'docs/legal-basis.md:9 [certification]',
+        'docs/legal-basis.md:13 [obligation]',
+        'docs/legal-basis.md:15 [obligation]',
+        'docs/legal-basis.md:28 [obligation]',
+        'composer.json description:1 [accuracy]',
+    ]);
 });

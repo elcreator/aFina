@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Documents;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Timestamp;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -45,6 +46,26 @@ final class DocumentQueries
             ->orderByDesc('id')->limit(max(1, min(self::MAX_LIMIT, $limit)))->offset(max(0, $offset))->get()->all();
 
         return $this->hydrateMany($rows);
+    }
+
+    /**
+     * The providers that have an invoice, advance invoice or tax document of the order that is not cancelled, with the
+     * connection of the newest one. Credit notes and receipts do not make a provider the order's issuer.
+     *
+     * @return array<string, string> connection id ('' when none) by provider
+     */
+    public function issuersOf(OrderIdentity $order): array
+    {
+        if (!$this->installed()) {
+            return [];
+        }
+
+        return $this->db()->table('afina_documents')->where('environment', $order->environment)->where('direction', LegalDocument::OUTBOUND)
+            ->whereIn('kind', [LegalDocument::INVOICE, LegalDocument::ADVANCE_INVOICE, LegalDocument::TAX_INVOICE])
+            ->where(static fn ($q) => $q->whereNull('lifecycle')->orWhere('lifecycle', '!=', DocumentStatus::CANCELLED))
+            ->whereIn('id', static fn ($q) => $q->select('document_id')->from('afina_document_links')->where('type', DocumentLink::ORDER)
+                ->where('target_id', $order->localId)->where('source', $order->source)->where('local_type', $order->localType))
+            ->orderBy('id')->pluck('connection_id', 'provider')->map(static fn ($id) => (string) $id)->all();
     }
 
     /** A document by its aFina id. */
