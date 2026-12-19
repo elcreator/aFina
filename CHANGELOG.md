@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: a [wording guide](docs/wording.md) for text that shop owners read, and `Support\WordingCheck`, which finds
+  unsupported legal and tax claims in a package's published files or in a generated page, email or export. Packages can
+  run it in their own suite, or with `php tests/wording.php <path>`.
+- Changed: texts about retention, personal data and gift cards name the setting or the question for an adviser instead of
+  stating a legal result.
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund
