@@ -148,7 +148,7 @@ final class PeriodReviews implements ResolvesWithActionInputs
             $code,
             $order === null ? "posting:{$posting->id}" : "{$order->entityType}:{$order->entityId}",
             Carbon::parse((string) $row->opened_at),
-            $this->text('review_' . strtolower($code), ['event' => $posting->eventKey, 'date' => $posting->postingDate?->date ?? '-', 'missing' => (string) ($findings['missing'] ?? '')]),
+            $this->text('review_' . strtolower($code), ['event' => $posting->eventKey, 'date' => $posting->postingDate->date ?? '-', 'missing' => (string) ($findings['missing'] ?? '')]),
             $this->text('review_' . strtolower($code) . '_remedy'),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
             array_map($this->action(...), self::actionsOf($code, $posting->adjustable)),

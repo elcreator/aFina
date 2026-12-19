@@ -65,8 +65,14 @@ final class PeriodRegistry
         $now = Timestamp::format(Carbon::now());
         $at = ($checkedAt instanceof \DateTimeInterface ? Timestamp::format($checkedAt) : $checkedAt) ?? $now;
 
-        if (Timestamp::parse($at) === null || !EventValidator::boundedString($source, 1, 191) || array_filter($periods, static fn ($p) => !$p instanceof Period) !== []) {
-            throw new \InvalidArgumentException('A period report has Period objects, a source of 1 to 191 characters and an RFC 3339 UTC time with milliseconds.');
+        if (Timestamp::parse($at) === null || !EventValidator::boundedString($source, 1, 191)) {
+            throw new \InvalidArgumentException('A period report has a source of 1 to 191 characters and an RFC 3339 UTC time with milliseconds.');
+        }
+
+        foreach ($periods as $period) {
+            if (!$period instanceof Period) {
+                throw new \InvalidArgumentException('A period report has Period objects.');
+            }
         }
 
         $at = min($at, $now);
@@ -345,7 +351,7 @@ final class PeriodRegistry
             return null;
         }
 
-        $zone = AccountingDates::fromArray(PeriodQueries::decode($row->dates))->posting?->timeZone
+        $zone = AccountingDates::fromArray(PeriodQueries::decode($row->dates))->posting->timeZone
             ?? ($ledger->report_id === null ? null : $db->table(PeriodQueries::REPORTS)->where('id', $ledger->report_id)->lockForUpdate()->value('time_zone'));
 
         return $zone === null ? null : new AccountingDate($day, (string) $zone, 'operator', AccountingDate::ENTERED);
@@ -446,16 +452,15 @@ final class PeriodRegistry
     private function ledger(DbConnection $db, Ledger $ledger): object
     {
         $identity = PeriodQueries::identity($ledger);
-        $find = static fn (): ?object => $db->table(PeriodQueries::LEDGERS)->where($identity)->lockForUpdate()->first();
+        $row = $db->table(PeriodQueries::LEDGERS)->where($identity)->lockForUpdate()->first();
 
-        if (($row = $find()) !== null) {
-            return $row;
+        if ($row === null) {
+            // insertOrIgnore: a concurrent first report does not abort the caller's transaction on PostgreSQL.
+            $db->table(PeriodQueries::LEDGERS)->insertOrIgnore($identity + ['created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+            $row = $db->table(PeriodQueries::LEDGERS)->where($identity)->lockForUpdate()->first();
         }
 
-        // insertOrIgnore: a concurrent first report does not abort the caller's transaction on PostgreSQL.
-        $db->table(PeriodQueries::LEDGERS)->insertOrIgnore($identity + ['created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
-
-        return $find();
+        return $row;
     }
 
     private function row(DbConnection $db, int $id): object
