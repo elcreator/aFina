@@ -228,6 +228,21 @@ it('stops a transaction for a person while a due plan is open or a hidden value 
         ->and(afinaRows('afina_setting_uses', 'afina_setting_revisions'))->not->toContain('ERP_KEY');
 });
 
+it('stops only the transactions whose setting the open plan changes', function () {
+    $hungary = MappingSettingKind::key('tax', 'HU', '', 'live');
+    $this->mappings->put(new MappingChange('tax', 'HU', 'S27', environment: 'live'));
+    afinaDecide([new SettingProposal($this->tax, 'S23'), new SettingProposal($hungary, 'S27')], $this->newYear);
+    $this->mappings->put(new MappingChange('tax', 'SK', 'S19', environment: 'live', expectedRevision: 1));
+    Carbon::setTestNow('2027-01-01 08:00:00');
+    $changed = $this->uses->use(($this->order)('60'), $this->tax);
+    $same = $this->uses->use(($this->order)('60'), $hungary);
+
+    expect((new SettingReviews(afinaSettings(), afinaSettingHistory()))->openCount())->toBe(1)
+        ->and($changed->review)->toBe(SettingUse::PLAN_OPEN)
+        ->and([$same->review, $same->value, $same->revision?->revision])->toBe([null, 'S27', 1])
+        ->and(DB::table('afina_setting_uses')->where('entity_id', '60')->pluck('target')->all())->toBe([$hungary->hash]);
+});
+
 it('stops a started transaction when a hidden value was changed past aFina', function () {
     $c = afinaFakeConnection();
     $erp = ConnectionSettingKind::key($c);

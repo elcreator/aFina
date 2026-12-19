@@ -53,11 +53,23 @@ final readonly class SettingChange
             $row->reverts_id === null ? null : (int) $row->reverts_id, $row->closed_by, $row->closed_reason, $time($row->closed_at));
     }
 
-    /** Whether the change was to touch the setting on its date. */
+    /** Whether the setting is in the plan, changed by it or only listed with the value it has: either way the plan is based on it. */
     public function proposes(SettingKey $key): bool
     {
         foreach ($this->proposal as $item) {
             if (SettingKey::fromArray($item['key'])->hash === $key->hash) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether the plan gives the setting another value. */
+    public function changes(SettingKey $key): bool
+    {
+        foreach ($this->proposal as $item) {
+            if ($item['diff'] !== [] && SettingKey::fromArray($item['key'])->hash === $key->hash) {
                 return true;
             }
         }

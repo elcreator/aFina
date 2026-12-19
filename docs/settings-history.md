@@ -134,7 +134,7 @@ $settings = $use->value;
 | Waited and never asked | The version in force at its business time, also when it runs after the switch. |
 | Takes place after the switch | The new version. |
 | Older than the history | The first recorded version, marked `assumed`: what counted then is not known. |
-| Its date is on or after a plan that was not applied | Needs review (`SETTING_PLAN_OPEN`) until the plan is withdrawn or its review closed. Nothing is fixed. |
+| Its date is on or after a plan that changes the setting and was not applied | Needs review (`SETTING_PLAN_OPEN`) until the plan is withdrawn or its review closed. Nothing is fixed. |
 | Its version has a hidden value that changed since | Needs review (`SETTING_VALUE_GONE`). |
 
 `SettingUses::of()` lists the versions a transaction used, for explaining it later. Work of packages that do not ask

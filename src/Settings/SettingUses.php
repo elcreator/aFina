@@ -46,7 +46,7 @@ final class SettingUses
             $at = $at === null || $at > $now ? null : $at;
 
             foreach ($this->history->open($key) as $change) {
-                if ($change->effectiveAt !== null && $change->effectiveAt <= ($at ?? $now)) {
+                if ($change->changes($key) && $change->effectiveAt !== null && $change->effectiveAt <= ($at ?? $now)) {
                     return new SettingUse(null, null, review: SettingUse::PLAN_OPEN);
                 }
             }
