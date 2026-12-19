@@ -165,6 +165,6 @@ Hidden texts are stored as fingerprints under the encryption key, also under the
 see [Data minimisation and data subjects](privacy.md). Erasing a subject deletes the records of its own entities, such as
 its customer in the service, and they are not recorded again while the source still reports the link, whatever form their
 ids have. An entity that only had a reference is recognised by it when both name the same provider, connection and entity
-type, so name entity types in the source as in the package's references. That does not hold for ids under 6 characters or of digits only that were erased before the version with
-reconciliation: remove such a link in the package too. Records of documents and orders stay. Use ids and codes in evidence
-and reasons, no names.
+type, so name entity types in the source as in the package's references. Ids under 6 characters or of digits only that
+were erased before the version with reconciliation are not recognised: remove such a link in the package too. Records of
+documents and orders stay. Use ids and codes in evidence and reasons, no names.
