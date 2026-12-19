@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
+  payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
+  capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
+  `finance.refund_scan_first_hours`, `finance.refund_scan_max_days`. Run the migrations after updating.
+- Added: a payment fee has a direction. A provider package reports a fee the provider gave back, e.g. on a refund, as
+  `new PaymentFee($money, direction: PaymentFee::RETURNED)`; the event's `fees` item then has `direction: returned`. A
+  charged fee has no `direction`, so existing events and hashes do not change and the payment contract stays version 1.
+  An older aFina refuses the new member, so a package that reports returned fees must require this release.
+- Changed: `PaymentFact::feesIn()` is the net cost, charged minus returned, and can be negative; the new
+  `chargedFeesIn()` and `returnedFeesIn()` give the two sums. The result is the same for events without returned fees.
 - Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
   caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
   and this limit.
