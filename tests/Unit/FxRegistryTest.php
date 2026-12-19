@@ -271,6 +271,15 @@ it('keeps a contradicting report waiting when the next one only adds to it', fun
         ->and($accepted->date)->toBe('2027-01-15')->and($accepted->ready())->toBeTrue();
 });
 
+it('reviews a net amount until the fees are known, also when it equals the value', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $settled = $this->fx->record(afinaFxSettlement($invoice->id, ['net' => afinaFxMoney('92')]));
+    $item = $this->reviews->open(1)[0];
+
+    expect($settled->ready())->toBeFalse()->and(afinaFxCodes())->toBe([FxFindings::NET_VARIANCE])->and($item->details['fees'])->toBe('unknown')
+        ->and($this->fx->record(afinaFxSettlement($invoice->id, ['fees' => []]))->ready())->toBeTrue()->and(afinaFxCodes())->toBe([]);
+});
+
 it('orders reports by the time of the source', function () {
     $at = fn (string $time, string $value) => afinaFxInvoice(['value' => afinaFxMoney($value), 'rate' => null, 'asOf' => "2027-01-15T{$time}:00.000Z"]);
     $this->fx->record($at('10:00', '90'));

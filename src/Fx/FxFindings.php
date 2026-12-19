@@ -73,8 +73,9 @@ final class FxFindings
 
             $gap = $entry->net->subtract($expected);
 
-            // Every cent the source told counts; only aFina's own conversion may be off by its rounding.
-            if (abs($gap->amount_minor) > ($entry->computed() ? $this->tolerance : 0)) {
+            // Every cent the source told counts; only aFina's own conversion may be off by its rounding. Unknown fees
+            // explain nothing, not even a net equal to the value.
+            if ($entry->fees === null || abs($gap->amount_minor) > ($entry->computed() ? $this->tolerance : 0)) {
                 $out[self::NET_VARIANCE] = ['value' => self::text($value), 'net' => self::text($entry->net),
                     'fees' => $entry->fees === null ? 'unknown' : self::text($value->subtract($expected)), 'unexplained' => self::text($gap)];
             }
