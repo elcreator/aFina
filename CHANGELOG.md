@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: `DocumentRegistry::noLongerApplies()` for a package that set a document deadline which does not apply any more,
+  for example because the invoice was cancelled or handed over another way. The deadline leaves the watch with the
+  package's reason code and evidence; it counts neither as met nor as waived, and the Documents tab shows it as *No longer
+  applies*. Upgrade note: run the migrations (two new columns).
 - Fixed: with the sCommerce after 1.4.2 `payButton()` is empty for another method than the one saved in the order. Its pay
   link refuses such a form (409), so the button could not work. With 1.4.2 every button shows as before. See
   [Paying with another method later](docs/scommerce-adapter.md).
