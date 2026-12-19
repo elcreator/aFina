@@ -683,8 +683,8 @@ $invoice = $registry->record(new FxEntry(
     asOf: $lastModified,                     // orders two reports; without it a value that returns is taken for a retry
 ));
 
-// 2. The payout: worth EUR 92, EUR 3 fee, EUR 89 arrived. This connector posts the difference itself.
-$payout = $registry->record(new FxEntry(
+// 2. In the payment provider's package: what the payout was worth. It knows its payment and no invoice.
+$registry->record(new FxEntry(
     provider: 'stripe',
     environment: 'live',
     purpose: FxEntry::SETTLEMENT,
@@ -692,18 +692,43 @@ $payout = $registry->record(new FxEntry(
     original: new Money(10000, 'USD'),
     currency: 'EUR',
     value: new Money(9200, 'EUR'),
-    settles: $invoice->id,
     fees: [new PaymentFee(new Money(300, 'EUR'))],   // [] for no fees, null when nobody told
     net: new Money(8900, 'EUR'),
+    paymentId: $paymentId,
+    orders: [$order],
+));
+
+// 3. In the accounting connector, which knows the invoices: one PAYMENT entry per invoice the payment covers.
+$settlement = array_values(array_filter(app(FxQueries::class)->forPayment($paymentId, 'live'),
+    fn ($entry) => $entry->purpose === FxEntry::SETTLEMENT && $entry->currency === 'EUR'))[0] ?? null;
+
+if ($settlement?->ready() !== true) {
+    return $parkOnTheOrder;                          // the provider's entry wakes it; recording now would ask an operator
+}
+
+$payment = $registry->record(new FxEntry(
+    provider: 'zoho',
+    environment: 'live',
+    purpose: FxEntry::PAYMENT,
+    eventKey: "payment:{$paymentId}:invoice:{$zohoInvoiceId}",
+    original: new Money(10000, 'USD'),               // the part of the payment this invoice gets
+    currency: 'EUR',
+    value: $settlement->valued(),                    // its share, when the payment covers more
+    connectionId: $connection->id(),
+    settles: $invoice->id,
     differenceBy: FxEntry::BY_CONNECTOR,             // BY_ERP when the accounting system calculates it
     paymentId: $paymentId,
     orders: [$order],
 ));
 
-// 3. Post only what is ready and yours: a gain of EUR 2, apart from the fee.
-$post = $payout->ready() ? app(FxQueries::class)->difference($payout->id)?->postable() : null;
+// 4. Post only what is ready and yours: a gain of EUR 2, apart from the fee.
+$post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->postable() : null;
 ```
 
+- **Who links.** The package that knows the settled entry records the entry that settles it. A provider records its
+  payout alone, with `paymentId`, fees and net; the accounting connector finds it with `forPayment()`. When one
+  payment covers several invoices, each gets its own `PAYMENT` entry with its part of the amount and of the value;
+  cut the values from the running total, so that they add up to the payout. Fees stay on the provider's entry.
 - **Wait for `ready()`.** False means the value is unknown, a review is open or the accountant handles the entry
   elsewhere. Park the delivery on the order (see [Waiting for a business condition](#waiting-for-a-business-condition));
   an operator's decision wakes it. For `decision` `external`, finish without posting.
@@ -715,10 +740,12 @@ $post = $payout->ready() ? app(FxQueries::class)->difference($payout->id)?->post
 - **Quote the rate as you got it.** "1 EUR = 1.1111 USD" is base EUR, quote USD, also for a USD invoice. Pass the
   decimal string of the raw answer, not a float. A value that fits the inverse of its rate throws `FxException` with
   the reason `inverted` and stores nothing: fix the mapping, do not retry.
-- **Partial payments** each name the same `settles`. Link one chain, not both ends: the payment settles the invoice and
-  the payout settles the payment, or the payout settles the invoice directly. A payment recorded before its invoice
-  gets its `settles` with a later report. When the payment is in another currency than the invoice, `applied` says how
-  much of the invoice it covers.
+- **Partial payments** each name the same `settles`. A payment recorded before its invoice gets its `settles` with a
+  later report. When the payment is in another currency than the invoice, `applied` says how much of the invoice it
+  covers.
+- **Documents from before.** A correction or payment of an invoice that has no entry yet needs one first: record the
+  invoice as a `DOCUMENT` entry with the rate `ExchangeRate::ofDocument()` reads from its stored totals. Without a
+  stored rate record it without one; a review then asks for the historic rate.
 - **Refunds and credit notes.** A credit note is a `CORRECTION` with `corrects`; without a rate it takes the historic
   one. The refund is a `PAYMENT` with the direction `OUT` that settles the credit note.
 - **Tax.** Record the VAT as a `TAX` entry with `rateRequired: true` when the report needs the rate itself. The

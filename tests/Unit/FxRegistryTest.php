@@ -458,3 +458,57 @@ it('reads under its locks with locking reads only', function () {
     // Only the first look, which finds out what to lock, and the walk against circles may use the snapshot.
     expect(array_values(array_filter($grammar->unlocked, static fn (string $sql) => !str_contains($sql, '"event_key" = ?'))))->toBe([]);
 });
+
+it('lets the accounting package split a payout only the provider knows over two invoices', function () {
+    // The provider: USD 200 paid out as EUR 184.01, fee EUR 6, and no idea of invoices.
+    $this->fx->record(new FxEntry('stripe', 'live', FxEntry::SETTLEMENT, 'txn:9', afinaFxMoney('200', 'USD'), 'EUR', afinaFxMoney('184.01'),
+        fees: [new PaymentFee(afinaFxMoney('6'))], net: afinaFxMoney('178.01'), paymentId: 'p-9'));
+    $payout = $this->queries->forPayment('p-9', 'live')[0];
+    expect($payout->ready())->toBeTrue()->and($this->queries->difference($payout->id))->toBeNull();
+
+    $totals = [];
+
+    foreach ([1 => '92.00', 2 => '92.01'] as $n => $value) {
+        $invoice = $this->fx->record(afinaFxInvoice(['eventKey' => "invoice:{$n}"]));
+        $part = $this->fx->record(new FxEntry('zoho', 'live', FxEntry::PAYMENT, "payment:p-9:invoice:{$n}", afinaFxMoney('100', 'USD'), 'EUR', afinaFxMoney($value),
+            settles: $invoice->id, differenceBy: FxEntry::BY_CONNECTOR, paymentId: 'p-9'));
+        $totals[] = $this->queries->difference($part->id)->total->amount_minor;
+    }
+
+    // 184.01 received for 180.00 booked.
+    expect(array_sum($totals))->toBe(401)->and(afinaFxCodes())->toBe([])->and(count($this->queries->forPayment('p-9', 'live')))->toBe(3);
+});
+
+it('corrects an invoice issued before exchange rates were recorded', function () {
+    $totals = new Elcreator\aFina\Documents\DocumentTotals(afinaFxMoney('100', 'USD'), exchangeRate: ['rate' => '0.9', 'source' => 'zoho_invoice', 'date' => '2026-11-02']);
+    $invoice = $this->fx->record(afinaFxInvoice(['value' => null, 'rate' => ExchangeRate::ofDocument($totals, 'EUR')]));
+    $credit = $this->fx->record(afinaFxInvoice(['purpose' => FxEntry::CORRECTION, 'eventKey' => 'credit:1', 'original' => afinaFxMoney('40', 'USD'),
+        'value' => null, 'rate' => null, 'corrects' => $invoice->id]));
+
+    expect($credit->valued()->toDecimalString())->toBe('36.00')->and($credit->rate->date)->toBe('2026-11-02')->and($credit->ready())->toBeTrue();
+});
+
+it('takes the decision from the manager form: rate, reason and the next report', function () {
+    $this->app = afinaManagerBoot();
+    (new Elcreator\aFina\aFinaServiceProvider($this->app))->register();
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE]);
+    $entry = afinaFxInvoice(['value' => null, 'rate' => null]);
+    $fx = $this->app->make(FxRegistry::class);
+    $id = $fx->record($entry)->id;
+    $operations = new Elcreator\aFina\Admin\Operations($this->app, Elcreator\aFina\Admin\Access::current(Elcreator\aFina\Admin\Access::MANAGER));
+    $item = $operations->reviews(['source' => 'fx'])['sources'][0]['items'][0];
+    $form = ['source' => 'fx', 'id' => $item['id'], 'action' => FxReviews::APPROVE_RATE, 'reason' => 'ECB rate of the day', 'confirm' => '1'];
+    $fields = ['base' => 'USD', 'rate' => '0.9', 'date' => '2027-01-15', 'source' => 'ECB'];
+
+    expect((string) afinaManagerGet(['tab' => 'reviews'])->getContent())->toContain('No exchange rate to EUR for 100.00 USD')->toContain('inputs[rate]')
+        ->and(fn () => $operations->reviewDismiss(['source' => 'fx', 'id' => $item['id'], 'reason' => 'no', 'confirm' => '1']))->toThrow(Elcreator\aFina\Admin\AdminFailure::class)
+        ->and(fn () => $operations->reviewAct($form + ['inputs' => ['rate' => '0,9'] + $fields]))->toThrow(Elcreator\aFina\Admin\AdminFailure::class);
+
+    afinaManagerPost('reviewAct', $form + ['inputs' => $fields]);
+    $record = $fx->record($entry); // the connector's next report
+
+    expect($record->id)->toBe($id)->and($record->ready())->toBeTrue()->and($record->valued()->toDecimalString())->toBe('90.00')
+        ->and($record->reason)->toBe('ECB rate of the day')->and($record->actor)->toStartWith('manager:')
+        ->and($operations->reviews(['source' => 'fx'])['open_total'])->toBe(0);
+    unset($_SESSION['_token'], $_SESSION['mgrValidated']);
+});
