@@ -6,7 +6,7 @@
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
   under the field, for mouse, touch and keyboard, without a script; opening it changes nothing. The amounts and rates
-  are made up and say so, and are rounded as at checkout. Every setting now has a stable id such as
+  are made up and say so; they are split and rounded as sCommerce does for prices with tax. Every setting now has a stable id such as
   `connection:dolibarr.invoice_on`. Packages without help work as before.
 - Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
   shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for

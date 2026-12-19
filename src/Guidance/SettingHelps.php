@@ -165,8 +165,6 @@ final class SettingHelps
     /** @param array<string, string> $replace */
     private function text(string $key, string $fallback = '', array $replace = []): string
     {
-        $app = Container::getInstance();
-
-        return Label::resolve($app->bound('translator') ? $app->make('translator') : null, $key, $fallback, $replace);
+        return Label::resolve(Container::getInstance(), $key, $fallback, $replace);
     }
 }

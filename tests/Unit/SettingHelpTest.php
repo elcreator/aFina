@@ -2,9 +2,11 @@
 
 require_once __DIR__ . '/../connections.php';
 
+use Elcreator\aFina\Connections\AbstractConnectionSource;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionInterface;
+use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\ConnectorConnectionSource;
 use Elcreator\aFina\Connectors\ConnectorInterface;
@@ -76,6 +78,7 @@ it('names a setting the same way everywhere', function () {
         'connection:dolibarr.invoice_on' => SettingId::connection('dolibarr', 'invoice_on'),
         'connection:dolibarr.routes.tax_code' => SettingId::connection('dolibarr', 'routes', 'tax_code'),
         'mapping:zoho.azoho.deposit_account' => SettingId::mapping('zoho', 'azoho.deposit_account'),
+        'aexample.routing:aexample.rules' => new SettingId('aexample.routing', 'aexample', 'rules'),
         'question:aexample.gift_card_tax' => SettingId::question('aexample', 'gift_card_tax'),
     ];
 
@@ -189,6 +192,18 @@ it('shows aFina\'s own examples and the help of the connection\'s mapping domain
             ->toContain('A price of 120.00 EUR without tax gets 24.00 EUR tax on top. The customer pays 144.00 EUR.')
             ->toContain('made-up rate of 20 %');
     }
+});
+
+it('keeps the form of a provider whose name makes no setting id', function () {
+    $this->app->make(ConnectionSources::class)->add(new class () extends AbstractConnectionSource {
+        public function schemas(): array
+        {
+            return [new ConnectionSchema('my-feed', 'feed', ['live'], [new ConnectionField('note', label: 'Feed note', guide: new SettingHelp('Why?'))])];
+        }
+    });
+    $html = ($this->page)(['tab' => 'connections', 'add' => 'my-feed']);
+
+    expect($html)->toContain('Feed note')->not->toContain('Why?');
 });
 
 it('brings the help of the fields inside a structured one', function () {

@@ -53,7 +53,7 @@ Help in fields of a list or object is shown below that field, one level deep.
 
 The second part is the provider or connector id, for a question the package. The id names the definition, not one
 connection: whoever records a value or a check keeps the connection id beside it. Do not rename a key once it is
-released. Other parts of aFina and other packages refer to the setting by it.
+released. A provider id with other characters than lowercase letters, digits and `_` makes no id, and its fields show no help. Other parts of aFina and other packages refer to the setting by it.
 
 ## Mappings and questions
 
@@ -78,7 +78,8 @@ $this->callAfterResolving(SettingHelps::class, static function (SettingHelps $he
 
 The mappings tab shows the help of the chosen connection's domains. A package shows help on a page of its own with the
 data of `SettingHelps::view($id)` and the view `aFina::manager.partials.setting-help` (it takes `$ui` and `$guide`). Put
-it outside a `<label>`, which would pass a click to its input.
+it outside a `<label>`, which would pass a click to its input, and include `aFina::manager.partials.advice-notice` once on
+the page: each help links to it.
 
 ## Worked examples
 
@@ -98,7 +99,7 @@ as a value or a default. Each example says that its numbers are made up.
 
 `Guidance\TaxSplit` computes them in whole minor units: the net part of a price with tax is the price divided by
 (1 + rate / 100), rounded to the smallest unit of the currency with halves away from zero, and the tax is the rest. This is
-the formula and the rounding of the sCommerce checkout. sCommerce itself rounds to two decimal places in every currency,
+the formula and the rounding of the sCommerce checkout for prices with tax. sCommerce itself rounds to two decimal places in every currency,
 so its amounts can differ from an example in a currency with none or three. What is left after a refund is subtracted, so
 the parts add up to the sale.
 

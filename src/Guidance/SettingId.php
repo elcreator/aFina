@@ -19,7 +19,7 @@ final readonly class SettingId implements \Stringable
 
     public function __construct(public string $kind, public string $owner, public string $key)
     {
-        if (preg_match('/^[a-z][a-z0-9_]{1,63}$/D', $kind) !== 1 || preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $owner) !== 1
+        if (preg_match('/^[a-z][a-z0-9_.]{1,63}$/D', $kind) !== 1 || preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $owner) !== 1
             || preg_match('/^[A-Za-z0-9_.:\-]{1,191}$/D', $key) !== 1) {
             throw new GuidanceException('A setting id is kind:owner.key, such as connection:dolibarr.invoice_on.');
         }
@@ -45,7 +45,7 @@ final readonly class SettingId implements \Stringable
 
     public static function parse(string $id): self
     {
-        $parts = preg_match('/^([^:.]+):([^:.]+)\.(.+)$/Ds', $id, $m) === 1 ? $m : ['', '', '', ''];
+        $parts = preg_match('/^([^:]+):([^:.]+)\.(.+)$/Ds', $id, $m) === 1 ? $m : ['', '', '', ''];
 
         return new self($parts[1], $parts[2], $parts[3]);
     }
@@ -53,7 +53,7 @@ final readonly class SettingId implements \Stringable
     /** The HTML id of its help on a manager page. */
     public function anchor(): string
     {
-        return 'af-help-' . $this->kind . '-' . $this->owner . '-' . strtr($this->key, '.:', '--');
+        return 'af-help-' . strtr($this->kind, '.', '-') . '-' . $this->owner . '-' . strtr($this->key, '.:', '--');
     }
 
     public function __toString(): string

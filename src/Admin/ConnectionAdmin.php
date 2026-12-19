@@ -11,6 +11,7 @@ use Elcreator\aFina\Connections\ConnectionSaved;
 use Elcreator\aFina\Connections\ConnectionSchema;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Guidance\GuidanceException;
 use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Security\CryptException;
@@ -78,7 +79,7 @@ final class ConnectionAdmin
 
         foreach ($schema?->fields ?? [] as $field) {
             $value = $field->secret ? null : ($config[$field->key] ?? null);
-            $fields[] = $this->fieldView($field, SettingId::connection($connection->provider(), $field->key)) + [
+            $fields[] = $this->fieldView($field, $connection->provider(), $field->key) + [
                 // Raw: the form posts it back, so a masked value would be saved. Public settings only, for afina_manage.
                 'value' => $value,
                 'stored' => $field->secret ? in_array($field->key, $stored, true) : null,
@@ -476,7 +477,7 @@ final class ConnectionAdmin
             'name' => $this->label($s->name, $s->provider),
             'type' => $s->type,
             'environments' => $s->environments,
-            'fields' => array_map(fn (ConnectionField $f) => $this->fieldView($f, SettingId::connection($s->provider, $f->key)), $s->fields),
+            'fields' => array_map(fn (ConnectionField $f) => $this->fieldView($f, $s->provider, $f->key), $s->fields),
             'deferred_account' => $s->deferredAccount,
             'account_pattern' => $s->accountPattern,
             'account_help' => $s->accountHelp === '' ? '' : $this->label($s->accountHelp, ''),
@@ -486,12 +487,17 @@ final class ConnectionAdmin
         ];
     }
 
-    private function fieldView(ConnectionField $f, SettingId $id): array
+    private function fieldView(ConnectionField $f, string $provider, string $path): array
     {
-        $guide = $this->app->make(SettingHelps::class)->ofField($id, $f);
+        try {
+            $id = SettingId::connection($provider, $path);
+            $guide = $this->app->make(SettingHelps::class)->ofField($id, $f);
+        } catch (GuidanceException) {
+            // A provider named outside the form of an id keeps its form, without help.
+            $id = $guide = null;
+        }
 
         return [
-            'id' => (string) $id,
             'key' => $f->key,
             'label' => $this->label($f->label, $f->key),
             'help' => $f->help === '' ? '' : $this->label($f->help, ''),
@@ -501,18 +507,19 @@ final class ConnectionAdmin
             'options' => $f->options,
         ] + ($f->boundAfterConnect ? ['bound_after_connect' => true] : [])
             + ($f->choicesAfterConnect ? ['choices_after_connect' => true] : [])
-            + ($f->items === null ? [] : ['items' => $this->fieldView($f->items, $id)])
-            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c, new SettingId($id->kind, $id->owner, $id->key . '.' . $c->key)), $f->fields)])
+            + ($f->items === null ? [] : ['items' => $this->fieldView($f->items, $provider, $path)])
+            + ($f->fields === [] ? [] : ['fields' => array_map(fn (ConnectionField $c) => $this->fieldView($c, $provider, $path . '.' . $c->key), $f->fields)])
             + ($f->pattern === '' ? [] : ['pattern' => $f->pattern])
             + ($f->entersAfterCreate() ? ['after_create' => true] : [])
             + ($f->default === null ? [] : ['default' => $f->default])
+            + ($id === null ? [] : ['id' => (string) $id])
             + ($guide === null ? [] : ['guide' => $guide]);
     }
 
     /** A translation key (any namespace) in the current locale or English; plain text as it is; else the fallback. */
     private function label(string $key, string $fallback): string
     {
-        return Label::resolve($this->app->bound('translator') ? $this->app->make('translator') : null, $key, $fallback);
+        return Label::resolve($this->app, $key, $fallback);
     }
 
     private function manager(): ConnectionManager

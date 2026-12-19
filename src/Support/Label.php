@@ -2,22 +2,26 @@
 
 namespace Elcreator\aFina\Support;
 
+use Illuminate\Contracts\Container\Container;
+
 /** Texts packages declare as a translation key (any namespace) or as plain text. */
 final class Label
 {
     /**
      * A translation key in the current locale or English; plain text as it is; else the fallback.
      *
-     * @param ?object $translator Laravel's translator
+     * @param Container $app its `translator`, when bound
      * @param array<string, string> $replace
      */
-    public static function resolve(?object $translator, string $key, string $fallback = '', array $replace = []): string
+    public static function resolve(Container $app, string $key, string $fallback = '', array $replace = []): string
     {
         if ($key === '') {
             return $fallback;
         }
 
         try {
+            $translator = $app->bound('translator') ? $app->make('translator') : null;
+
             foreach ($translator === null ? [] : array_unique([$translator->getLocale(), 'en']) as $locale) {
                 if ($translator->has($key, $locale, false)) {
                     return (string) $translator->get($key, $replace, $locale, false);
