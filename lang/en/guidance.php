@@ -4,8 +4,8 @@
 return [
     'why' => 'Why it matters',
     'choices' => 'What each choice does',
-    'advice' => 'Ask an adviser',
-    'consequences' => 'If you change it later',
+    'advice' => 'For an adviser:',
+    'consequences' => 'If you change it later:',
     'later' => 'Not sure yet?',
     'later_default' => 'Leave the page without saving and every setting stays as it is. Take the question above to your accountant first.',
     'related' => 'Look at these together:',
