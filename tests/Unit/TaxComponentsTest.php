@@ -59,6 +59,12 @@ function afinaTax(?int $amount, ?string $rate = '21', ?int $basis = 10000, strin
         'rate' => $rate, 'amount' => $amount === null ? null : new Money($amount, $currency), 'included' => false]);
 }
 
+/** A tax that its source identified, so that it can be summed. */
+function afinaKnownTax(?int $amount, ?string $rate = '21', ?int $basis = 10000, string $currency = 'EUR', mixed ...$more): TaxComponent
+{
+    return afinaTax($amount, $rate, $basis, $currency, ...$more + ['jurisdiction' => 'ES', 'sourceCode' => 'VAT']);
+}
+
 /** 15 % IRPF withheld from 100.00. */
 function afinaWithheld(int $amount = 1500, int $basis = 10000): TaxComponent
 {
@@ -142,7 +148,7 @@ it('takes a withheld tax off the payable amount only', function () {
 });
 
 it('never merges equal zero rates with different treatments', function () {
-    $zero = static fn (string $category, ?TaxExemption $why = null) => afinaTax(0, '0', 1000, category: $category, exemption: $why);
+    $zero = static fn (string $category, ?TaxExemption $why = null) => afinaKnownTax(0, '0', 1000, category: $category, exemption: $why);
     $merged = TaxTotals::merge([
         $zero(TaxComponent::ZERO_RATED), $zero(TaxComponent::EXEMPT, new TaxExemption('E-1')), $zero(TaxComponent::EXEMPT, new TaxExemption('E-2')),
         $zero(TaxComponent::REVERSE_CHARGE), $zero(TaxComponent::EXPORT), $zero(TaxComponent::OUT_OF_SCOPE), $zero(TaxComponent::ZERO_RATED),
@@ -155,7 +161,7 @@ it('never merges equal zero rates with different treatments', function () {
 });
 
 it('sums positive and negative corrections and leaves the originals as they were', function () {
-    $lines = [[afinaTax(2100)], [afinaTax(-420, '21', -2000)], [afinaTax(500, '10', 5000)], [afinaTax(-600, '10', -6000)]];
+    $lines = [[afinaKnownTax(2100)], [afinaKnownTax(-420, '21.0', -2000)], [afinaKnownTax(500, '10', 5000)], [afinaKnownTax(-600, '10', -6000)]];
     $before = serialize($lines);
     $merged = TaxTotals::merge(...$lines);
 
@@ -181,7 +187,33 @@ it('tells "no tax applies" from "nobody told"', function () {
     expect(afinaTaxSums(TaxTotals::of(new Money(10000, 'EUR'), [])))->toBe([10000, 0, 10000, 0, 10000])
         ->and(afinaTaxSums(TaxTotals::of(new Money(10000, 'EUR'), null)))->toBe([null, null, null, null, null])
         ->and((new DocumentTotals(new Money(1, 'EUR'), taxComponents: []))->toArray()['tax_components'])->toBe([])
-        ->and(TaxTotals::merge([afinaTax(null)], [afinaTax(100)])[0]->amount)->toBeNull();
+        ->and(TaxTotals::merge([afinaKnownTax(null)], [afinaKnownTax(100)]))->toEqual([afinaKnownTax(null, basis: 20000)]);
+});
+
+it('keeps taxes apart when a fact that identifies them is unknown', function (array $unknown) {
+    // Opposite amounts: summed, they would be a zero, which of() counts as known.
+    $lists = [[afinaKnownTax(...$unknown + ['amount' => 100, 'rate' => '1']), afinaKnownTax(...$unknown + ['amount' => -100, 'rate' => '1', 'basis' => -10000])], [afinaKnownTax(...$unknown + ['amount' => 100, 'rate' => '1'])]];
+    $price = new Money(10000, 'EUR');
+    $merged = TaxTotals::merge(...$lists);
+
+    expect($merged)->toEqual(array_merge(...$lists))
+        ->and(TaxTotals::of($price, $merged))->toEqual(TaxTotals::of($price, array_merge(...$lists)))
+        ->and(TaxTotals::merge($merged, [afinaKnownTax(5), afinaKnownTax(6)]))->toEqual([...$merged, afinaKnownTax(11, basis: 20000)]);
+})->with([
+    'category' => [['category' => TaxComponent::UNKNOWN]],
+    'direction' => [['direction' => TaxComponent::UNKNOWN]],
+    'jurisdiction' => [['jurisdiction' => null]],
+    'rate' => [['rate' => null]],
+    'in the price or not' => [['included' => null]],
+    'source code' => [['sourceCode' => null]],
+]);
+
+it('keeps every unreadable tax of an order in the sums of its document', function () {
+    $lines = array_map(static fn (array $stored) => TaxComponent::read($stored, 'EUR'), [['junk', ['rate' => 21.5, 'source_code' => 'X']], ['junk', ['rate' => 10.5, 'source_code' => 'X']]]);
+
+    expect(TaxTotals::merge(...$lines))->toEqual([TaxComponent::unknown(), TaxComponent::unknown('X'), TaxComponent::unknown(), TaxComponent::unknown('X')])
+        // Whether a withheld tax is in the price is no question, so it can be summed.
+        ->and(TaxTotals::merge([afinaWithheld()], [afinaWithheld(150, 1000)]))->toEqual([afinaWithheld(1650, 11000)]);
 });
 
 it('splits a price that contains its taxes without losing a minor unit', function (int $gross, string $currency, array $rates, int $net, array $taxes) {
@@ -213,7 +245,7 @@ it('reads an inclusive price back to the same amounts', function () {
 
 it('rounds by line or by document, and spreads the document tax over the lines', function (string $currency, string $rate, array $bases, array $byLine, int $byDocument, array $shares) {
     $lines = array_map(static fn (int $b) => TaxMath::tax(new Money($b, $currency), $rate), $bases);
-    $merged = TaxTotals::merge(array_map(static fn (int $b, Money $t) => afinaTax($t->amount_minor, $rate, $b, $currency), $bases, $lines))[0];
+    $merged = TaxTotals::merge(array_map(static fn (int $b, Money $t) => afinaKnownTax($t->amount_minor, $rate, $b, $currency), $bases, $lines))[0];
     $document = TaxMath::tax(new Money(array_sum($bases), $currency), $rate);
 
     expect(afinaMinor($lines))->toBe($byLine)

@@ -45,6 +45,12 @@ The taxable base belongs to each tax (`basis`): two taxes on one line both have 
 not added together. `TaxTotals::merge()` sums the lists of all lines per tax. Only components alike in everything but
 the amounts are summed, so two taxes at 0 % with different treatments stay two. The signed originals are not touched.
 
+Components are summed only when the source said which tax they are: category, direction, jurisdiction, rate, inclusion
+and source code are all known (`TaxComponent::identified()`). With one of them unknown, two taxes can look alike, such
+as a county's and a city's at the same rate. Each then stays an entry of its own, so the result can list several
+look-alikes. A shop that wants one sum per tax gives its tax codes and jurisdictions. A missing exemption does not
+prevent a sum: the source code tells the treatments apart.
+
 ## Rounding
 
 `Tax\TaxMath` works on minor units (JPY 0, EUR 2, KWD 3 decimals) without floats. Halves round away from zero, so a

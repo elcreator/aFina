@@ -793,7 +793,8 @@ foreach ($order->lines as $line) {
 
 - Send nothing of an order with a gap. Do not leave the tax out, send 0 % or take the jurisdiction from the currency.
 - `TaxTotals::of()` gives the net, taxes, gross, withheld and payable amounts of a line, `TaxTotals::merge()` the sums
-  per tax of a document. An amount is `null` when it depends on an unknown fact.
+  per tax of a document. An amount is `null` when it depends on an unknown fact. A tax whose category, direction,
+  jurisdiction, rate, inclusion or source code is unknown is not summed: each stays an entry to handle by itself.
 - The components of `totals` are the whole order's, lines and shipping included: compare with them, do not add them to
   those of the lines. A tax withheld from the whole order is only there.
 - When the target rounds by document and the shop by line, or the other way round, use `TaxMath::allocate()` and
