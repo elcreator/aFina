@@ -114,9 +114,15 @@ return [
         // by afina:finance:recover or when the checkout retries its intent.
         'pending_poll_after_minutes' => 10,
         // A refund the provider reported pending that aFina did not send (e.g. one started in the provider's dashboard)
-        // is never looked up; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
+        // is looked up only at a provider with ReportsRefunds; after this many days afina:finance:recover marks it unknown for the operator, amount kept.
         'provider_pending_max_days' => 30,
-        // A refund request waiting longer than this many days is marked old in the Payments tab and afina.refund_requests:
+        // afina:finance:recover asks a provider with ReportsRefunds for refunds no notification reported, until this many
+        // days after the payment's last capture. 0: never.
+        'refund_scan_days' => 30,
+        // Hours after a capture of the first such question; then a pause of 1, 2, 4 ... days, at most refund_scan_max_days.
+        'refund_scan_first_hours' => 24,
+        'refund_scan_max_days' => 3,
+        // A refund request waiting longer than this many days is marked old in the Payments tab and afina.refund_request.list:
         // a customer kept waiting may open a chargeback instead.
         'refund_request_old_days' => 7,
         // Business days a refund usually takes to reach the buyer's account after it is sent (bank and card practice,
@@ -147,6 +153,12 @@ return [
         // Absolute site URL the paths are resolved against, e.g. https://shop.example.com/. Empty: the
         // site_url of Evolution CMS.
         'site_url' => '',
+        // Payments sCommerce records itself (an order marked paid, cash, a transfer, its own gateways) reach the
+        // accounting and ERP connectors like payments taken through aFina.
+        'shop_payments' => true,
+        // Methods a manager can choose for money received on an order, besides the active methods of sCommerce: codes,
+        // or code => label. Map them in the connectors like any other method code. One the shop has is not repeated.
+        'manual_methods' => ['cash', 'card', 'cheque'],
     ],
 
     // Order snapshots of any shop adapter.
@@ -224,9 +236,10 @@ return [
 
     // Connecting with OAuth: the Connect button of connections whose package declares an OAuth profile.
     'oauth' => [
-        // The redirect URI providers send the browser back to. Empty: the aFina module's
-        // `oauth/callback` under EVO_MANAGER_URL. Set it when the manager is reached under another
-        // host than the provider should use; never taken from the request's Host header.
+        // The redirect URI providers send the browser back to. Empty: the public `afina/oauth/callback`
+        // under EVO_SITE_URL, which passes the browser on, without the provider's Referer, to the aFina
+        // module's `oauth/callback`. Set it when the site is reached under another host than the
+        // provider should use; never taken from the request's Host header.
         'callback_url' => '',
         // Renew an access token this many seconds before it expires, once for all processes.
         'refresh_before_seconds' => 300,

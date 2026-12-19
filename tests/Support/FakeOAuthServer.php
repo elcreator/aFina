@@ -133,6 +133,7 @@ final class FakeOAuthServer
     private function handle(Request $request): mixed
     {
         $path = (string) parse_url($request->url(), PHP_URL_PATH);
+        $host = (string) parse_url($request->url(), PHP_URL_HOST);
         $body = $request->data();
         $auth = null;
         [$clientId, $secret] = [null, null];
@@ -154,7 +155,7 @@ final class FakeOAuthServer
         $fault = isset($this->faults[$path]) && $this->faults[$path] !== [] ? array_shift($this->faults[$path]) : null;
 
         if ($fault === 'network') {
-            $this->journal[] = ['path' => $path, 'body' => $body, 'auth' => $auth, 'headers' => $request->headers(), 'status' => 0];
+            $this->journal[] = ['host' => $host, 'path' => $path, 'body' => $body, 'auth' => $auth, 'headers' => $request->headers(), 'status' => 0];
 
             return Factory::failedConnection();
         }
@@ -166,7 +167,7 @@ final class FakeOAuthServer
             default => [404, ['error' => 'not_found']],
         };
 
-        $this->journal[] = ['path' => $path, 'body' => $body, 'auth' => $auth, 'headers' => $request->headers(), 'status' => $status];
+        $this->journal[] = ['host' => $host, 'path' => $path, 'body' => $body, 'auth' => $auth, 'headers' => $request->headers(), 'status' => $status];
 
         return Factory::response(json_encode($answer), $status, ['Content-Type' => 'application/json']);
     }

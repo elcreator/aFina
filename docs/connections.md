@@ -26,6 +26,29 @@ so the rules are the same everywhere:
 - Settings a package stored itself outside its schema are kept as they are by every update, config sync included.
 - A field bound after connect (`boundAfterConnect`, such as the organization chosen after OAuth) is filled in by the
   package later, so it is never required up front; config sync never overwrites a stored value of it.
+- A source may implement `LinkingConnectionSource` to link a connection, and the documents recorded under it, to the
+  service's own web app. The Connections and Documents tabs show them to anyone who may see the tab; the service asks for
+  its own login. Addresses are computed from stored data, `https://` only.
+- A string field bound after connect may also set `choicesAfterConnect`: the package's source implements
+  `ChoicesProvidingConnectionSource::fieldChoices()` and aFina lists the provider's values in the edit form (a select;
+  the stored value stays selectable, marked when unlisted) once the connection is not `pending_auth` or `disabled`.
+  A failing provider shows the reason as text instead and breaks nothing. A changed value saved from the screen, the
+  console or the agent tools must be one of them; a provider that cannot be asked refuses the change, and creating
+  a connection takes no such value. An unchanged value is saved without asking, and config sync never asks.
+  `afina:connection:choices <id> <field>` and the `afina.connection.list_choices` tool list the values read only.
+- A schema may declare the form of its account keys (`accountPattern`, described by `accountHelp`) and a string field
+  the form of its value (`pattern`, settings and secrets alike). Every create refuses a key or value out of that form
+  (`invalid` with the field `account`, `config.<key>` or `credentials.<key>`; a secret is never echoed), and so does
+  `bindAccountKey()`; an empty key of a deferred account stays provisional. The manager form gives the pattern to the
+  browser and shows the help, so a typo is caught before posting. The key a config entry's connection has already is
+  kept even when the form was declared later.
+- The add form marks every field as required or optional and insists on required secrets as well. A value known only
+  once the connection exists (`afterCreate`, such as the signing secret of a webhook whose address holds the
+  connection's id) is disabled there and entered with *Edit*. The console and the agent tools may leave any secret for
+  later; they answer with what is missing.
+- A schema may name the setting that is the account itself (`accountField`, such as a Stripe account id): a new
+  connection takes its account key from it, the form asks once, another account key is refused, and the setting is
+  fixed afterwards. Likewise a payment provider's own `environment` setting is filled in from the connection's.
 - Every change, create and enable makes the parked deliveries of the connection's consumers due at once, and those of
   consumers bound to no connection in its environment (`DeliveryOperations::wakeParked()`): a fixed connection may be
   what they wait for.
@@ -80,7 +103,7 @@ binding: for another account or environment give the entry a new key.
 `--stdin` reads a JSON object or `key=value` lines from standard input, `--secret-env` / `--env=field=ENV_NAME`
 reads an environment variable (`printf 'api_key=%s' "$KEY" | php artisan afina:connection:credentials <id> --stdin`).
 
-**AI agents.** `afina.connections` lists the providers with their fields; `afina.connection.save` creates, updates,
+**AI agents.** `afina.connection.list` lists the providers with their fields; `afina.connection.save` creates, updates,
 disables, enables or deletes, `afina.connection.test` checks (see **AI agents (MCP)**).
 
 ### Connecting with OAuth
@@ -92,15 +115,20 @@ A connection kind whose package declares an OAuth profile (see
    developer console with the **redirect URI** shown on the connection's card (*Copy* puts it on the clipboard), and
    enter its client id and client secret in the connection's form. A provider with dynamic client registration
    (RFC 7591) needs nothing: aFina registers itself on the first connect.
-2. *Connect* sends the browser to the provider, where the owner approves access. The provider sends the browser
-   back to the redirect URI; aFina exchanges the code for tokens, checks the connection and shows the outcome on the
-   card. The connection moves from `pending_auth` to `active` (or what the check says).
+2. *Connect* opens the provider in a window of its own (providers refuse to be shown inside the manager's frame), where
+   the owner approves access. The provider sends the browser back to the redirect URI; aFina exchanges the code for
+   tokens and checks the connection. The window then closes and the card in the manager shows the outcome. When that
+   page is gone meanwhile, the window stays with the outcome and a link that opens the card inside the manager. The
+   connection moves from `pending_auth` to `active` (or what the check says).
 3. *Connect again* repeats it at any time, such as after the owner revoked access at the provider and the connection
    went to `needs_reauth`. A denied or failed approval changes nothing: a working connection keeps its tokens.
 4. A package can refuse a new grant before it is stored by implementing
    `GrantVetoingConnectionSource::acceptGrant(Connection $connection, array $claims): ?string`, for example when
    the owner approved another company than the connection is bound to. The card shows `grant_refused`, the stored
-   grant keeps working, and `OAuthOutcome::$detail` carries the package's reason.
+   grant keeps working, and `OAuthOutcome::$detail` carries the package's reason. A package that has to ask the
+   service implements `GrantVerifyingConnectionSource::verifyGrant()` instead: it runs outside the lock, and a
+   grant it refuses is also revoked. When the connection's account key, environment or settings change while it
+   runs, the grant is revoked as well and the callback ends as `connection_changed`.
 
 **Account key bound after connect.** Some providers (Stripe Connect, Fakturoid) tell the account id only after the
 grant. Their schema sets `deferredAccount: true`; a connection created without an account key (in the manager, the
@@ -132,11 +160,22 @@ package binds the real key once, typically in its check after the connect:
   with another key fails as any changed binding.
 - The refusals are `ConnectionRefused` with these reasons, translated as `aFina::global.connection_refused_<reason>`.
 
-The redirect URI is the manager's module URL followed by `/oauth/callback` (built from the site URL, never from the
-request), or `oauth.callback_url` when set. It must be reachable by the browser, and many providers refuse
+The redirect URI is the public `afina/oauth/callback` under the site URL (built from the site's constants, never from
+the request), or `oauth.callback_url` when set. That page exchanges nothing and reads no session: it answers with a
+page (`Cache-Control: no-store`, no Referrer) that sends the browser on to the module's `oauth/callback` with only
+`state`, `code`, `error` and `error_description`, where the manager's session and the state are checked. It sends
+the browser to the module route on the manager host the connect was started from (stored with the state), so a
+`oauth.callback_url` on another host still lands where the manager's session is. The provider
+cannot send the browser to the module route directly: the manager's referer check (`validate_referer`, Evolution CMS
+3.6) refuses a request that comes with the provider's Referer, such as Zoho's. The page carries
+`<meta name="referrer" content="no-referrer">` because a server may override the `Referrer-Policy` header. A query
+string over 16 KiB (16384 bytes) is refused with 400. The module route keeps working: a connect started with it before an
+upgrade still finishes, since the state remembers which redirect URI it was started with. With aCloudflare, the path is
+announced through `aCloudflare.CollectBypass`. It must be reachable by the browser, and many providers refuse
 `localhost` and plain `http`: for a local site use a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
 to `127.0.0.1`, and set `oauth.callback_url` when the manager is behind a proxy. Changing the redirect URI needs the
-provider's app changed too; with client registration, aFina registers again on the next connect and keeps the old
+provider's app changed too (the card says so when an app registered by hand was last connected with another redirect
+URI); with client registration, aFina registers again on the next connect and keeps the old
 client and grant until that connect succeeds.
 
 Only a manager with `afina_manage` starts a connect, and the provider's answer is accepted only in the same
@@ -178,13 +217,24 @@ owner who saves the connection form at the same time.
   `active`, the sCommerce checkout hides its payment methods, and Finance provider webhooks to a `disabled`
   connection are not processed. Connector webhooks (`afina/webhooks/...`) are answered 404 unless the connection is
   `active` or `degraded`, so a connection in `needs_reauth` or `paused` takes none. The status, its reason and a
-  throttle window still in the future are shown on the Connections tab and in `afina.connections`.
+  throttle window still in the future are shown on the Connections tab and in `afina.connection.list`.
 
 ## Secrets
 
 Connection credentials are encrypted with AES-256-GCM (`ext-openssl`). The key comes from the `AFINA_SECRET`
 environment variable, or else from `core/custom/afina.secret`: 32 random bytes encoded as base64 or hex. Keep that
-file out of version control and web-readable backups. A missing key fails closed. To rotate, set the new key in
+file out of version control and web-readable backups. `php artisan migrate` creates that file with a fresh key (mode
+0600 where the system has file modes) when neither `AFINA_SECRET` nor the file is set; it never overwrites a key and
+never prints one. It creates none while values encrypted with an earlier key are stored, since a new key cannot read
+them: restore the original instead. Run `migrate` as the user the site and its cron run as, so both can read the file,
+and if you use `AFINA_SECRET`, set it for the console too. The migration runs once: where it could not create the file
+(`core/custom` not writable, encrypted values stored), fix the cause and run `php artisan afina:secret:create`, which
+does the same and says what it did, or create the file yourself with 32 random bytes in base64, for example
+`php -r 'echo base64_encode(random_bytes(32)), PHP_EOL;' > core/custom/afina.secret`. A missing key fails closed:
+storing credentials is refused, and the scheduled `afina:finance-receipts` and `afina:finance:recover` skip with one
+line until a key is there, as they do while the key file cannot be read by the cron user. A malformed key still makes
+them fail. Overview and `afina.health` (`secret`: `env`, `file`, `missing`, `unreadable` or `invalid`, as the web
+server sees it) show the state, never the key. To rotate, set the new key in
 `AFINA_SECRET` and the old one in `AFINA_SECRET_PREVIOUS` (comma-separated, at most three); values are rewritten
 under the new key when read or by the rotation run, after which the old key can be removed. Changing keys needs a
 restart of long-running workers. All options are listed in the [Configuration reference](configuration.md).

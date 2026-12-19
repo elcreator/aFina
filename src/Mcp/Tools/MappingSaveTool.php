@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('afina.mapping.save')]
-#[Description('Create or replace one mapping of a connection, such as a product SKU to an ERP product id. Replacing needs expected_revision from afina.mappings. A connector may check the value first: an invalid one is not saved (error afina.mapping_invalid, often with suggested_value to confirm with the owner), and one it cannot check is not saved either (afina.mapping_unchecked; reason unavailable, permission_denied or failed). Connectors redeliver their dead deliveries that failed on this key by themselves; the answer says how many were requeued.')]
+#[Description('Create or replace one mapping of a connection, such as a product SKU to an ERP product id. Replacing needs expected_revision from afina.mapping.list. A connector may check the value first: an invalid one is not saved (error afina.mapping_invalid, often with suggested_value to confirm with the owner), and one it cannot check is not saved either (afina.mapping_unchecked; reason unavailable, permission_denied or failed). Connectors redeliver their dead deliveries that failed on this key by themselves; the answer says how many were requeued.')]
 class MappingSaveTool extends AfinaTool implements WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
@@ -27,7 +27,7 @@ class MappingSaveTool extends AfinaTool implements WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'connection' => $schema->string()->description('Connection id from afina.connections')->required(),
+            'connection' => $schema->string()->description('Connection id from afina.connection.list')->required(),
             'domain' => $schema->string()->description('Mapping domain, such as product_sku')->required(),
             'key' => $schema->string()->description('Source key, such as the SKU')->required(),
             'value' => $schema->string()->description('Target value, usually an id or code in the connected service; JSON text when json=true')->required(),

@@ -224,6 +224,11 @@ namespace Seiger\sCommerce\Payment {
         {
             return $this->capturedMinor + $this->authorizedMinor + $this->pendingMinor;
         }
+
+        public static function decimal(int $minor): string
+        {
+            return intdiv($minor, 100) . '.' . str_pad((string) ($minor % 100), 2, '0', STR_PAD_LEFT);
+        }
     }
 
     class PaymentFlow
@@ -231,6 +236,11 @@ namespace Seiger\sCommerce\Payment {
         private const FAILURES = ['failed', 'rejected', 'expired', 'canceled'];
         private const RECEIVED = ['captured', 'disputed', 'refunded', 'partially_refunded'];
         private const REFUNDS = ['refunded', 'partially_refunded'];
+
+        public function ledgerAvailable(): bool
+        {
+            return true;
+        }
 
         public function record(Model $order, LedgerEntry $entry): LedgerResult
         {

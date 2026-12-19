@@ -8,7 +8,7 @@ use Elcreator\aFina\Connections\ConnectionManager;
 class ConnectionCreateCommand extends ConnectionCommand
 {
     protected $signature = 'afina:connection:create
-        {provider : Provider id, as afina.connections lists them}
+        {provider : Provider id, as afina.connection.list lists them}
         {--type= : Connection type; the provider\'s own by default}
         {--environment= : live or test (as the provider offers); live by default}
         {--account= : Account key at the provider}

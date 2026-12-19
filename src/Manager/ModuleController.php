@@ -10,6 +10,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -255,27 +256,35 @@ final class ModuleController
         $id = self::scalar($in['connection'] ?? '');
 
         try {
-            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url());
+            $started = $this->operations()->connectionAdmin()->oauthStart(self::pick($in, ['connection']), OAuthCallback::url(), OAuthCallback::managerUrl() ?: null);
         } catch (AdminFailure $e) {
-            return $this->page($request, ['tab' => 'connections'] + self::filters('connections', ['edit' => $id]), $e);
+            return $this->oauthEnd($request, $id, null, $e);
         }
 
         return isset($started['url']) ? self::away($started['url']) : self::oauthBack($request, $started['connection'] ?? $id, $started['outcome']);
     }
 
     /**
-     * GET from the provider (the browser comes back with the manager session): finishes the connect and always goes
-     * back to the connections tab with an outcome code. Never echoes the query.
+     * GET from the public callback page, without the provider's Referer (the browser comes back with the manager session): finishes the connect and always goes
+     * on to oauthDone() with an outcome code, so the code and the state leave the address. Never echoes the query.
      */
     public function oauthCallback(Request $request): HttpResponse
     {
         try {
-            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::url());
+            $done = $this->operations()->connectionAdmin()->oauthCallback($request->query->all(), OAuthCallback::candidates());
         } catch (AdminFailure $e) {
             return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
         }
 
         return self::oauthBack($request, $done['connection'], $done['outcome']);
+    }
+
+    /** GET: the result of a connect, in the window the Connect button opened. Changes nothing. */
+    public function oauthDone(Request $request): HttpResponse
+    {
+        $outcome = self::scalar($request->query->all()['oauth'] ?? '');
+
+        return $this->oauthEnd($request, self::scalar($request->query->all()['edit'] ?? ''), in_array($outcome, ConnectionAdmin::OAUTH_OUTCOMES, true) ? $outcome : 'failed');
     }
 
     /**
@@ -308,6 +317,21 @@ final class ModuleController
             'Content-Security-Policy' => "default-src 'none'; sandbox",
             'Cache-Control' => 'no-store',
         ]);
+    }
+
+    /** From the form on sCommerce's order page ({@see OrderReceiptForm}); answers in JSON. */
+    public function orderReceipt(Request $request): JsonResponse
+    {
+        $in = $request->request->all();
+        $ui = $this->ui($request, 'scommerce', []);
+
+        try {
+            $recorded = $this->operations()->orderReceipt(self::pick($in, ['order', 'amount', 'method', 'note', 'nonce']));
+        } catch (AdminFailure $e) {
+            return new JsonResponse(['success' => false, 'message' => $e->getMessage()], $e->status, ['Cache-Control' => 'no-store']);
+        }
+
+        return new JsonResponse(['success' => true, 'message' => $ui->t('receipt_saved')] + $recorded, 200, ['Cache-Control' => 'no-store']);
     }
 
     // ---------------------------------------------------------------- rendering
@@ -404,11 +428,28 @@ final class ModuleController
 
     private static function oauthBack(Request $request, ?string $connectionId, string $outcome): HttpResponse
     {
-        $query = ['tab' => 'connections']
-            + ($connectionId !== null && preg_match('/^[0-9a-f-]{36}$/D', $connectionId) === 1 ? ['edit' => $connectionId] : [])
-            + ['oauth' => $outcome];
+        return self::away(self::moduleUrl($request) . '/oauth/done?' . http_build_query(self::oauthQuery($connectionId, $outcome)));
+    }
 
-        return self::away(self::moduleUrl($request) . '?' . http_build_query($query));
+    private function oauthEnd(Request $request, string $connectionId, ?string $outcome, ?AdminFailure $failure = null): Response
+    {
+        $query = self::oauthQuery($connectionId, $outcome);
+
+        return $this->html('aFina::manager.oauth-done', [
+            'ui' => $this->ui($request, 'connections', []),
+            'connection' => $query['edit'] ?? null,
+            'outcome' => $outcome,
+            'failure' => $failure,
+            // The manager opens the module page named in its hash inside its own frame (Evolution CMS 3.6); older ones open their start page.
+            'back' => rtrim($request->getBaseUrl(), '/') . '/#' . self::moduleUrl($request) . '?' . http_build_query(['tab' => 'connections'] + $query),
+        ], $failure?->status ?? 200);
+    }
+
+    /** @return array{edit?: string, oauth?: string} */
+    private static function oauthQuery(?string $connectionId, ?string $outcome): array
+    {
+        return ($connectionId !== null && preg_match('/^[0-9a-f-]{36}$/D', $connectionId) === 1 ? ['edit' => $connectionId] : [])
+            + ($outcome === null ? [] : ['oauth' => $outcome]);
     }
 
     /** A redirect that keeps the authorize URL, or the callback's code, out of caches and of the next site's Referer. */

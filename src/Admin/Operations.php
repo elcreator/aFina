@@ -7,6 +7,7 @@ use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Connectors\MappingCheck;
 use Elcreator\aFina\Connectors\MappingCheckFailed;
@@ -58,6 +59,8 @@ use Elcreator\aFina\Privacy\ErasurePepperException;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
+use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
 use Elcreator\aFina\SCommerce\OrderBackfill;
 use Elcreator\aFina\SCommerce\InvalidOrderBackfillFilter;
@@ -208,6 +211,8 @@ final class Operations
             ],
             'finance' => Schema::hasTable('afina_payments'),
             'remote_transport' => $this->remoteEnabled(),
+            // env, file, missing, unreadable or invalid (Crypt::source()); never the key.
+            'secret' => Crypt::source(),
             'reviews_open' => $this->reviewCounts(),
         ];
     }
@@ -370,11 +375,25 @@ final class Operations
         $admin = $this->connectionAdmin();
 
         return [
-            'connections' => array_map(static fn (Connection $c) => $admin->view($c),
+            'connections' => array_map(fn (Connection $c) => $admin->view($c) + $this->links($c),
                 $this->connectionRepository()->list($provider === '' ? null : $provider, $status === '' ? null : $status)),
             // What afina.connection.save can create: provider, type, environments and fields (secret ones marked).
             'providers' => $admin->providers(),
         ];
+    }
+
+    /**
+     * For the manager's screens only: links to the connection, or to a document of it, in the service's web app.
+     *
+     * @return array{links?: list<array{label: string, url: string}>}
+     */
+    private function links(?Connection $connection, ?LegalDocument $document = null): array
+    {
+        if ($this->access->channel !== Access::MANAGER) {
+            return [];
+        }
+
+        return ['links' => $connection === null || !$this->app->bound(ConnectionSources::class) ? [] : $this->app->make(ConnectionSources::class)->links($connection, $document)];
     }
 
     /** Creating, changing and checking connections, with this manager, channel and gate. */
@@ -808,8 +827,10 @@ final class Operations
             ->when(($payment = $this->text($a, 'payment', 36)) !== '', static fn ($q) => $q->where('p.uuid', $payment));
         $total = (clone $query)->count();
         $waiting = $this->db()->table('afina_refund_requests')->where('status', RefundRequestRecord::REQUESTED);
-        $rows = $query->orderByRaw('CASE WHEN q.status = ? THEN 0 ELSE 1 END', [RefundRequestRecord::REQUESTED])
-            ->orderByRaw('CASE WHEN q.status = ? THEN q.id END', [RefundRequestRecord::REQUESTED])->orderByDesc('q.id')
+        // Raw SQL gets no table prefix of its own: the grammar names the alias as the query does (evo_q on Evolution).
+        [$statusColumn, $idColumn] = [$query->getGrammar()->wrap('q.status'), $query->getGrammar()->wrap('q.id')];
+        $rows = $query->orderByRaw("CASE WHEN {$statusColumn} = ? THEN 0 ELSE 1 END", [RefundRequestRecord::REQUESTED])
+            ->orderByRaw("CASE WHEN {$statusColumn} = ? THEN {$idColumn} END", [RefundRequestRecord::REQUESTED])->orderByDesc('q.id')
             ->offset(($page - 1) * $limit)->limit($limit)
             ->get(['q.*', 'p.uuid as payment_uuid', 'p.provider', 'p.environment', 'p.commerce_source', 'p.order_local_type', 'p.order_local_id']);
         $refunds = $rows->whereNotNull('refund_uuid')->isEmpty() ? collect() : $this->db()->table('afina_refunds')
@@ -970,6 +991,13 @@ final class Operations
         $ids = array_flip($uuids);
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
         $queries = $this->app->make(DocumentQueries::class);
+        $connections = [];
+
+        if ($this->access->channel === Access::MANAGER && array_filter($documents, static fn (LegalDocument $d) => (string) $d->connectionId !== '') !== []) {
+            foreach ($this->connectionRepository()->list() as $connection) {
+                $connections[$connection->id()] = $connection;
+            }
+        }
 
         return [
             'total' => $total,
@@ -978,11 +1006,11 @@ final class Operations
             'has_more' => $page * $limit < $total,
             'can_download' => $this->access->can(Permissions::DOCUMENTS),
             'deadlines' => $this->deadlineCounts(),
-            'documents' => array_map(static fn (LegalDocument $d) => [
+            'documents' => array_map(fn (LegalDocument $d) => [
                 // Where each deadline stands; the declared ones when the watch table is missing.
                 'deadlines' => $watch ? array_map(static fn (WatchedDeadline $w) => $w->toArray($personal), $watched[$ids[$d->id]] ?? [])
                     : array_map(static fn (DocumentDeadline $x) => $x->toArray(), $d->deadlines),
-            ] + $d->toArray($personal) + [
+            ] + $d->toArray($personal) + $this->links($connections[$d->connectionId] ?? null, $d) + [
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,
@@ -1214,7 +1242,7 @@ final class Operations
         $reason = $this->reason($a);
 
         if (preg_match(self::UUID, $document) !== 1) {
-            throw AdminFailure::invalid('document', 'document is a document id (uuid) from afina.documents.');
+            throw AdminFailure::invalid('document', 'document is a document id (uuid) from afina.document.list.');
         }
 
         if (!Schema::hasTable('afina_documents') || !DeadlineStore::installed($this->db())) {
@@ -1346,12 +1374,12 @@ final class Operations
     }
 
     /**
-     * Runs one waiting (queued, retry, parked) delivery at the next claim; a dead one is queued again.
-     * Idempotent: `changed` is false when it was due already.
+     * Runs one waiting (queued, retry, parked) delivery at the next claim; a dead one is queued again, and
+     * with $reopenIgnored an ignored one too. Idempotent: `changed` is false when it was due already.
      *
      * @param array<string, mixed> $a
      */
-    public function deliveryRetryNow(array $a): array
+    public function deliveryRetryNow(array $a, bool $reopenIgnored = false): array
     {
         $this->writeGate();
         $this->access->require(Permissions::MANAGE);
@@ -1359,8 +1387,8 @@ final class Operations
         $reason = $this->reason($a);
         $changed = false;
 
-        $this->deliveryAction(function (DeliveryOperations $ops) use ($id, $reason, &$changed) {
-            $changed = $ops->retryNow($id, $this->access->actorId(), $reason);
+        $this->deliveryAction(function (DeliveryOperations $ops) use ($id, $reason, $reopenIgnored, &$changed) {
+            $changed = $ops->retryNow($id, $this->access->actorId(), $reason, $reopenIgnored);
         });
 
         return ['delivery' => $id, 'changed' => $changed, 'status' => (string) $this->db()->table('afina_deliveries')->where('id', $id)->value('status')];
@@ -1447,6 +1475,32 @@ final class Operations
             'more' => $count === DeliveryOperations::WAKE_PARKED_BATCH];
     }
 
+    /**
+     * The agent tool's wake: by `subject` (deliveriesWake()), or every parked delivery of a `consumer`
+     * (deliveriesWakeParked()). The answer has the fields of the one that ran.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function deliveryWake(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+
+        if ($this->wakeSubject($a, false) === null) {
+            if ($this->text($a, 'consumer', 128) === '') {
+                throw AdminFailure::invalid('subject', 'Pass subject (source:entity_type:entity_id, such as scommerce:order:42), or consumer to wake all its parked deliveries.');
+            }
+
+            return $this->deliveriesWakeParked($a);
+        }
+
+        if ($this->text($a, 'connection', 64) !== '') {
+            throw AdminFailure::invalid('connection', 'connection narrows a wake by consumer only; leave it out when subject is given.');
+        }
+
+        return $this->deliveriesWake($a);
+    }
+
     /** @param array<string, mixed> $a */
     public function mappingSave(array $a): array
     {
@@ -1460,7 +1514,7 @@ final class Operations
         $this->requireKnownSource($source);
 
         if (!array_key_exists('value', $a) || $a['value'] === null || $a['value'] === '' || $a['value'] === []) {
-            throw AdminFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mappings.');
+            throw AdminFailure::invalid('value', 'A mapping value is required; to see what the key maps to now, use afina.mapping.list.');
         }
 
         $value = $a['value'];
@@ -1511,7 +1565,7 @@ final class Operations
             // Listeners run after the commit: the mapping may be saved although one of them failed.
             if ($now !== null && $now->revision !== ($current?->revision ?? 0)) {
                 throw new AdminFailure('afina.requeue_failed', "The mapping {$domain}:{$key} was saved (revision {$now->revision}), but requeueing its deliveries failed ("
-                    . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries and redeliver by hand.', 500);
+                    . (new \ReflectionClass($e))->getShortName() . '); check afina.delivery.list and retry by hand (afina.delivery.retry).', 500);
             }
 
             throw $e;
@@ -1608,7 +1662,7 @@ final class Operations
         $expected = Input::revision($a, 'expected_revision');
 
         if ($expected === null) {
-            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mappings.');
+            throw AdminFailure::invalid('expected_revision', 'expected_revision is required: the current revision from afina.mapping.list.');
         }
 
         $this->confirmed($a);
@@ -1621,7 +1675,7 @@ final class Operations
             $current = $repository->getExact(new MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
 
             throw match (true) {
-                $e->reason === MappingException::MISSING => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mappings."),
+                $e->reason === MappingException::MISSING => AdminFailure::notFound("No mapping {$domain}:{$key} to delete; see afina.mapping.list."),
                 $e->reason === MappingException::REVISION => AdminFailure::conflict($e->getMessage(), ['current_revision' => $current?->revision]),
                 default => AdminFailure::refused($e->getMessage()),
             };
@@ -1631,7 +1685,7 @@ final class Operations
             // Listeners run after the commit: the mapping may be deleted although one of them failed.
             if ($now !== null && $now->tombstone && $now->revision === $expected + 1) {
                 throw new AdminFailure('afina.listener_failed', "The mapping {$domain}:{$key} was deleted (revision {$now->revision}), but a listener failed ("
-                    . (new \ReflectionClass($e))->getShortName() . '); check afina.deliveries.', 500);
+                    . (new \ReflectionClass($e))->getShortName() . '); check afina.delivery.list.', 500);
             }
 
             throw $e;
@@ -1738,7 +1792,7 @@ final class Operations
         $id = strtolower($this->required($a, 'payment', 36));
 
         if (preg_match(self::UUID, $id) !== 1) {
-            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payments.');
+            throw AdminFailure::invalid('payment', 'payment is a payment id (uuid) from afina.payment.list.');
         }
 
         $reason = $this->reason($a);
@@ -1861,7 +1915,7 @@ final class Operations
         $value = strtolower($this->required($a, 'request', 36));
 
         if (preg_match(self::UUID, $value) !== 1) {
-            throw AdminFailure::invalid('request', 'request is a refund request id (uuid) from afina.refund_requests.');
+            throw AdminFailure::invalid('request', 'request is a refund request id (uuid) from afina.refund_request.list.');
         }
 
         return $value;
@@ -1884,6 +1938,66 @@ final class Operations
         }
 
         return ['payment_method' => ['id' => $added['id'], 'created' => $added['created'], 'active' => $added['active'], 'method' => $method, 'connection_id' => $connection->id()]];
+    }
+
+    /** sCommerce's own permission for receipts, as its "Record payment" asks. */
+    private function mayRecordReceipts(): bool
+    {
+        return $this->access->can('exec_module') && $this->access->can('scommerce_payment_record');
+    }
+
+    /** Whether a receipt would reach the connectors; with shop payments off it would stay in the ledger only. */
+    private function takesReceipts(): bool
+    {
+        return $this->app->bound(ManualReceipts::class) && (bool) $this->app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true);
+    }
+
+    /**
+     * The receipt form of an order page: amount left, currency, methods to choose from. Null when this manager may not
+     * record payments, nothing is left to pay, or shop payments are off, so the choice would reach no connector.
+     *
+     * @return array{order: int, amount: string, currency: string, methods: array<string, string>, nonce: string}|null
+     */
+    public function orderReceiptForm(object $order, string $locale): ?array
+    {
+        return $this->mayRecordReceipts() && $this->takesReceipts()
+            ? $this->app->make(ManualReceipts::class)->form($order, $locale) : null;
+    }
+
+    /**
+     * Money a manager received for a sCommerce order, by the method they chose. Allowed by sCommerce's own permission, as
+     * its "Record payment" is: the manager of the order page need not have access to aFina.
+     *
+     * @param array<string, mixed> $a order, amount (decimal), method (code), note, nonce
+     * @return array{payment: int, created: bool}
+     */
+    public function orderReceipt(array $a): array
+    {
+        $this->writeGate(true);
+
+        if (!$this->mayRecordReceipts()) {
+            throw AdminFailure::forbidden($this->translated('aFina::global.receipt_error_permission', [], 'You may not record payments of orders.'));
+        }
+
+        if (!$this->takesReceipts()) {
+            throw AdminFailure::refused($this->translated('aFina::global.receipt_error_off', [], 'The payment was not recorded: payments of the shop are switched off in aFina.'));
+        }
+
+        $text = static fn (string $key): string => is_scalar($a[$key] ?? null) ? trim((string) $a[$key]) : '';
+        $outcome = 'error';
+
+        try {
+            $recorded = $this->app->make(ManualReceipts::class)->record((int) $text('order'), $text('amount'), $text('method'), $text('note'), $text('nonce'), $this->access->userId);
+            $outcome = $recorded['created'] ? 'recorded' : 'repeated';
+
+            return $recorded;
+        } catch (ManualReceiptException $e) {
+            $outcome = 'refused:' . $e->reason;
+
+            throw AdminFailure::refused($this->translated('aFina::global.receipt_error_' . $e->reason, [], $e->getMessage()), 422);
+        } finally {
+            $this->logger()->info('aFina order receipt', ['order' => (int) $text('order'), 'method' => SecretMask::redact($text('method'), 64), 'actor_id' => $this->access->actorId(), 'outcome' => $outcome]);
+        }
     }
 
     /**
@@ -2012,7 +2126,7 @@ final class Operations
      */
     public function subjectReview(array $a): array
     {
-        return $this->subject('afina.subject.review', $a, function (SubjectSelector|string $s) use ($a) {
+        return $this->subject('afina.subject.review.list', $a, function (SubjectSelector|string $s) use ($a) {
             $location = $this->required($a, 'location', 32);
             $after = $this->text($a, 'after', 64);
 
@@ -2032,7 +2146,7 @@ final class Operations
         $context = ['location' => is_scalar($a['location'] ?? null) ? mb_substr((string) $a['location'], 0, 32) : '',
             'id' => is_scalar($a['id'] ?? null) ? mb_substr((string) $a['id'], 0, 64) : ''];
 
-        return $this->subject('afina.subject.review.row', $a, function (SubjectSelector|string $s) use ($a) {
+        return $this->subject('afina.subject.review.get', $a, function (SubjectSelector|string $s) use ($a) {
             $row = $this->subjects()->reviewRow($s, $this->required($a, 'location', 32), $this->required($a, 'id', 64));
 
             if ($row === null) {
@@ -2554,7 +2668,7 @@ final class Operations
         $value = strtolower($this->required($a, $key, 36));
 
         if (preg_match(self::UUID, $value) !== 1) {
-            throw AdminFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.deliveries.");
+            throw AdminFailure::invalid($key, "{$key} is a delivery id (uuid) from afina.delivery.list.");
         }
 
         return $value;

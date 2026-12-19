@@ -38,12 +38,42 @@ does not use OAuth, such as one with a static API key):
   client authentication method, registers once per connection and again when the redirect URI changed (the new
   client replaces the old one, with the grant, only when that connect succeeds). Without it,
   the schema declares the secret fields `client_id` and `client_secret`, which the owner fills in from the
-  provider's developer console.
+  provider's developer console, with the redirect URI the connection's card shows (the public
+  `afina/oauth/callback` under the site URL, unless `oauth.callback_url` is set).
 - `claims`: claims to read from the access token or the ID token when it is a JWT, such as `org_id`, and `fields`:
   extra keys of the token answer to keep. They are read without verifying the signature, so treat them as a hint
   (prefill a field bound after connect, show which account was connected), never as proof.
 - `headers`: extra headers of the token, registration and revocation requests, such as the `User-Agent` a
   provider requires. `Authorization` is aFina's.
+- `tokenEndpoint`: for a provider with several data centres whose redirect back names the one of the owner's account
+  (Zoho: `accounts-server=https://accounts.zoho.eu`), an `OAuthEndpointChoice(param, hosts, tokenPath, revokePath)`,
+  for example `new OAuthEndpointChoice('accounts-server', ['accounts.zoho.com', 'accounts.zoho.eu'], '/oauth/v2/token',
+  '/oauth/v2/token/revoke')`. A value is accepted only as `https://` and a listed host (no userinfo, port, path, query
+  or suffix match); anything else refuses the callback as `token_endpoint_refused` before the code is sent, and
+  nothing changes. The token URL built from that host is used for the code exchange and kept with the grant
+  (`oauth_token_url`) for every refresh and, with `revokePath`, the revocation. Without the parameter, and for grants
+  without the key, `tokenUrl` and `revokeUrl` serve as before; a stored URL whose host is no longer listed is ignored.
+  To judge a grant by where it came from (refuse another data centre than the connection's organization lives in),
+  implement `TokenEndpointVetoingConnectionSource::acceptGrantFrom(Connection $connection, array $claims, ?string
+  $tokenUrl)`, asked like `GrantVetoingConnectionSource::acceptGrant()` (and instead of it), with null for the
+  profile's own token URL. The public callback page knows no connection, so the source must also declare its choices
+  without one: implement `TokenEndpointDeclaringConnectionSource::tokenEndpointChoices()` returning every
+  `OAuthEndpointChoice` its profiles may use. The page passes on the standard OAuth parameters (`state`, `code`,
+  `error`, `error_description`, `error_uri`, `iss`) and the parameters registered sources declare there, nothing
+  else; the module route reads only the one the connection's profile declares. A parameter that is not declared
+  never arrives, so a profile whose `tokenEndpoint` parameter its source does not declare refuses to start the
+  connect as `configuration` (logged). While a source's `tokenEndpointChoices()` throws, the page cannot tell which
+  parameters matter: it answers 503 (logged) to a redirect back, of any provider, that has a parameter besides the
+  standard ones, and still passes on one that has none.
+- To check a new grant against the service before it replaces a working one (a reconnect whose login cannot reach
+  the organization the connection is bound to), implement `GrantVerifyingConnectionSource::verifyGrant(Connection
+  $connection, OAuthGrant $grant, ?string $tokenUrl): ?string`. It runs right after the code exchange, outside the
+  connection's lock, and may call the service with the new grant. A reason (or an exception, logged redacted)
+  refuses it: the new grant is revoked at the endpoint it came from (best effort), nothing is stored, the card shows
+  `grant_refused` with the redacted reason in `OAuthOutcome::$detail`, and the stored grant and the status stay as
+  they were. Null accepts it; the local vetoes above still run under the lock when it is stored. A grant whose
+  connection's account key, environment or settings changed while it was checked is revoked and dropped too
+  (`connection_changed`), so a selection kept in the settings is always the one the grant was checked against.
 
 The schema must not declare a field named like the keys aFina keeps the grant under (`access_token`,
 `refresh_token`, `expires_at`, `grant_client` and the `oauth_` ones of `OAuthCredentials::KEYS`). They live with the
@@ -235,6 +265,7 @@ The registry checks that the class implements the contract of every declared cap
 | `RecoversCreate` (optional) | `recovery(PaymentRequest): \Closure` | A read-only recovery callback, so a create that timed out is found on the next attempt instead of staying unknown. |
 | `CapturesApproval` (optional) | `captureApproval(ApprovalCaptureRequest): ApprovalCaptureResult`, `findApprovalCapture(ApprovalCaptureRequest): ?ApprovalCaptureResult` | For a payer who approves at the provider while the merchant server captures afterwards (a PayPal order). See **Capture after the payer approved** below. |
 | `ReportsPaymentStatus` (optional) | `paymentStatus(PaymentStatusRequest): ProviderFacts` | Reads what became of one pending payment (`$request->payment`, a `PendingPayment` with its remote id and age). See [Pending payment status](#pending-payment-status). |
+| `ReportsRefunds` (optional) | `refundsOf(RefundScanRequest): ProviderFacts` | Lists the refunds one captured payment has at the provider, so one whose notification was lost is recorded. See [Refund lookup](#refund-lookup). |
 | `CancelsPayment` (optional) | `cancelPayment(PaymentStatusRequest, string $idempotencyKey): PaymentCancelResult` | Closes a payment still open at the provider, on an operator's request only. See [Cancel on an operator's request](#cancel-on-an-operators-request). |
 | `NeedsPayerContact` (optional) | `payerContactFields(string $methodCode): list<string>` | For an API that requires the payer's contact to open a payment. Name the fields the method needs (`PayerContact::EMAIL`, `NAME`, `PHONE`); `create()` and `recovery()` then get `$request->payer` with only those fields: it is non-null exactly when the method names a field, though any field may be null (an order without a contact gives an empty one). When a required one is missing, answer REJECTED (e.g. `payer_contact_missing`) without calling the remote; never invent a value. The payer is personal data: send it only to the provider, never log, store or echo it in `PaymentResult`. Without this interface `$request->payer` is always null. See [Data minimisation](../privacy.md#payer-contact-for-payment-providers). |
 | `Refundable` (capability `refund`) | `refund(RefundRequest): RefundResult`, `findRefund(RefundRequest): ?RefundResult` | `refund()` runs at most once per key. `findRefund()` returns null only when the provider certainly never received the request. `$request->recordedRefundRefs` lists the provider refund ids aFina already holds for the payment's other refunds. `findRefund()` answers `RefundResult::recordedElsewhere($id)` when the only refund it holds for the request is one of those. |
@@ -248,6 +279,9 @@ Implement `ReportsPaymentStatus` when the provider notifies only on success, or 
 `afina:finance:recover` calls `paymentStatus()` with a backoff, and a checkout retry calls it for a payment still
 waiting for the customer (see [Pending payments](../finance.md#pending-payments)).
 
+- Declare the manifest limit `poll_max_minutes` (whole minutes, 1 or more) when the provider itself drops an
+  unprocessed payment after some time: the pause between lookups never exceeds it (the smaller of it and
+  `finance.recover_max_minutes` applies; lookups already scheduled keep their time).
 - Only read the remote; throw on a transport error. Return no facts while the payment is still open or the answer
   is unclear.
 - Return the facts the remote state proves now: `CAPTURE` (money taken), `PENDING` (the customer finished, money on
@@ -262,6 +296,21 @@ waiting for the customer (see [Pending payments](../finance.md#pending-payments)
   reported by both a lookup and a notification to one journal row and one event.
 - `EXPIRED` or `CANCELED` fails the payment and lets the order open the next attempt. Report it only when the
   remote payment can no longer take money; money that arrives after all is still recorded and reported for review.
+
+### Refund lookup
+
+Implement `ReportsRefunds` when the provider's API can list the refunds of a payment. `afina:finance:recover` calls
+`refundsOf()` with a backoff for 30 days after the capture (see
+[Refund reconciliation](../finance.md#refund-reconciliation)).
+
+- Only read the remote; throw on a transport error. `$request->captureRefs` lists the captures aFina recorded, for an
+  API that finds refunds by capture.
+- Return every refund on every call, recorded or not: `REFUND` (returned), `REFUND_PENDING` (on its way) or
+  `REFUND_FAILED` (failed or canceled). Other kinds are ignored; a dispute or a capture reversal is not a refund.
+- Give each fact the `providerFactId` its notification would carry, and the `refundRef` of a refund aFina sent. Without
+  the first a refund is recorded twice; without the second aFina takes its own refund for one made outside.
+- Name the payment by its remote id or by `paymentRef` = `$request->payment->id`, and set `captureRef` when the payment
+  has several captures.
 
 ### Cancel on an operator's request
 
@@ -289,7 +338,8 @@ A provider never cancels a subscription as part of a refund, nor refunds as part
 follows [Required pattern: cancel at the provider after a refund](subscriptions-saas.md#required-pattern-cancel-at-the-provider-after-a-refund).
 
 Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
-`PaymentFee`, which reach the event's `fees`.
+`PaymentFee`, which reach the event's `fees`. Report a fee the provider gives back, e.g. on a refund, with
+`direction: PaymentFee::RETURNED` and a positive amount.
 
 **Refunds made in the provider's dashboard.** Someone with access to the provider may refund there, before or instead
 of the site. Its notification is a `FactKind::REFUND` fact without `refundRef`; aFina records it as a refund of its
@@ -327,8 +377,8 @@ dashboard), is a `FactKind::REFUND_PENDING` fact: `providerFactId` the provider 
 counts in the refundable remainder, in `RefundQueries` and in `recordedRefundRefs`, and publishes nothing. The later
 `REFUND` fact of the same id confirms it with the one `PaymentRefunded`; `REFUND_FAILED` releases it. A repeat changes
 nothing, a pending fact after the refund was recorded is a duplicate, and one that would hold back more than is left
-is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` never
-looks up a refund aFina did not send, so keep sending its outcome; one still pending after
+is quarantined (`over_refund`). With `refundRef` it moves that site refund to `pending` with the id. `recover()` looks
+up a refund aFina did not send only with `ReportsRefunds`, so keep sending its outcome; one still pending after
 `finance.provider_pending_max_days` (30) becomes `unknown` with `provider_pending_expired` for the operator, keeps its
 amount, and its outcome fact still settles it. Older providers that never send this kind work as before, and the
 payment event contract does not change.

@@ -27,8 +27,8 @@ class OperationRunTool extends AfinaTool implements WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'connector' => $schema->string()->description('Connector id from afina.operations (empty for a package operation)'),
-            'operation' => $schema->string()->description('Operation name from afina.operations')->required(),
+            'connector' => $schema->string()->description('Connector id from afina.operation.list (empty for a package operation)'),
+            'operation' => $schema->string()->description('Operation name from afina.operation.list')->required(),
             'scope' => $schema->string()->description('Scope, when the operation has several'),
             'arguments' => $schema->object()->description('Operation arguments'),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),

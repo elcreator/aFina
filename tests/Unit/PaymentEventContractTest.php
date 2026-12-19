@@ -278,6 +278,46 @@ it('round-trips the typed payload of every type', function () {
         ->toThrow(InvalidArgumentException::class);
 });
 
+it('carries the direction of a returned fee and leaves a charged fee as it was', function () {
+    $returned = new PaymentFee(new Money(40, 'USD'), PaymentFee::PROCESSING, PaymentFee::RETURNED);
+    $item = ['amount_minor' => 40, 'currency' => 'USD', 'kind' => 'processing'];
+
+    expect($returned->toArray())->toBe($item + ['direction' => 'returned'])
+        ->and(PaymentFee::fromArray($returned->toArray()))->toEqual($returned)
+        ->and((new PaymentFee(new Money(40, 'USD')))->toArray())->toBe($item)
+        ->and(PaymentFee::fromArray($item)->direction)->toBe(PaymentFee::CHARGED)
+        ->and(PaymentFee::fromArray($item + ['direction' => 'charged'])->toArray())->toBe($item)
+        ->and(PaymentContract::feeErrors($item + ['direction' => 'refund'], '/fees/0'))->toBe(['/fees/0/direction' => 'must be charged or returned'])
+        ->and(PaymentContract::feeErrors($item + ['direction' => null]))->toHaveKey('/direction')
+        ->and(fn () => new PaymentFee(new Money(40, 'USD'), PaymentFee::PROCESSING, 'refund'))->toThrow(InvalidEventException::class);
+});
+
+it('nets returned fees per currency and gives both sums', function () {
+    $returned = static fn (int $minor, string $currency) => new PaymentFee(new Money($minor, $currency), direction: PaymentFee::RETURNED);
+    $event = afinaK38Donation(['fees' => [new PaymentFee(new Money(90, 'USD')), new PaymentFee(new Money(25, 'USD'), PaymentFee::PLATFORM),
+        $returned(40, 'USD'), $returned(7, 'EUR')]]);
+    $this->publisher->publish($event);
+    $fact = PaymentFact::fromEvent((new EventStore())->find($event->event_id)->event);
+
+    expect($fact->fees[2]->direction)->toBe(PaymentFee::RETURNED)
+        ->and([$fact->feesIn('USD'), $fact->chargedFeesIn('USD'), $fact->returnedFeesIn('USD')])->toBe([75, 115, 40])
+        ->and([$fact->feesIn('EUR'), $fact->chargedFeesIn('EUR'), $fact->returnedFeesIn('EUR')])->toBe([-7, 0, 7])
+        ->and($fact->feesIn('GBP'))->toBe(0);
+});
+
+it('reads fees of history without a direction as charged and skips an unknown direction leniently', function () {
+    $payload = afinaK38Donation()->payload;
+    $fee = ['amount_minor' => 25, 'currency' => 'USD', 'kind' => 'platform'];
+    unset($payload['environment']);
+    $old = PaymentFact::fromPayload('PaymentCaptured', ['fees' => [$fee]] + $payload, lenient: true);
+    $broken = PaymentFact::fromPayload('PaymentCaptured', ['fees' => [$fee, $fee + ['direction' => 'refund']]] + $payload, lenient: true);
+
+    expect($old->fees[0]->direction)->toBe(PaymentFee::CHARGED)
+        ->and([$old->feesIn('USD'), $old->returnedFeesIn('USD')])->toBe([25, 0])
+        ->and($broken->fees)->toHaveCount(1)
+        ->and($broken->violations)->toContain('/fees/1/direction');
+});
+
 it('reads an old-shape payload leniently: defaults, extras for unknown members, violations listed', function () {
     expect(fn () => PaymentFact::fromPayload('PaymentRefunded', AFINA_K38_OLD_BMC))->toThrow(InvalidEventException::class, 'PaymentRefunded breaks');
 
@@ -368,6 +408,8 @@ it('keeps the JSON Schema and the PHP contract in step', function () {
         ->and(array_keys($defs['fees']['items']['properties']))->toBe(PaymentContract::FEE_MEMBERS)
         ->and(array_keys($defs['line']['properties']))->toBe(PaymentContract::LINE_MEMBERS)
         ->and(array_keys($defs['reference']['properties']))->toBe(PaymentContract::REFERENCE_MEMBERS)
+        ->and($defs['fees']['items']['required'])->toBe(['amount_minor', 'currency', 'kind'])
+        ->and($defs['fees']['items']['properties']['direction']['enum'])->toBe(PaymentContract::FEE_DIRECTIONS)
         ->and('/' . $defs['fees']['items']['properties']['kind']['pattern'] . '/D')->toBe(PaymentContract::FEE_KIND)
         ->and('/' . $defs['provider']['pattern'] . '/D')->toBe(PaymentContract::PROVIDER);
 

@@ -60,6 +60,13 @@
         </div>
     @endif
 
+    @if(in_array($h['secret'], ['missing', 'unreadable', 'invalid'], true))
+        <div class="af-alert af-warn" style="margin-top:1rem">
+            <strong>{{ $ui->t('ui_secret_' . $h['secret'] . '_title') }}</strong>
+            <p>{{ $ui->t('ui_secret_' . $h['secret'] . '_hint') }}</p>
+        </div>
+    @endif
+
     <h2>{{ $ui->t('ui_paused_title') }}</h2>
     @if($h['paused_consumers'] === [] && $h['history_paused'] === [])
         <p class="af-muted">{{ $ui->t('ui_paused_none') }}</p>
@@ -108,7 +115,10 @@
             <tr><th>{{ $ui->t('ui_component_finance') }}</th><td>{{ $ui->t($h['finance'] ? 'ui_yes' : 'ui_no') }}</td></tr>
             <tr><th>{{ $ui->t('ui_component_scommerce') }}</th><td>{{ $ui->t($h['scommerce']['adapter'] ? 'ui_yes' : 'ui_no') }}</td></tr>
             <tr><th>{{ $ui->t('ui_component_payment_methods') }}</th><td>{{ $ui->t($h['scommerce']['payment_methods'] ? 'ui_yes' : 'ui_no') }}</td></tr>
-            <tr><th>{{ $ui->t('ui_component_remote') }}</th><td>{{ $ui->t($h['remote_transport'] ? 'ui_yes' : 'ui_no') }}</td></tr>
+            @if($h['remote_transport'])
+                <tr><th>{{ $ui->t('ui_component_remote') }}</th><td>{{ $ui->t('ui_yes') }}</td></tr>
+            @endif
+            <tr><th>{{ $ui->t('ui_component_secret') }}</th><td>{{ $ui->t('ui_secret_' . $h['secret']) }}</td></tr>
         </tbody>
     </table></div>
 @endif

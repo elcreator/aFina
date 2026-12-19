@@ -147,7 +147,7 @@ final class SCommerceBootstrap
         Artisan::starting(static fn ($artisan) => $artisan->resolveCommands([ScanCommand::class, BackfillCommand::class]));
         Schedules::everyMinute($app, self::SCAN_COMMAND);
 
-        PaymentBridge::register($app);
+        PaymentBridge::register($app, $paymentModel);
     }
 
     /**

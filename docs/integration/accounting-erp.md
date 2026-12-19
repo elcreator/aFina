@@ -46,6 +46,27 @@ that is neither, such as a feed or a shipping service, declares its kinds with a
   lists it while empty, so the connection stays `pending_auth`), and `afina:connections:sync` never overwrites a
   stored value: a config value that differs is reported as a warning. Settings your package writes that the schema
   does not declare (`api_domain`, `org_snapshot`) are kept by every update, sync included.
+- **Choices after connect.** On a string field bound after connect, `choicesAfterConnect: true` plus
+  `ChoicesProvidingConnectionSource::fieldChoices(Connection $c, string $field)` (a list of `value` and `label`) lets
+  the owner pick the value from what the provider lists for the authorized account, such as its organizations. aFina
+  asks only for a connection that is not pending_auth or disabled, shows a provider failure as text, refuses a changed
+  value that is not listed, and never asks in config sync. Return values and labels without secrets; throw to report a failure.
+- **Account and value forms.** `accountPattern: '[a-z0-9][a-z0-9_\-]{0,63}'` (with `accountHelp`, a translation key
+  or text that says it in words) makes aFina refuse an account key of another form on every path; `pattern:` does the
+  same for a string field. Write the pattern without delimiters or anchors: it matches the whole value, and the form
+  also gives it to the browser, which reads it as a JavaScript `v`-mode regex, so escape `-` inside a class. Never
+  make a form stricter than what your package accepts at run time: a stored value out of it can no longer be saved.
+- **Required, later, default.** `required: true` on a secret makes the add form insist on it. Set `afterCreate: true` on
+  a value that exists only once the connection does (a webhook's secret or id), and `default:` to what your package uses
+  while nothing is stored: the form starts with it, so an unchecked box never turns a check off unseen.
+- **Manifests too.** The fields of a `ConnectorManifest` and a `ProviderManifest` take `pattern`, `after_create` and
+  `default`. A connector adds `accountPattern` and `accountHelp`, and its class may have
+  `public static function validateSettings(array $fields, string $environment): array` (a message by field key); a payment
+  provider adds `accountField`. A package that also supports an older aFina asks first, for example with
+  `property_exists(ConnectorManifest::class, 'accountPattern')`.
+- **Links into the service.** Implement `Connections\LinkingConnectionSource`: `connectionLinks(Connection $c)` and
+  `documentLinks(Connection $c, LegalDocument $d)` return a list of `label` (text or a translation key) and `url`. The
+  document has your `externalId` and `identifiers`. Compute them from stored data; do not call the service.
 - **Validation before the save.** Implement `Connections\ValidatingConnectionSource` (or extend
   `Connections\AbstractConnectionSource`, whose `validate()`, `check()` and `deleteBlockers()` do nothing) to check
   settings before they are stored. `validate(array $fields, ConnectionSchema $schema, string $environment,
@@ -272,9 +293,9 @@ if ($ledger !== null && !in_array($ledger, DeliveryStatus::SETTLED, true)) {
 - **Remedy.** `$remedy`, a translation key of your package or plain text, tells the operator what to do meanwhile.
   It is kept while the delivery stays parked.
 - **Operators.** The Deliveries tab of the manager module, the MCP tools and `php artisan afina:deliveries` run a
-  waiting delivery now (`afina.delivery.retry_now`, `retry-now`), retry every delivery with an error or park code
-  (`afina.deliveries.retry`, `retry --code=AWAITING_PAYMENT_RECORD`) and wake the deliveries of a subject
-  (`afina.deliveries.wake`, `wake --subject=scommerce:order:42`). Your package can do the same through
+  waiting delivery now (`afina.delivery.retry`, `retry-now`), retry every delivery with an error or park code
+  (`afina.delivery.retry_by_code`, `retry --code=AWAITING_PAYMENT_RECORD`) and wake the deliveries of a subject
+  (`afina.delivery.wake`, `wake --subject=scommerce:order:42`). Your package can do the same through
   `DeliveryOperations::retryNow()`, `retryCode()` and `wake()`, with an actor and a reason, for example after it fixed
   the cause itself.
 

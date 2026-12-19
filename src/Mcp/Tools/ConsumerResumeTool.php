@@ -29,7 +29,7 @@ class ConsumerResumeTool extends AfinaTool implements WritesSite
     public function schema(JsonSchema $schema): array
     {
         return [
-            'consumer' => $schema->string()->description('Consumer id from afina.consumers')->required(),
+            'consumer' => $schema->string()->description('Consumer id from afina.consumer.list')->required(),
             'lane' => $schema->string()->enum(['live', 'history'])->description('live (default) or history'),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),
         ];

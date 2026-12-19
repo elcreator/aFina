@@ -33,7 +33,7 @@ class RefundRequestApproveTool extends AfinaTool implements DestructiveSite, Wri
     public function schema(JsonSchema $schema): array
     {
         return [
-            'request' => $schema->string()->description('Refund request id from afina.refund_requests')->required(),
+            'request' => $schema->string()->description('Refund request id from afina.refund_request.list')->required(),
             'amount_minor' => $schema->integer()->min(1)->description('Amount to refund in minor units, at most the requested amount; omit for the requested amount'),
             'reason' => $schema->string()->description('Optional note on the decision; the requester\'s package may pass it on to the customer'),
             'confirm' => $schema->boolean()->description('Must be true, set only after the owner agreed to exactly this')->required(),

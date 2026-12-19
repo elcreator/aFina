@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.subject.review')]
+#[Name('afina.subject.review.list')]
 #[Description('Personal data, opt-in. Page through the needs_review rows of one location for one person, or those an erasure left (by erasure id; refs are gone after an erasure, so use it then), id and reason only, in id order. Pass the next cursor of the previous page as after; next is null at the end. Off unless the owner enabled mcp.subject_tools.')]
 #[IsReadOnly]
 class SubjectReviewTool extends AfinaTool

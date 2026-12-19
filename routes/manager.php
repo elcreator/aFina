@@ -36,6 +36,8 @@ Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->nam
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
 Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
-// The one GET that changes something: the provider sends the manager's browser back here with the session cookie
+// The one GET that changes something: the public afina/oauth/callback page (or, for a redirect URI of an earlier
+// version, the provider) sends the manager's browser back here with the session cookie
 // (SameSite=Lax), so it runs as the manager who started, and the one-time state must belong to that manager.
 Route::get('/oauth/callback', [ModuleController::class, 'oauthCallback'])->name('afina.manager.oauth_callback');
+Route::get('/oauth/done', [ModuleController::class, 'oauthDone'])->name('afina.manager.oauth_done');

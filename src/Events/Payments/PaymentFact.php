@@ -123,10 +123,22 @@ final readonly class PaymentFact
         return new Money($this->amountMinor, $this->currency);
     }
 
-    /** Sum of the fees in one currency, e.g. the payment's. */
+    /** Net fee cost in one currency, e.g. the payment's: charged minus returned, negative when more came back. */
     public function feesIn(string $currency): int
     {
-        return array_sum(array_map(static fn (PaymentFee $f) => $f->money->currency === $currency ? $f->money->amount_minor : 0, $this->fees));
+        return $this->chargedFeesIn($currency) - $this->returnedFeesIn($currency);
+    }
+
+    /** Sum of the fees the provider charged in one currency. */
+    public function chargedFeesIn(string $currency): int
+    {
+        return $this->sumFees($currency, PaymentFee::CHARGED);
+    }
+
+    /** Sum of the fees the provider gave back in one currency, as a positive amount. */
+    public function returnedFeesIn(string $currency): int
+    {
+        return $this->sumFees($currency, PaymentFee::RETURNED);
     }
 
     /** @return array<string, mixed> the payload, members in contract order */
@@ -171,6 +183,12 @@ final readonly class PaymentFact
     public function errors(): array
     {
         return PaymentContract::errors($this->type, $this->toPayload());
+    }
+
+    private function sumFees(string $currency, string $direction): int
+    {
+        return array_sum(array_map(static fn (PaymentFee $f) => $f->money->currency === $currency && $f->direction === $direction
+            ? $f->money->amount_minor : 0, $this->fees));
     }
 
     /**

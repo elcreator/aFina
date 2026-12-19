@@ -12,7 +12,7 @@ use Illuminate\Container\Container;
  * read-only `health()` as the check. A health answer with `status` (active, degraded,
  * needs_reauth, error) sets that status; otherwise `ok` decides, and a missing `ok` counts as fine.
  */
-final class ConnectorConnectionSource implements ConnectionSource
+final class ConnectorConnectionSource implements ValidatingConnectionSource
 {
     private const HEALTH_STATUSES = ['active', 'degraded', 'needs_reauth', 'error'];
 
@@ -36,15 +36,25 @@ final class ConnectorConnectionSource implements ConnectionSource
                 default => $field['type'],
             };
             $fields[] = new ConnectionField($field['key'], $type, (bool) ($field['required'] ?? false), false,
-                $type === 'enum' ? $options : [], (string) ($field['label'] ?? ''), (string) ($field['help'] ?? ''));
+                $type === 'enum' ? $options : [], (string) ($field['label'] ?? ''), (string) ($field['help'] ?? ''),
+                pattern: (string) ($field['pattern'] ?? ''), afterCreate: (bool) ($field['after_create'] ?? false), default: $field['default'] ?? null);
         }
 
         foreach ($manifest->secretSettings as $field) {
             $fields[] = new ConnectionField($field['key'], $field['type'] === 'text' ? 'text' : 'string', (bool) ($field['required'] ?? false), true,
-                [], (string) ($field['label'] ?? ''), (string) ($field['help'] ?? ''));
+                [], (string) ($field['label'] ?? ''), (string) ($field['help'] ?? ''),
+                pattern: (string) ($field['pattern'] ?? ''), afterCreate: (bool) ($field['after_create'] ?? false));
         }
 
-        return new ConnectionSchema($manifest->id, $manifest->type, array_values($manifest->environments), $fields, $manifest->labelKey);
+        return new ConnectionSchema($manifest->id, $manifest->type, array_values($manifest->environments), $fields, $manifest->labelKey,
+            accountPattern: $manifest->accountPattern, accountHelp: $manifest->accountHelp);
+    }
+
+    public function validate(array $fields, ConnectionSchema $schema, string $environment, ?Connection $current = null): array
+    {
+        $validate = [$this->registry->get($schema->provider)->connectorClass, 'validateSettings'];
+
+        return is_callable($validate) ? $validate($fields, $environment) : [];
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
@@ -65,7 +75,7 @@ final class ConnectorConnectionSource implements ConnectionSource
         return [];
     }
 
-    /** The connector's message, else the codes of its failed or warning steps. */
+    /** The connector's message, else what its failed or warning steps say (their `message_key`, or the code). */
     private static function message(array $health): string
     {
         foreach (['message', 'error'] as $key) {
@@ -78,11 +88,26 @@ final class ConnectorConnectionSource implements ConnectionSource
 
         foreach (is_array($health['steps'] ?? null) ? $health['steps'] : [] as $step) {
             if (is_array($step) && in_array($step['status'] ?? null, ['fail', 'warn'], true)) {
-                $failed[] = (string) ($step['id'] ?? '?') . ': ' . (string) ($step['code'] ?? $step['status']);
+                $failed[] = self::translated($step) ?? (string) ($step['id'] ?? '?') . ': ' . (string) ($step['code'] ?? $step['status']);
             }
         }
 
-        return SecretMask::redact(implode('; ', $failed), 500);
+        return SecretMask::redact(implode(' ', $failed), 500);
+    }
+
+    /** @param array<string, mixed> $step */
+    private static function translated(array $step): ?string
+    {
+        $key = $step['message_key'] ?? null;
+        $app = Container::getInstance();
+
+        if (!is_string($key) || $key === '' || !$app->bound('translator')) {
+            return null;
+        }
+
+        $text = $app->make('translator')->get($key, array_filter(is_array($step['replace'] ?? null) ? $step['replace'] : [], 'is_scalar'));
+
+        return is_string($text) && $text !== $key ? $text . (is_string($step['code'] ?? null) ? " ({$step['code']})" : '') : null;
     }
 
     /** @return array<string, scalar|null> */

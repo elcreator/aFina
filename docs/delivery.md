@@ -194,7 +194,7 @@ return DeliveryOutcome::park(
   quietly, and a retry by code filtered by one of those subjects still finds it. Any other outcome ends the park. A later park counts from scratch.
 - **Shown.** `afina_deliveries` keeps `park_code`, `park_reason`, `wake_on`, `parked_at`, `parked_until` and
   `park_checks` (and `wake_pending_at` while a running delivery has a pending wake), and `error_code` holds the park code while the delivery is parked. The Deliveries tab,
-  `afina.deliveries` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
+  `afina.delivery.list` (`status=parked`, field `park`) and health (`queue.parked`) show them. A `$remedy` (a
   translation key of the package or plain text) is kept in `remedy` while the delivery stays parked and shown as
   "what to do"; a park without one, or any other outcome, clears it. An expired park gets the kernel's remedy.
 - **Operators.** All of these are idempotent: they change only deliveries that are not due yet, or dead ones, and
@@ -219,9 +219,9 @@ return DeliveryOutcome::park(
     ones are marked), at most 500 of each per call (`WAKE_PARKED_BATCH`); call again for the rest. aFina calls it itself after a mapping is saved and after
     a connection is created, changed or enabled, for the consumers bound to that connection and those bound to none
     in its environment; such calls, without an actor, are recorded as `afina` only when they woke something. MCP:
-    `afina.deliveries.wake_parked`.
-  - The same actions are in the manager module, MCP (`afina.delivery.retry_now`, `afina.deliveries.retry`,
-    `afina.deliveries.wake`) and `php artisan afina:deliveries retry-now|retry|wake` (`--delivery`, `--code`,
+    `afina.delivery.wake` with `consumer`.
+  - The same actions are in the manager module, MCP (`afina.delivery.retry`, `afina.delivery.retry_by_code`,
+    `afina.delivery.wake`) and `php artisan afina:deliveries retry-now|retry|wake` (`--delivery`, `--code`,
     `--subject=source:entity_type:entity_id`, `--consumer`, `--environment`, `--actor`, `--reason`).
   - An environment filter is resolved to the consumers registered for it in that process.
 

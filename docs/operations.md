@@ -110,7 +110,7 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | `afina:jobs:drain` | always | runs queued background jobs (see [Background jobs](#background-jobs)) |
 | `afina:scommerce:scan` | with the sCommerce adapter | publishes order changes no other path reported (see [sCommerce adapter](scommerce-adapter.md)) |
 | `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see [Finance](finance.md)) |
-| `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending |
+| `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending, looks up pending payments, runs owed captures and finds refunds no notification reported |
 | `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |
 
 They run only if the server's cron calls the CMS scheduler every minute, for example:
@@ -120,6 +120,10 @@ They run only if the server's cron calls the CMS scheduler every minute, for exa
 ```
 
 `afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](delivery.md)).
+
+While no encryption key is configured, or its file cannot be read by the cron user, `afina:finance-receipts` and
+`afina:finance:recover` skip each run with one line instead of failing; Overview and `afina.health` report the missing
+key, and `php artisan afina:secret:create` creates one (see [Secrets](connections.md#secrets)).
 
 ## Video
 

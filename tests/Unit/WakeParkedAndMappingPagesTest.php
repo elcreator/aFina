@@ -13,7 +13,7 @@ use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingException;
 use Elcreator\aFina\Mappings\MappingRepository;
-use Elcreator\aFina\Mcp\Tools\WakeParkedTool;
+use Elcreator\aFina\Mcp\Tools\WakeTool;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Support\Facades\DB;
 
@@ -172,10 +172,10 @@ it('wakes the parked deliveries of a consumer through the agent tool, manage onl
     $parked = afinaK43Parked('azoho.router', '813');
 
     afinaMcpAs(7, [Permissions::VIEW]);
-    $denied = afinaMcpCall(WakeParkedTool::class, ['consumer' => 'azoho.router', 'reason' => 'routing fixed']);
+    $denied = afinaMcpCall(WakeTool::class, ['consumer' => 'azoho.router', 'reason' => 'routing fixed']);
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
-    $unknown = afinaMcpCall(WakeParkedTool::class, ['consumer' => 'azoho.router', 'connection' => 'nope', 'reason' => 'routing fixed']);
-    $answer = afinaMcpCall(WakeParkedTool::class, ['consumer' => 'azoho.router', 'connection' => $c->publicId(), 'reason' => 'routing fixed']);
+    $unknown = afinaMcpCall(WakeTool::class, ['consumer' => 'azoho.router', 'connection' => 'nope', 'reason' => 'routing fixed']);
+    $answer = afinaMcpCall(WakeTool::class, ['consumer' => 'azoho.router', 'connection' => $c->publicId(), 'reason' => 'routing fixed']);
 
     expect($denied['ok'])->toBeFalse()
         ->and($unknown['ok'])->toBeFalse()

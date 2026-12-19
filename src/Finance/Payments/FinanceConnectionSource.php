@@ -6,7 +6,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionSchema;
-use Elcreator\aFina\Connections\ConnectionSource;
+use Elcreator\aFina\Connections\ValidatingConnectionSource;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Illuminate\Support\Facades\Schema;
@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Schema;
  * credentials), `test` next to `live` when the provider has a sandbox, {@see ConnectionTester}
  * as the check, and payments that still refer to a connection keep it from being deleted.
  */
-final class FinanceConnectionSource implements ConnectionSource
+final class FinanceConnectionSource implements ValidatingConnectionSource
 {
     public const TYPE = 'payment';
 
@@ -47,9 +47,24 @@ final class FinanceConnectionSource implements ConnectionSource
             $f['type'] === 'enum' ? array_values(array_map('strval', (array) $f['options'])) : [],
             (string) ($f['label'] ?? ''),
             (string) ($f['help'] ?? ''),
+            pattern: (string) ($f['pattern'] ?? ''),
+            afterCreate: (bool) ($f['after_create'] ?? false),
+            default: $f['default'] ?? null,
         ), $manifest->configSchema);
 
-        return new ConnectionSchema($manifest->id, self::TYPE, $manifest->sandbox ? ['live', 'test'] : ['live'], array_values($fields), $manifest->name);
+        return new ConnectionSchema($manifest->id, self::TYPE, $manifest->sandbox ? ['live', 'test'] : ['live'], array_values($fields), $manifest->name,
+            accountField: $manifest->accountField);
+    }
+
+    /** A provider that asks for its mode as a setting too takes the connection's environment there, never the other one. */
+    public function validate(array $fields, ConnectionSchema $schema, string $environment, ?Connection $current = null): array
+    {
+        $field = $schema->field('environment');
+        $value = $fields['environment'] ?? null;
+
+        return $field === null || $value === null || $value === $environment || ($current !== null && $value === ($current->config()['environment'] ?? null))
+            ? []
+            : ['environment' => "This connection is of the {$environment} environment; choose the same here."];
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck

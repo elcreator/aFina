@@ -85,6 +85,10 @@ composer require elcreator/afina
 php artisan migrate
 ```
 
+`migrate` also creates the encryption key file `core/custom/afina.secret` when no key is configured; run it as the user
+the site and its cron run as. `php artisan afina:secret:create` does the same later. See
+[Secrets](docs/connections.md#secrets).
+
 ## Quick start
 
 1. Add the scheduler cron line (see below), and give `afina:deliver` its own cron line or a supervisor.

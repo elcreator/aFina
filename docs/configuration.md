@@ -24,7 +24,7 @@ an environment variable.
 - A connection listed under `connections` in the config file is managed by `afina:connections:sync`. The manager
   shows it read-only. A connection created in the manager, with `afina:connection:create` or by an agent is stored
   in the database and is not touched by the sync.
-- `oauth.callback_url`, when set, replaces the redirect URI derived from the manager URL.
+- `oauth.callback_url`, when set, replaces the redirect URI derived from the site URL.
 - Where the config file comments say a partial group keeps the defaults of the keys left out (`delivery`), you may
   give only the keys you change. For any other group, give the keys you change and check the result in the
   affected page; do not rely on a partial override of a nested array.
@@ -94,9 +94,12 @@ See [Finance](finance.md).
 | --- | --- | --- | --- |
 | `finance.max_failed_attempts` | config file | `5` | Declined or refused attempts after which one payment intent opens no further payment. 0: no limit. |
 | `finance.failed_attempts_window_minutes` | config file | `1440` | Window in which those attempts are counted. |
-| `finance.recover_max_minutes` | config file | `360` | Longest pause between lookups of an unclear refund or a pending payment. |
+| `finance.recover_max_minutes` | config file | `360` | Longest pause between lookups of an unclear refund or a pending payment; a provider may shorten it for payments with the manifest limit `poll_max_minutes`. |
 | `finance.pending_poll_after_minutes` | config file | `10` | Age at which a pending payment is first looked up at its provider. |
 | `finance.provider_pending_max_days` | config file | `30` | Days after which a refund started at the provider is marked unknown. |
+| `finance.refund_scan_days` | config file | `30` | Days after the last capture during which the provider is asked for refunds no notification reported. 0: never. |
+| `finance.refund_scan_first_hours` | config file | `24` | Hours after a capture before it is first asked. |
+| `finance.refund_scan_max_days` | config file | `3` | Longest pause in days between these questions. |
 | `finance.refund_request_old_days` | config file | `7` | Days after which a refund request is marked old in the Payments tab. |
 | `finance.refund_bank_days` | config file | `10` | Business days a refund usually takes; sent to the buyer's email as `bank_days`. |
 | `finance.awaiting_binding_days` | config file | `7` | Days a verified webhook waits for the account key binding before it is quarantined. |
@@ -127,7 +130,7 @@ See [Connections and secrets](connections.md).
 | `connections` | config file | empty list | Connections applied by `afina:connections:sync`. Each entry names its secrets by environment variable (`credentials_env`). |
 | Connection settings and credentials | manager (Connections tab), `afina:connection:*` commands | none | Per connection, per environment and account. Credentials are stored encrypted and never shown again. |
 | Connection secrets from a variable | environment, named in `credentials_env` or `--secret-env` | none | Read when the sync or the command runs. An unset variable keeps the stored secret. |
-| `oauth.callback_url` | config file | empty | Redirect URI sent to providers. Empty: the module's `oauth/callback` under the manager URL. |
+| `oauth.callback_url` | config file | empty | Redirect URI sent to providers. Empty: the public `afina/oauth/callback` under the site URL, which passes the browser on to the module's `oauth/callback`. |
 | `oauth.refresh_before_seconds` | config file | `300` | Renews an access token this long before it expires. |
 | `oauth.timeout_seconds` | config file | `20` | Time limit of a call to a token, registration or revocation endpoint. |
 | OAuth client id and secret | manager (connection form) | none | Entered per connection for providers without dynamic registration. |
@@ -170,6 +173,8 @@ Needs sCommerce itself. See [sCommerce adapter](scommerce-adapter.md).
 | `scommerce.return_urls.success` | config file | empty | Where a hosted payment page sends the customer back after paying. `{identifier}` becomes the order identifier. |
 | `scommerce.return_urls.cancel` | config file | empty | The same after a cancel. |
 | `scommerce.site_url` | config file | empty | Absolute site URL the paths are resolved against. Empty: the CMS `site_url`. |
+| `scommerce.shop_payments` | config file | `true` | Payments sCommerce records itself reach the connectors as `PaymentCaptured`. See [Payments the shop takes itself](scommerce-adapter.md#payments-the-shop-takes-itself). |
+| `scommerce.manual_methods` | config file | `cash`, `card`, `cheque` | Methods a manager can choose for money received on an order, besides the shop's own: codes, or code => label. See [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself). |
 | `commerce.customer_fields` | config file | built-in lists | `user_info` keys read for `company_id`, `tax_id` and `vat_id`, tried in order. |
 | `commerce.payment_kinds` | config file | built-in map | Kind of each payment method code (`bank_transfer`, `card`, `cash_on_delivery`, `cash`, `wallet`, `other`). |
 | Payment methods of the checkout | manager (Connections tab) | none | "Add payment method to sCommerce" for each live payment connection. |
@@ -218,5 +223,5 @@ See [Secrets](connections.md#secrets).
 | Option | Where | Default | What it does |
 | --- | --- | --- | --- |
 | `AFINA_SECRET` | environment | none | The key that encrypts credentials, also the key of the hashes of subject references. Missing: fails closed. |
-| `core/custom/afina.secret` | key file | none | The same key as 32 random bytes in base64 or hex, used when `AFINA_SECRET` is not set. |
+| `core/custom/afina.secret` | key file | created by `migrate` | The same key as 32 random bytes in base64 or hex, used when `AFINA_SECRET` is not set. `php artisan migrate` (or later `php artisan afina:secret:create`) creates it when no key is configured and no encrypted values are stored; it never overwrites one. |
 | `AFINA_SECRET_PREVIOUS` | environment | none | Old keys to read while rotating, comma-separated, at most three. |

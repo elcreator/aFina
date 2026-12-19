@@ -242,7 +242,7 @@ credentials and `config_revision` alone, so a form the owner has open still save
   `Connection::isThrottled()`.
 
 Owners see the status, its reason and time, and a throttle window that has not passed on the Connections tab of the
-manager module. AI agents see the same in `afina.connections` (`status_reason`, `status_changed_at`,
+manager module. AI agents see the same in `afina.connection.list` (`status_reason`, `status_changed_at`,
 `throttled_until`). The kernel never throttles a connection and never moves its status back on a schedule of its
 own. The delivery worker runs a consumer's deliveries whatever the status and throttle window of its connection,
 even though `SubscriptionRegistry::register()` records the connection id. Registering only for `active`

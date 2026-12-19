@@ -10,8 +10,8 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Name('afina.subject.review.row')]
-#[Description('Personal data, opt-in. Read the stored content of one needs_review row of one person (location and id from afina.subject.review), to decide whether it is that person\'s data. The answer IS personal data and goes to the AI provider; only listed rows can be read. A row marked truncated (cut) or masked (secret-like keys or opaque tokens hidden) has no version: it is decided in the console. Off unless the owner enabled mcp.subject_tools.')]
+#[Name('afina.subject.review.get')]
+#[Description('Personal data, opt-in. Read the stored content of one needs_review row of one person (location and id from afina.subject.review.list), to decide whether it is that person\'s data. The answer IS personal data and goes to the AI provider; only listed rows can be read. A row marked truncated (cut) or masked (secret-like keys or opaque tokens hidden) has no version: it is decided in the console. Off unless the owner enabled mcp.subject_tools.')]
 #[IsReadOnly]
 class SubjectReviewRowTool extends AfinaTool
 {
@@ -38,8 +38,8 @@ class SubjectReviewRowTool extends AfinaTool
             'external' => $schema->array()->items($schema->string())->description('External ids, such as a provider customer id'),
             'provider' => $schema->string()->description('Limit external references to this provider'),
             'erasure' => $schema->string()->description('Erasure id instead of a person: the rows that erasure left'),
-            'location' => $schema->string()->description('Location of the row, as listed by afina.subject.review')->required(),
-            'id' => $schema->string()->description('Row id, as listed by afina.subject.review')->required(),
+            'location' => $schema->string()->description('Location of the row, as listed by afina.subject.review.list')->required(),
+            'id' => $schema->string()->description('Row id, as listed by afina.subject.review.list')->required(),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),
         ];
     }
