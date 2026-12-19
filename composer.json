@@ -10,6 +10,7 @@
     "ext-mbstring": "*",
     "ext-openssl": "*",
     "ext-pdo": "*",
+    "brick/math": ">=0.11 <1.0",
     "evolution-cms/evolution": "^3.5.9",
     "elcreator/hybridauth": "^3.13.1"
   },

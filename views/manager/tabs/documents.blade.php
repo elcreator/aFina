@@ -57,6 +57,31 @@
                     @foreach($d['totals']['vat_breakdown'] as $line) · {{ $line['rate'] }} %: {{ $ui->money($line['vat_minor'], $d['totals']['total']['currency']) }}@endforeach
                 </p>
             @endif
+            @if($d['totals'] && (($d['totals']['gross'] ?? null) || ($d['totals']['withheld'] ?? null)))
+                <p class="af-small">
+                    @if($d['totals']['gross'] ?? null){{ $ui->t('ui_document_gross') }} {{ $ui->money($d['totals']['gross']['amount_minor'], $d['totals']['gross']['currency']) }} · @endif
+                    @if($d['totals']['withheld'] ?? null){{ $ui->t('ui_document_withheld') }} {{ $ui->money($d['totals']['withheld']['amount_minor'], $d['totals']['withheld']['currency']) }} · @endif
+                    {{ $ui->t('ui_document_payable') }} {{ $ui->money($d['totals']['total']['amount_minor'], $d['totals']['total']['currency']) }}
+                </p>
+            @endif
+            @if(($d['totals']['tax_components'] ?? []) !== [])
+                <table class="af-table">
+                    <thead><tr><th>{{ $ui->t('ui_tax') }}</th><th>{{ $ui->t('ui_tax_jurisdiction') }}</th><th>{{ $ui->t('ui_tax_basis') }}</th><th>{{ $ui->t('ui_tax_rate') }}</th><th>{{ $ui->t('ui_tax_amount') }}</th><th>{{ $ui->t('ui_tax_exemption') }}</th></tr></thead>
+                    <tbody>
+                    @foreach($d['totals']['tax_components'] as $tax)
+                        <tr>
+                            <td>{{ $ui->t('ui_tax_category_' . $tax['category']) }}@if($tax['source_code'] !== null) <code>{{ $tax['source_code'] }}</code>@endif
+                                @if($tax['direction'] !== 'added' && $tax['category'] !== 'withholding') · {{ $ui->t('ui_tax_direction_' . $tax['direction']) }}@endif</td>
+                            <td>{{ $tax['jurisdiction'] ?? $ui->t('ui_tax_unknown') }}</td>
+                            <td>{{ $tax['basis'] === null ? $ui->t('ui_tax_unknown') : $ui->money($tax['basis']['amount_minor'], $tax['basis']['currency']) }}</td>
+                            <td>{{ $tax['rate'] === null ? $ui->t('ui_tax_unknown') : ($tax['rate'] === 'none' ? $ui->t('ui_tax_no_rate') : $tax['rate'] . ' %') }}</td>
+                            <td>{{ $tax['amount'] === null ? $ui->t('ui_tax_unknown') : $ui->money($tax['amount']['amount_minor'], $tax['amount']['currency']) }}</td>
+                            <td>{{ implode(' · ', array_filter([$tax['exemption']['code'] ?? null, $tax['exemption']['reason'] ?? null, $tax['exemption']['evidence'] ?? null])) }}</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            @endif
             <p class="af-small">{{ $ui->t('ui_document_links') }}:
                 @foreach($d['orders'] as $o) {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $o['id']]) }}">{{ $o['id'] }}</a>@endforeach
                 @foreach($d['payments'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
