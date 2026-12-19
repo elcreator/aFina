@@ -137,18 +137,57 @@ final class IssuerRuleCheck
         return array_values($gaps);
     }
 
+    /**
+     * The facts whose absence makes an order wait that the rules before gave to a service. For a list gaps() could
+     * check: these are fewer combinations. A missing billing country is in gaps().
+     *
+     * @param list<array{match: array<string, list<string>>, provider: string}> $rules
+     * @param array{rules: list<array{match: array<string, list<string>>, provider: string}>, single: bool} $before
+     * @return list<string> of IssuerRules::FIELDS
+     */
+    public static function waits(array $rules, array $before): array
+    {
+        // With any rule an order needs a country, without rules the only service gets it without one.
+        $out = $rules !== [] && $before['rules'] === [] && $before['single'] ? ['country'] : [];
+        $dimensions = self::dimensions([...$rules, ...$before['rules']], false);
+
+        foreach (['delivery_country', 'buyer', 'domain'] as $field) {
+            if (array_filter($rules, static fn (array $r) => isset($r['match'][$field])) === []) {
+                continue;
+            }
+
+            foreach (self::product(array_diff_key($dimensions, [$field => true])) as $classes) {
+                $facts = [$field => null] + array_map(static fn (array $class) => $class[0], $classes);
+                $facts['billing_country'] = $facts['country'];
+
+                if (self::matched($before['rules'], $before['single'], $facts) && self::stop($rules, $facts) === $field) {
+                    $out[] = $field;
+
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
     /** @param array<string, string|null> $facts */
     private static function matched(array $rules, bool $single, array $facts): bool
     {
-        if ($rules === []) {
-            return $single;
-        }
+        return $rules === [] ? $single : self::stop($rules, $facts) === true;
+    }
 
+    /**
+     * @param array<string, string|null> $facts
+     * @return bool|string true when a rule matches, or the missing fact the order waits for at the first rule that needs it
+     */
+    private static function stop(array $rules, array $facts): bool|string
+    {
         foreach ($rules as $rule) {
             $match = IssuerRules::matches($rule['match'], $facts);
 
             if ($match !== false) {
-                return $match === true; // the order waits at a rule that needs a missing value
+                return $match;
             }
         }
 

@@ -59,7 +59,7 @@
 - Added: the **Invoicing** tab in the manager. It shows the services that issue invoices and the rules of live and test
   orders, and lets a manager with `afina_manage` add, change, move and delete them. Rules saved there replace those of
   the config file for that environment; until then the config file counts, and one button copies its rules. A wrong rule
-  is refused, and a change that leaves buyers without a rule or makes a rule useless, or is too large to check for this, is
+  is refused, and a change that leaves buyers without a rule, makes orders wait that lack a value, makes a rule useless, or is too large to check for this, is
   saved only after a confirmation.
   Every change keeps who, when, why and the rules before, and the waiting orders are decided again at once. *Check an
   order* says who issues for an order and why, without changing anything. The tab and the overview warn while several

@@ -18,6 +18,9 @@
         @else
             @include('aFina::manager.partials.issuer-gaps', ['gaps' => $warnings['gaps']])
         @endif
+        @foreach($warnings['waits'] as $field)
+            <p>{{ $ui->t('ui_issuer_warn_waits', ['field' => $ui->t('ui_issuer_field_' . $field)]) }}</p>
+        @endforeach
         @foreach($warnings['unreached'] as $n)
             <p>{{ $ui->t('ui_issuer_warn_unreached', ['n' => $n]) }}</p>
         @endforeach

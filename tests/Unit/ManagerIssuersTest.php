@@ -87,7 +87,11 @@ it('adds, changes, moves and deletes rules, each with who and why', function () 
     expect($added->getStatusCode())->toBe(303)
         ->and($added->headers->get('Location'))->toContain('tab=issuers')->toContain('environment=test')->toContain('notice=issuer_rules_saved');
 
-    ($this->rule)('add', ['provider' => 'efaktura', 'country' => 'sk, cz', 'buyer' => 'business', 'position' => '1']);
+    // Orders that do not say the buyer went to the rule for everybody so far.
+    $first = ['provider' => 'efaktura', 'country' => 'sk, cz', 'buyer' => 'business', 'position' => '1'];
+    expect((string) ($this->rule)('add', $first)->getContent())->toContain('may wait for you in Reviews, also those that had a service so far: Buyer.');
+
+    ($this->rule)('add', $first + ['accept_warnings' => '1']);
     expect(($this->providers)())->toBe(['efaktura', 'fakturoid'])
         ->and($this->store->rules('test')->rules[0]['match'])->toBe(['country' => ['SK', 'CZ'], 'buyer' => ['business']]);
 
@@ -164,7 +168,9 @@ it('asks before the first rule narrows what the only service got', function () {
     $this->fakes['fakturoid']->issues = false;
 
     expect(($this->rule)('add', ['provider' => 'efaktura', 'country' => 'SK'])->getStatusCode())->toBe(422)
-        ->and(($this->rule)('add', ['provider' => 'efaktura'])->getStatusCode())->toBe(303);
+        // Also a rule for everybody: without rules an order needed no country.
+        ->and((string) ($this->rule)('add', ['provider' => 'efaktura'])->getContent())->toContain('that had a service so far: Country.')->not->toContain('No rule for orders')
+        ->and(($this->rule)('add', ['provider' => 'efaktura', 'accept_warnings' => '1'])->getStatusCode())->toBe(303);
 });
 
 it('asks before it saves a list too large to check, and says so about the saved one', function () {
@@ -205,7 +211,7 @@ it('asks before the last rule goes while a second service cannot say whether it 
 
     expect(($this->html)())->not->toContain('you need no rules');
 
-    ($this->rule)('add', ['provider' => 'efaktura']);
+    ($this->rule)('add', ['provider' => 'efaktura', 'accept_warnings' => '1']);
     $refused = ($this->rule)('delete', ['rule' => '1', 'confirm' => '1']);
 
     expect($refused->getStatusCode())->toBe(422)->and((string) $refused->getContent())->toContain('one could not say whether it is')

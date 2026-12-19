@@ -293,9 +293,11 @@ final class IssuerAdmin
         $raw = static fn (array $rules, array $found) => array_map('json_encode', array_intersect_key($rules, array_diff($found, [IssuerRuleCheck::UNCHECKED])));
         $unreached = array_diff($raw($after->rules, $found), $raw($before->rules, IssuerRuleCheck::unreached($before->rules)));
         // With wrong rules before, every order waited already.
-        $gaps = $before->errors !== [] ? [] : IssuerRuleCheck::gaps($after->rules, $single, ['rules' => $before->rules, 'single' => $wasSingle]);
+        $was = ['rules' => $before->rules, 'single' => $wasSingle];
+        $gaps = $before->errors !== [] ? [] : IssuerRuleCheck::gaps($after->rules, $single, $was);
+        $waits = $before->errors !== [] || $gaps === null ? [] : IssuerRuleCheck::waits($after->rules, $was);
 
-        if ($unreached === [] && $unchecked === [] && $gaps === []) {
+        if ($unreached === [] && $unchecked === [] && $gaps === [] && $waits === []) {
             return;
         }
 
@@ -303,6 +305,7 @@ final class IssuerAdmin
             'issuer_warnings' => [
                 'gaps' => $gaps ?? [],
                 'gaps_checked' => $gaps !== null,
+                'waits' => $waits,
                 'unreached' => array_map(static fn (int $i) => $i + 1, array_keys($unreached)),
                 'unchecked' => array_map(static fn (int $i) => $i + 1, array_values($unchecked)),
                 'empty' => $after->rules === [],

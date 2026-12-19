@@ -463,6 +463,7 @@ return [
     'ui_issuer_gap_any' => 'any country',
     'ui_issuer_gap_other_value' => 'not named in the rules',
     'ui_issuer_warn_title' => 'Not saved yet. After this change:',
+    'ui_issuer_warn_waits' => 'Orders that do not say this may wait for you in Reviews, also those that had a service so far: :field.',
     'ui_issuer_warn_unreached' => 'Rule :n is never used.',
     'ui_issuer_warn_gaps_unchecked' => 'There are too many rules and values to check which orders no rule matches. Orders that had a rule so far may wait for you in Reviews.',
     'ui_issuer_warn_rules_unchecked' => 'These rules have too many values to check whether they are ever used: :n.',

@@ -194,6 +194,24 @@ it('checks a list for the whole EU without trouble', function () {
         ->and(microtime(true) - $started)->toBeLessThan(2.0);
 });
 
+it('finds the missing facts that make orders wait which had a service', function (array $after, array $before, array $waits, bool $single = false) {
+    expect(IssuerRuleCheck::waits(afinaReadRules(...$after), ['rules' => afinaReadRules(...$before), 'single' => $single]))->toBe($waits);
+})->with(function () {
+    $all = ['provider' => 'fakturoid'];
+    $domain = ['match' => ['domain' => 'shop.sk'], 'provider' => 'zoho'];
+    $buyer = ['match' => ['country' => 'SK', 'buyer' => '*'], 'provider' => 'zoho'];
+
+    return [
+        'a rule above asks for the domain' => [[$domain, $all], [$all], ['domain']],
+        'moved above' => [[$domain, $all], [$all, $domain], ['domain']],
+        'a rule below is not reached' => [[$all, $domain], [$all], []],
+        'it waited before too' => [[$domain, $buyer, $all], [$domain, $all], ['buyer']],
+        'nobody had them' => [[$domain], [], []],
+        'the delivery country' => [[['match' => ['delivery_country' => '*'], 'provider' => 'zoho']], [$all], ['delivery_country']],
+        'the first rule of the only service' => [[$all], [], ['country'], true],
+    ];
+});
+
 it('never calls a list fine that is too large to check', function () {
     $codes = array_map(static fn (int $i) => chr(65 + intdiv($i, 26)) . chr(65 + $i % 26), range(0, 149));
     $wide = ['match' => ['country' => $codes, 'delivery_country' => $codes], 'provider' => 'zoho'];
