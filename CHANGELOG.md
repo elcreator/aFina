@@ -26,6 +26,13 @@
   exchange rates, events and hashes do not change, and connectors that do not call it work as before.
   Upgrade note: run the migrations (three new tables). `brick/math`, which the CMS core already installs, is now a direct
   requirement.
+- Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
+  looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
+  records the method with each payment, answers that question, and leaves the request key and the reason in the refund
+  row, so a form sent again answers *succeeded*. `afina:scommerce:scan` adds the method to payments recorded before,
+  200 rows a run. sCommerce 1.4.2 works as before. See [sCommerce adapter](docs/scommerce-adapter.md).
+- Fixed: *How was it paid?* offered to record money for a cancelled, returned or deleted order, which the sCommerce after
+  1.4.2 no longer does. It now takes the amount that sCommerce would collect.
 - Added: indexes for the lists, counters and last-task lookups of packages: `afina_operations_list` (`connection_id`,
   `scope`, `created_at`, `id`), `afina_jobs_last` (`job_type`, `deduplication_key`, `created_at`, `updated_at`) and
   `afina_deliveries_consumer_status` (`consumer_id`, `status`). The newest operations of a connection and the last task

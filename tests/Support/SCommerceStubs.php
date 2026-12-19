@@ -74,6 +74,11 @@ namespace Seiger\sCommerce\Models {
             return $query->where('active', true);
         }
     }
+
+    class sOrderPayment extends Model
+    {
+        protected $table = 's_order_payments';
+    }
 }
 
 namespace Seiger\sCommerce\Payment {
@@ -164,19 +169,89 @@ namespace Seiger\sCommerce\Payment {
         }
     }
 
-    final readonly class LedgerEntry
+    // AFINA_TEST_SCOMMERCE=1.4 declares the API of sCommerce 1.4.2; otherwise the one after it.
+    define('AFINA_STUB_SCOMMERCE_OLD', getenv('AFINA_TEST_SCOMMERCE') === '1.4');
+
+    // The new API first: PHPStan reads the first declaration.
+    if (!AFINA_STUB_SCOMMERCE_OLD) {
+        final readonly class LedgerEntry
+        {
+            public function __construct(
+                public string $kind,
+                public string $status,
+                public float $amount,
+                public string $currency,
+                public string $provider,
+                public ?string $providerRef = null,
+                public ?string $parentProviderRef = null,
+                public array $metadata = [],
+                public ?\DateTimeImmutable $occurredAt = null,
+                public ?string $methodKey = null,
+                public ?int $methodId = null,
+            ) {
+            }
+        }
+
+        trait PaymentSummaryCollection
+        {
+            public function collectibleMinor(): int
+            {
+                return $this->collectionAllowed ? $this->outstandingMinor() : 0;
+            }
+
+            public function receivableMinor(): int
+            {
+                return max(0, $this->collectibleMinor() - $this->authorizedMinor - $this->pendingMinor);
+            }
+        }
+    } else {
+        final readonly class LedgerEntry
+        {
+            public function __construct(
+                public string $kind,
+                public string $status,
+                public float $amount,
+                public string $currency,
+                public string $provider,
+                public ?string $providerRef = null,
+                public ?string $parentProviderRef = null,
+                public array $metadata = [],
+                public ?\DateTimeImmutable $occurredAt = null,
+            ) {
+            }
+        }
+    }
+
+    if (!trait_exists(PaymentSummaryCollection::class, false)) {
+        trait PaymentSummaryCollection
+        {
+        }
+    }
+
+    final class PaymentMethodResolver
     {
-        public function __construct(
-            public string $kind,
-            public string $status,
-            public float $amount,
-            public string $currency,
-            public string $provider,
-            public ?string $providerRef = null,
-            public ?string $parentProviderRef = null,
-            public array $metadata = [],
-            public ?\DateTimeImmutable $occurredAt = null,
-        ) {
+        public static function forKey(string $key): ?PaymentMethodInterface
+        {
+            $rows = sPaymentMethod::query()->get()->filter(static fn ($row) => $row->name . $row->identifier === $key);
+            $class = (string) ($rows->first()->class ?? '');
+
+            return $rows->count() === 1 && class_exists($class) ? new $class((string) $rows->first()->identifier) : null;
+        }
+
+        /** By the binding of the row, else by the only method row with the provider's name. */
+        public static function forPayment(object $payment): ?PaymentMethodInterface
+        {
+            $bound = (json_decode((string) $payment->metadata, true) ?: [])['_ledger'] ?? [];
+
+            if (isset($bound['method_key'])) {
+                $method = self::forKey($bound['method_key']);
+
+                return $method?->getId() === $bound['method_id'] ? $method : null;
+            }
+
+            $rows = sPaymentMethod::query()->get()->filter(static fn ($row) => strtolower((string) $row->name) === $payment->provider);
+
+            return $rows->count() === 1 ? self::forKey($rows->first()->name . $rows->first()->identifier) : null;
         }
     }
 
@@ -193,6 +268,8 @@ namespace Seiger\sCommerce\Payment {
 
     final readonly class PaymentSummary
     {
+        use PaymentSummaryCollection;
+
         public function __construct(
             public string $currency,
             public int $totalMinor,
@@ -202,6 +279,7 @@ namespace Seiger\sCommerce\Payment {
             public int $status,
             public ?array $nextInstallment,
             public int $refundedMinor = 0,
+            public bool $collectionAllowed = true,
         ) {
         }
 
@@ -276,6 +354,12 @@ namespace Seiger\sCommerce\Payment {
                         throw new LedgerConflictException("Provider reference {$entry->provider}/{$entry->providerRef} was recorded with a different kind, amount, currency or parent.");
                     }
 
+                    if (($binding = self::binding($entry, $existing)) !== null) {
+                        $stored = json_decode((string) $existing->metadata, true) ?: [];
+                        $stored['_ledger'] = $binding + ($stored['_ledger'] ?? []);
+                        DB::table('s_order_payments')->where('id', $existing->id)->update(['metadata' => json_encode($stored)]);
+                    }
+
                     return $this->apply($order, $existing, $entry->status, $entry->metadata);
                 }
 
@@ -289,8 +373,11 @@ namespace Seiger\sCommerce\Payment {
                 }
 
                 $metadata = $entry->metadata;
-                if ($entry->parentProviderRef !== null) {
-                    $metadata['_ledger'] = ['parent_provider_ref' => $entry->parentProviderRef];
+                unset($metadata['_ledger']);
+                $context = ($entry->parentProviderRef === null ? [] : ['parent_provider_ref' => $entry->parentProviderRef])
+                    + (self::binding($entry, isset($parent) ? $parent : null) ?? []);
+                if ($context !== []) {
+                    $metadata['_ledger'] = $context;
                 }
                 $id = DB::table('s_order_payments')->insertGetId([
                     'order_id' => $order->getKey(),
@@ -361,12 +448,32 @@ namespace Seiger\sCommerce\Payment {
             $schedule = PaymentSchedule::of($order);
 
             return new PaymentSummary(strtoupper((string) $order->currency), $total, $captured, $authorized, $pending, $status,
-                $schedule ? PaymentSchedule::next($schedule, $captured + $authorized + $pending, max(0, $total - $net), $total) : null, $refunded);
+                $schedule ? PaymentSchedule::next($schedule, $captured + $authorized + $pending, max(0, $total - $net), $total) : null, $refunded,
+                !in_array((int) $order->status, [0, 9, 12], true) && $order->deleted_at === null);
         }
 
         public static function toMinor(mixed $amount): int
         {
             return is_numeric($amount) ? (int) round((float) $amount * 100) : 0;
+        }
+
+        /** As sCommerce after 1.4.2: kept from the row or its parent, never replaced, and only a method it knows. */
+        private static function binding(LedgerEntry $entry, ?object $prior): ?array
+        {
+            $bound = array_intersect_key((json_decode((string) $prior?->metadata, true) ?: [])['_ledger'] ?? [], ['method_key' => 1, 'method_id' => 1]);
+
+            if (($entry->methodKey ?? null) === null) {
+                return $bound ?: null;
+            }
+
+            if ($bound !== []) {
+                return $bound === ['method_key' => $entry->methodKey, 'method_id' => $entry->methodId] ? $bound
+                    : throw new LedgerConflictException('A payment method binding cannot be replaced.');
+            }
+
+            return PaymentMethodResolver::forKey($entry->methodKey)?->getId() === $entry->methodId
+                ? ['method_key' => $entry->methodKey, 'method_id' => $entry->methodId]
+                : throw new \InvalidArgumentException('Configured payment method key/id is missing or ambiguous.');
         }
 
         private function apply(Model $order, object $row, string $status, array $metadata): LedgerResult
@@ -495,6 +602,13 @@ namespace Seiger\sCommerce\Interfaces {
         public function supportsPaymentOperation(string $action): bool;
 
         public function runPaymentOperation(PaymentOperationRequest $request): PaymentOperationResult;
+    }
+
+    if (!AFINA_STUB_SCOMMERCE_OLD) {
+        interface PaymentRefundReservationInterface
+        {
+            public function reservedRefundMinor(\Seiger\sCommerce\Models\sOrderPayment $payment, ?string $exceptKey = null): int;
+        }
     }
 }
 

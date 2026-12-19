@@ -170,9 +170,7 @@ final class FxRegistry
                 throw new FxException(FxException::CURRENCY, "The linked entry is valued in {$content->currency}, this one in {$entry->currency}.");
             }
 
-            if ($counted->currency !== $content->original->currency) {
-                throw new FxException(FxException::CURRENCY, "The linked entry is in {$content->original->currency}: say with `applied` how much of it this one covers.");
-            }
+            self::assertCovers($counted, $content);
 
             if ($head->{$column} === null) {
                 $this->assertNoCycle($db, $head, $target);
@@ -223,6 +221,13 @@ final class FxRegistry
         return $linked;
     }
 
+    private static function assertCovers(Money $counted, FxRecord $target): void
+    {
+        if ($counted->currency !== $target->original->currency) {
+            throw new FxException(FxException::CURRENCY, "The linked entry is in {$target->original->currency}: say with `applied` how much of it this one covers.");
+        }
+    }
+
     private function assertNoCycle(DbConnection $db, object $head, object $target): void
     {
         for ($up = $target, $i = 0; $up !== null; $i++) {
@@ -261,12 +266,27 @@ final class FxRegistry
         $late = $timed && $entry->asOf < $latest->as_of;
         $row = ['origin' => FxRecord::REPORTED, 'reported' => self::json($entry->content()), 'reported_hash' => $hash, 'as_of' => $entry->asOf, 'late' => $late];
         $current = $head->current_revision === null ? null : self::data($revisions->firstWhere('revision', (int) $head->current_revision));
-        $data = $this->complete($entry->content(), $current);
+        $open = $revisions->firstWhere('status', FxRecord::PROPOSED);
+        $open = $open === null || $late ? null : self::data($open);
+        // A report that only adds to an open proposal says nothing against it: the proposal goes on with the addition.
+        $report = $open === null || self::contradicts($open, $entry->content()) ? $entry->content() : $this->complete($entry->content(), $open);
+        $data = $this->complete($report, $current);
+
+        // No report can lift the requirement: one that leaves it out looks the same.
+        if ($reports->contains(static fn (object $r) => (json_decode((string) $r->reported, true, 16, JSON_THROW_ON_ERROR)['rate_required'] ?? false) === true)) {
+            $data['rate_required'] = true;
+        }
 
         if ($late) {
             $this->insert($db, $head, $data, $row + ['status' => FxRecord::SUPERSEDED]);
 
-            return false;
+            // History only, but for the requirement: it holds whenever it was said.
+            return $entry->rateRequired && $this->requireRate($db, $head);
+        }
+
+        if ($target !== null) {
+            // Again, now for a changed original whose covered part was never told.
+            self::assertCovers(Money::fromArray($data['applied'] ?? $data['original']), $this->queries->current($db, $target, true));
         }
 
         if ($entry->purpose === FxEntry::CORRECTION && $target !== null) {
@@ -295,16 +315,28 @@ final class FxRegistry
     private function complete(array $report, ?array $current): array
     {
         if (isset($report['rate'])) {
-            $report['rate_origin'] = FxRecord::REPORTED;
+            $report['rate_origin'] ??= FxRecord::REPORTED;
         }
 
-        if ($current === null || $current['original'] !== $report['original'] || $current['currency'] !== $report['currency']) {
+        if ($current === null) {
             return $report;
+        }
+
+        // These hold whatever the amounts become.
+        $keep = ['date', 'difference_by'];
+
+        if ($current['original'] !== $report['original'] || $current['currency'] !== $report['currency']) {
+            // All of the old amount is all of the new one; a part, or an amount in another currency, stays what it was.
+            if (($current['applied'] ?? null) !== $current['original']) {
+                $keep[] = 'applied';
+            }
+
+            return $report + array_intersect_key($current, array_flip($keep));
         }
 
         $newRate = isset($report['rate'], $current['rate']) && !self::same('rate', $report['rate'], $current['rate']);
         $newValue = isset($report['value'], $current['value']) && $report['value'] !== $current['value'];
-        $keep = ['date', 'applied', 'fees', 'difference_by'];
+        array_push($keep, 'applied', 'fees');
 
         // A new rate makes the old value doubtful and the other way round; what was derived from them goes too.
         if (!$newRate) {
@@ -386,9 +418,30 @@ final class FxRegistry
     /** @param array{actor: string, reason: ?string} $who */
     private function promote(DbConnection $db, object $head, int $revision, array $who): void
     {
+        $required = self::data($this->currentRow($db, $head))['rate_required'] ?? false;
         $db->table(FxQueries::REVISIONS)->where('entry_id', $head->id)->where('status', FxRecord::CURRENT)->update(['status' => FxRecord::SUPERSEDED]);
         $db->table(FxQueries::REVISIONS)->where('entry_id', $head->id)->where('revision', $revision)->update(['status' => FxRecord::CURRENT] + $who);
         $this->point($db, $head, $revision);
+
+        // A late report may have asked for the rate while the proposal waited.
+        if ($required) {
+            $this->requireRate($db, $this->head($db, (int) $head->id));
+        }
+    }
+
+    /** Adds the requirement to the revision in effect, the rest stays as it is. Returns whether it was new. */
+    private function requireRate(DbConnection $db, object $head): bool
+    {
+        $row = $this->currentRow($db, $head);
+        $data = self::data($row);
+
+        if (($data['rate_required'] ?? false) === true) {
+            return false;
+        }
+
+        $this->replace($db, $head, $row, ['rate_required' => true] + $data, ['origin' => $row->origin, 'actor' => $row->actor, 'reason' => $row->reason]);
+
+        return true;
     }
 
     /** A correction that waited for the rate of what it corrects gets it. */

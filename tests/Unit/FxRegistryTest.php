@@ -221,6 +221,95 @@ it('keeps the recorded value while a contradicting report waits', function (stri
     'refused' => [FxReviews::KEEP_RECORDED, '90.00', [FxRecord::CURRENT, FxRecord::REJECTED]],
 ]);
 
+it('keeps asking for a required rate when a later report leaves the requirement out', function () {
+    $vat = fn (array $with) => afinaFxInvoice($with + ['purpose' => FxEntry::TAX, 'rate' => null]);
+    $this->fx->record($vat(['rateRequired' => true]));
+    $later = $this->fx->record($vat(['date' => '2027-01-15']));
+
+    expect($later->rateRequired)->toBeTrue()->and($later->date)->toBe('2027-01-15')->and($later->ready())->toBeFalse()
+        ->and(afinaFxCodes())->toBe([FxFindings::RATE_MISSING]);
+
+    // Neither does a changed amount lift it.
+    $this->fx->record($vat(['original' => afinaFxMoney('110', 'USD'), 'value' => afinaFxMoney('99')]));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+    $changed = $this->queries->find($later->id);
+
+    expect($changed->value->toDecimalString())->toBe('99.00')->and($changed->rateRequired)->toBeTrue()->and($changed->ready())->toBeFalse()
+        ->and(afinaFxCodes())->toBe([FxFindings::RATE_MISSING])
+        ->and($this->fx->record($vat(['original' => afinaFxMoney('110', 'USD'), 'value' => afinaFxMoney('99'), 'rate' => afinaFxRate()]))->ready())->toBeTrue();
+});
+
+it('keeps what a changed amount does not concern', function (string $original, ?string $applied, string $counted) {
+    $invoice = $this->fx->record(afinaFxInvoice(['original' => afinaFxMoney('200', 'USD'), 'value' => afinaFxMoney('180')]));
+    $with = ['original' => afinaFxMoney('100', $original), 'value' => $original === 'EUR' ? null : afinaFxMoney('90')];
+    $settled = $this->fx->record(afinaFxSettlement($invoice->id, $with + ['applied' => $applied === null ? null : afinaFxMoney($applied, 'USD'),
+        'date' => '2027-01-31', 'differenceBy' => FxEntry::BY_CONNECTOR]));
+    $this->fx->record(afinaFxSettlement($invoice->id, ['original' => afinaFxMoney('101', $original)] + $with));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+    $changed = $this->queries->find($settled->id);
+
+    expect($changed->original->toDecimalString())->toBe('101.00')->and(FxFindings::text($changed->applied))->toBe($counted)
+        ->and($changed->date)->toBe('2027-01-31')->and($changed->differenceBy)->toBe(FxEntry::BY_CONNECTOR);
+})->with([
+    'applied in another currency' => ['EUR', '111', '111.00 USD'],
+    'a part of the amount' => ['USD', '98', '98.00 USD'],
+    'all of it' => ['USD', '100', '101.00 USD'],
+    'all of it, not told' => ['USD', null, '101.00 USD'],
+]);
+
+it('refuses an amount changed to another currency without what it covers of the invoice', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $settled = $this->fx->record(afinaFxSettlement($invoice->id));
+    $euros = ['original' => afinaFxMoney('92'), 'value' => null];
+
+    expect(afinaFxReasonOf(fn () => $this->fx->record(afinaFxSettlement($invoice->id, $euros))))->toBe(FxException::CURRENCY)
+        ->and(count($this->queries->history($settled->id)))->toBe(1);
+
+    // Once told, it stays known while the change waits.
+    $this->fx->record(afinaFxSettlement($invoice->id, $euros + ['applied' => afinaFxMoney('100', 'USD')]));
+    $this->fx->record(afinaFxSettlement($invoice->id, $euros + ['date' => '2027-01-31']));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+
+    expect(FxFindings::text($this->queries->find($settled->id)->applied))->toBe('100.00 USD')->and($this->queries->find($settled->id)->ready())->toBeTrue();
+});
+
+it('keeps a rate required that only a refused or replaced report asked for', function (bool $refused) {
+    $this->fx->record(afinaFxInvoice(['rate' => null]));
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => null, 'rateRequired' => true]));
+
+    if ($refused) {
+        $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::KEEP_RECORDED, 'manager:7', '');
+    }
+
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('92'), 'rate' => null]));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+
+    expect(afinaFxCodes())->toBe([FxFindings::RATE_MISSING]);
+})->with(['refused' => [true], 'replaced' => [false]]);
+
+it('keeps a contradicting report waiting when the next one only adds to it', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => afinaFxRate('0.91'), 'rateRequired' => true]));
+    $next = $this->fx->record(afinaFxInvoice(['value' => null, 'rate' => null, 'date' => '2027-01-15']));
+
+    expect($next->ready())->toBeFalse()->and($next->value->toDecimalString())->toBe('90.00')->and(afinaFxCodes())->toBe([FxFindings::RATE_CHANGED]);
+
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+    $accepted = $this->queries->find($invoice->id);
+
+    expect($accepted->value->toDecimalString())->toBe('91.00')->and($accepted->rate->rate)->toBe('0.91')->and($accepted->rateRequired)->toBeTrue()
+        ->and($accepted->date)->toBe('2027-01-15')->and($accepted->ready())->toBeTrue();
+});
+
+it('reviews a net amount until the fees are known, also when it equals the value', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $settled = $this->fx->record(afinaFxSettlement($invoice->id, ['net' => afinaFxMoney('92')]));
+    $item = $this->reviews->open(1)[0];
+
+    expect($settled->ready())->toBeFalse()->and(afinaFxCodes())->toBe([FxFindings::NET_VARIANCE])->and($item->details['fees'])->toBe('unknown')
+        ->and($this->fx->record(afinaFxSettlement($invoice->id, ['fees' => []]))->ready())->toBeTrue()->and(afinaFxCodes())->toBe([]);
+});
+
 it('orders reports by the time of the source', function () {
     $at = fn (string $time, string $value) => afinaFxInvoice(['value' => afinaFxMoney($value), 'rate' => null, 'asOf' => "2027-01-15T{$time}:00.000Z"]);
     $this->fx->record($at('10:00', '90'));
@@ -234,6 +323,41 @@ it('orders reports by the time of the source', function () {
     // Back to the first value, and later than the proposal: nothing contradicts any more.
     $back = $this->fx->record($at('12:00', '90'));
     expect($back->value->toDecimalString())->toBe('90.00')->and($back->ready())->toBeTrue()->and(afinaFxCodes())->toBe([]);
+});
+
+it('takes nothing but the required rate from a late report', function () {
+    $at = fn (string $time, array $with = []) => afinaFxInvoice($with + ['rate' => null, 'asOf' => "2027-01-15T{$time}:00.000Z"]);
+    $first = $this->fx->record($at('10:00'));
+    $late = $at('09:00', ['value' => afinaFxMoney('89'), 'date' => '2027-01-14', 'rateRequired' => true]);
+    $record = $this->fx->record($late);
+
+    expect($first->ready())->toBeTrue()->and($record->ready())->toBeFalse()->and($record->rateRequired)->toBeTrue()
+        ->and($record->value->toDecimalString())->toBe('90.00')->and($record->date)->toBeNull()
+        ->and(afinaFxCodes())->toBe([FxFindings::RATE_MISSING]);
+
+    $count = count($this->queries->history($record->id));
+    $this->fx->record($late);
+    $this->fx->record($at('08:00', ['rateRequired' => true]));
+
+    // The retry adds nothing, another late report only itself.
+    expect(count($this->queries->history($record->id)))->toBe($count + 1)->and($this->queries->find($record->id)->revision)->toBe($record->revision)
+        ->and($this->fx->record($at('11:00', ['rate' => afinaFxRate()]))->ready())->toBeTrue()->and(afinaFxCodes())->toBe([]);
+});
+
+it('leaves a waiting proposal open when a late report requires the rate, and keeps that when it is accepted', function () {
+    $at = fn (string $time, array $with = []) => afinaFxInvoice($with + ['rate' => null, 'asOf' => "2027-01-15T{$time}:00.000Z"]);
+    $this->fx->record($at('10:00'));
+    $this->fx->record($at('11:00', ['value' => afinaFxMoney('91')]));
+    $review = $this->reviews->open(1)[0]->id;
+    $this->fx->record($at('09:00', ['rateRequired' => true]));
+
+    expect(afinaFxCodes())->toBe([FxFindings::RATE_CHANGED])->and($this->reviews->open(1)[0]->id)->toBe($review);
+
+    $this->reviews->resolveWith($review, FxReviews::ACCEPT_CHANGE, 'manager:7', 'checked');
+    $accepted = $this->queries->find(DB::table('afina_fx_entries')->value('uuid'));
+
+    expect($accepted->value->toDecimalString())->toBe('91.00')->and($accepted->rateRequired)->toBeTrue()->and($accepted->actor)->toBe('manager:7')
+        ->and(afinaFxCodes())->toBe([FxFindings::RATE_MISSING]);
 });
 
 it('opens a review for every variance nothing explains', function (array $with, string $code) {
