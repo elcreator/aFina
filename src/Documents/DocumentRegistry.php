@@ -200,7 +200,7 @@ final class DocumentRegistry
             }
 
             return $row->issued_at === null && $seen->aspect !== DocumentObservation::STATE ? null : ObservationStore::add($db, (int) $row->id, $this->hydrate($row), $seen);
-        });
+        }, 3); // two documents without observations can deadlock on the same index gap in MySQL
     }
 
     /**
