@@ -86,8 +86,9 @@ of JSON cannot be shown whole and are refused (`refused`), even with `confirm: t
 
 **Personal data tools are off by default.** Setting `cms.settings.aFina.mcp.subject_tools` to `true` (in the site's
 `core/custom/config/cms/settings/aFina.php`; there is no settings screen; see the [Configuration reference](configuration.md)) registers `afina.subject.find|export|erase`, which wrap `afina:subject:find|export|erase`. Turning it on
-sends customers' personal data to the AI provider behind the agent; the shop owner decides whether that is lawful
-and is responsible for it (GDPR). While it is off the tools are not listed and a direct call is refused. Every
+sends customers' personal data to the AI provider behind the agent. aFina does not check whether you may share it: ask
+your data-protection adviser on which basis, and under which contract with that provider. While it is off the
+tools are not listed and a direct call is refused. Every
 call is logged (`aFina MCP subject tool`: tool, actor, a hash of the subject reference, reason, outcome), never the
 data itself. The hash is an HMAC keyed with the aFina secret (`AFINA_SECRET` or `core/custom/afina.secret`), so small
 customer ids cannot be found by hashing guesses; it changes when the secret is rotated, and without a secret the

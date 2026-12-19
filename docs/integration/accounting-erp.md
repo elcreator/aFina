@@ -482,7 +482,8 @@ the local side of a remote id; `reverseMany()` and `existsForConnection()` are i
 A package that issues legal documents records each one with `Documents\DocumentRegistry`, so the manager, the
 shop and other packages see one history per document (see [Legal documents](../legal-documents.md#legal-documents)). aFina
 builds, numbers and validates nothing: your package does, and reports what happened. An efaktura.sk package
-sending a Peppol BIS 3 invoice does this:
+sending a Peppol BIS 3 invoice does this (the ids, the amounts and the 23 % rate are made up; take yours from the issued
+document, never from this example):
 
 ```php
 <?php
@@ -579,7 +580,8 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   changes.
 - **Legal dates and money.** Give dates as the document prints them, in the issuer's zone, never cut from a UTC
   time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
-  the issue date. Totals are not negative: a credit note says what it is by its kind.
+  the issue date. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
+  differently treated taxes go into `taxComponents`, `gross` and `withheld` ([Passing on taxes](#passing-on-taxes)).
 
 ```php
 <?php
@@ -756,6 +758,74 @@ $post = $payment->ready() ? app(FxQueries::class)->difference($payment->id)?->po
   `inexact` rather than round.
 - In a transaction that also publishes an event, publish first and record after it.
 
+## Passing on taxes
+
+An order line has one `taxRate`, `taxCode` and `taxAmount`. When the shop states more, `taxComponents` lists every tax
+of the line ([Taxes](../taxes.md)). Read it first: `null` means the shop told nothing and your present path
+applies, an empty list means no tax applies.
+
+Declare what your target system takes and how a person completes the rest. Then map the components one by one:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Tax\TaxComponent;
+use Elcreator\aFina\Tax\TaxSupport;
+
+$support = new TaxSupport(
+    manualRoute: 'aDemo::global.remedy_tax_by_hand',
+    categories: [TaxComponent::STANDARD, TaxComponent::EXEMPT, TaxComponent::REVERSE_CHARGE],
+    perLine: 1,
+);
+
+foreach ($order->lines as $line) {
+    if ($line->taxComponents === null) {
+        continue; // the single rate, as before
+    }
+
+    $mapping = $support->map($line->taxComponents, fn (TaxComponent $tax) => $taxIds[$tax->category][$tax->rate] ?? null);
+
+    if (!$mapping->complete()) {
+        return DeliveryOutcome::permanent("Line {$line->lineKey}: " . $mapping->message(), $support->manualRoute, $mapping->gaps[0]->code);
+    }
+
+    // $mapping->targets has the counterpart of every component, by its position in the list.
+}
+```
+
+- Send nothing of an order with a gap. Do not leave the tax out, send 0 % or take the jurisdiction from the currency.
+- `TaxTotals::of()` gives the net, taxes, gross, withheld and payable amounts of a line, `TaxTotals::merge()` the sums
+  per tax of a document. An amount is `null` when it depends on an unknown fact. A tax whose category, direction,
+  jurisdiction, rate, inclusion or source code is unknown is not summed: each stays an entry to handle by itself.
+- The components of `totals` are the whole order's, lines and shipping included: compare with them, do not add them to
+  those of the lines. A tax withheld from the whole order is only there.
+- When the target rounds by document and the shop by line, or the other way round, use `TaxMath::allocate()` and
+  `TaxMath::difference()` instead of an own rounding.
+
+On the document you record, state the taxes as the issuing system printed them:
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Tax\TaxComponent;
+
+// 100.00 plus 21 % VAT, 15 % income tax withheld by the customer: 121.00 gross, 106.00 payable.
+$totals = new DocumentTotals(
+    total: new Money(10600, 'EUR'),
+    taxBase: new Money(10000, 'EUR'),
+    vat: new Money(2100, 'EUR'),
+    taxComponents: [
+        new TaxComponent(TaxComponent::STANDARD, TaxComponent::ADDED, 'ES', new Money(10000, 'EUR'), '21', new Money(2100, 'EUR'), included: false),
+        new TaxComponent(TaxComponent::WITHHOLDING, TaxComponent::WITHHELD, 'ES', new Money(10000, 'EUR'), '15', new Money(1500, 'EUR'), sourceCode: 'IRPF15'),
+    ],
+    gross: new Money(12100, 'EUR'),
+    withheld: new Money(1500, 'EUR'),
+);
+```
+
 ## Reading orders
 
 Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
@@ -848,6 +918,53 @@ fields](../scommerce-adapter.md#order-snapshot-fields). After upgrading to the r
 filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the payment method that has one gets one
 `OrderUpdated` on its next save, carrying the method. Other orders whose content is otherwise unchanged publish none.
 
+### What an event did to the order status
+
+`OrderUpdated` says that the order changed, not what changed. An order cancelled a month ago sends one too when its
+note is edited. Before an action you cannot take back, such as a credit note, ask `OrderStatusHistoryInterface`. aFina
+binds it on every site, also without a shop. Do not read the `afina_source_journal` table yourself.
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
+
+$history = $app->make(OrderStatusHistoryInterface::class);
+$cancelled = [6]; // the shop's own codes, from your settings
+
+$change = $history->change($event);
+
+if ($change->entered($cancelled) === true) {
+    // This event cancelled the order, at $change->at (UTC).
+} elseif ($change->entered($cancelled) === null) {
+    // Not known: leave it to a person.
+}
+
+// Without an event, e.g. in a reconcile; $order is an OrderSnapshot.
+$last = $history->lastEntered($order->source, $order->environment, $order->localId, $cancelled);
+```
+
+- `change(IntegrationEvent)` always returns an `OrderStatusChange`: `before` and `after` (the shop's own status
+  codes), `at`, `eventId`, `environment` and `revision`. It does not read the payload, so it works with a minimised
+  event.
+- `before` is `null` for the first change aFina recorded of an order. `before` and `after` are `null` after a subject
+  erasure. Every field is `null` for an event without a recorded change: one that is not about an order, or one from a
+  source that keeps no journal.
+- `entered($statuses)` is `true` when the change took the order from a status outside the list into it, `false` when it
+  did not, and `null` when that is not known. Do not treat `null` as `false`.
+- `lastEntered($source, $environment, $localId, $statuses)` returns the order's latest such change, or `null` when the
+  records do not show it. A change from one listed status to another does not count. The order may have left the
+  statuses since, so check its current status too. An erased change that could be a later one also gives `null`, not an
+  older cancellation. It looks at the newest 1,000 changes of the order.
+- `at` is when aFina recorded the change. For a write that only the scan sees, that is up to a minute or more after it,
+  and several changes between two scans are one change. Entries written before this interface existed hold only the
+  site's local time: their `at` can be an hour off when the clocks went back, and is off by the difference if the
+  site's time zone was changed since.
+- A soft-deleted order keeps its status: look at `deleted` in the snapshot.
+- Missing data never throws. A failing database does, so let the delivery retry.
+- Another order source gets both methods by writing its changes to the journal as the bundled adapter does
+  (`aggregate_key` `order:<local id>`, snapshots with `status`, the time in UTC in `recorded_at`), or by binding its own `OrderStatusHistoryInterface`.
+
 ## Reference
 
 - [Delivery to consumers](../delivery.md)
@@ -855,6 +972,7 @@ filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the 
 - [Operations with an external service](../operations.md#operations)
 - [Document register](../legal-documents.md)
 - [Foreign exchange](../foreign-exchange.md)
+- [Taxes](../taxes.md)
 
 ## Video
 
