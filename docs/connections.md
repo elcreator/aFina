@@ -203,7 +203,7 @@ owner who saves the connection form at the same time.
   response body. Every value stored in the connection's credentials is masked in it, however short, and other
   secret-looking text is scrubbed; if the credentials cannot be decrypted, no reason is kept. It is cut to 255
   bytes and shown to managers and AI agents as `status_reason` with `status_changed_at` (UTC). Keep codes under 32 characters: a longer run of letters, digits
-  and underscores looks like a token and is masked. An `upsert()` that changes the status clears the reason.
+  and underscores looks like a token and is masked, unless it is a code of upper-case words joined by single underscores. An `upsert()` that changes the status clears the reason.
 - **Throttling.** `ConnectionRepository::throttle($id, $until)` records that the provider asked to wait until
   `$until`, for example after a daily rate limit or a 429 with a long Retry-After. The window only grows: an earlier
   `$until` than a stored one that has not passed yet changes nothing, so workers that got different Retry-After values

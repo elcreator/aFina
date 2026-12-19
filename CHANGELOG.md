@@ -8,6 +8,10 @@
   of a type no longer read and sort the whole history. No data changes, and the migration can be rolled back.
   Upgrade note: the migration builds three indexes, which can take a moment, up to minutes on tables with millions of
   rows. On PostgreSQL writes to a table wait while its index is built; run it at a quiet time on a busy site.
+- Fixed: a long error code such as `ORDER_HAS_NO_CUSTOMER_EMAIL_ADDRESS` showed as asterisks in the delivery details and
+  other messages. A code of upper-case words joined by single underscores stays readable when it stands alone; with a digit,
+  a lower-case letter or anything glued to it, it is masked as before.
+
 - Fixed: the label, warning or help of a review action showed as asterisks when its translation key had a word of 32 or
   more characters, because the key was masked like a token before it was translated. Plain text is masked as before.
 - Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a

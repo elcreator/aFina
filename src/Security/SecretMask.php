@@ -101,18 +101,23 @@ final class SecretMask
      * Best-effort scrub of free text whose secrets are not known up front, such as
      * an exception message: URL credentials, authorization values, secret-named
      * key/value pairs and long opaque tokens are masked, whitespace is collapsed
-     * and the result is cut to $limit bytes.
+     * and the result is cut to $limit bytes. A long code of upper-case words such as
+     * ORDER_HAS_NO_CUSTOMER_EMAIL_ADDRESS stays readable when it stands alone.
      */
     public static function redact(string $text, int $limit = 1000): string
     {
         // Valid UTF-8 for the /u pattern and the database; bounded input keeps the patterns cheap.
-        $text = mb_scrub(mb_strcut($text, 0, max(8192, $limit * 2), 'UTF-8'), 'UTF-8');
+        $input = mb_strcut($text, 0, max(8192, $limit * 2), 'UTF-8');
+        // At the end of cut input a code may be the start of a longer token.
+        $end = strlen($input) < strlen($text) ? '[ \t\r\n]' : '(?:[ \t\r\n]|\z)';
+        $text = mb_scrub($input, 'UTF-8');
         $text = preg_replace([
             '~\b([a-z][a-z0-9+.\-]*://)[^\s/@:]+:[^\s/@]*@~i',
             '~\b(Bearer|Basic|Digest|Token)\s+[^\s,;"\']+~i',
             '~(["\']?[\w.\-]*' . self::SECRET_NAME . '[\w.\-]*["\']?\s*[:=]\s*)(["\']?)[^\s"\'&,;}]+~i',
-            // Hyphens excluded so UUIDs (event ids) stay readable.
-            '~[A-Za-z0-9_+/]{32,}={0,2}~',
+            // Hyphens excluded so UUIDs (event ids) stay readable. The first branch skips a whole error code: only
+            // space, quotes, brackets or the punctuation that ends a phrase may touch it.
+            '~(?<![^ \t\r\n"\'(\[])[A-Z]++(?:_[A-Z]++)++(?=["\')\]]|[.,:;!?]*' . $end . ')(*SKIP)(*FAIL)|[A-Za-z0-9_+/]{32,}={0,2}~',
         ], [
             '$1' . self::MASK . '@',
             '$1 ' . self::MASK,
