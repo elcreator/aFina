@@ -8,6 +8,31 @@
   under the field, for mouse, touch and keyboard, without a script; opening it changes nothing. The amounts and rates
   are made up and say so; they are split and rounded as sCommerce does for prices with tax. Every setting now has a stable id such as
   `connection:dolibarr.invoice_on`. Packages without help work as before.
+- Added: every order needs the payer's address: the country as an ISO 3166-1 code, the street, the city and, where the
+  country has one, the postal code, also when nothing is shipped. The sCommerce checkout asks for it at each field, a quick order
+  without it in the profile is sent to the regular checkout, and the check is repeated before a new payment and before the
+  first document, for orders of every source. Money received is always recorded, and an order placed by the manager, an
+  import or another package is never refused: it waits in the Reviews tab (*Address of an order*) for a person who writes
+  the address. A country stored as a name or as the number of the Evolution user profile becomes a code when exactly one
+  country matches; nothing is guessed. For digital goods `electronic_delivery.country` is the payer's. See
+  [The address every order needs](docs/scommerce-adapter.md#the-address-every-order-needs) and
+  [Legal basis](docs/legal-basis.md).
+  Upgrade note: run the migrations (two new tables). On a new installation the rule is on at once. On a site that already
+  runs, orders are taken as before and the Reviews tab shows what the newest ones lack: make sure your checkout asks for
+  country, street, city and postal code, then switch the rule on there or with `afina:orders:address-rule --on`. It comes on by
+  itself when you set live `document_issuers.rules` or connect a service that issues documents after the update, and it
+  cannot be switched off. Whether the rule is on or not, an order without a known country gets no document, also with one
+  invoicing package, and `country` and `delivery_country` in the rules must be ISO codes (`GB`, not `UK`).
+  For packages: pass `PaymentInitiation::$billingAddress` for orders of a source without an order provider, and expect
+  `AddressRequiredException` (`AFINA_ADDRESS_REQUIRED`) from `PaymentInitiator::initiate()`.
+- Added: accounting periods. With `Periods\PeriodRegistry` a connector can report which periods of a ledger are open, locked
+  or unknown and check each posting against them. Issue, supply, tax, payment, posting and correction dates are kept
+  apart, each as a local calendar day with time zone and source; a missing one stays missing and none is ever replaced by
+  today. A posting into a locked period, or one the accounting system refuses after the check, waits in the new review
+  source *Accounting periods* with its deadlines. A person posts it on the original day once the period is open, chooses a
+  later day where the connector permits it, or links the accountant's own entry, with evidence. aFina never opens a period, and a
+  retry makes one entry. Setting: `periods.open_valid_minutes` (60). Optional: documents, events and hashes do not change,
+  and connectors that do not call it work as before. Upgrade note: run the migrations (five new tables).
 - Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
   shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for
   connectors. Reading it changes no setting.
@@ -57,7 +82,7 @@
   `IssuerRegistry` and ask `DocumentIssuers::claim()` before the first write to their service; aFina gives each order to
   one of them, by `document_issuers.rules` (the buyer's country, delivery country, business or consumer, currency, domain),
   and keeps the decision. The delivery country of an order where nothing is shipped is the payer's country; without one
-  the order waits for a person. With one such package nothing changes and no rules are needed. With several and no rules, no
+  the order waits for a person. With one such package no rules are needed. With several and no rules, no
   invoice is issued for a new order until the rules or an operator say who does: one item per order in the Reviews tab.
   Orders that already have a document stay with the service that issued it; an order with documents of two services is
   shown as a conflict and nothing is cancelled. New commands: `afina:documents:issuers` (scheduled every minute) checks

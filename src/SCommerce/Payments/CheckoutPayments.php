@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Contracts\NeedsPayerContact;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\PayerContact;
 use Elcreator\aFina\Finance\Data\ProviderManifest;
+use Elcreator\aFina\Finance\Payments\AddressRequiredException;
 use Elcreator\aFina\Finance\Payments\PaymentInitiation;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
@@ -49,6 +50,8 @@ final class CheckoutPayments
     public const DECLINED = 'AFINA_PAYMENT_DECLINED';
     public const CURRENCY_UNSUPPORTED = 'AFINA_CURRENCY_NOT_SUPPORTED';
     public const TOO_MANY_ATTEMPTS = TooManyAttemptsException::CODE;
+
+    public const ADDRESS_REQUIRED = AddressRequiredException::CODE;
 
     private const KINDS = ['deposit', 'final'];
 
@@ -223,7 +226,11 @@ final class CheckoutPayments
                 $availability['method'],
                 ['order_ref' => self::opaqueRef($order)] + ($this->returnUrls?->for((string) $order->getAttribute('identifier')) ?? []),
                 $this->payer($connection->provider(), (string) $order->getKey(), $availability['method']),
+                // Another shop may be the site's order source.
+                fn () => $this->adapter->get((string) $order->getKey())->billingAddress,
             ));
+        } catch (AddressRequiredException) {
+            return self::refusal(self::ADDRESS_REQUIRED, 'scommerce_address_required');
         } catch (TooManyAttemptsException) {
             return self::refusal(self::TOO_MANY_ATTEMPTS, 'scommerce_too_many_attempts');
         } catch (\Throwable $e) {

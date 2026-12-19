@@ -261,7 +261,7 @@ The names are the translations
 - `OrderSnapshot::$shippingMethod` is `electronic`, `deliveryRequired` is `false`, and `OrderLine::$electronicReason` is
   one of `ElectronicReason::ALL`, or `null`.
 - `electronic_delivery` in the payload, present only when something is delivered electronically:
-  `{method: {code, name} | null, lines: [{line_key, reason}]}`. `method` is `null` when another part of the order is
+  `{method: {code, name} | null, country, lines: [{line_key, reason}]}`. `country` is the payer's, or `null`. `method` is `null` when another part of the order is
   shipped, or when the order stores none and electronic delivery is off. It is not personal data, but an observe-only consumer does not get it; an allowlist names
   `/electronic_delivery`.
 - `OrderSnapshot::electronicCountry()`: the delivery country of the electronic lines is the payer's
@@ -344,6 +344,80 @@ nothing is electronic. In a mixed cart it speaks of the electronic lines only, s
 
 sCommerce's own order list shows the stored title. Its order page still says "Delivery not required", since the method is
 not one of its own.
+
+## The address every order needs
+
+Without the payer's address an order cannot be invoiced, and nobody can tell where a digital product was sold
+([legal basis](legal-basis.md)). So every order needs, also when nothing is shipped:
+
+- the **country**, as an ISO 3166-1 two-letter code;
+- the **street** with the number, and the **city**;
+- the **postal code**, unless the country has none (Hong Kong, the United Arab Emirates and others).
+
+There is no default country, and aFina takes none from the language, the currency, the IP address or the domain.
+
+| Where | Without a complete address |
+| --- | --- |
+| checkout | a message at each missing field; no order |
+| quick order | "Please place the order through the regular checkout"; no order, no stock change |
+| new online payment | refused (`AFINA_ADDRESS_REQUIRED`); the order stays and waits for a person |
+| first document of an order | not issued (`ISSUER_NO_COUNTRY`, `ISSUER_NO_ADDRESS`); see [Orders that wait for you](document-issuers.md#orders-that-wait-for-you) |
+| order made in the manager, by an import, an API or another package | accepted, and one item in **Reviews** asks for the address |
+| money received, a payment already open, a refund, a credit note | never asks for an address |
+
+In **Modules > aFina > Reviews** the item *Address of an order* has the fields to fill in. **Save the address** writes them
+into the order (`user_info.address`) with a note, and the payment and the invoice can then go on. Dismiss the item when the order is
+cancelled. Repeating an order in the manager does not copy the address, so a repeated order asks for it.
+
+### On a site that already runs
+
+A new installation has the rule from the start. After an update of a running site nothing is refused: Reviews shows
+*Your checkout may take orders without an address*, with how many of the newest orders lack which field.
+
+1. Check that the checkout template has the four fields below.
+2. Place a test order.
+3. Press **Require the address**, or run `php artisan afina:orders:address-rule --on --actor=jana`.
+
+The rule comes on by itself when, after the update, you set live rules for
+[who issues documents](document-issuers.md) or connect a service that issues them. It cannot be switched off.
+
+### In the checkout template
+
+sCommerce reads the address from these names, for every order, not only when something is shipped:
+
+| Field | Name | Error key |
+| --- | --- | --- |
+| Country | `user[address][country]` | `user.address.country` |
+| Street and number | `user[address][street]` | `user.address.street` |
+| City | `user[address][city]` | `user.address.city` |
+| Postal code | `user[address][zip]` | `user.address.zip` |
+
+```blade
+@php($address = (array) ($checkout['user']['address'] ?? []))
+@php($country = \Elcreator\aFina\Addresses\Countries::fromProfile((string) ($address['country'] ?? '')))
+<select name="user[address][country]" required>
+    <option value="">Choose a country</option>
+    @foreach(\Elcreator\aFina\Addresses\Countries::names(app()->getLocale()) as $code => $name)
+        <option value="{{ $code }}" @selected($code === $country)>{{ $name }}</option>
+    @endforeach
+</select>
+<input name="user[address][street]" value="{{ $address['street'] ?? '' }}" autocomplete="billing street-address" required>
+<input name="user[address][city]" value="{{ $address['city'] ?? '' }}" autocomplete="billing address-level2" required>
+<input name="user[address][zip]" value="{{ $address['zip'] ?? '' }}" autocomplete="billing postal-code">
+```
+
+`$checkout` stands for the checkout data your template already has. Leave the first option empty: a preselected country is a guess that ends up on the
+invoice. Do not mark the postal code `required`, since not every country has one. The goods of a mixed order go to the
+delivery address; the electronic part belongs to the payer's country.
+
+A country stored earlier as a name (`Slovakia`) or as the country number of an Evolution user profile is read as its code when exactly one
+country matches, and a new order stores the code. Anything else counts as missing.
+
+### For packages that place orders
+
+Copy the payer's address into `user_info.address` (`country`, `street`, `city`, `zip`) of the order you create, for example
+from the first order of a subscription. aFina never refuses your order. Without the address it waits for a person, and so
+do its payment and its invoice. Only the sources `storefront` and `storefront_quick` of `sCommerce.BeforeOrderCreate`, and an order with no source, are refused.
 
 ## Payment methods
 

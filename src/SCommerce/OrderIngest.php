@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\SCommerce;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\AddressRequests;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
@@ -28,6 +29,7 @@ final class OrderIngest
         private EventPublisher $publisher,
         private OrderMapper $mapper = new OrderMapper(),
         private ?string $connection = null,
+        private ?AddressRequests $addresses = null,
     ) {
     }
 
@@ -41,7 +43,9 @@ final class OrderIngest
     {
         $db = $this->db();
 
-        return $db->transaction(function () use ($db, $row, $backfill): ?PublishResult {
+        $published = null;
+        $result = $db->transaction(function () use ($db, $row, $backfill, &$published): ?PublishResult {
+            $published = null;
             $draft = $this->mapper->snapshot($row);
             $scope = ['source' => OrderMapper::SOURCE, 'environment' => $draft->environment, 'local_type' => self::TYPE, 'local_id' => $draft->localId];
             $state = $db->table('afina_source_state')->where($scope)->lockForUpdate()->first();
@@ -100,8 +104,17 @@ final class OrderIngest
                 $db->table('afina_source_state')->where('id', $state->id)->update($values);
             }
 
+            $published = $snapshot;
+
             return $result;
         });
+
+        // After the event is stored: whatever happens here, the order and its event stay.
+        if ($published !== null && !$backfill) {
+            $this->addresses?->seen($published);
+        }
+
+        return $result;
     }
 
     /**
