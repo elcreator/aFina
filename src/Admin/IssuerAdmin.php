@@ -55,6 +55,7 @@ final class IssuerAdmin
         $services = $this->services($environment);
         $connected = array_column($services, 'connected', 'provider');
         $unreached = IssuerRuleCheck::unreached($rules->rules);
+        $gaps = $rules->rules === [] ? [] : IssuerRuleCheck::gaps($rules->rules, false);
         $configured = $store->configured($environment);
 
         return [
@@ -74,7 +75,8 @@ final class IssuerAdmin
             'errors' => $rules->entries === [] ? $rules->errors : [],
             'valid' => $rules->errors === [],
             'problem' => $this->problem($environment),
-            'gaps' => $rules->rules === [] ? [] : IssuerRuleCheck::gaps($rules->rules, false),
+            'gaps' => $gaps ?? [],
+            'gaps_checked' => $gaps !== null,
             // The own list is started by copying, so the rules of the file are never left out without a word.
             'editable' => $state['own'] || ($configured->entries === [] && $configured->errors === []),
             'configured' => count($configured->entries),
@@ -95,7 +97,7 @@ final class IssuerAdmin
 
     /**
      * One change of the rules. A rule with a mistake is refused. A change after which some buyers match no rule any
-     * more, or a rule is never reached, is refused once with UNCONFIRMED and saved with accept_warnings.
+     * more, or a rule is never reached, or that is too large to check for it, is refused once with UNCONFIRMED and saved with accept_warnings.
      *
      * @param array<string, mixed> $a environment, action (IssuerRuleStore::ACTIONS), expected_revision, reason,
      *        accept_warnings; rule (number, for change, move and delete), position (for add and move), provider and the
@@ -276,18 +278,35 @@ final class IssuerAdmin
             return; // decides nothing yet, and the store refuses a new mistake
         }
 
-        $single = count(array_filter($this->services($environment), static fn (array $s) => $s['connected'] === true)) <= 1;
-        $raw = static fn (array $rules) => array_map('json_encode', array_intersect_key($rules, IssuerRuleCheck::unreached($rules)));
-        $unreached = array_diff($raw($after->rules), $raw($before->rules));
-        // With wrong rules before, every order waited already.
-        $gaps = $before->errors !== [] ? [] : IssuerRuleCheck::gaps($after->rules, $single, ['rules' => $before->rules, 'single' => $single]);
+        if ($before->errors === [] && $after->rules === $before->rules) {
+            return; // such as a copy of the config file
+        }
 
-        if ($unreached === [] && $gaps === []) {
+        $connected = array_column($this->services($environment), 'connected');
+        // A service that could not say may be a second one: without rules every order would wait.
+        $single = count(array_filter($connected, static fn (?bool $c) => $c !== false)) <= 1;
+        $wasSingle = count(array_filter($connected)) <= 1;
+        $found = IssuerRuleCheck::unreached($after->rules);
+        // A rule is as it was when it and the rules above it are.
+        $unchecked = array_filter(array_keys($found, IssuerRuleCheck::UNCHECKED, true),
+            static fn (int $i) => array_slice($after->rules, 0, $i + 1) !== array_slice($before->rules, 0, $i + 1));
+        $raw = static fn (array $rules, array $found) => array_map('json_encode', array_intersect_key($rules, array_diff($found, [IssuerRuleCheck::UNCHECKED])));
+        $unreached = array_diff($raw($after->rules, $found), $raw($before->rules, IssuerRuleCheck::unreached($before->rules)));
+        // With wrong rules before, every order waited already.
+        $gaps = $before->errors !== [] ? [] : IssuerRuleCheck::gaps($after->rules, $single, ['rules' => $before->rules, 'single' => $wasSingle]);
+
+        if ($unreached === [] && $unchecked === [] && $gaps === []) {
             return;
         }
 
         throw new AdminFailure(self::UNCONFIRMED, 'Nothing is saved yet. Read the warnings at the form and confirm them.', 422, [
-            'issuer_warnings' => ['gaps' => $gaps, 'unreached' => array_map(static fn (int $i) => $i + 1, array_keys($unreached)), 'empty' => $after->rules === []],
+            'issuer_warnings' => [
+                'gaps' => $gaps ?? [],
+                'gaps_checked' => $gaps !== null,
+                'unreached' => array_map(static fn (int $i) => $i + 1, array_keys($unreached)),
+                'unchecked' => array_map(static fn (int $i) => $i + 1, array_values($unchecked)),
+                'empty' => $after->rules === [],
+            ],
         ]);
     }
 

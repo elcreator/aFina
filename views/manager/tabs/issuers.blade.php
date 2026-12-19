@@ -46,7 +46,7 @@
         @endforeach
         </tbody>
     </table></div>
-    @if($connected === 1 && $rules === [])
+    @if($connected === 1 && $rules === [] && !in_array(null, array_column($data['services'], 'connected'), true))
         <p class="af-note">{{ $ui->t('ui_issuer_single') }}</p>
     @endif
 @endif
@@ -109,7 +109,9 @@
         </tbody>
     </table></div>
 @endif
-@if($data['gaps'] !== [])
+@if(!$data['gaps_checked'])
+    <p class="af-alert af-warn" style="margin-top:.75rem">{{ $ui->t('ui_issuer_gaps_unchecked') }}</p>
+@elseif($data['gaps'] !== [])
     <div class="af-alert af-warn" style="margin-top:.75rem">
         @include('aFina::manager.partials.issuer-gaps', ['gaps' => $data['gaps']])
     </div>

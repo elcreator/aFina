@@ -194,6 +194,19 @@ it('checks a list for the whole EU without trouble', function () {
         ->and(microtime(true) - $started)->toBeLessThan(2.0);
 });
 
+it('never calls a list fine that is too large to check', function () {
+    $codes = array_map(static fn (int $i) => chr(65 + intdiv($i, 26)) . chr(65 + $i % 26), range(0, 149));
+    $wide = ['match' => ['country' => $codes, 'delivery_country' => $codes], 'provider' => 'zoho'];
+    $many = afinaReadRules(...afinaManyIssuerRules('zoho'));
+
+    expect(IssuerRuleCheck::unreached(afinaReadRules(['match' => ['currency' => 'EUR'], 'provider' => 'zoho'], $wide)))->toBe([1 => 'unchecked'])
+        ->and(IssuerRuleCheck::unreached(afinaReadRules($wide)))->toBe([])
+        ->and(IssuerRuleCheck::gaps($many, false))->toBeNull()
+        ->and(IssuerRuleCheck::gaps(array_slice($many, 1), false, ['rules' => $many, 'single' => false]))->toBeNull()
+        // The only service gets every order without rules, whatever there was before.
+        ->and(IssuerRuleCheck::gaps([], true, ['rules' => $many, 'single' => true]))->toBe([]);
+});
+
 it('is wired by the service provider: the decision reads the saved list', function () {
     $this->app = afinaBoot();
     (new Elcreator\aFina\aFinaServiceProvider($this->app))->register();

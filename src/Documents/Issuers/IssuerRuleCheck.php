@@ -12,18 +12,20 @@ final class IssuerRuleCheck
     public const COVERED = 'covered';
     /** `country` and `billing_country` name different countries. */
     public const CONTRADICTS = 'contradicts';
+    /** Too many combinations to look at, so the rule may be never used. */
+    public const UNCHECKED = 'unchecked';
 
     /** Stands for every value no rule names; no real fact is empty. */
     private const OTHER = '';
 
-    /** Combinations looked at; a list beyond it gets no warnings. */
+    /** Combinations looked at; beyond it the answer is unknown (UNCHECKED, null), never "fine". */
     private const MAX_COMBINATIONS = 20000;
 
     /**
-     * Rules that decide nothing. A rule of another service does not count: it may refuse the order.
+     * Rules that decide nothing, or may. A rule of another service does not count: it may refuse the order.
      *
      * @param list<array{match: array<string, list<string>>, provider: string}> $rules
-     * @return array<int, string> COVERED or CONTRADICTS by index of the rule
+     * @return array<int, string> COVERED, CONTRADICTS or UNCHECKED by index of the rule
      */
     public static function unreached(array $rules): array
     {
@@ -41,7 +43,13 @@ final class IssuerRuleCheck
 
             $earlier = array_filter(array_slice($rules, 0, $index), static fn (array $r) => $r['provider'] === $rule['provider']);
 
-            if ($earlier === [] || array_product(array_map('count', $match)) > self::MAX_COMBINATIONS) {
+            if ($earlier === []) {
+                continue;
+            }
+
+            if (array_product(array_map('count', $match)) > self::MAX_COMBINATIONS) {
+                $out[$index] = self::UNCHECKED;
+
                 continue;
             }
 
@@ -64,12 +72,16 @@ final class IssuerRuleCheck
      * @param bool $single one service issues, so without rules it gets every order
      * @param array{rules: list<array{match: array<string, list<string>>, provider: string}>, single: bool}|null $before only buyers these
      *        rules did match
-     * @return list<array{countries: list<string>, others: bool, any: bool, partly: bool, delivery_only: bool, example: array<string, list<string>>}> `others`: also
+     * @return list<array{countries: list<string>, others: bool, any: bool, partly: bool, delivery_only: bool, example: array<string, list<string>>}>|null null: too many combinations to look at; `others`: also
      *         every country no rule names; `any`: no rule names a country; `partly`: only some orders, such as `example`
      *         (an empty list there: any value no rule names); `delivery_only`: only orders without a billing country, which a rule asks for
      */
-    public static function gaps(array $rules, bool $single, ?array $before = null): array
+    public static function gaps(array $rules, bool $single, ?array $before = null): ?array
     {
+        if ($rules === [] && $single) {
+            return [];
+        }
+
         $all = [...$rules, ...($before['rules'] ?? [])];
         $gaps = [];
         // An order with only a delivery address has a country, but a `billing_country` rule waits for the payer's.
@@ -79,7 +91,7 @@ final class IssuerRuleCheck
             $dimensions = self::dimensions($all, $deliveryOnly);
 
             if (array_product(array_map('count', $dimensions)) > self::MAX_COMBINATIONS) {
-                return [];
+                return null;
             }
 
             foreach ($dimensions['country'] as $countries) {

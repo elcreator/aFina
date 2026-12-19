@@ -167,6 +167,57 @@ it('asks before the first rule narrows what the only service got', function () {
         ->and(($this->rule)('add', ['provider' => 'efaktura'])->getStatusCode())->toBe(303);
 });
 
+it('asks before it saves a list too large to check, and says so about the saved one', function () {
+    $this->store->save('test', afinaManyIssuerRules('efaktura'), 0, 'add', 'manager:5', 'setup');
+    $refused = ($this->rule)('delete', ['rule' => '1', 'confirm' => '1']);
+
+    expect($refused->getStatusCode())->toBe(422)
+        ->and((string) $refused->getContent())->toContain('too many rules and values to check which orders no rule matches')->toContain('name="accept_warnings"')
+        ->and($this->store->rules('test')->rules)->toHaveCount(199)
+        ->and(($this->html)())->toContain('Not checked: there are too many rules and values')->not->toContain('ui_issuer');
+
+    ($this->rule)('delete', ['rule' => '1', 'confirm' => '1', 'accept_warnings' => '1']);
+    expect($this->store->rules('test')->rules)->toHaveCount(198);
+});
+
+it('asks before it saves a rule too large to check, but not again for a change below it', function () {
+    $codes = implode(',', array_map(static fn (int $i) => chr(65 + intdiv($i, 26)) . chr(65 + $i % 26), range(0, 149)));
+    $wide = ['provider' => 'efaktura', 'country' => $codes, 'delivery_country' => $codes];
+    ($this->rule)('add', ['provider' => 'efaktura', 'currency' => 'EUR']);
+    $refused = ($this->rule)('add', $wide);
+
+    expect($refused->getStatusCode())->toBe(422)
+        ->and((string) $refused->getContent())->toContain('whether they are ever used: 2.')->not->toContain('is never used');
+
+    ($this->rule)('add', $wide + ['accept_warnings' => '1']);
+    expect(($this->html)())->toContain('Not checked: this rule has too many values')
+        ->and(($this->rule)('add', ['provider' => 'fakturoid'])->getStatusCode())->toBe(303);
+});
+
+it('asks before the last rule goes while a second service cannot say whether it is connected', function () {
+    $this->fakes['fakturoid']->issues = false;
+    $this->app->make(Elcreator\aFina\Documents\Issuers\IssuerRegistry::class)->register(new class ('zoho') extends AfinaFakeIssuer {
+        public function issuesIn(string $environment): bool
+        {
+            throw new RuntimeException('settings');
+        }
+    });
+
+    expect(($this->html)())->not->toContain('you need no rules');
+
+    ($this->rule)('add', ['provider' => 'efaktura']);
+    $refused = ($this->rule)('delete', ['rule' => '1', 'confirm' => '1']);
+
+    expect($refused->getStatusCode())->toBe(422)->and((string) $refused->getContent())->toContain('one could not say whether it is')
+        ->and(($this->providers)())->toBe(['efaktura']);
+});
+
+it('copies the config file without warnings about what it does not change', function () {
+    AfinaIssuerRules::test(...afinaManyIssuerRules('efaktura'));
+
+    expect(($this->rule)('copy', ['confirm' => '1'])->getStatusCode())->toBe(303);
+});
+
 it('refuses a change made from a list somebody changed meanwhile, without pointing its form at another rule', function () {
     ($this->rule)('add', ['provider' => 'efaktura']);
     ($this->rule)('add', ['provider' => 'fakturoid']);

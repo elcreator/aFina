@@ -37,7 +37,8 @@ what and when.
 Before it saves, aFina refuses a rule with a mistake and asks you to confirm a change that
 
 - leaves buyers without a rule who had one, such as every buyer from CZ: their orders would wait for you;
-- makes a rule useless, because the rules above it already offer the same orders to the same service.
+- makes a rule useless, because the rules above it already offer the same orders to the same service;
+- cannot be checked for this, because the list has too many rules and values. The tab then says so for the saved rules too.
 
 **Or keep them in the site config file** `core/custom/config/cms/settings/aFina.php`:
 

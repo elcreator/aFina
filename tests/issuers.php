@@ -62,6 +62,17 @@ class AfinaFakeIssuer implements DocumentIssuer
     }
 }
 
+/** @return list<array<string, mixed>> a rule for each of 100 countries and 99 delivery countries: too many combinations for IssuerRuleCheck */
+function afinaManyIssuerRules(string $provider): array
+{
+    $code = static fn (int $i) => chr(65 + intdiv($i, 26)) . chr(65 + $i % 26);
+
+    return [
+        ...array_map(static fn (int $i) => ['match' => ['country' => $code($i)], 'provider' => $provider], range(0, 99)),
+        ...array_map(static fn (int $i) => ['match' => ['delivery_country' => $code($i), 'buyer' => 'business', 'currency' => 'EUR'], 'provider' => $provider], range(0, 98)),
+    ];
+}
+
 /** The rules of both environments in the config file, changed by a test as a site changes its config. */
 final class AfinaIssuerRules
 {
