@@ -6,6 +6,10 @@ use Carbon\Carbon;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\CryptException;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\SettingDecision;
+use Elcreator\aFina\Settings\SettingRecorder;
+use Elcreator\aFina\Settings\SettingState;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -29,7 +33,8 @@ final class ConnectionRepository
     /** ... and by provider, account key and environment. */
     private const ACCOUNT_ROWS_BY_SCOPE = ['afina_facts', 'afina_event_aliases'];
 
-    public function __construct(private Crypt $crypt)
+    /** @param ?SettingRecorder $recorder keeps the versions of the settings; null keeps none */
+    public function __construct(private Crypt $crypt, private ?SettingRecorder $recorder = null)
     {
     }
 
@@ -107,7 +112,10 @@ final class ConnectionRepository
                     'updated_at' => $now,
                 ]);
 
-                return $this->get($id);
+                $created = $this->get($id);
+                $this->recordSettings($created, new SettingState(null), $this->settingState($created, $change->secrets), $change->decision);
+
+                return $created;
             }
 
             if ($change->expectedRevision !== (int) $row->config_revision) {
@@ -138,10 +146,48 @@ final class ConnectionRepository
                 $update['config'] = json_encode($change->config, JSON_THROW_ON_ERROR);
             }
 
-            $db->table(self::TABLE)->where('id', $row->id)->update($update);
 
-            return $this->get($row->id);
+            try {
+                $before = $this->settingState($this->hydrate($row), $change->secrets);
+            } catch (\JsonException) {
+                // Broken settings are replaced like any others; the history cannot show them.
+                $before = new SettingState(null);
+            }
+
+            $db->table(self::TABLE)->where('id', $row->id)->update($update);
+            $updated = $this->get($row->id);
+            $this->recordSettings($updated, $before, $this->settingState($updated, $change->secrets), $change->decision);
+
+            return $updated;
         });
+    }
+
+    /**
+     * The public settings of a connection as the settings history sees them. The state carries the stored secrets, so
+     * that one copied into a public setting is hidden: never show or keep it as it is.
+     *
+     * @param list<string> $supplied secrets about to be stored with it
+     */
+    public function settingState(Connection $connection, #[\SensitiveParameter] array $supplied = []): SettingState
+    {
+        try {
+            $secrets = $this->recorder?->installed() !== true || !$connection->hasCredentials() ? [] : array_values(array_filter($this->readCredentials($connection->id()), 'is_string'));
+        } catch (CryptException|\JsonException|\TypeError) {
+            // Unreadable secrets cannot be compared; names and shapes still hide the rest.
+            $secrets = [];
+        }
+
+        $file = $connection->managedBy() === 'config';
+
+        return new SettingState($connection->config(), $connection->configRevision(), $file ? SettingState::FILE : SettingState::MANAGER,
+            $connection->provider() . ' ' . $connection->accountKey() . ' (' . $connection->environment() . ')',
+            $file ? "the entry {$connection->configKey()} of the connections, then afina:connections:sync" : '', [...$secrets, ...$supplied]);
+    }
+
+    private function recordSettings(Connection $connection, SettingState $before, SettingState $after, ?SettingDecision $decision): void
+    {
+        $this->recorder?->record(ConnectionSettingKind::key($connection), $before, $after,
+            $decision ?? new SettingDecision(origin: $connection->managedBy() === 'config' ? SettingDecision::FILE : SettingDecision::DIRECT));
     }
 
     /**
@@ -519,9 +565,9 @@ final class ConnectionRepository
      * (MappingRepository), and so do its webhook receipts, the raw evidence kept under the retention
      * policy; nothing reaches either through a connection id that is gone.
      */
-    public function delete(string $id, int $expectedRevision): void
+    public function delete(string $id, int $expectedRevision, ?SettingDecision $decision = null): void
     {
-        $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision) {
+        $this->withLock($id, function (Connection $connection) use ($id, $expectedRevision, $decision) {
             if ($connection->configRevision() !== $expectedRevision) {
                 throw new RevisionConflictException("Connection {$id} changed: revision conflict.");
             }
@@ -537,6 +583,7 @@ final class ConnectionRepository
                 }
             }
 
+            $this->recordSettings($connection, $this->settingState($connection), new SettingState(null, $connection->configRevision()), $decision);
             $this->db()->table('afina_checkpoints')->where('connection_id', $id)->delete();
             $this->db()->table(self::TABLE)->where('id', $id)->delete();
         });

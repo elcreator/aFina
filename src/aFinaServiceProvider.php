@@ -143,6 +143,7 @@ class aFinaServiceProvider extends ServiceProvider
             (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
             ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
         ));
+        $this->registerSettings();
         $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {
             $registry = new Capabilities\CapabilityRegistry();
             $registry->register(Capabilities\KernelCapabilities::PROVIDER, Capabilities\KernelCapabilities::declaration(...));
@@ -305,6 +306,22 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(DocumentFiles::class, static fn ($app) => DocumentFiles::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
         ));
+        $this->app->singleton(Reconciliation\ReconciliationSources::class);
+        $this->app->singleton(Reconciliation\ReconciliationQueries::class);
+        $this->app->singleton(Reconciliation\Reconciliation::class, static fn ($app) => new Reconciliation\Reconciliation(
+            new Reconciliation\Values(static fn () => $app->make(Crypt::class)),
+            $app->make(Reconciliation\ReconciliationQueries::class),
+        ));
+        $this->app->singleton(Reconciliation\ReconciliationPoller::class, static fn ($app) => new Reconciliation\ReconciliationPoller(
+            $app->make(Reconciliation\Reconciliation::class),
+            $app->make(Reconciliation\ReconciliationQueries::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(Reconciliation\ReconciliationSources::class),
+            self::logger($app),
+        ));
+        $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Reconciliation\ReconciliationReviews::KEY) === null
+            && $sources->add(new Reconciliation\ReconciliationReviews($app->make(Reconciliation\Reconciliation::class), $app->make(Reconciliation\ReconciliationQueries::class),
+                $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DocumentQueries::class);
         $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
             $app->make(EventPublisher::class),
@@ -373,6 +390,32 @@ class aFinaServiceProvider extends ServiceProvider
         ));
     }
 
+    /** Versions of accounting settings: previewed changes, planned ones, and what each transaction used. */
+    private function registerSettings(): void
+    {
+        $this->app->singleton(Settings\SettingHistory::class);
+        $this->app->singleton(Settings\SettingRecorder::class, static fn ($app) => new Settings\SettingRecorder($app->make(Settings\SettingHistory::class), static fn () => $app->make(Crypt::class)));
+        $this->app->singleton(Settings\SettingKinds::class, static function ($app) {
+            $kinds = new Settings\SettingKinds();
+            $kinds->add(new Settings\Kinds\ConnectionSettingKind($app));
+            $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
+
+            return $kinds;
+        });
+        $this->app->singleton(Settings\SettingImpacts::class, static fn ($app) => new Settings\SettingImpacts($app->make(SubscriptionRegistry::class), self::logger($app)));
+        $this->app->singleton(Settings\SettingChanges::class, static fn ($app) => new Settings\SettingChanges(
+            $app->make(Settings\SettingKinds::class),
+            $app->make(Settings\SettingHistory::class),
+            $app->make(Settings\SettingRecorder::class),
+            $app->make(Settings\SettingImpacts::class),
+            self::logger($app),
+        ));
+        $this->app->singleton(Settings\SettingUses::class);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Settings\SettingReviews::KEY) === null
+            ? $sources->add(new Settings\SettingReviews($app->make(Settings\SettingChanges::class), $app->make(Settings\SettingHistory::class),
+                $app->bound('translator') ? $app->make('translator') : null)) : null);
+    }
+
     /** The site's logger, or its `delivery.log_channel` channel; a NullLogger when none is usable. */
     public static function logger($app): LoggerInterface
     {
@@ -424,8 +467,10 @@ class aFinaServiceProvider extends ServiceProvider
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class,
-            Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class]);
+            Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
+            Console\SettingsActivateCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
+        Schedules::everyMinute($this->app, 'afina:settings:activate');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
         Schedules::everyMinute($this->app, 'afina:documents:issuers');

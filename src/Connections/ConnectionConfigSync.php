@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Connections;
 
 use Elcreator\aFina\Security\CryptException;
+use Elcreator\aFina\Settings\SettingDecision;
 
 /**
  * Brings the connections declared in `cms.settings.aFina.connections` into the database, for
@@ -133,7 +134,8 @@ final class ConnectionConfigSync
             }
 
             $this->manager->validateFields($schema, $config, $environment);
-            $connection = $this->connections->upsert(new ConnectionChange($schema->provider, $type, $environment, $account, 'pending_auth', $config, null, $key, $provisional));
+            $connection = $this->connections->upsert(new ConnectionChange($schema->provider, $type, $environment, $account, 'pending_auth', $config, null, $key, $provisional,
+                new SettingDecision($actorId, origin: SettingDecision::FILE), array_values($secrets)));
 
             if ($secrets !== []) {
                 $this->connections->replaceCredentials($connection->id(), 0, $secrets);
@@ -156,7 +158,7 @@ final class ConnectionConfigSync
         if (!self::same($merged, $connection->config())) {
             // Merged again from the row under its lock: settings the package wrote since the read above stay,
             // and so does a status moved meanwhile.
-            $this->connections->withLock($connection->id(), function (Connection $current) use ($schema, $config, $key, $merged, &$changed) {
+            $this->connections->withLock($connection->id(), function (Connection $current) use ($schema, $config, $key, $merged, $actorId, $secrets, &$changed) {
                 $ignored = [];
                 $locked = $this->merge($schema, $config, $current->config(), $key, $ignored);
 
@@ -169,7 +171,7 @@ final class ConnectionConfigSync
 
                 if (!self::same($merged, $current->config())) {
                     $this->connections->upsert(new ConnectionChange($current->provider(), $current->type(), $current->environment(), $current->accountKey(),
-                        $current->status(), $merged, $current->configRevision(), $key));
+                        $current->status(), $merged, $current->configRevision(), $key, decision: new SettingDecision($actorId, origin: SettingDecision::FILE), secrets: array_values($secrets)));
                     $changed = true;
                 }
             });
