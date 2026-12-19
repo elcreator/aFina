@@ -17,6 +17,17 @@ EVO_CORE_PATH_TEST=/path/to/evolution/core php8.3 tests/smoke.php
 `AFINA_PATH_TEST`, the aFina checkout whose source they load, else a sibling `aFina/`. aFina's own suite does not
 need it.
 
+## Wording
+
+`tests/Unit/WordingTest.php` refuses unsupported legal and tax claims in the published files and in a rendered manager
+page. The same check runs without the suite, on this package or on another one:
+
+```sh
+php8.3 tests/wording.php /path/to/package
+```
+
+What to write instead is in [Wording](wording.md).
+
 ## Static analysis
 
 PHPStan runs at level 5 over `src/`. `tests/phpstan/bootstrap.php` borrows the core autoloader (`EVO_CORE_PATH`, else

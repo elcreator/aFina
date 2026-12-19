@@ -133,7 +133,7 @@ final readonly class LegalDocument
 
     /**
      * Metadata for lists, exports and agent tools: no file location. The recipient and the checks, personal data
-     * for a sole trader, only with $personal.
+     * for a sole trader, only with $personal; so are the free text and the evidence reference of a tax exemption.
      *
      * @return array<string, mixed>
      */
@@ -153,7 +153,7 @@ final readonly class LegalDocument
             'number' => $this->number,
             'format' => $this->format,
             'dates' => $this->dates?->toArray(),
-            'totals' => $this->totals?->toArray(),
+            'totals' => $personal ? $this->totals?->toArray() : self::publicTotals($this->totals),
             'issued_at' => $this->issuedAt,
             'statuses' => $this->statuses,
             'status_times' => $this->statusTimes,
@@ -173,6 +173,23 @@ final readonly class LegalDocument
         if ($personal) {
             $out['recipient'] = $this->recipient?->toArray();
             $out['checks'] = array_map(static fn (RecipientCheck $c) => $c->toArray(), $this->checks);
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function publicTotals(?DocumentTotals $totals): ?array
+    {
+        $out = $totals?->toArray();
+
+        foreach ($out['tax_components'] ?? [] as $i => $component) {
+            $hidden = array_keys(array_diff_key(array_filter($component['exemption'] ?? [], static fn ($v) => $v !== null), ['code' => 1]));
+
+            if ($hidden !== []) {
+                // Named, so that hidden does not read as unknown.
+                $out['tax_components'][$i]['exemption'] = ['code' => $component['exemption']['code'], 'hidden' => $hidden];
+            }
         }
 
         return $out;

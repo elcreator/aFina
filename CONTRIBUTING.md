@@ -19,6 +19,8 @@ Signed-off-by: Your Name <you@example.com>
 - Use English in code, comments and commit messages. Docblocks explain *why*.
 - User-visible text goes through `aFina::global.*` keys. Only `lang/en/global.php` is edited by hand; the other
   locales are produced from it.
+- Never claim a legal or tax result the code cannot know. [docs/wording.md](docs/wording.md) shows what to write instead;
+  `tests/Unit/WordingTest.php` checks it.
 - Never add secrets, real credentials, customer data or payment data to code, fixtures or issues. Use invented
   values in tests.
 - The kernel must install and run without sCommerce, any Finance provider or the hosted service. Optional

@@ -153,6 +153,15 @@ See [Legal documents](legal-documents.md).
 
 Deadline waivers are decided in the manager (Documents tab).
 
+## Foreign exchange
+
+See [Foreign exchange](foreign-exchange.md).
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `fx.tolerance_minor` | config file | `1` | Minor units a value may differ from its rate, or a reported difference from the calculated one, without a review. It shows as rounding. |
+| `fx.max_drift_percent` | config file | `15` | A settlement valued further than this from the entry it settles opens a review. 0: off. |
+
 ## Document issuers
 
 See [One invoicing service per order](document-issuers.md).
