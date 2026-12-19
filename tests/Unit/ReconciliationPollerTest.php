@@ -233,6 +233,37 @@ it('leaves the rest of a page for later when the service fails, and the cursor g
     expect($this->source->calls[0])->toBe('scan 1');
 });
 
+it('reports another link also when the revision is known and both local entities look the same', function (bool $detailed, int $maxReads) {
+    $this->source->detailed = $detailed;
+    $this->source->pages = [['1']];
+    ($this->have)(['1' => ['rev' => 'r1'], '2' => []]);
+    $this->poller->poll($this->scope);
+
+    $this->source->links['1'] = '2';
+    $result = $this->poller->poll($this->scope, maxReads: $maxReads);
+    expect($result->failed)->toBe(1)->and($result->checked)->toBe(0)->and(($this->record)('1')->failure)->toBe('invalid_answer')->and(($this->record)('1')->local->entityId)->toBe('1');
+})->with(['whole rows' => [true, 50], 'read by id' => [false, 50], 'left for the next run' => [false, 0]]);
+
+it('does not clear the failure of another link by reading the entity with the old one', function () {
+    ($this->have)(['1' => ['rev' => 'r1'], '2' => []]);
+    $this->source->pages = [['1']];
+    $this->poller->poll($this->scope);
+    $this->source->links['1'] = '2';
+    $this->poller->poll($this->scope);
+
+    // No list names it any more, and it is due.
+    $this->source->pages = [[]];
+    Carbon::setTestNow('2027-01-20 10:06:00');
+    $result = $this->poller->poll($this->scope);
+    expect($result->reads)->toBe(1)->and($result->failed)->toBe(1)->and(($this->record)('1')->failure)->toBe('invalid_answer')
+        ->and(fn () => $this->poller->recheck(afinaZohoInvoice('1')))->toThrow(ReconciliationException::class)
+        ->and(($this->record)('1')->failure)->toBe('invalid_answer');
+
+    // A source that does not know the link leaves the one of the record.
+    unset($this->source->links['1']);
+    expect($this->poller->recheck(afinaZohoInvoice('1'))->outcome)->toBe(ObserveResult::SAME);
+});
+
 it('only records: a comparison and a decision make no event, delivery, job, operation or call that writes', function () {
     $counts = static fn () => array_map(static fn (string $table) => DB::table($table)->count(), ['afina_events', 'afina_deliveries', 'afina_operations', 'afina_jobs', 'afina_wake_signals']);
     $before = $counts();

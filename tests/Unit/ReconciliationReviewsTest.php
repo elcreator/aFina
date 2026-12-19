@@ -87,6 +87,14 @@ it('closes the case when a reading finds the repair, and keeps it when the readi
     expect($this->reviews->openCount())->toBe(0);
 });
 
+it('keeps the case when the entity is linked to another local one now', function () {
+    ($this->edit)(['total' => '130']);
+    $id = $this->reviews->open(1)[0]->id;
+    $this->source->links['1'] = '77';
+
+    expect(fn () => $this->reviews->resolveWith($id, 'recheck', 'm', ''))->toThrow(ReviewException::class, 'linked to')->and($this->reviews->openCount())->toBe(1);
+});
+
 it('offers only another reading for what cannot be read, and nothing without the package', function () {
     ($this->edit)(['total' => new Unavailable()]);
     $item = $this->reviews->open(1)[0];

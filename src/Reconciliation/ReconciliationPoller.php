@@ -67,12 +67,17 @@ final class ReconciliationPoller
 
         $this->list($source, $scope, $maxPages, $result, $run, $go);
 
-        foreach ($run->readsLeft > 0 ? $this->due($scope, $staleDays, $run->readsLeft) : [] as $record) {
+        $due = $run->readsLeft > 0 ? $this->due($scope, $staleDays, $run->readsLeft) : [];
+        $links = null;
+
+        foreach ($due as $record) {
             if (!$go()) {
                 return $result;
             }
 
-            $this->read($source, $record->identity, $record->local, $result, $run);
+            // As in a page: a link that is another one now is reported, not read with the old one.
+            $links ??= $source->links(array_map(static fn (ReconciliationRecord $one) => $one->identity, $due));
+            $this->read($source, $record->identity, $links[$record->identity->stableId] ?? $record->local, $result, $run);
         }
 
         return $result;
@@ -82,12 +87,13 @@ final class ReconciliationPoller
      * Reads one entity by its id now and compares it, such as for an operator or after a repair in the service.
      *
      * @param Subject|null $local needed the first time only, when the source does not know the link
-     * @throws ReconciliationException UNKNOWN without a source for the provider, or a linked local entity
+     * @throws ReconciliationException UNKNOWN without a source for the provider, or a linked local entity; LINKED when
+     *         the record is linked to another one
      */
     public function recheck(EntityIdentity $identity, ?Subject $local = null): ObserveResult
     {
         $source = $this->source($identity->provider);
-        $local ??= $this->queries->find($identity)->local ?? $source->links([$identity])[$identity->stableId]
+        $local ??= $source->links([$identity])[$identity->stableId] ?? $this->queries->find($identity)->local
             ?? throw new ReconciliationException(ReconciliationException::UNKNOWN, 'The entity is not linked to a local one.');
 
         return $this->compare($source, $identity, $local, null, $this->reconciliation->token());
@@ -166,7 +172,7 @@ final class ReconciliationPoller
                 continue;
             }
 
-            if ($seen->revision !== null && $this->reconciliation->touch($identity, $schema, $seen->revision, static fn () => $source->readLocal($links[$stableId], $identity), $token)) {
+            if ($seen->revision !== null && $this->reconciliation->touch($identity, $schema, $seen->revision, $links[$stableId], static fn () => $source->readLocal($links[$stableId], $identity), $token)) {
                 $result->checked++;
                 continue;
             }
@@ -181,7 +187,8 @@ final class ReconciliationPoller
                 $this->read($source, $identity, $links[$stableId], $result, $run);
             } else {
                 // Left for the next run, so that the cursor can go on.
-                $this->guarded($source, $identity, $links[$stableId], fn () => $this->reconciliation->requestRecheck($identity, $links[$stableId]));
+                $refused = $this->guarded($source, $identity, $links[$stableId], fn () => $this->reconciliation->requestRecheck($identity, $links[$stableId]));
+                $result->failed += $refused === null ? 0 : 1;
             }
         }
 

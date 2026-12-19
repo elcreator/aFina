@@ -277,17 +277,19 @@ final class Reconciliation
      * A list shows the entity with the revision it had at the last reading, and the local side looks as it did then:
      * there is nothing to compare.
      *
+     * @param Subject $local the local entity the source links now; another one than the record's is left to observe()
      * @param \Closure(): Observation $readLocal asked only when the external side did not move
      * @return bool false when it has to be read all the same
      * @internal for ReconciliationPoller
      */
-    public function touch(EntityIdentity $identity, EntitySchema $schema, string $externalRevision, \Closure $readLocal, int $token): bool
+    public function touch(EntityIdentity $identity, EntitySchema $schema, string $externalRevision, Subject $local, \Closure $readLocal, int $token): bool
     {
         $query = fn () => $this->db()->table(ReconciliationQueries::RECORDS)->where(['identity_hash' => $identity->hash(), 'external_revision' => $externalRevision])
             ->where('log_id', '<=', $token)->whereNotNull('classification')->whereNull('recheck_at')->whereNull('write_key');
-        $known = $query()->value('local_observation_id');
+        $row = $query()->first();
+        $known = $row?->local_observation_id;
 
-        if ($known === null) {
+        if ($known === null || !self::linked($row, $local)) {
             return false;
         }
 
@@ -562,11 +564,16 @@ final class Reconciliation
             return $this->update($db, $row, ['local_source' => $local->source, 'local_type' => $local->entityType, 'local_id' => $local->entityId]);
         }
 
-        if ([$row->local_source, $row->local_type, (string) $row->local_id] !== [$local->source, $local->entityType, $local->entityId]) {
+        if (!self::linked($row, $local)) {
             throw new ReconciliationException(ReconciliationException::LINKED, "The entity is linked to {$row->local_type} {$row->local_id} already; resolve it explicitly.");
         }
 
         return $row;
+    }
+
+    private static function linked(object $row, Subject $local): bool
+    {
+        return [$row->local_source, $row->local_type, (string) $row->local_id] === [$local->source, $local->entityType, $local->entityId];
     }
 
     /**

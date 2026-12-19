@@ -95,7 +95,11 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
         }
 
         if ($action === self::RECHECK) {
-            $outcome = $this->poller->recheck($record->identity)->outcome;
+            try {
+                $outcome = $this->poller->recheck($record->identity)->outcome;
+            } catch (ReconciliationException $e) {
+                throw new ReviewException($e->getMessage(), 0, $e);
+            }
 
             if ($outcome === ObserveResult::UNREADABLE) {
                 throw new ReviewException('It could not be read now; it is tried again later.');
