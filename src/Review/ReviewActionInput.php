@@ -15,7 +15,7 @@ final readonly class ReviewActionInput
     public const MAX_OPTIONS = 50;
 
     /**
-     * @param string $key same form as a review action key
+     * @param string $key same form as a review action key, starting with a letter
      * @param string $type text|enum|date|bool
      * @param string $label a translation key of the package or plain text
      * @param list<string> $options the allowed values of an enum
@@ -33,6 +33,11 @@ final readonly class ReviewActionInput
     ) {
         if (!ReviewAction::validKey($key)) {
             throw new \InvalidArgumentException('A review action input key is 1 to ' . ReviewAction::MAX_KEY_BYTES . ' ASCII letters, digits, dots, dashes and underscores.');
+        }
+
+        // PHP turns a numeric array key into an integer, so such a field could not be told from a list.
+        if (!ctype_alpha($key[0])) {
+            throw new \InvalidArgumentException("The review action input key {$key} must start with a letter.");
         }
 
         if (!in_array($type, self::TYPES, true)) {

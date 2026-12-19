@@ -299,3 +299,7 @@ it('refuses enum options a submitted value could never match', function () {
 
     expect((new ReviewActionInput('channel', 'enum', 'Channel', false, ['a b', 'é']))->validate('a b'))->toBe('a b');
 });
+
+it('refuses input keys that do not start with a letter, which PHP could turn into a list', function (string $key) {
+    expect(fn () => new ReviewActionInput($key, 'text', 'L'))->toThrow(InvalidArgumentException::class, 'must start with a letter');
+})->with(['0', '12', '-5', '_note']);
