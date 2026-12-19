@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [guidance by country and registration](docs/guidance.md) beside settings. A package can put a provision,
+  what the software does and a made-up example beside a setting, in versions with first and last day, sources, limits, a question for
+  the accountant and the day to read the sources again. aFina ships the dates of invoices and corrections for VAT payers
+  in Slovakia (with the changes of 1 January 2027 and 1 July 2030) and in the Czech Republic. No accountant or tax
+  adviser has reviewed these texts, and the manager says so next to them. The owner states the registrations in
+  `guidance.registrations`; nothing is concluded from a language, a currency or a country alone. A case that is not
+  covered, overlaps, is out of its days or overdue is explained and goes to the accountant. Old versions stay available by
+  `id@version`. Reading guidance changes no setting and calls no service. The declaration `afina` (revision 2) lists the
+  provisions as requirements. For packages: `SettingHelp` takes `topics`, and `Guidance\GuidanceLibrary` their records.
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed

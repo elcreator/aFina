@@ -237,6 +237,14 @@ return [
         ],
     ],
 
+    // Guidance beside settings (docs/guidance.md). It changes no setting and decides no tax treatment.
+    'guidance' => [
+        // Where your company is registered and as what, as your accountant confirms it, for example
+        // ['jurisdiction' => 'SK', 'registration' => 'vat_payer']. List every registration. Empty: the manager says
+        // that it is not stated and shows what is available. It is never taken from a language, currency or address.
+        'registrations' => [],
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
