@@ -81,6 +81,10 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
 - **Deferral.** `JobOutcome::deferred($reason, $seconds)` runs the job again after that wait without spending an
   attempt, for a handler waiting on a lock held under someone else's lease.
 
+- **No handler.** A job whose type has no handler in this process (its package is switched off) is not taken by the
+  worker, and one claimed anyway waits through a deferral without spending an attempt. It stays queued and runs once
+  the handler is registered. Health (`afina.health`, Manager overview) lists them as `jobs_unhandled`, per type.
+
 The lease length and batch size are in the `jobs` section of `config/aFina.php`.
 
 ### Connector webhook receipts
