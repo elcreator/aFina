@@ -12,7 +12,8 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 4. Call the service through recoverable operations: [Operations with an external service](#operations-with-an-external-service).
 5. Remember what you created there: [Mappings](#mappings) and [External references](#external-references).
 6. Read orders: [Reading orders](#reading-orders).
-7. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
+8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
 
 ## Connection kinds of other packages
 
