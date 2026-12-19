@@ -18,27 +18,27 @@ final class ErrorCode
     /** `ShortClass: CODE: message` as subscribers write it; the code leads the message. */
     private const PATTERN = '/^(?:[A-Za-z]\w*: )?([A-Z][A-Z0-9_]{2,63}):/';
 
-    /** A code of upper-case words; only such a one is kept by {@see redact()}. */
-    private const WORDS = '/^((?:[A-Za-z]\w*: )?)([A-Z]+(?:_[A-Z]+)+):(?:\s|$)/';
-
     public static function of(?string $error): ?string
     {
         return $error !== null && preg_match(self::PATTERN, $error, $m) === 1 ? $m[1] : null;
     }
 
     /**
-     * {@see SecretMask::redact()} for an error with its code at the head: a long code looks like a token and would be
-     * masked too. Everything after it is masked as in any other text.
+     * {@see SecretMask::redact()} for an error that begins with its own code. A long code looks like a token and would be
+     * masked; it stays only when it is `$code`, which the subscriber named apart from the text. The text alone proves nothing.
+     *
+     * @param string $code as {@see DeliveryOutcome} or the `error_code` column has it, such as `acme.order_refused` for `ACME_ORDER_REFUSED`
      */
-    public static function redact(string $error, int $limit = 1000): string
+    public static function redact(string $error, string $code, int $limit = 1000): string
     {
         $text = SecretMask::redact($error, $limit);
+        $code = strtoupper(str_replace('.', '_', $code));
 
-        if (preg_match(self::WORDS, $error, $m) !== 1 || strlen($m[2]) > self::MAX || !str_starts_with($text, $m[1] . SecretMask::MASK . ':')) {
+        if (self::of($error) !== $code || !str_starts_with($text, ($head = substr($error, 0, (int) strpos($error, $code))) . SecretMask::MASK . ':')) {
             return $text;
         }
 
-        $text = $m[1] . $m[2] . substr($text, strlen($m[1] . SecretMask::MASK));
+        $text = $head . $code . substr($text, strlen($head . SecretMask::MASK));
 
         return strlen($text) > $limit ? mb_strcut($text, 0, max(0, $limit - 3), 'UTF-8') . '...' : $text;
     }
