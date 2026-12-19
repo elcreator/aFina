@@ -150,19 +150,106 @@ shop of an entity no list names is found by the export or by the next reading of
 ## Decisions
 
 Open differences are in the *Reviews* tab as *Differences to the accounting system*. An operator can have both sides read
-again or accept the difference.
+again or accept the difference. *Compare both sides* shows every field with what the shop and the service have now and
+what was agreed, the rows that differ one by one, and who decided what before.
 
-A package offers its own decisions with `Reconciliation::decide()`. It needs the revision the person saw; one revision
-takes one decision, and the next one is refused as stale.
+A decision counts for exactly what was shown. Each change of the entity is a new revision and the form names the one it
+was made for, so a page that was open before, and the same form sent twice, are refused. Before a difference is accepted
+both sides are read again; when one cannot be read, or is not any more as it was shown, nothing is decided.
+
+### Decisions of a package
+
+A source that also implements `OffersDecisions` adds to each review what the package can do about it:
+
+```php
+use Elcreator\aFina\Reconciliation\CaseAction;
+use Elcreator\aFina\Reconciliation\CaseOffer;
+use Elcreator\aFina\Reconciliation\Reconciliation;
+use Elcreator\aFina\Reconciliation\ReconciliationCase;
+use Elcreator\aFina\Review\ReviewActionInput;
+use Elcreator\aFina\Review\ReviewLink;
+use Elcreator\aFina\Security\Permissions;
+
+public function caseOffer(ReconciliationCase $case): CaseOffer
+{
+    $evidence = new ReviewActionInput('evidence', 'text', 'aExample::global.evidence');
+    $number = new ReviewActionInput('credit_note', 'text', 'aExample::global.credit_note', required: true);
+    $actions = [CaseAction::note('request_correction', 'aExample::global.ask', inputs: [$evidence])];
+
+    if ($case->code === Reconciliation::EXTERNAL_CHANGE) {
+        $actions[] = CaseAction::settle('correction_entered', 'aExample::global.entered', 'aExample::global.entered_confirm', [$number]);
+        $actions[] = CaseAction::write('restore_local', 'aExample::global.restore', 'aExample::global.restore_confirm', Permissions::MANAGE);
+    }
+
+    return new CaseOffer(
+        $actions,
+        links: [new ReviewLink('aExample::global.open_invoice', 'https://books.example.com/invoices/' . rawurlencode($case->record->identity->stableId))],
+        deadline: $this->deadlineOf($case),
+        consequence: 'aExample::global.not_exported',
+    );
+}
+```
+
+| Decision | What it does | Both sides read again first |
+|---|---|---|
+| `note()` | is kept in the history; the difference stays open and no write may rely on it | no |
+| `settle()` | the pair as just read becomes the agreed one and the review closes | yes |
+| `write()` | the difference stays open and the package may write for it | yes |
+
+- `caseOffer()` is asked for every review a page lists and again when a decision is sent. Read local data only. An action
+  it does not offer any more is refused. When it throws, only another reading is offered and the log names the error.
+- Taking a decision calls neither the package nor its service. The package finds it in its own export with
+  `ReconciliationQueries::decided('example', 'restore_local')`, with what the person entered in `decision['inputs']`,
+  checks it, reads both sides and passes the action to `beginWrite()`. That call refuses a note, and every decision whose
+  difference changed since. A decision stays listed until the difference changes or closes, or another decision replaces it;
+  a note replaces it too and so takes it back.
+- `write()` names a permission, and the others may. It is needed besides `afina_manage` and checked on the server. Use
+  `afina_refund` for what pays money back, and say in the confirmation what will be written or created.
+- `settle()` is not offered while a required value is unknown, and neither it nor `write()` while the entity cannot be read.
+- `accept: false` withholds the plain *Accept the difference*, such as where a decision has to say how it was booked.
+- aFina knows no deadline by itself. A `deadline` is a day as `YYYY-MM-DD`, shown as overdue once that day is over in UTC.
+  Neither it nor the consequence does anything.
+- Inputs are ids, codes and references of at most 500 characters, no personal data. One that looks like a credential,
+  such as 32 letters and digits in a row, is refused and not stored masked. An input `evidence` is kept as the evidence.
+- A link is an `http(s)` address without credentials, or a tab of the module such as `?tab=mappings&connection=...` where
+  a mapping is corrected.
+
+### Who sees and decides what
+
+| | Permission |
+|---|---|
+| Both sides with hidden texts as asterisks, amounts, who decided what and when | `afina_view` |
+| Reasons, evidence and inputs of decisions; taking a decision | `afina_manage` |
+| *Show personal values* | `afina_documents_view` |
+| A decision that names a permission | `afina_manage` and that one |
+
+*Show personal values* reads both sides once for that answer. Nothing of it is stored, only who asked is logged, and it is
+not offered to AI agents. Amounts, dates and texts marked `clear` are shown to everybody who may view aFina, so leave a
+text with bank or card details hidden.
+
+### Without reviews
+
+A package can also record a decision with `Reconciliation::decide()`. It needs the revision the person saw; one revision
+takes one decision, and the next one is refused as stale. This call reads nothing again.
 
 - With `settles: true` the pair as last read becomes the agreed one. What could not be read stays unknown, and a change
   of the shop that the review did not show is still one to export.
 - With `settles: false` the difference stays open and the decision stands on it until it changes. A package that is to
-  restore its own version passes the action to `beginWrite()`, which refuses any other.
+  restore its own version passes the action to `beginWrite()`, which refuses any other. `writes: false` lets no write rely
+  on it.
 
 An accepted difference is kept from the next export too. When the shop changes after it, writing the new version would
 undo what was accepted, so the entity is not `writable()` and a person is asked again. A pair the package itself vouched
 for with `agree()` or `finishWrite()`, such as one rounded by the service, is no accepted difference and does not ask.
+
+### What is not covered
+
+- aFina offers the frame. Linking, allocating, correcting a mapping or restoring a version exist only where a package offers
+  them, and its export does the work.
+- Rows have no id. Equal ones are put together and the others by likeness, up to 100 of each side, so a pair shown side by
+  side may be two different lines. At most 100 differing rows are shown. The comparison itself does not depend on it.
+- The agreed personal values are not kept, so they cannot be shown.
+- A deadline is shown in the tab only; the daily digest does not name it.
 
 `ReconciliationQueries` reads the records: `find()`, `ofLocal()` for all entities of an order, `shown()` for both sides and
 the agreed pair, and `history()` for every change with actor and reason. Observations, agreed pairs and history are only

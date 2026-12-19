@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: decisions of packages on [differences to the accounting system](docs/reconciliation.md#decisions-of-a-package). A
+  reconciliation source that implements `OffersDecisions` adds its own actions, links, a deadline and what follows to each
+  review. An action is a note, an agreement, or a decision its own export may write for; taking one writes nothing. An
+  action may need one more permission, such as `afina_refund`. A page compares both sides with the agreed pair, line by
+  line, with the history; personal values are read on request for managers with `afina_documents_view`.
+  A difference is accepted only after both sides were read again and are as shown. The id of such a review changes with
+  its entity, so a page opened before, and a form sent twice, are refused. Sources without the interface need no change.
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
