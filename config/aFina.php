@@ -214,6 +214,13 @@ return [
         'max_drift_percent' => 15,
     ],
 
+    // Accounting periods that packages report and check their postings against with Periods\PeriodRegistry.
+    'periods' => [
+        // How long an `open` answer of the accounting system is relied on. Older than this the period is unknown until
+        // the package asks again. A locked period stays locked until a newer answer says otherwise.
+        'open_valid_minutes' => 60,
+    ],
+
     // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,
     // aFinaEfaktura). Easier in the manager (Invoicing tab); an environment with rules there does not use these.
     // Rules per environment, the first match wins:

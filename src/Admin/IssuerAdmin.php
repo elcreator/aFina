@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Admin;
 
+use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
@@ -97,7 +98,8 @@ final class IssuerAdmin
 
     /**
      * One change of the rules. A rule with a mistake is refused. A change after which some buyers match no rule any
-     * more, or a rule is never reached, or that is too large to check for it, is refused once with UNCONFIRMED and saved with accept_warnings.
+     * more, or a rule is never reached, or that is too large to check for it, or that makes an address required
+     * with every order, is refused once with UNCONFIRMED and saved with accept_warnings.
      *
      * @param array<string, mixed> $a environment, action (IssuerRuleStore::ACTIONS), expected_revision, reason,
      *        accept_warnings; rule (number, for change, move and delete), position (for add and move), provider and the
@@ -297,7 +299,10 @@ final class IssuerAdmin
         $gaps = $before->errors !== [] ? [] : IssuerRuleCheck::gaps($after->rules, $single, $was);
         $waits = $before->errors !== [] || $gaps === null ? [] : IssuerRuleCheck::waits($after->rules, $was);
 
-        if ($unreached === [] && $unchecked === [] && $gaps === [] && $waits === []) {
+        // Cannot be undone, so it is said before and not only after.
+        $address = $environment === 'live' && $after->rules !== [] && $this->app->make(AddressRule::class)->awaitsIssuerRules();
+
+        if ($unreached === [] && $unchecked === [] && $gaps === [] && $waits === [] && !$address) {
             return;
         }
 
@@ -309,6 +314,7 @@ final class IssuerAdmin
                 'unreached' => array_map(static fn (int $i) => $i + 1, array_keys($unreached)),
                 'unchecked' => array_map(static fn (int $i) => $i + 1, array_values($unchecked)),
                 'empty' => $after->rules === [],
+                'address' => $address,
             ],
         ]);
     }

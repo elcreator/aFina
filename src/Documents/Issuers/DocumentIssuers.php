@@ -3,6 +3,9 @@
 namespace Elcreator\aFina\Documents\Issuers;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\AddressCheck;
+use Elcreator\aFina\Addresses\AddressRequests;
+use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Commerce\OrderSnapshot;
@@ -28,6 +31,10 @@ use Psr\Log\NullLogger;
  * else the only service there is. From then on rules, addresses, disabled connections and time change nothing; only
  * assign() does, while no document exists. An order nobody can be chosen for stays unresolved, one item in the
  * reviews, and is decided again at every later claim.
+ *
+ * Before all that, also before a legal duty, an order without a country never gets its first document, and while every
+ * order needs an address (AddressRule) none without the payer's complete one: it waits for a person
+ * (AddressRequests), whoever issues.
  */
 final class DocumentIssuers
 {
@@ -55,6 +62,8 @@ final class DocumentIssuers
         int $leaseSeconds = 300,
         ?LoggerInterface $logger = null,
         private ?string $connection = null,
+        private ?AddressRule $addressRule = null,
+        private ?AddressRequests $addressRequests = null,
     ) {
         $this->claimSeconds = max(self::MIN_CLAIM_SECONDS, 2 * $leaseSeconds);
         $this->logger = $logger ?? new NullLogger();
@@ -92,6 +101,13 @@ final class DocumentIssuers
         }
 
         $row = $this->row($identity);
+        $held = $this->withoutAddress($order, $identity, $provider, $row);
+
+        if ($held !== null) {
+            $this->addressRequests?->ask($identity, $held['missing'], AddressRequests::DOCUMENT);
+
+            return $this->decision($identity, $provider, $held);
+        }
 
         if ($row === null || $row->state !== IssuerAssignment::ASSIGNED) {
             $actor = mb_strcut(trim($actor) === '' ? $provider : trim($actor), 0, 64);
@@ -120,7 +136,8 @@ final class DocumentIssuers
 
         $row = $this->row($identity);
 
-        return $this->decision($identity, $provider, $row !== null && $row->state === IssuerAssignment::ASSIGNED ? (array) $row : $this->resolve($order, $identity));
+        return $this->decision($identity, $provider, $this->withoutAddress($order, $identity, $provider, $row)
+            ?? ($row !== null && $row->state === IssuerAssignment::ASSIGNED ? (array) $row : $this->resolve($order, $identity)));
     }
 
     /** The stored decision; null when no service asked yet. */
@@ -146,6 +163,7 @@ final class DocumentIssuers
      * @param bool $againstDuty the operator read the duty (IssuerAssignment::duty()) and still takes the order from the
      *        service that has to issue by law; without it that is refused
      * @throws IssuerException
+     * @throws \InvalidArgumentException for a bad operator id
      */
     public function assign(OrderIdentity $order, string $provider, string $actor, string $reason, bool $openOnly = false, bool $againstDuty = false): IssuerAssignment
     {
@@ -222,16 +240,22 @@ final class DocumentIssuers
             return $this->row($order);
         }, 3);
 
+        $this->decideAgain($order, $actor, $why);
+
+        return IssuerAssignment::fromRow($row);
+    }
+
+    /** Has the deliveries that wait for this order ask again, after an operator changed something about it. */
+    public function decideAgain(OrderIdentity $order, string $actor, string $why): void
+    {
         $this->wake($order->issuerSubject());
         // Those that waited longer than `delivery.park.max_days`: dead, but still listed under what they waited for.
         try {
             $this->deliveries->retryCode('PARKED_EXPIRED', $actor, $why, null, $order->issuerSubject());
         } catch (\Throwable $e) {
-            // The decision is stored; an operator can still retry the dead ones by that code.
+            // What changed is stored; an operator can still retry the dead ones by that code.
             $this->logger->warning('aFina could not queue the expired deliveries of an order again.', ['exception' => $e::class]);
         }
-
-        return IssuerAssignment::fromRow($row);
     }
 
     /**
@@ -296,6 +320,34 @@ final class DocumentIssuers
     public static function rulesSubject(string $environment): Subject
     {
         return Subject::of(['source' => 'afina', 'entity_type' => 'document_issuer_rules', 'entity_id' => $environment]);
+    }
+
+    /**
+     * Why the order gets no first document yet: its address. Null when nothing is missing, when it has a document
+     * already, and when the asking service will not issue for it anyway.
+     *
+     * @return array<string, mixed>|null an unresolved decision with the `missing` fields
+     */
+    private function withoutAddress(OrderSnapshot $order, OrderIdentity $identity, string $provider, ?object $row): ?array
+    {
+        $country = IssuerRules::facts($order)['country'];
+        $missing = $this->addressRule?->enforced() === true ? AddressCheck::missing($order->billingAddress) : ($country === null ? [AddressCheck::COUNTRY] : []);
+
+        if ($missing === [] || ($row !== null && $row->state === IssuerAssignment::ASSIGNED && $row->provider !== $provider)) {
+            return null;
+        }
+
+        try {
+            if ($this->holders($identity) !== [] || !$this->ask($provider, fn () => $this->registry->get($provider)->issuesIn($identity->environment))) {
+                return null;
+            }
+        } catch (IssuerException $e) {
+            return ['missing' => [], 'country' => $country] + self::unresolved(IssuerDecision::CHECK_FAILED, $e->getMessage());
+        }
+
+        return ['missing' => $missing, 'country' => $country] + (in_array(AddressCheck::COUNTRY, $missing, true)
+            ? self::unresolved(IssuerDecision::NO_COUNTRY, 'The order does not say the country of the buyer.')
+            : self::unresolved(IssuerDecision::NO_ADDRESS, 'The address of the buyer is not complete; it lacks: ' . implode(', ', $missing) . '.'));
     }
 
     /**

@@ -147,7 +147,7 @@ it('runs a delivery again that waited longer than the park limit for the decisio
 it('decides waiting orders by new rules after the next check, once per change', function () {
     ($this->pay)();
     ($this->work)();
-    $command = fn (array $options = []) => afinaRunCommand(new DocumentIssuersCommand(), $options, $this->issuers, $this->app->make(IssuerRegistry::class));
+    $command = fn (array $options = []) => afinaRunCommand(new DocumentIssuersCommand(), $options, $this->issuers, $this->app->make(IssuerRegistry::class), afinaAddressDuty($this->issuers));
     $command();
     ($this->work)();
 
@@ -170,7 +170,7 @@ it('decides waiting orders by new rules after the next check, once per change', 
 it('decides waiting orders again when a service is disabled, and reports wrong rules', function () {
     ($this->pay)();
     ($this->work)();
-    $command = fn () => afinaRunCommand(new DocumentIssuersCommand(), [], $this->issuers, $this->app->make(IssuerRegistry::class));
+    $command = fn () => afinaRunCommand(new DocumentIssuersCommand(), [], $this->issuers, $this->app->make(IssuerRegistry::class), afinaAddressDuty($this->issuers));
     $command();
     $this->fakes['zoho']->issues = false;
     $command();

@@ -24,6 +24,9 @@
         @foreach($warnings['unreached'] as $n)
             <p>{{ $ui->t('ui_issuer_warn_unreached', ['n' => $n]) }}</p>
         @endforeach
+        @if($warnings['address'])
+            <p>{{ $ui->t('ui_issuer_warn_address') }}</p>
+        @endif
         @if($warnings['unchecked'] !== [])
             <p>{{ $ui->t('ui_issuer_warn_rules_unchecked', ['n' => implode(', ', $warnings['unchecked'])]) }}</p>
         @endif

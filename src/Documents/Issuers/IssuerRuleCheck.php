@@ -147,8 +147,8 @@ final class IssuerRuleCheck
      */
     public static function waits(array $rules, array $before): array
     {
-        // With any rule an order needs a country, without rules the only service gets it without one.
-        $out = $rules !== [] && $before['rules'] === [] && $before['single'] ? ['country'] : [];
+        // Without a country an order waits whatever the rules say.
+        $out = [];
         $dimensions = self::dimensions([...$rules, ...$before['rules']], false);
 
         foreach (['delivery_country', 'buyer', 'domain'] as $field) {

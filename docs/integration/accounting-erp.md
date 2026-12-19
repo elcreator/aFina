@@ -15,7 +15,8 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
 8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
 9. Record the exchange rates of amounts in another currency: [Recording exchange rates](#recording-exchange-rates).
-10. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
+10. Check the period before you post: [Posting into open periods](#posting-into-open-periods).
+11. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 
@@ -826,6 +827,106 @@ $totals = new DocumentTotals(
 );
 ```
 
+## Posting into open periods
+
+Check each entry you write into a ledger with `Periods\PeriodRegistry` (see [Accounting periods](../accounting-periods.md)).
+It is optional: a connector that does not call it works as before.
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationRejectedException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\Periods\AccountingDate;
+use Elcreator\aFina\Periods\AccountingDates;
+use Elcreator\aFina\Periods\Ledger;
+use Elcreator\aFina\Periods\Period;
+use Elcreator\aFina\Periods\PeriodRegistry;
+use Elcreator\aFina\Periods\PostingPlan;
+use Elcreator\aFina\Periods\PostingRecord;
+
+$periods = app(PeriodRegistry::class);
+$order = Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId]);
+$ledger = new Ledger('zoho', 'live', entity: $organizationId, connectionId: $connection->id());
+
+// 1. Ask the accounting system, when it can tell. Without such a call report nothing: the period is then unknown.
+$askedAt = new DateTimeImmutable();                       // before the request
+$periods->report($ledger, Period::lockedThrough($api->lockDate()), $zone, 'zoho_transaction_lock', $askedAt);
+
+// 2. Plan the posting at every attempt, with the same event key and the same dates.
+$posting = $periods->plan(new PostingPlan(
+    ledger: $ledger,
+    eventKey: "credit_note:refund:{$refundId}",
+    purpose: 'credit_note',
+    dates: new AccountingDates(
+        issue: new AccountingDate($invoiceDate, $zone, 'zoho_invoice'),                 // as the source wrote it
+        posting: AccountingDate::ofInstant($event->occurred_at, $zone, 'shop_refund'),  // never the current time
+        correction: AccountingDate::ofInstant($event->occurred_at, $zone, 'shop_refund'),
+    ),
+    required: [AccountingDates::ISSUE],                   // a missing one waits; posting is always required
+    refusesLocked: true,                                  // only when the system is known to refuse by itself
+    adjustable: true,                                     // you can post it on another day, and the ledger's rules permit it
+    deadlines: [new DocumentDeadline('correct_by', $correctBy, $zone, $basis)],
+    documentId: $documentId,
+    orders: [$order],
+));
+
+// 3. Right before the write.
+$posting = $periods->begin($posting->id);
+
+if ($posting->done()) {
+    return DeliveryOutcome::succeeded(['id' => $posting->reference]);
+}
+
+if (!$posting->sending()) {                               // a decision or an opened period wakes it
+    return DeliveryOutcome::park($posting->reviewCode, 'The posting waits for its period.', $order->toArray());
+}
+
+// 4. Write under the key of the posting, on its day.
+$result = app(OperationRunner::class)->run(
+    new OperationRequest("zoho/post/{$posting->key}", OperationClass::NORMAL_WRITE, ['date' => $posting->postingDate->date], 'postings',
+        recovery: RecoveryStrategy::QUERY),
+    function ($op) use ($api, $posting) {
+        try {
+            return $api->createCreditNote($posting->postingDate->date, adjusts: $posting->adjusts(), key: $op->idempotencyKey);
+        } catch (PeriodLockedByProvider) {
+            throw new OperationRejectedException('PERIOD_REFUSED');
+        }
+    },
+    $findByKey,
+);
+
+// 5. Tell the outcome. Unknown: say nothing, the next attempt finds the same key.
+if ($result->succeeded()) {
+    $periods->posted($posting->id, $posting->key, $result->result['id']);
+} elseif ($result->state === OperationState::FAILED) {
+    str_contains((string) $result->error, 'PERIOD_REFUSED')
+        ? $periods->rejected($posting->id, $posting->key, 'PERIOD_REFUSED')   // the next attempt parks at step 3
+        : $periods->notPosted($posting->id, $posting->key, (string) $result->error);
+}
+```
+
+- **The posting day is stable.** Take it from the event or the source document. A day from the current time would differ
+  at a retry after midnight, and `plan()` refuses it with `PeriodException` and the reason `dates_changed`.
+- **Give only dates you have.** Leave the others out; do not fill one with another or with today. Missing dates can be
+  added by a later `plan()`.
+- **The zone is that of the books**, the same for the posting day and the report.
+- **`refusesLocked`** is a promise about the remote system. Leave it false while that is not verified: an unknown period
+  then asks a person instead of writing into closed books.
+- **`adjustable`** offers the operator a later day. The entry must then say that it adjusts an earlier one
+  (`adjusts()`), and the document keeps its legal dates.
+- **An entry handed to the accountant** comes back as `done()` with the status `PostingRecord::EXTERNAL`. Keep its
+  reference, for reconciliation; never post it.
+- **Two ledgers** locked by themselves, such as sales and VAT, are two `Ledger` objects and two postings.
+- In a transaction that also publishes an event, publish first. Make the remote call outside of any transaction.
+
 ## Reading orders
 
 Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
@@ -894,7 +995,7 @@ never guessed:
 - `deliveryRequired`: whether anything is shipped; `null` when the source cannot tell.
 - `shippingMethod` with the code `ShippingMethod::ELECTRONIC`: nothing is shipped and something is delivered
   electronically. `electronicReason` on a line says why (`ElectronicReason::ALL`: `gift_card`, `subscription`,
-  `digital`), also in a mixed order. The delivery country of such lines is `electronicCountry()`, the payer's. To tell a
+  `digital`), also in a mixed order. The delivery country of such lines is `electronicCountry()`, the payer's, also `electronic_delivery.country`. To tell a
   changed order, compare `lines` and `shipping_method` of `toArray()`, not `electronic_delivery`. See [Electronic
   delivery](../scommerce-adapter.md#electronic-delivery).
 - `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order
@@ -918,6 +1019,53 @@ fields](../scommerce-adapter.md#order-snapshot-fields). After upgrading to the r
 filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the payment method that has one gets one
 `OrderUpdated` on its next save, carrying the method. Other orders whose content is otherwise unchanged publish none.
 
+### What an event did to the order status
+
+`OrderUpdated` says that the order changed, not what changed. An order cancelled a month ago sends one too when its
+note is edited. Before an action you cannot take back, such as a credit note, ask `OrderStatusHistoryInterface`. aFina
+binds it on every site, also without a shop. Do not read the `afina_source_journal` table yourself.
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
+
+$history = $app->make(OrderStatusHistoryInterface::class);
+$cancelled = [6]; // the shop's own codes, from your settings
+
+$change = $history->change($event);
+
+if ($change->entered($cancelled) === true) {
+    // This event cancelled the order, at $change->at (UTC).
+} elseif ($change->entered($cancelled) === null) {
+    // Not known: leave it to a person.
+}
+
+// Without an event, e.g. in a reconcile; $order is an OrderSnapshot.
+$last = $history->lastEntered($order->source, $order->environment, $order->localId, $cancelled);
+```
+
+- `change(IntegrationEvent)` always returns an `OrderStatusChange`: `before` and `after` (the shop's own status
+  codes), `at`, `eventId`, `environment` and `revision`. It does not read the payload, so it works with a minimised
+  event.
+- `before` is `null` for the first change aFina recorded of an order. `before` and `after` are `null` after a subject
+  erasure. Every field is `null` for an event without a recorded change: one that is not about an order, or one from a
+  source that keeps no journal.
+- `entered($statuses)` is `true` when the change took the order from a status outside the list into it, `false` when it
+  did not, and `null` when that is not known. Do not treat `null` as `false`.
+- `lastEntered($source, $environment, $localId, $statuses)` returns the order's latest such change, or `null` when the
+  records do not show it. A change from one listed status to another does not count. The order may have left the
+  statuses since, so check its current status too. An erased change that could be a later one also gives `null`, not an
+  older cancellation. It looks at the newest 1,000 changes of the order.
+- `at` is when aFina recorded the change. For a write that only the scan sees, that is up to a minute or more after it,
+  and several changes between two scans are one change. Entries written before this interface existed hold only the
+  site's local time: their `at` can be an hour off when the clocks went back, and is off by the difference if the
+  site's time zone was changed since.
+- A soft-deleted order keeps its status: look at `deleted` in the snapshot.
+- Missing data never throws. A failing database does, so let the delivery retry.
+- Another order source gets both methods by writing its changes to the journal as the bundled adapter does
+  (`aggregate_key` `order:<local id>`, snapshots with `status`, the time in UTC in `recorded_at`), or by binding its own `OrderStatusHistoryInterface`.
+
 ## Reference
 
 - [Delivery to consumers](../delivery.md)
@@ -926,6 +1074,7 @@ filled. Handle `OrderUpdated` idempotently. Likewise an order stored before the 
 - [Document register](../legal-documents.md)
 - [Foreign exchange](../foreign-exchange.md)
 - [Taxes](../taxes.md)
+- [Accounting periods](../accounting-periods.md)
 
 ## Video
 

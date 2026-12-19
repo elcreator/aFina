@@ -4,6 +4,7 @@ require_once __DIR__ . '/../manager.php';
 require_once __DIR__ . '/../issuers.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Commerce\NotFoundException;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
@@ -80,6 +81,25 @@ it('shows the tab without any issuing package, and when a package cannot say whe
     afinaIssuers();
     expect(($this->html)())->toContain('No package that issues invoices is installed.');
 });
+
+it('says before the first live rule is saved that every order will need an address', function (string $environment, bool $enforced, bool $before, bool $said) {
+    DB::table('afina_order_address_rule')->where('id', 1)->update(['enforced_at' => $enforced ? '2026-12-01 10:00:00' : null, 'before' => json_encode(['rules' => $before, 'connections' => []])]);
+    $fields = ['provider' => 'fakturoid', 'environment' => $environment, 'return' => 'environment=' . $environment];
+    $answer = ($this->rule)('add', $fields);
+
+    expect(str_contains((string) $answer->getContent(), 'every order needs the address of the buyer, and this cannot be switched off'))->toBe($said)
+        ->and($this->store->rules($environment)->rules)->toHaveCount($said ? 0 : 1);
+
+    if ($said) {
+        ($this->rule)('add', $fields + ['accept_warnings' => '1']);
+        expect($this->store->rules($environment)->rules)->toHaveCount(1);
+    }
+})->with([
+    'a shop without the rule' => ['live', false, false, true],
+    'test orders' => ['test', false, false, false],
+    'already required' => ['live', true, false, false],
+    'it had live rules before the update' => ['live', false, true, false],
+]);
 
 it('adds, changes, moves and deletes rules, each with who and why', function () {
     $added = ($this->rule)('add', ['provider' => 'fakturoid']);
@@ -168,9 +188,8 @@ it('asks before the first rule narrows what the only service got', function () {
     $this->fakes['fakturoid']->issues = false;
 
     expect(($this->rule)('add', ['provider' => 'efaktura', 'country' => 'SK'])->getStatusCode())->toBe(422)
-        // Also a rule for everybody: without rules an order needed no country.
-        ->and((string) ($this->rule)('add', ['provider' => 'efaktura'])->getContent())->toContain('that had a service so far: Country.')->not->toContain('No rule for orders')
-        ->and(($this->rule)('add', ['provider' => 'efaktura', 'accept_warnings' => '1'])->getStatusCode())->toBe(303);
+        // A rule for everybody changes nothing for them.
+        ->and(($this->rule)('add', ['provider' => 'efaktura'])->getStatusCode())->toBe(303);
 });
 
 it('asks before it saves a list too large to check, and says so about the saved one', function () {
@@ -187,7 +206,7 @@ it('asks before it saves a list too large to check, and says so about the saved 
 });
 
 it('asks before it saves a rule too large to check, but not again for a change below it', function () {
-    $codes = implode(',', array_map(static fn (int $i) => chr(65 + intdiv($i, 26)) . chr(65 + $i % 26), range(0, 149)));
+    $codes = implode(',', array_slice(Countries::codes(), 0, 150));
     $wide = ['provider' => 'efaktura', 'country' => $codes, 'delivery_country' => $codes];
     ($this->rule)('add', ['provider' => 'efaktura', 'currency' => 'EUR']);
     $refused = ($this->rule)('add', $wide);

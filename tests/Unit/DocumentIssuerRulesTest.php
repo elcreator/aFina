@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../documents.php';
 require_once __DIR__ . '/../issuers.php';
 
+use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleCheck;
@@ -208,12 +209,12 @@ it('finds the missing facts that make orders wait which had a service', function
         'it waited before too' => [[$domain, $buyer, $all], [$domain, $all], ['buyer']],
         'nobody had them' => [[$domain], [], []],
         'the delivery country' => [[['match' => ['delivery_country' => '*'], 'provider' => 'zoho']], [$all], ['delivery_country']],
-        'the first rule of the only service' => [[$all], [], ['country'], true],
+        'the first rule of the only service' => [[$all], [], [], true],
     ];
 });
 
 it('never calls a list fine that is too large to check', function () {
-    $codes = array_map(static fn (int $i) => chr(65 + intdiv($i, 26)) . chr(65 + $i % 26), range(0, 149));
+    $codes = array_slice(Countries::codes(), 0, 150);
     $wide = ['match' => ['country' => $codes, 'delivery_country' => $codes], 'provider' => 'zoho'];
     $many = afinaReadRules(...afinaManyIssuerRules('zoho'));
 
