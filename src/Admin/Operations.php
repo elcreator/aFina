@@ -1364,7 +1364,7 @@ final class Operations
      */
     private static function actionInputs(ReviewAction $action, mixed $given): array
     {
-        if (!is_array($given)) {
+        if (!is_array($given) || ($given !== [] && array_is_list($given))) {
             throw AdminFailure::invalid('inputs', 'inputs is an object of field values by key.');
         }
 

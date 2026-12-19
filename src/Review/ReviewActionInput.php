@@ -47,6 +47,12 @@ final readonly class ReviewActionInput
             if ($options === [] || count($options) > self::MAX_OPTIONS || array_filter($options, static fn ($o) => !is_string($o) || $o === '') !== []) {
                 throw new \InvalidArgumentException("The enum input {$key} needs 1 to " . self::MAX_OPTIONS . ' non-empty string options.');
             }
+
+            foreach ($options as $option) {
+                if (trim($option) !== $option || preg_match('/[\x00-\x1F\x7F]/', $option) === 1 || !mb_check_encoding($option, 'UTF-8')) {
+                    throw new \InvalidArgumentException("The enum input {$key} has an option with surrounding spaces or control characters, which a submitted value could never match.");
+                }
+            }
         } elseif ($options !== []) {
             throw new \InvalidArgumentException("Only an enum input takes options ({$key}).");
         }

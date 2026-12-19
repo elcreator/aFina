@@ -271,3 +271,31 @@ it('still refuses a required field of only spaces', function () {
 
     expect($e?->extra['errors'])->toHaveKey('inputs.channel');
 });
+
+it('refuses a malformed inputs shape from the manager form before the source is called', function () {
+    foreach ([['channel' => ['post'], 'agreed_on' => '2026-12-10'], $this->good + ['note' => ['x']], $this->good + ['bad' => ['x']], ['post'], 'x'] as $inputs) {
+        afinaManagerPost('reviewAct', $this->base + ['inputs' => $inputs]);
+    }
+
+    expect($this->source->calls)->toBe([]);
+
+    $ops = afinaMcpOps();
+    $bad = fn ($inputs) => afinaInputFailure(fn () => $ops->reviewAct(['inputs' => $inputs] + $this->base));
+
+    expect($bad(['post'])?->extra['errors'])->toHaveKey('inputs')
+        ->and($bad(['consent' => ['1']] + $this->good)?->extra['errors'])->toHaveKey('inputs.consent')
+        ->and($this->source->calls)->toBe([]);
+
+    $this->source->open = true;
+    afinaManagerPost('reviewAct', ['action' => 'plain'] + $this->base);
+
+    expect(end($this->source->calls)[1])->toBe('1');
+});
+
+it('refuses enum options a submitted value could never match', function () {
+    foreach ([' post', 'post ', ' ', "po\tst", "a\nb"] as $option) {
+        expect(fn () => new ReviewActionInput('channel', 'enum', 'Channel', false, ['email', $option]))->toThrow(InvalidArgumentException::class);
+    }
+
+    expect((new ReviewActionInput('channel', 'enum', 'Channel', false, ['a b', 'é']))->validate('a b'))->toBe('a b');
+});
