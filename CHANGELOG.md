@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
+  shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for
+  connectors. Reading it changes no setting.
 - Added: a package can tell the event that cancelled an order from a later edit of a cancelled order.
   `Commerce\OrderStatusHistoryInterface::change($event)` gives the order status before and after the event's change and
   its time in UTC, and `lastEntered()` the order's last change into a list of statuses. Unknown is `null`. Events do not
