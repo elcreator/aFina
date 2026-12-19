@@ -12,6 +12,8 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
+use Elcreator\aFina\Reconciliation\UnlinkedEntities;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
@@ -36,6 +38,9 @@ use Illuminate\Support\Str;
  * different-content conflict. Crypto-shredding was not chosen: payloads are stored in clear
  * (nothing encrypts per subject yet), and it would leave undecryptable rows that still hash
  * personal data. Erased identifiers are remembered as hashes; ExternalReferenceRepository refuses them.
+ *
+ * A reconciliation record of the subject itself, such as its customer in an accounting service, is deleted with its
+ * history; the one of a document or order stays, since it holds personal texts as keyed fingerprints only.
  *
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
@@ -77,7 +82,7 @@ final class SubjectData
         'documents' => ['id', ['recipient']],
     ];
 
-    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
+    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents', 'reconciliations'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
     public function __construct(
@@ -309,6 +314,7 @@ final class SubjectData
                 }
             })->get(),
             'documents' => $this->documents($db, $locals, $needles, $named),
+            'reconciliations' => collect($this->reconciliations($db, $subject, $locals, $externals)),
         ];
 
         $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
@@ -509,6 +515,20 @@ final class SubjectData
                 $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
             }
 
+            foreach (array_column($rows['reconciliations'], 'id') as $id) {
+                foreach ([ReconciliationQueries::OBSERVATIONS, ReconciliationQueries::BASELINES, ReconciliationQueries::LOG, ReconciliationQueries::REVIEWS] as $table) {
+                    $db->table($table)->where('reconciliation_id', $id)->delete();
+                }
+
+                $summary['reconciliations'] += $db->table(ReconciliationQueries::RECORDS)->where('id', $id)->delete();
+            }
+
+            $rows['unlinked'] = $this->unlinked($db, $subject, $rows);
+
+            if ($rows['unlinked'] !== []) {
+                $db->table(UnlinkedEntities::TABLE)->whereIn('id', array_column($rows['unlinked'], 'id'))->delete();
+            }
+
             $db->table('afina_erasures')->insert([
                 'id' => $erasureId, 'actor_id' => mb_substr($actorId, 0, 64), 'reason' => mb_substr($reason, 0, 255),
                 'summary' => json_encode($summary, JSON_THROW_ON_ERROR), 'needs_review' => json_encode($review, JSON_THROW_ON_ERROR), 'created_at' => $now,
@@ -522,7 +542,7 @@ final class SubjectData
             foreach (array_chunk($entries, 200) as $chunk) {
                 $db->table('afina_erasure_review')->insert($chunk);
             }
-            $this->erasures->remember($erasureId, $identifiers, $this->scopedExternals($subject, $rows));
+            $this->erasures->remember($erasureId, [...$identifiers, ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
 
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
@@ -754,19 +774,49 @@ final class SubjectData
      * or external ids (not a ref of another entity type that shares a local id), and receipts keyed by those ids.
      *
      * @param array<string, list<array<string, mixed>>> $rows
-     * @return list<array{0: string, 1: string}>
+     * @return array{0: list<array{0: string, 1: string}>, 1: list<array{0: string, 1: string}>} those nobody knows the
+     *         entity of, and those entities() has
      */
     private function scopedExternals(SubjectSelector $subject, array $rows): array
     {
-        $own = array_values(array_filter($rows['external_refs'], static fn (array $r) => in_array((string) $r['external_id'], $subject->externals, true)
-            || array_filter($subject->locals, static fn (array $l) => $l['type'] === (string) $r['local_type'] && $l['id'] === (string) $r['local_id']) !== []));
+        $own = $this->ownRefs($subject, $rows);
         $externals = [...$subject->externals, ...array_map(static fn (array $r) => (string) $r['external_id'], $own)];
 
-        return [
+        $known = [
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $own),
-            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
-                array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true))),
+            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['stable_id']], [...$rows['reconciliations'], ...$rows['unlinked']]),
         ];
+        $receipts = array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
+            array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true)));
+
+        return [array_values(array_filter($receipts, static fn (array $one) => !in_array($one, $known, true))), $known];
+    }
+
+    /**
+     * The external entities that are the subject itself, so that no reconciliation records them again. A reference does
+     * not know the organization, and not always the environment: it keeps the id out of every one it may mean.
+     *
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<string>
+     */
+    private function entities(SubjectSelector $subject, array $rows): array
+    {
+        return [
+            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['external_id'],
+                in_array($r['environment'], ['live', 'test'], true) ? $r['environment'] : null), $this->ownRefs($subject, $rows)),
+            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['stable_id'],
+                (string) $r['environment'], (string) $r['organization']), [...$rows['reconciliations'], ...$rows['unlinked']]),
+        ];
+    }
+
+    /**
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function ownRefs(SubjectSelector $subject, array $rows): array
+    {
+        return array_values(array_filter($rows['external_refs'], static fn (array $r) => in_array((string) $r['external_id'], $subject->externals, true)
+            || array_filter($subject->locals, static fn (array $l) => $l['type'] === (string) $r['local_type'] && $l['id'] === (string) $r['local_id']) !== []));
     }
 
     /**
@@ -802,6 +852,56 @@ final class SubjectData
         }
 
         return $query->get()->map(static fn ($r) => (array) $r)->all();
+    }
+
+    /**
+     * Reconciliation records of the subject itself, matched with its type like refs().
+     *
+     * @param list<array{0: string, 1: string, 2?: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals entity type null: any
+     * @return list<array<string, mixed>>
+     */
+    private function reconciliations(DbConnection $db, SubjectSelector $subject, array $locals, array $externals): array
+    {
+        if (($locals === [] && $externals === []) || !$db->getSchemaBuilder()->hasTable(ReconciliationQueries::RECORDS)) {
+            return [];
+        }
+
+        return $db->table(ReconciliationQueries::RECORDS)->where(function (Builder $q) use ($locals, $externals) {
+            foreach ($locals as $l) {
+                $q->orWhere(fn (Builder $q) => $q->where('local_type', $l[0])->where('local_id', $l[1])->when(($l[2] ?? '') !== '', fn (Builder $q) => $q->where('local_source', $l[2])));
+            }
+
+            foreach ($externals as [$type, $id]) {
+                $q->orWhere(fn (Builder $q) => $q->where('stable_id', $id)->when($type !== null, fn (Builder $q) => $q->where('entity_type', $type)));
+            }
+        })->when($subject->provider !== '', fn (Builder $q) => $q->where('provider', $subject->provider))->get()->map(static fn ($r) => (array) $r)->all();
+    }
+
+    /**
+     * Entities of the subject itself that wait for their local link: those it names, and those of its references.
+     *
+     * @param array<string, list<array<string, mixed>>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function unlinked(DbConnection $db, SubjectSelector $subject, array $rows): array
+    {
+        $own = $this->ownRefs($subject, $rows);
+        $records = array_column($rows['reconciliations'], 'identity_hash');
+
+        if (($own === [] && $records === [] && $subject->externals === []) || !$db->getSchemaBuilder()->hasTable(UnlinkedEntities::TABLE)) {
+            return [];
+        }
+
+        return $db->table(UnlinkedEntities::TABLE)->where(function (Builder $q) use ($subject, $own, $records) {
+            $q->whereIn('identity_hash', $records)->orWhere(fn (Builder $q) => $q->whereIn('stable_id', $subject->externals)
+                ->when($subject->provider !== '', fn (Builder $q) => $q->where('provider', $subject->provider)));
+
+            foreach ($own as $r) {
+                $q->orWhere(fn (Builder $q) => $q->where(['provider' => $r['provider'], 'connection_id' => $r['connection_id'], 'entity_type' => $r['entity_type'], 'stable_id' => $r['external_id']])
+                    ->when(in_array($r['environment'], ['live', 'test'], true), fn (Builder $q) => $q->where('environment', $r['environment'])));
+            }
+        })->get()->map(static fn ($r) => (array) $r)->all();
     }
 
     /**
