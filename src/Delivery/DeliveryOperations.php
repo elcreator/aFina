@@ -35,6 +35,7 @@ final class DeliveryOperations
     public const WAKE_PARKED = 'wake_parked';
     /** Recorded beside a wake that found matching deliveries running: `affected` is how many were marked. */
     public const WAKE_DEFERRED = 'wake_deferred';
+    public const REQUEUE_SKIPPED = 'requeue_skipped';
 
     /** Most parked deliveries one wakeParked() call makes due; a repeat takes the next ones. */
     public const WAKE_PARKED_BATCH = 500;
@@ -350,6 +351,40 @@ final class DeliveryOperations
             $subscriptions->consumers(),
             static fn (string $id) => $subscriptions->environment($id) === $environment && ($consumerId === null || $id === $consumerId),
         ));
+    }
+
+    /**
+     * Queues the deliveries of a subject's events again that ended without doing anything, with the receipt
+     * `['skipped' => $skipped]`: the reason they were skipped no longer holds. Joins the caller's transaction.
+     *
+     * @return int deliveries changed
+     * @internal for the kernel (Documents\Issuers\DocumentIssuers)
+     */
+    public function requeueSkipped(Subject $subject, string $skipped, string $actorId, string $reason): int
+    {
+        [$actorId, $reason] = self::operator($actorId, $reason);
+        $db = $this->db();
+
+        return $db->transaction(function () use ($db, $subject, $skipped, $actorId, $reason) {
+            $now = Carbon::now();
+            $ids = $db->table('afina_deliveries')->where('status', DeliveryStatus::SUCCEEDED)->where('remote_receipt->skipped', $skipped)
+                ->whereIn('event_id', static fn (Builder $q) => $q->select('event_id')->from('afina_events')
+                    ->where('source', $subject->source)->where('source_entity_type', $subject->entityType)->where('source_entity_id', $subject->entityId))
+                ->lockForUpdate()->pluck('id')->all();
+            $changed = 0;
+
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $changed += $db->table('afina_deliveries')->whereIn('id', $chunk)->where('status', DeliveryStatus::SUCCEEDED)
+                    ->update(self::requeued($now) + ['remote_receipt' => null, 'updated_at' => $now]);
+            }
+
+            if ($changed > 0) {
+                $this->record($db, '', '', self::REQUEUE_SKIPPED, DeliveryStatus::SUCCEEDED, $actorId, $reason, $now, $changed,
+                    self::scope(['subject' => $subject->key(), 'skipped' => $skipped]));
+            }
+
+            return $changed;
+        });
     }
 
     /**

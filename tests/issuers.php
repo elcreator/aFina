@@ -1,0 +1,114 @@
+<?php
+
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Commerce\OrderCustomer;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\PostalAddress;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuer;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
+use Elcreator\aFina\Documents\Issuers\IssuerHolding;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Illuminate\Container\Container;
+
+/** Document issuer wiring, required by the issuer test files. Demo values only. */
+
+/** A package that issues documents, with answers a test can change. */
+class AfinaFakeIssuer implements DocumentIssuer
+{
+    public bool $issues = true;
+    public ?IssuerAnswer $answer = null;
+    /** @var array<string, IssuerHolding> by order id */
+    public array $holdings = [];
+    /** Runs inside holds(), between the claim's read and its write. */
+    public ?Closure $meanwhile = null;
+
+    public function __construct(private string $provider)
+    {
+    }
+
+    public function provider(): string
+    {
+        return $this->provider;
+    }
+
+    public function label(): string
+    {
+        return ucfirst($this->provider);
+    }
+
+    public function issuesIn(string $environment): bool
+    {
+        return $this->issues;
+    }
+
+    public function accepts(OrderSnapshot $order): IssuerAnswer
+    {
+        return $this->answer ?? IssuerAnswer::yes();
+    }
+
+    public function holds(OrderIdentity $order): ?IssuerHolding
+    {
+        $meanwhile = $this->meanwhile;
+        $this->meanwhile = null;
+        $meanwhile !== null && $meanwhile();
+
+        return $this->holdings[$order->localId] ?? null;
+    }
+}
+
+/** The rules of both environments, changed by a test as a site changes its config. */
+final class AfinaIssuerRules
+{
+    public static mixed $rules = [];
+
+    public static function test(array ...$rules): void
+    {
+        self::$rules = ['test' => $rules];
+    }
+}
+
+/** @return array{0: DocumentIssuers, 1: array<string, AfinaFakeIssuer>} the service with these packages installed */
+function afinaIssuers(string ...$providers): array
+{
+    AfinaIssuerRules::$rules = [];
+    $registry = new IssuerRegistry();
+    $fakes = [];
+
+    foreach ($providers as $provider) {
+        $registry->register($fakes[$provider] = new AfinaFakeIssuer($provider));
+    }
+
+    $app = Container::getInstance();
+    $app->instance(IssuerRegistry::class, $registry);
+    $app->instance(DocumentIssuers::class, $issuers = afinaIssuersOn(null));
+
+    return [$issuers, $fakes];
+}
+
+/** The service on another database connection, as a second worker has it. */
+function afinaIssuersOn(?string $connection): DocumentIssuers
+{
+    return new DocumentIssuers(Container::getInstance()->make(IssuerRegistry::class), static fn () => AfinaIssuerRules::$rules, new DocumentQueries($connection),
+        new DeliveryOperations($connection), new CheckpointRepository($connection), connection: $connection);
+}
+
+/** A paid test order; `country` is the payer's and null leaves the address out. */
+function afinaIssuerOrder(string $id = '42', ?string $country = 'SK', string $buyer = OrderCustomer::PERSON, array $shipping = [],
+    ?bool $delivery = null, string $currency = 'EUR', ?string $domain = null, ?string $countryText = null, string $environment = 'test'): OrderSnapshot
+{
+    return new OrderSnapshot('scommerce', $id, null, 1, $environment, null, null, [], $shipping, 1, 2, '2027-01-15T09:00:00.000Z',
+        '2027-01-15T09:00:00.000Z', $currency, new Money(12300, $currency), [], false,
+        customer: new OrderCustomer($buyer),
+        billingAddress: $country === null && $countryText === null ? null : new PostalAddress(country: $country, countryText: $countryText ?? $country),
+        deliveryRequired: $delivery, domain: $domain);
+}
+
+function afinaIssuerIdentity(string $id = '42', string $environment = 'test'): OrderIdentity
+{
+    return new OrderIdentity($environment, 'scommerce', $id);
+}

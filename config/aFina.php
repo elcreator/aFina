@@ -216,6 +216,18 @@ return [
             'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],
             'CZ' => ['years' => 10, 'basis' => 'CZ 235/2004 Sb. § 35'],
         ],
+        // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,
+        // aFinaEfaktura). Rules per environment, the first match wins:
+        //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
+        //     ['provider' => 'fakturoid'],
+        // Fields: country (the payer's, else the delivery country), delivery_country, buyer (business or consumer),
+        // currency, domain; a value, a list or '*'. Not needed with one such package. See docs/document-issuers.md.
+        'issuers' => [
+            'rules' => [
+                'live' => [],
+                'test' => [],
+            ],
+        ],
         // Watching the deadlines packages record (`afina:documents:deadlines`, from the CMS scheduler). aFina
         // computes no deadline and never says one is legally right; the package gives the date and its basis.
         'deadlines' => [
