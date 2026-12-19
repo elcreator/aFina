@@ -101,7 +101,7 @@ final class FxRegistry
         $this->db()->transaction(function (DbConnection $db) use ($reviewId, $action, $actor, $reason, $rate) {
             $entryId = $db->table(FxQueries::REVIEWS)->where('id', $reviewId)->value('entry_id');
             $known = $entryId === null ? null : $db->table(FxQueries::ENTRIES)->where('id', $entryId)->first();
-            $targetId = $known?->settles_id ?? $known?->corrects_id;
+            $targetId = $known->settles_id ?? $known->corrects_id ?? null;
 
             if ($targetId !== null) {
                 $this->head($db, (int) $targetId);
@@ -140,7 +140,7 @@ final class FxRegistry
         $uuid = $entry->settles ?? $entry->corrects;
 
         if ($uuid === null) {
-            $id = $known?->settles_id ?? $known?->corrects_id;
+            $id = $known->settles_id ?? $known->corrects_id ?? null;
 
             return $id === null ? null : $this->head($db, (int) $id);
         }

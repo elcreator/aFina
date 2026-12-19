@@ -78,24 +78,35 @@ final class FxQueries
         return $target === null ? null : FxDifference::between($this->current($this->db(), $head), $this->current($this->db(), $target), self::before($this->db(), $head));
     }
 
-    /** @internal how much of its target the parts linked before this one settled, in minor units of the target's currency */
-    public static function before(DbConnection $db, object $head): int
+    /**
+     * How much of its target the parts linked before this one settled, in minor units of the target's currency.
+     *
+     * @internal
+     * @param bool $lock a locking read: within the registry's transaction an older snapshot could miss a sibling
+     */
+    public static function before(DbConnection $db, object $head, bool $lock = false): int
     {
-        return (int) $db->table(self::ENTRIES)->where('settles_id', $head->settles_id)->where('settles_seq', '<', (int) $head->settles_seq)->sum('applied_minor');
+        return (int) $db->table(self::ENTRIES)->where('settles_id', $head->settles_id)->where('settles_seq', '<', (int) $head->settles_seq)
+            ->when($lock, static fn ($q) => $q->sharedLock())->pluck('applied_minor')->sum();
+    }
+
+    /**
+     * @internal
+     * @param bool $lock see before()
+     */
+    public function current(DbConnection $db, object $head, bool $lock = false): FxRecord
+    {
+        return $this->hydrate($head, $db->table(self::REVISIONS)->where('entry_id', $head->id)->where('revision', $head->current_revision)
+            ->when($lock, static fn ($q) => $q->sharedLock())->first(), $db, $lock);
     }
 
     /** @internal */
-    public function current(DbConnection $db, object $head): FxRecord
-    {
-        return $this->hydrate($head, $db->table(self::REVISIONS)->where('entry_id', $head->id)->where('revision', $head->current_revision)->first(), $db);
-    }
-
-    /** @internal */
-    public function hydrate(object $head, object $row, ?DbConnection $db = null): FxRecord
+    public function hydrate(object $head, object $row, ?DbConnection $db = null, bool $lock = false): FxRecord
     {
         $data = json_decode((string) $row->data, true, 16, JSON_THROW_ON_ERROR);
         $money = static fn (string $key): ?Money => isset($data[$key]) ? Money::fromArray($data[$key]) : null;
-        $uuid = fn (?int $id): ?string => $id === null ? null : (string) ($db ?? $this->db())->table(self::ENTRIES)->where('id', $id)->value('uuid');
+        $uuid = fn (?int $id): ?string => $id === null ? null : (string) ($db ?? $this->db())->table(self::ENTRIES)->where('id', $id)
+            ->when($lock, static fn ($q) => $q->sharedLock())->value('uuid');
         $original = Money::fromArray($data['original']);
         $current = $row->status === FxRecord::CURRENT;
 
