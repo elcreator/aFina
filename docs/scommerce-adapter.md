@@ -119,7 +119,9 @@ or `"8.5"`.
   exactly one `OrderUpdated` the next time it is mapped (see **Upgrading** below).
   `requires_shipping` and `tracks_inventory` are `true` on lines stored without these keys (orders created by an sCommerce older than 1.4.2).
 
-None of these fields is personal data. Consumer minimisation policies are not widened automatically. The content
+None of these fields is personal data, except that an `exemption` of a tax component has a free `reason` and an
+`evidence` reference: a consumer in `full` mode, or with an allowlist that names them, gets both, so the shop must write no
+buyer name or id there. Consumer minimisation policies are not widened automatically. The content
 fingerprint now covers these fields. An order stored before them, whose content is otherwise unchanged, takes the new
 fingerprint on its next ingest without a revision or an event, unless it has a payment method (see **Payment
 method** below) or carries line `gtin`, `totals.discount_net` or `shipping_method`.

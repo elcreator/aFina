@@ -85,10 +85,11 @@ fingerprint and content hash, and connectors that do not read them work as befor
 single rate. An order publishes one `OrderUpdated` when components first appear in it.
 
 An issued document stays as it was recorded. A package that begins to send the tax detail, or ceases to, can repeat
-the report of an older document: the rest must be the same, and the recorded detail is neither added nor removed.
+the report of an older document: the rest must be the same, and the recorded detail is neither added nor removed. `DocumentResult::$document` shows what is recorded.
 
 ## Personal data
 
-Write no buyer name or id into an exemption. On documents, `reason` and `evidence` are shown only with
+Write no buyer name or id into an exemption: an order carries it to every consumer that may read the order's lines
+or totals. On documents, `reason` and `evidence` are shown only with
 `afina_documents_view`; lists for others and for agents name them under `hidden`. They stay with the document after an
 erasure, as the rest of its totals does.

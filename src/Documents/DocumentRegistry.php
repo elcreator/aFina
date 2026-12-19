@@ -79,7 +79,7 @@ final class DocumentRegistry
                     throw new DocumentConflictException(self::contentDiff($issued, $change),
                         "Document {$change->provider}:{$change->externalId} is issued with other content; record a correcting document that links it instead.");
                 }
-                // Else what was issued stays as it was recorded, with or without the tax detail.
+                // Else what was issued stays as it was recorded: newly reported tax detail is not stored, the result shows the recorded totals.
             }
 
             $wakes = [];

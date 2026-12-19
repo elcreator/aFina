@@ -2,8 +2,8 @@
 
 namespace Elcreator\aFina\Tax;
 
+use Brick\Math\BigInteger;
 use Brick\Math\BigRational;
-use Brick\Math\RoundingMode;
 use Elcreator\aFina\Events\Money;
 
 /**
@@ -99,9 +99,8 @@ final class TaxMath
 
         foreach ($weights as $i => $weight) {
             $exact = $weight->multipliedBy(abs($total->amount_minor))->dividedBy($sum);
-            $floor = $exact->toScale(0, RoundingMode::FLOOR);
-            $shares[$i] = $floor->toInt();
-            $rests[$i] = $exact->minus($floor);
+            $shares[$i] = self::floor($exact->getNumerator(), $exact->getDenominator());
+            $rests[$i] = $exact->minus($shares[$i]);
             $left -= $shares[$i];
         }
 
@@ -126,6 +125,16 @@ final class TaxMath
 
     private static function round(BigRational $value): int
     {
-        return $value->toScale(0, RoundingMode::HALF_UP)->toInt();
+        $half = self::floor($value->getNumerator()->abs()->multipliedBy(2)->plus($value->getDenominator()), $value->getDenominator()->multipliedBy(2));
+
+        return $value->isNegative() ? -$half : $half;
+    }
+
+    /** @param BigInteger $den more than zero */
+    private static function floor(BigInteger $num, BigInteger $den): int
+    {
+        [$quotient, $rest] = $num->quotientAndRemainder($den);
+
+        return ($rest->isNegative() ? $quotient->minus(1) : $quotient)->toInt();
     }
 }

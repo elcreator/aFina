@@ -163,7 +163,7 @@ final readonly class TaxComponent
 
     public function currency(): ?string
     {
-        return $this->amount?->currency ?? $this->basis?->currency;
+        return ($this->amount ?? $this->basis)?->currency;
     }
 
     /**

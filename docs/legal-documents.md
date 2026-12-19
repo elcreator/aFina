@@ -12,6 +12,8 @@ issuing package reports and refuses to let issued evidence change. See
   refused with `DocumentConflictException`; so is a second original file or another value of a provider identifier.
   A correction or cancellation is a new document linked to the original (`corrects`, `cancels`); only a draft may
   change.
+  One exception: a repeated report that differs only by having [tax detail](taxes.md#data-recorded-before) the recorded
+  one lacks, or lacking what it has, is accepted and changes nothing. The recorded detail stays as it was.
 - **Numbering belongs to the issuer.** The legal number is stored with the issuer id, jurisdiction and series, unique
   per environment, issuer and series, apart from the order number, the issuing system's id and the ids other systems
   give it (`ksef_number`, `peppol_message_id`, `payment_reference`), which are set once per key.
