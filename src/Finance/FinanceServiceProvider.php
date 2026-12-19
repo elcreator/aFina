@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Finance;
 
 use Elcreator\aFina\aFinaServiceProvider;
+use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Console\Schedules;
@@ -96,6 +97,7 @@ class FinanceServiceProvider extends ServiceProvider
         $this->app->afterResolving(ConnectionSources::class, static fn (ConnectionSources $sources, $app) => $sources->add(
             new FinanceConnectionSource($app->make(ProviderRegistry::class), static fn () => $app->make(ConnectionTester::class)),
         ));
+        $this->callAfterResolving(CapabilityRegistry::class, static fn (CapabilityRegistry $registry) => $registry->register(FinanceCapabilities::PROVIDER, FinanceCapabilities::declaration(...)));
         $this->app->singleton(InternalPayments::class);
         $this->app->singleton(PaymentRefunder::class, static fn ($app) => new PaymentRefunder(
             $app->make(ConnectionRepository::class),

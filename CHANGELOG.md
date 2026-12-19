@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: accounting capabilities. A package can declare with `Capabilities\CapabilityRegistry` what it does for
+  invoices, refunds, payments, taxes and other records, per transaction type, jurisdiction, kind of legal entity and
+  API edition: automated, assisted, external only, unsupported or unverified. A claim needs a source and a
+  reproducible test. The answer for a connection takes its status, settings and permissions into account, and
+  everything unknown is unverified. What a law asks for is kept apart. aFina's own lines are in [Accounting
+  capabilities](docs/accounting-capabilities.md). Optional: packages without a declaration work as before and show as
+  unverified. No migration, no new settings.
 - Added: an order with nothing to ship gets the delivery method *Electronically* (code `electronic`) instead of an empty
   one, with the reason on each electronic line: `gift_card`, `subscription` or `digital`. Products of the type Virtual
   are electronic; a Service is not, unless `scommerce.electronic_services` is on. Packages declare their lines with

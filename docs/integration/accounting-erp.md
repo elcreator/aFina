@@ -14,6 +14,7 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 6. Read orders: [Reading orders](#reading-orders).
 7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
 8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+9. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 

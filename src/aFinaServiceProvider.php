@@ -127,6 +127,12 @@ class aFinaServiceProvider extends ServiceProvider
             (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
             ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
         ));
+        $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {
+            $registry = new Capabilities\CapabilityRegistry();
+            $registry->register(Capabilities\KernelCapabilities::PROVIDER, Capabilities\KernelCapabilities::declaration(...));
+
+            return $registry;
+        });
         $this->app->singleton(ConnectionRepository::class);
         // Other packages add their kinds with afterResolving (Finance: payment providers).
         $this->app->singleton(ConnectionSources::class, static function ($app) {

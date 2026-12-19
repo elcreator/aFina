@@ -231,6 +231,7 @@ return [
         // How long a document is kept: `years` after the end of the calendar year of its legal issue date,
         // per jurisdiction (ISO country) or per jurisdiction and kind (`SK.fiscal_receipt`), else `default`.
         // `years` null keeps it with no end date. The basis is recorded on each document.
+        // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
             'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],

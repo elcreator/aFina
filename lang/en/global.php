@@ -651,4 +651,5 @@ return [
     'manual_method_cash' => 'Cash',
     'manual_method_card' => 'Card',
     'manual_method_cheque' => 'Cheque',
+    'capability_manual_route' => 'Until this is settled, do it in the accounting service itself or ask your accountant.',
 ];
