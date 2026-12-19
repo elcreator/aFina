@@ -367,6 +367,29 @@ it('refuses an amount changed to another currency without what it covers of the 
     expect(FxFindings::text($this->queries->find($settled->id)->applied))->toBe('100.00 USD')->and($this->queries->find($settled->id)->ready())->toBeTrue();
 });
 
+it('holds the settlements of an entry that was changed to another currency until they say what they cover', function () {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $first = $this->fx->record(afinaFxSettlement($invoice->id, ['applied' => afinaFxMoney('100', 'USD')]));
+    $change = ['original' => afinaFxMoney('120', 'CAD'), 'rate' => afinaFxRate('0.75', 'CAD')];
+    $this->fx->record(afinaFxInvoice($change));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+
+    expect(afinaFxCodes())->toBe([FxFindings::SETTLED_CURRENCY])
+        ->and($this->queries->find($first->id)->ready())->toBeFalse()
+        ->and($this->queries->difference($first->id))->toBeNull()
+        ->and(array_map(static fn ($action) => $action->key, $this->reviews->open(1)[0]->actions))->toBe([FxReviews::EXTERNAL]);
+
+    // The old currency's cents do not count for the next part.
+    $second = $this->fx->record(afinaFxSettlement($invoice->id, ['eventKey' => 'second', 'original' => afinaFxMoney('60', 'CAD'), 'value' => afinaFxMoney('46'), 'applied' => afinaFxMoney('60', 'CAD')]));
+    expect($second->ready())->toBeTrue()->and(FxFindings::text($this->queries->difference($second->id)->total))->toBe('1.00 EUR');
+
+    $this->fx->record(afinaFxSettlement($invoice->id, ['applied' => afinaFxMoney('60', 'CAD'), 'value' => afinaFxMoney('46')]));
+    $this->reviews->resolveWith($this->reviews->open(1)[0]->id, FxReviews::ACCEPT_CHANGE, 'manager:7', '');
+
+    expect(afinaFxCodes())->toBe([])->and($this->queries->find($first->id)->ready())->toBeTrue()
+        ->and(FxFindings::text($this->queries->difference($first->id)->total))->toBe('1.00 EUR');
+});
+
 it('keeps a rate required that only a refused or replaced report asked for', function (bool $refused) {
     $this->fx->record(afinaFxInvoice(['rate' => null]));
     $this->fx->record(afinaFxInvoice(['value' => afinaFxMoney('91'), 'rate' => null, 'rateRequired' => true]));

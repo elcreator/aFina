@@ -17,6 +17,8 @@ use Elcreator\aFina\Console\ConnectionsSyncCommand;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Console\DeliveriesCommand;
 use Elcreator\aFina\Console\DocumentDeadlinesCommand;
+use Elcreator\aFina\Console\DocumentIssuerCommand;
+use Elcreator\aFina\Console\DocumentIssuersCommand;
 use Elcreator\aFina\Console\JobsDrainCommand;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Console\SubjectEraseCommand;
@@ -36,6 +38,9 @@ use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentRetention;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\IssuerReviews;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Facts\CanonicalFactRegistry;
@@ -52,6 +57,7 @@ use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Operations\DatabaseOperationRunner;
 use Elcreator\aFina\Operations\OperationHandlers;
+use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationRegistry;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationSourceInterface;
@@ -115,6 +121,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
             ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
                 $app->bound('translator') ? $app->make('translator') : null)) : null);
+        // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
+        $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
         $this->app->bind(Review\ReviewDigest::class, static fn ($app) => new Review\ReviewDigest(
             $app->make(Review\ReviewSources::class),
@@ -124,6 +132,12 @@ class aFinaServiceProvider extends ServiceProvider
             (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
             ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
         ));
+        $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {
+            $registry = new Capabilities\CapabilityRegistry();
+            $registry->register(Capabilities\KernelCapabilities::PROVIDER, Capabilities\KernelCapabilities::declaration(...));
+
+            return $registry;
+        });
         $this->app->singleton(ConnectionRepository::class);
         // Other packages add their kinds with afterResolving (Finance: payment providers).
         $this->app->singleton(ConnectionSources::class, static function ($app) {
@@ -271,6 +285,7 @@ class aFinaServiceProvider extends ServiceProvider
         });
         $this->app->singleton(OperationRegistry::class);
         $this->app->singleton(OperationHandlers::class);
+        $this->app->singleton(OperationQueries::class);
         $this->app->alias(OperationRegistry::class, OperationSourceInterface::class);
 
         $this->app->singleton(CanonicalFactRegistry::class, DatabaseFactRegistry::class);
@@ -293,6 +308,18 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
             $app->make(Fx\FxQueries::class),
         ));
+        $this->app->singleton(IssuerRegistry::class);
+        $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
+            $app->make(IssuerRegistry::class),
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'),
+            $app->make(DocumentQueries::class),
+            $app->make(DeliveryOperations::class),
+            $app->make(CheckpointRepository::class),
+            max((int) $app['config']->get('cms.settings.' . self::NAME . '.delivery.lease_seconds', 300), (int) $app['config']->get('cms.settings.' . self::NAME . '.operations.lease_seconds', 300)),
+            self::logger($app),
+        ));
+        $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(IssuerReviews::KEY) === null
+            && $sources->add(new IssuerReviews($app->make(DocumentIssuers::class), $app->make(IssuerRegistry::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.documents', []),
             $app->make(EventPublisher::class),
@@ -354,10 +381,12 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
+            DocumentIssuersCommand::class, DocumentIssuerCommand::class,
             Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
+        Schedules::everyMinute($this->app, 'afina:documents:issuers');
         Schedules::every($this->app, 'afina:webhooks:purge-bodies', 60);
         Schedules::daily($this->app, 'afina:reviews:digest', (string) $this->app['config']->get('cms.settings.' . self::NAME . '.reviews.digest_at', '08:00'));
 

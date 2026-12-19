@@ -314,6 +314,13 @@ it('computes the end of retention from the legal issue date in the issuer zone, 
         ->and(afinaDocRegistry()->record(afinaDocInvoice(externalId: 'nodate', number: 'N1', dates: null))->document->retainUntil)->toBeNull();
 });
 
+it('keeps a Czech document to the end of the tenth year after its legal issue date', function () {
+    $document = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'cz', number: 'C1', jurisdiction: 'CZ', dates: new DocumentDates('Europe/Prague', issue: '2026-12-31')))->document;
+
+    expect($document->retainUntil)->toBe('2036-12-31')
+        ->and($document->retentionBasis)->toContain('235/2004');
+});
+
 it('keeps the document JSON Schema and the PHP contract in step', function () {
     $schema = json_decode((string) file_get_contents(afinaPath('resources/schemas/document-events.v1.json')), true, 512, JSON_THROW_ON_ERROR);
     $defs = $schema['$defs'];

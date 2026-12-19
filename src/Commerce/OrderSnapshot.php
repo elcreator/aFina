@@ -31,7 +31,8 @@ final readonly class OrderSnapshot
      * @param string|null $lang the source's language code of the order
      * @param string|null $domain the source's site or domain key of the order
      * @param PaymentMethod|null $paymentMethod the method the buyer chose; null when the source stored none
-     * @param ShippingMethod|null $shippingMethod the delivery method as a structured value; `shipping` stays the source's free fields
+     * @param ShippingMethod|null $shippingMethod the delivery method as a structured value; `shipping` stays the source's free fields. A derived
+     *        one (ShippingMethod::$derived) is in toArray()'s `electronic_delivery`, not in its `shipping_method`
      */
     public function __construct(
         public string $source,
@@ -78,7 +79,21 @@ final readonly class OrderSnapshot
             $this->domain, $this->paymentMethod, $this->shippingMethod);
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * The delivery country of the electronic lines: the payer's, whatever address the rest is shipped to. Null when
+     * no line is electronic or the order has no such country.
+     */
+    public function electronicCountry(): ?string
+    {
+        return $this->electronicDelivery() === null ? null : $this->billingAddress?->country;
+    }
+
+    /**
+     * `lines` and `shipping_method` hold what the order stores. `electronic_delivery`, present only when something is
+     * delivered electronically, also holds what aFina worked out for orders that store nothing about it.
+     *
+     * @return array<string, mixed>
+     */
     public function toArray(): array
     {
         return [
@@ -110,15 +125,40 @@ final readonly class OrderSnapshot
             'lang' => $this->lang,
             'domain' => $this->domain,
             'payment_method' => $this->paymentMethod?->toArray(),
-            'shipping_method' => $this->shippingMethod?->toArray(),
-        ];
+            'shipping_method' => $this->storedShippingMethod()?->toArray(),
+        ] + (($electronic = $this->electronicDelivery()) === null ? [] : ['electronic_delivery' => $electronic]);
     }
 
-    /** Content identity: ignores the revision and the touch time, so a no-op save is not a change. */
+    private function storedShippingMethod(): ?ShippingMethod
+    {
+        return $this->shippingMethod?->derived === true ? null : $this->shippingMethod;
+    }
+
+    /** @return array{method: array{code: string, name: ?string}|null, lines: list<array{line_key: string, reason: string}>}|null `method` is null when something else is shipped */
+    private function electronicDelivery(): ?array
+    {
+        $lines = [];
+
+        foreach ($this->lines as $line) {
+            if ($line->electronicReason !== null) {
+                $lines[] = ['line_key' => $line->lineKey, 'reason' => $line->electronicReason];
+            }
+        }
+
+        $method = $this->shippingMethod?->code === ShippingMethod::ELECTRONIC && $this->deliveryRequired !== true
+            ? ['code' => $this->shippingMethod->code, 'name' => $this->shippingMethod->name] : null;
+
+        return $lines === [] && $method === null ? null : ['method' => $method, 'lines' => $lines];
+    }
+
+    /**
+     * Content identity: ignores the revision and the touch time, so a no-op save is not a change, and
+     * `electronic_delivery`, whose derived part follows settings, translations and the catalogue, not the order.
+     */
     public function fingerprint(): string
     {
         $data = $this->toArray();
-        unset($data['revision'], $data['updated_at']);
+        unset($data['revision'], $data['updated_at'], $data['electronic_delivery']);
 
         return Jcs::hash($data);
     }
@@ -184,7 +224,7 @@ final readonly class OrderSnapshot
             }
         }
 
-        return $this->shippingMethod !== null || $this->totals?->discountNet !== null;
+        return $this->storedShippingMethod() !== null || $this->totals?->discountNet !== null;
     }
 
     private function hasTaxComponents(): bool
@@ -212,7 +252,7 @@ final readonly class OrderSnapshot
     private function withoutKeys(array $keys, array $lineKeys): array
     {
         // Every caller computes a fingerprint of a version before K51.
-        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', ...self::K51_KEYS, ...$keys]));
+        $data = array_diff_key($this->toArray(), array_flip(['revision', 'updated_at', 'electronic_delivery', ...self::K51_KEYS, ...$keys]));
 
         if (is_array($data['totals'] ?? null)) {
             $data['totals'] = array_diff_key($data['totals'], array_flip([...OrderTotals::K51_KEYS, ...OrderTotals::COMPONENT_KEYS]));

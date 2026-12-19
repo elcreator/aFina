@@ -399,13 +399,13 @@ final class DeliveryWorker
         }
 
         try {
-            $outcome = match (true) {
+            $outcome = CurrentDelivery::during($lease->deliveryId, static fn () => match (true) {
                 $lease->lane === DeliveryLane::HISTORY && $subscriber instanceof LaneSubscriberInterface => $subscriber->handleHistoryBatch([$view])[$view->event->event_id]
                     ?? DeliveryOutcome::retry('The subscriber returned no outcome for the event.'),
                 $subscriber instanceof ContextAwareSubscriberInterface => $subscriber->handleInContext($view, DeliveryContext::of($lease)),
                 $subscriber instanceof RecordSubscriberInterface => $subscriber->handleRecord($view),
                 default => $subscriber->handle($view->event),
-            };
+            });
         } catch (\Throwable $e) {
             $outcome = self::failure($e);
         }
