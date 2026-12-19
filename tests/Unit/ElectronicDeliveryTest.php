@@ -368,8 +368,18 @@ it('follows a repeated or edited order', function () {
         $snapshot = $mapper->snapshot($with($delivery));
         expect($snapshot->deliveryRequired)->toBeTrue()
             ->and($snapshot->shippingMethod)->toBeNull()
+            // The flat fields say the same.
+            ->and($snapshot->shipping)->toBe(['required' => true, 'cost' => 0])
             ->and($snapshot->toArray()['electronic_delivery'])->toBe(['method' => null, 'lines' => [['line_key' => '3:0', 'reason' => 'digital']]]);
     }
+
+    // The electronic line was replaced: only `delivery_info` still holds the mark.
+    $replaced = $mapper->snapshot(['products' => json_encode([afinaK86Line(1)])]
+        + afinaK86Row(['method' => 'electronic', 'title' => 'Electronically', 'required' => false, 'cost' => 0], []));
+
+    expect($replaced->deliveryRequired)->toBeTrue()
+        ->and($replaced->shippingMethod)->toBeNull()
+        ->and($replaced->shipping)->toBe(['required' => true, 'cost' => 0]);
 });
 
 it('lets a package mark the orders it creates itself', function () {

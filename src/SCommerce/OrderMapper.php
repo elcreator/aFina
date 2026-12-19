@@ -167,6 +167,11 @@ final class OrderMapper
             $shipping['required'] ??= false;
         }
 
+        // delivery() dropped aFina's mark because a line is shipped now: the flat fields must not contradict it.
+        if ($method === null && self::text($delivery['method'] ?? null) !== null) {
+            $shipping = ['required' => true] + array_diff_key($shipping, ['method' => 0, 'title' => 0, 'method_name' => 0]);
+        }
+
         $customer = $this->customer($user);
         $payment = self::json($row['payment_info'] ?? null);
 
