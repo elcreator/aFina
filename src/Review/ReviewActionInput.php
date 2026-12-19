@@ -2,7 +2,7 @@
 
 namespace Elcreator\aFina\Review;
 
-use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Delivery\Remedy;
 
 /**
  * One field an operator fills in before a review action runs (a channel, a date, a consent flag). The kernel only
@@ -135,10 +135,10 @@ final readonly class ReviewActionInput
         return [
             'key' => $this->key,
             'type' => $this->type,
-            'label' => SecretMask::redact($this->label, 200),
+            'label' => Remedy::shown($this->label, 200),
             'required' => $this->required,
             'options' => $this->options,
-            'help' => SecretMask::redact($this->help, 500),
+            'help' => Remedy::shown($this->help, 500),
             'max_length' => $this->maxLength,
         ];
     }

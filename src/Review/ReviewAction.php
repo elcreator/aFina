@@ -2,7 +2,7 @@
 
 namespace Elcreator\aFina\Review;
 
-use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Delivery\Remedy;
 
 /**
  * One decision an operator can take on a review (such as `duplicate` or `both_real`), shown as its own button.
@@ -94,7 +94,7 @@ final readonly class ReviewAction
     /** @return array{key: string, label: string, confirm: string, needs_confirm: bool, inputs?: list<array<string, mixed>>} */
     public function toArray(): array
     {
-        $row = ['key' => $this->key, 'label' => SecretMask::redact($this->label, 200), 'confirm' => SecretMask::redact($this->confirm, 500), 'needs_confirm' => $this->needsConfirm];
+        $row = ['key' => $this->key, 'label' => Remedy::shown($this->label, 200), 'confirm' => Remedy::shown($this->confirm, 500), 'needs_confirm' => $this->needsConfirm];
 
         if ($this->inputs !== []) {
             $row['inputs'] = array_map(static fn (ReviewActionInput $i) => $i->toArray(), $this->inputs);

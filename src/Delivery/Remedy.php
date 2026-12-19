@@ -38,6 +38,12 @@ final class Remedy
         return self::isKey($remedy) ? $remedy : SecretMask::redact($remedy, self::MAX);
     }
 
+    /** Text a package gives for display: a key verbatim, to be translated later; free text redacted to $limit bytes. */
+    public static function shown(string $text, int $limit): string
+    {
+        return self::isKey($text) ? $text : SecretMask::redact($text, $limit);
+    }
+
     /**
      * The remedy for display: a known key translated in $locale (default: the current locale),
      * else in English; an unknown key or free text as it is.
