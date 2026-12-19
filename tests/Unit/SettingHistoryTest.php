@@ -431,3 +431,10 @@ it('reads no credentials for the history before its migration, and saves with un
     expect($this->repo->get($c->id())->config())->toBe(['base_url' => 'https://new.example.test'])
         ->and($reads > 0)->toBe($migrated);
 })->with(['after the migration' => [true], 'before the migration' => [false]]);
+
+it('has room for every id a kind gives, and an index only on the hash', function () {
+    $indexed = array_merge(...array_column(Schema::getIndexes('afina_setting_revisions'), 'columns'));
+
+    expect(Schema::getColumnType('afina_setting_revisions', 'target_id'))->toBe('text')
+        ->and($indexed)->toContain('target')->not->toContain('target_id');
+});
