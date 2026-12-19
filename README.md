@@ -44,6 +44,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Document deadlines](docs/legal-documents.md#deadlines): what is due, and when.
 - [Accounting capabilities](docs/accounting-capabilities.md): what a connection does for the books as it is set up, with evidence; unknown is never supported.
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
+- [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
 
 ### Connections and OAuth
 - [Connections](docs/connections.md#creating-connections): created in the manager, per environment and account.
@@ -107,7 +108,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Events](docs/events.md), [Payment events and facts](docs/payment-events.md)
 - [Delivery](docs/delivery.md), [Operations and background jobs](docs/operations.md)
 - [Connections and secrets](docs/connections.md)
-- [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md), [One invoicing service per order](docs/document-issuers.md)
+- [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md), [Foreign exchange](docs/foreign-exchange.md), [One invoicing service per order](docs/document-issuers.md)
 - [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
 - [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
 - [Data minimisation and data subjects](docs/privacy.md)

@@ -116,6 +116,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Review\ReviewSources::class);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
+            ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
         // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
         $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
@@ -293,6 +295,11 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(EventPublisher::class),
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
             $app->make(DocumentQueries::class),
+        ));
+        $this->app->singleton(Fx\FxQueries::class);
+        $this->app->singleton(Fx\FxRegistry::class, static fn ($app) => Fx\FxRegistry::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
+            $app->make(Fx\FxQueries::class),
         ));
         $this->app->singleton(IssuerRegistry::class);
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
