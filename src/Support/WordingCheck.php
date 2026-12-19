@@ -131,19 +131,19 @@ final class WordingCheck
         $found = [];
 
         foreach ($units as [$line, $unit]) {
-            foreach (self::claims($unit) as [$offset, $rule, $phrase]) {
-                $at = $line + substr_count($unit, "\n", 0, $offset);
-                $found[] = $at . ' [' . $rule . '] "' . preg_replace('/\s+/', ' ', $phrase) . '": ' . self::RULES[$rule]['instead'];
+            foreach (self::claims($unit) as [, $rule, $phrase, $below]) {
+                $found[] = ($line + $below) . ' [' . $rule . '] "' . preg_replace('/\s+/', ' ', $phrase) . '": ' . self::RULES[$rule]['instead'];
             }
         }
 
         return $found;
     }
 
-    /** @return list<array{int, string, string}> offset, rule and phrase */
+    /** @return list<array{int, string, string, int}> offset, rule, phrase and the line breaks before it */
     private static function claims(string $unit): array
     {
         $claims = [];
+        // No pattern here removes a line break, so lines can be counted in $prose.
         // Link targets count as a source but are not prose. Emphasis may stand inside a phrase ("does **not**").
         $prose = (string) preg_replace(['/\]\([^)\n]*\)/', '/[\[\]*`]|(?<!\w)_+|_+(?!\w)/'], '', $unit);
 
@@ -155,7 +155,7 @@ final class WordingCheck
                     $before = substr($prose, 0, $offset);
 
                     if (!self::negated($before) && !self::accepted($rule['unless'], $unit, $before, substr($prose, $offset))) {
-                        $claims[] = [$offset, $name, $phrase];
+                        $claims[] = [$offset, $name, $phrase, substr_count($before, "\n")];
                     }
                 }
             }

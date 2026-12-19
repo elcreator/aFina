@@ -90,6 +90,14 @@ it('reads language files, comments and views, and names the line', function () {
         ->and(WordingCheck::text($view, WordingCheck::HTML)[0])->toContain('[legal-result] "Legally valid"');
 });
 
+it('names the line of a claim that follows long links and emphasis', function () {
+    $text = "See [the reference](https://example.com/a/very/long/address/that/is/no/prose), **read** `it`\nand note this:\ninvoices are legally\ncompliant.\n";
+    $view = "<p>See <a href=\"https://example.com/a/very/long/address/that/is/no/prose\">it</a>\nand note this:\ninvoices are legally compliant.</p>";
+
+    expect(WordingCheck::text($text)[0])->toStartWith('3 [compliance] "legally compliant"')
+        ->and(WordingCheck::text($view, WordingCheck::HTML)[0])->toStartWith('3 [compliance]');
+});
+
 it('checks another package by its folder', function () {
     $root = sys_get_temp_dir() . '/afina-wording-' . getmypid();
     $files = [
