@@ -67,7 +67,7 @@ goes into `extras`.
 - **Webhooks.** `POST afina/webhooks/{connection public id}` is outside `mgr` and exempt from CSRF for that route only. A
   connector registers a `ConnectorWebhookVerifierInterface` (signature over the raw body, bound to the connection's
   environment) and a processor in `WebhookRegistry`. A bad signature answers 4xx with no receipt; a verified event gets
-  a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. A stored body
+  a durable receipt (body hash and size, no body unless `webhooks.store_body`) before the 2xx answer. A body that is not valid UTF-8 is never stored (the text column would reject it): its receipt is recorded without a body, inline processing still gets the raw bytes, and a queued job ends `failed` as `body_unavailable`. A stored body
   lives only until the receipt is `processed` or `quarantined`; one still `received` or `failed` is dropped
   `webhooks.body_retention_hours` (default 24) after it was stored by the hourly `afina:webhooks:purge-bodies`, and a
   redelivery of that unsettled receipt stores it again, for a fresh retention period. A verifier may set `VerifiedWebhook::$storedBody` to a copy

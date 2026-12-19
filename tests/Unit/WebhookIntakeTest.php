@@ -176,6 +176,21 @@ it('stores the body only when enabled', function () {
     expect(DB::table('afina_webhook_receipts')->orderBy('dedup_key')->pluck('body')->all())->toBe(['{"id":"e1","type":"x"}', null]);
 });
 
+it('records a receipt without a body that is not valid UTF-8 and answers 2xx', function () {
+    $raw = "\xff{\"id\":\"bin1\",\"type\":\"x\"}";
+    $request = new WebhookRequest($raw, ['x-signature' => hash_hmac('sha256', $raw, AFINA_HOOK_KEY)]);
+    $intake = ($this->make)(262144, true, afinaIdleHandoff());
+
+    $first = $intake->handle($this->connection->publicId(), $request);
+    $again = $intake->handle($this->connection->publicId(), $request);
+    $row = DB::table('afina_webhook_receipts')->first();
+
+    expect($first->status)->toBe(200)->and($again->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->count())->toBe(1)
+        ->and($row->body)->toBeNull()->and($row->stored_body_hash)->toBeNull()
+        ->and($row->body_hash)->toBe('sha256:' . hash('sha256', $raw))->and((int) $row->body_size)->toBe(strlen($raw));
+});
+
 it('drops a stored body once the receipt is processed or quarantined, keeping its hash and size', function () {
     $intake = ($this->make)(262144, true);
     $intake->handle($this->connection->publicId(), afinaSigned(['id' => 'e1', 'type' => 'payment', 'receipt' => 'r1', 'amount' => 500]));
