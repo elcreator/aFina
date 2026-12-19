@@ -166,7 +166,15 @@ ever added to.
 Hidden texts are stored as fingerprints under the encryption key, also under the previous keys while they are configured;
 see [Data minimisation and data subjects](privacy.md). Erasing a subject deletes the records of its own entities, such as
 its customer in the service, and they are not recorded again while the source still reports the link, whatever form their
-ids have. An entity that only had a reference is recognised by it when both name the same provider, connection and entity
-type, so name entity types in the source as in the package's references. Ids under 6 characters or of digits only that
-were erased before the version with reconciliation are not recognised: remove such a link in the package too. Records of
-documents and orders stay. Use ids and codes in evidence and reasons, no names.
+ids have. The same id in another organization, environment, connection or entity type is another entity and is recorded.
+
+Where an erasure cannot tell them apart, it keeps the erased person out, and other entities with the same id too:
+
+- A reference knows provider, connection and entity type, but no organization. An entity erased by its reference is kept
+  out of every organization of the connection, and of both environments unless the reference names `live` or `test`; records
+  with its id are deleted there as well. So name entity types in the source as in the package's references.
+- An id that an erasure only knew from a webhook, or that was erased before the version with reconciliation, is kept out
+  of the whole connection. Of those, ids under 6 characters or of digits only are not recognised: remove such a link in the
+  package too.
+
+Records of documents and orders stay. Use ids and codes in evidence and reasons, no names.

@@ -539,10 +539,7 @@ final class Reconciliation
         $query = static fn () => $db->table(ReconciliationQueries::RECORDS)->where('identity_hash', $identity->hash());
 
         if (!$query()->exists()) {
-            $erasures = new Erasures();
-
-            if ($erasures->namesErased([$identity->stableId], $identity->connectionId)
-                || $erasures->isErased(Erasures::entity($identity->provider, $identity->connectionId, $identity->entityType, $identity->stableId))) {
+            if ((new Erasures())->isEntityErased($identity)) {
                 throw new ReconciliationException(ReconciliationException::ERASED, 'The subject was erased; it is not recorded again.');
             }
 

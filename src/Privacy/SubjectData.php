@@ -535,7 +535,7 @@ final class SubjectData
             foreach (array_chunk($entries, 200) as $chunk) {
                 $db->table('afina_erasure_review')->insert($chunk);
             }
-            $this->erasures->remember($erasureId, [...$identifiers, ...$this->entities($subject, $rows)], $this->scopedExternals($subject, $rows));
+            $this->erasures->remember($erasureId, [...$identifiers, ...$this->entities($subject, $rows)], ...$this->scopedExternals($subject, $rows));
 
             return ['erasure_id' => $erasureId, 'summary' => $summary, 'needs_review' => $review];
         });
@@ -767,23 +767,27 @@ final class SubjectData
      * or external ids (not a ref of another entity type that shares a local id), and receipts keyed by those ids.
      *
      * @param array<string, list<array<string, mixed>>> $rows
-     * @return list<array{0: string, 1: string}>
+     * @return array{0: list<array{0: string, 1: string}>, 1: list<array{0: string, 1: string}>} those nobody knows the
+     *         entity of, and those entities() has
      */
     private function scopedExternals(SubjectSelector $subject, array $rows): array
     {
         $own = $this->ownRefs($subject, $rows);
         $externals = [...$subject->externals, ...array_map(static fn (array $r) => (string) $r['external_id'], $own)];
 
-        return [
+        $known = [
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $own),
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['stable_id']], $rows['reconciliations']),
-            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
-                array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true))),
         ];
+        $receipts = array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
+            array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true)));
+
+        return [array_values(array_filter($receipts, static fn (array $one) => !in_array($one, $known, true))), $known];
     }
 
     /**
-     * The external entities that are the subject itself, so that no reconciliation records them again.
+     * The external entities that are the subject itself, so that no reconciliation records them again. A reference does
+     * not know the organization, and not always the environment: it keeps the id out of every one it may mean.
      *
      * @param array<string, list<array<string, mixed>>> $rows
      * @return list<string>
@@ -791,8 +795,10 @@ final class SubjectData
     private function entities(SubjectSelector $subject, array $rows): array
     {
         return [
-            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['external_id']), $this->ownRefs($subject, $rows)),
-            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['stable_id']), $rows['reconciliations']),
+            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['external_id'],
+                in_array($r['environment'], ['live', 'test'], true) ? $r['environment'] : null), $this->ownRefs($subject, $rows)),
+            ...array_map(static fn (array $r) => Erasures::entity((string) $r['provider'], (string) $r['connection_id'], (string) $r['entity_type'], (string) $r['stable_id'],
+                (string) $r['environment'], (string) $r['organization']), $rows['reconciliations']),
         ];
     }
 

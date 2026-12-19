@@ -175,6 +175,73 @@ it('records an erased customer with a numeric id no more, and other entities wit
     }
 })->with(['with a record' => true, 'with a reference only' => false]);
 
+it('keeps out the erased entity alone, not the same id in another organization or environment', function (string $id) {
+    putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
+    $contact = static fn (string $environment = 'live', string $organization = 'org-1', string $type = 'contact') => new EntityIdentity('zoho', $environment, $type, $id, 'c1', $organization);
+    $side = Observation::present(afinaInvoice());
+
+    try {
+        $this->store->agree($contact(), afinaInvoiceSchema(), Subject::of(['source' => 'scommerce', 'entity_type' => 'customer', 'entity_id' => '42']), $side, $side);
+        (new SubjectData())->erase(new SubjectSelector([['type' => 'customer', 'id' => '42']]), 'dpo', 'request');
+
+        expect(fn () => $this->store->requestRecheck($contact()))->toThrow(ReconciliationException::class)
+            ->and($this->store->requestRecheck($contact(organization: 'org-2'))->identity->organization)->toBe('org-2')
+            ->and($this->store->requestRecheck($contact('test'))->identity->environment)->toBe('test')
+            ->and($this->store->requestRecheck($contact(organization: ''))->identity->organization)->toBe('')
+            ->and($this->store->requestRecheck($contact(type: 'invoice'))->identity->entityType)->toBe('invoice')
+            // A replayed webhook tells no organization.
+            ->and((new Erasures())->namesErased([$id], 'c1'))->toBe(!ctype_digit($id));
+    } finally {
+        putenv('AFINA_ERASURE_PEPPER');
+    }
+})->with(['digits' => '4600000777', 'letters' => 'contact-777']);
+
+it('keeps an entity erased by its reference out of every organization, and out of the environments it may mean', function (string $id, string $environment, bool $test) {
+    putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
+    $contact = static fn (string $environment, string $organization) => new EntityIdentity('zoho', $environment, 'contact', $id, 'c1', $organization);
+
+    try {
+        (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('zoho', 'contact', 'customer', '42', 'c1', $environment), $id));
+        (new SubjectData())->erase(new SubjectSelector([['type' => 'customer', 'id' => '42']]), 'dpo', 'request');
+
+        foreach (['org-1', 'org-2', ''] as $organization) {
+            expect(fn () => $this->store->requestRecheck($contact('live', $organization)))->toThrow(ReconciliationException::class);
+        }
+
+        $erased = static fn () => (new Erasures())->isEntityErased($contact('test', 'org-1'));
+        expect($erased())->toBe($test);
+    } finally {
+        putenv('AFINA_ERASURE_PEPPER');
+    }
+})->with(['digits' => '4600000777', 'letters' => 'contact-777'])->with(['an environment' => ['live', false], 'the default environment' => ['', true]]);
+
+it('keeps out an id whose erasure did not know the entity, in the whole connection', function (Closure $erase) {
+    putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
+    $contact = static fn (string $connection, string $organization) => new EntityIdentity('zoho', 'live', 'contact', 'contact-777', $connection, $organization);
+
+    try {
+        $erase();
+
+        expect(fn () => $this->store->requestRecheck($contact('c1', 'org-1')))->toThrow(ReconciliationException::class)
+            ->and(fn () => $this->store->requestRecheck($contact('c1', 'org-2')))->toThrow(ReconciliationException::class)
+            ->and($this->store->requestRecheck($contact('c2', 'org-1'))->identity->connectionId)->toBe('c2');
+    } finally {
+        putenv('AFINA_ERASURE_PEPPER');
+    }
+})->with([
+    'a version without reconciliation' => [fn () => (new Erasures())->remember('e-old', ['42'], [['c1', 'contact-777']])],
+    // The second one knows more, which takes nothing from the first.
+    'and another erasure of one organization' => [function () {
+        (new Erasures())->remember('e-old', ['42'], [['c1', 'contact-777']]);
+        (new Erasures())->remember('e-new', [Erasures::entity('zoho', 'c1', 'contact', 'contact-777', 'live', 'org-1')], [], [['c1', 'contact-777']]);
+    }],
+    'a webhook receipt only' => [function () {
+        DB::table('afina_webhook_receipts')->insert(['id' => 'r1', 'provider' => 'zoho', 'connection_id' => 'c1', 'dedup_key' => 'contact-777', 'body' => '{}', 'body_size' => 2,
+            'body_hash' => 'sha256:aa', 'state' => 'processed', 'received_at' => now()]);
+        (new SubjectData())->erase(new SubjectSelector([], ['contact-777']), 'dpo', 'request');
+    }],
+]);
+
 it('is decided from the manager, by a manager who may, and not dismissed', function () {
     $this->app = afinaManagerBoot();
     $this->app->singleton(ReviewSources::class);
