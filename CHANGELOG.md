@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: a payment fee has a direction. A provider package reports a fee the provider gave back, e.g. on a refund, as
+  `new PaymentFee($money, direction: PaymentFee::RETURNED)`; the event's `fees` item then has `direction: returned`. A
+  charged fee has no `direction`, so existing events and hashes do not change and the payment contract stays version 1.
+  An older aFina refuses the new member, so a package that reports returned fees must require this release.
+- Changed: `PaymentFact::feesIn()` is the net cost, charged minus returned, and can be negative; the new
+  `chargedFeesIn()` and `returnedFeesIn()` give the two sums. The result is the same for events without returned fees.
 - Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
   every single read in `.get`.
 

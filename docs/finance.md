@@ -69,7 +69,8 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   `afina_transactions`, the payment projection and a canonical `PaymentCaptured` through the outbox. Fees the
   provider reports on a capture or refund fact (`ProviderFact` argument `fees`, a list of `PaymentFee`) or with a
   confirmed refund answer (`RefundResult::confirmed()` argument `fees`) go into the event's `fees` and the journal
-  row's metadata. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
+  row's metadata. A fee the provider gives back has the direction
+  `PaymentFee::RETURNED`, never a negative amount. A fact repeated later is a duplicate, so report fees with the first fact that records the money. Facts are
   deduplicated by provider fact id, so repeated, replayed or out-of-order notifications give one fact and one
   event. A capture id journaled for another payment (`capture_fact_conflict`) or for another amount or currency
   (`capture_mismatch`) is quarantined, never read as a duplicate; when a status lookup reports it, the payment keeps

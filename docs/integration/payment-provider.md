@@ -319,7 +319,8 @@ A provider never cancels a subscription as part of a refund, nor refunds as part
 follows [Required pattern: cancel at the provider after a refund](subscriptions-saas.md#required-pattern-cancel-at-the-provider-after-a-refund).
 
 Report fees when the provider states them: `ProviderFact` and `RefundResult::confirmed()` take `fees`, a list of
-`PaymentFee`, which reach the event's `fees`.
+`PaymentFee`, which reach the event's `fees`. Report a fee the provider gives back, e.g. on a refund, with
+`direction: PaymentFee::RETURNED` and a positive amount.
 
 **Refunds made in the provider's dashboard.** Someone with access to the provider may refund there, before or instead
 of the site. Its notification is a `FactKind::REFUND` fact without `refundRef`; aFina records it as a refund of its

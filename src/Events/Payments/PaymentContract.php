@@ -41,7 +41,8 @@ final class PaymentContract
     ];
 
     public const ALLOCATION_MEMBERS = ['allocation_id', 'commerce_source', 'order_local_id', 'amount_minor'];
-    public const FEE_MEMBERS = ['amount_minor', 'currency', 'kind'];
+    public const FEE_MEMBERS = ['amount_minor', 'currency', 'kind', 'direction'];
+    public const FEE_DIRECTIONS = [PaymentFee::CHARGED, PaymentFee::RETURNED];
     public const LINE_MEMBERS = ['line_key', 'quantity', 'amount_minor'];
     public const REFERENCE_MEMBERS = ['fact_id', 'provider_ref'];
 
@@ -135,10 +136,11 @@ final class PaymentContract
     /** @return array<string, string> */
     public static function feeErrors(mixed $item, string $pointer = ''): array
     {
-        return self::item($item, $pointer, self::FEE_MEMBERS, self::FEE_MEMBERS, static fn (string $k, mixed $v) => match ($k) {
+        return self::item($item, $pointer, self::FEE_MEMBERS, ['amount_minor', 'currency', 'kind'], static fn (string $k, mixed $v) => match ($k) {
             'amount_minor' => self::minor($v, 0) ? null : 'must be a non-negative integer of minor units',
             'currency' => self::currency($v) ? null : 'must be an ISO 4217 code',
             'kind' => is_string($v) && preg_match(self::FEE_KIND, $v) ? null : 'must be a lowercase code such as processing or platform',
+            'direction' => in_array($v, self::FEE_DIRECTIONS, true) ? null : 'must be charged or returned',
         });
     }
 

@@ -738,7 +738,7 @@ final class PaymentJournal
         return $capture ?? throw new QuarantineException('refund_parent_unknown');
     }
 
-    /** @return array{fees?: list<array{amount_minor: int, currency: string, kind: string}>} journal metadata of the reported fees */
+    /** @return array{fees?: list<array{amount_minor: int, currency: string, kind: string, direction?: string}>} journal metadata of the reported fees */
     private static function fees(ProviderFact $fact): array
     {
         return $fact->fees === [] ? [] : ['fees' => array_map(static fn ($fee) => $fee->toArray(), $fact->fees)];
