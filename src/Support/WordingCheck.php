@@ -94,7 +94,7 @@ final class WordingCheck
      */
     public static function package(string $root): array
     {
-        $root = rtrim(str_replace('\\', '/', $root), '/');
+        $root = rtrim($root, '/\\');
         $found = [];
 
         foreach (self::files($root) as $file => $format) {
@@ -177,7 +177,7 @@ final class WordingCheck
     private static function negated(string $before): bool
     {
         return (bool) preg_match('/(?:\b(?:not|never|cannot|nor|neither|none|nothing|no\s+(?:claim|proof|promise|guarantee|package|connector))\b|n[\'’]t\b)'
-            . '(?!\s+(?:only|just|worry|fear|again)\b)[^.,;:!?]{0,100}$/iu', $before);
+            . '(?!\s+(?:only|just|worry|fear|miss|again)\b)[^.,;:!?]{0,100}$/iu', $before);
     }
 
     /** @param list<string> $unless */
@@ -295,9 +295,10 @@ final class WordingCheck
         return $units;
     }
 
-    /** @return array<string, string> relative path => format */
-    private static function files(string $root): array
+    /** The files package() reads. @return array<string, string> relative path => format */
+    public static function files(string $root): array
     {
+        $root = rtrim(str_replace('\\', '/', $root), '/');
         $files = [];
 
         foreach (['README.md', 'CHANGELOG.md', 'SECURITY.md'] as $file) {

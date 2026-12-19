@@ -12,7 +12,8 @@ function afinaWordingRules(string $text, string $format = WordingCheck::MARKDOWN
 }
 
 it('finds no unsupported claim in the published files of aFina', function () {
-    expect(WordingCheck::package(afinaPath()))->toBe([]);
+    expect(WordingCheck::package(afinaPath()))->toBe([])
+        ->and(WordingCheck::files(afinaPath()))->toHaveKeys(['README.md', 'docs/wording.md', 'docs/integration/operator.md', 'lang/en/global.php', 'config/aFina.php', 'skills/afina/SKILL.md', 'views/manager/tabs/documents.blade.php']);
 });
 
 it('finds no unsupported claim in a rendered manager page', function () {
@@ -41,6 +42,7 @@ it('refuses a claim the software cannot support', function (string $text, string
     'adviser' => ['No accountant needed.', 'adviser'],
     'quoted' => ['Our invoices are "legally compliant".', 'compliance'],
     'a "not only" is no denial' => ['Not only fast but legally compliant.', 'compliance'],
+    'a "never miss" is no denial' => ['Never miss a deadline with fully compliant invoices.', 'compliance'],
     'a denial of something else' => ['Never open a spreadsheet again: guaranteed accurate books.', 'accuracy'],
 ]);
 

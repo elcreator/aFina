@@ -70,6 +70,8 @@ the checklist. It accepts:
 Wording shown as a bad example, as in the table above, goes between `<!-- wording:examples -->` and
 `<!-- /wording:examples -->`. Quotation marks alone do not exempt a phrase. Do not use the markers to silence a claim.
 
+The check does not open a source: whoever reviews the text reads whether it supports the statement beside it.
+
 A package built on aFina adds the check to its own suite. `package()` reads the README, CHANGELOG, SECURITY, `docs/`,
 `skills/`, `lang/en/`, `config/`, the views and the Composer description; `text()` reads one generated page, email or
 export:

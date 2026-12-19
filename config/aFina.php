@@ -210,8 +210,7 @@ return [
         'max_bytes' => 10485760,
         // How long a document is kept: `years` after the end of the calendar year of its legal issue date,
         // per jurisdiction (ISO country) or per jurisdiction and kind (`SK.fiscal_receipt`), else `default`.
-        // `years` null keeps it with no end date. The basis is recorded on each document. Other records may have
-        // other periods: ask your accountant before you shorten one.
+        // `years` null keeps it with no end date. The basis is recorded on each document.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
             'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],

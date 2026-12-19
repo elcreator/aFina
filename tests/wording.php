@@ -14,6 +14,7 @@ if (!is_dir($root)) {
     exit(2);
 }
 
+$files = count(Elcreator\aFina\Support\WordingCheck::files($root));
 $found = Elcreator\aFina\Support\WordingCheck::package($root);
-echo $found === [] ? "No unsupported claims found.\n" : implode("\n", $found) . "\n";
+echo implode('', array_map(static fn (string $hit): string => $hit . "\n", $found)), count($found), " unsupported claims in {$files} files.\n";
 exit($found === [] ? 0 : 1);
