@@ -91,6 +91,7 @@ it('keeps the case when the entity is linked to another local one now', function
     ($this->edit)(['total' => '130']);
     $id = $this->reviews->open(1)[0]->id;
     $this->source->links['1'] = '77';
+    $this->source->orders['77'] = afinaInvoice();
 
     expect(fn () => $this->reviews->resolveWith($id, 'recheck', 'm', ''))->toThrow(ReviewException::class, 'linked to')->and($this->reviews->openCount())->toBe(1);
 });
