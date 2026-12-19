@@ -35,6 +35,12 @@ return [
     'scommerce_ledger_rejected' => 'The sCommerce payments ledger rejected the capture. Check the order and the payment.',
     'scommerce_minimisation_policy_missing' => 'The sCommerce ledger consumer received a minimised view without its fields. Restore its allowlist policy.',
 
+    // Delivery of orders with nothing to ship, shown to customers: "Electronically: gift card code by e-mail".
+    'delivery_electronic' => 'Electronically',
+    'delivery_reason_gift_card' => 'gift card code by e-mail',
+    'delivery_reason_subscription' => 'access for the paid period',
+    'delivery_reason_digital' => 'digital product or online service',
+
     // Refunds from the sCommerce order screen; appended to the sCommerce message, so short sentences.
     'refund_pending' => 'aFina sent the refund; the provider confirms it later.',
     'refund_unknown' => 'The provider did not answer clearly. aFina keeps the amount reserved and checks the refund before anything else is refunded.',
@@ -398,6 +404,29 @@ return [
     'notice_review_dismissed' => 'Review dismissed.',
     'notice_review_acted' => 'Review decision recorded.',
     'ui_review_actions_only' => 'Only one of the decisions below closes this review.',
+    'review_document_issuer' => 'Which service issues the invoice',
+    'review_issuer_title' => 'No invoice is issued for order :order yet: no service is chosen',
+    'review_issuer_conflict_title' => 'Order :order has documents in several services: :providers',
+    'review_issuer_assign' => ':provider issues',
+    'review_issuer_keep' => 'Keep :provider',
+    'review_issuer_nobody' => 'No service issues',
+    'review_issuer_nobody_confirm' => 'No service issues an invoice for this order, also later. Choose it only when the order needs none or has one from elsewhere.',
+    'ui_issuer_rules_hint' => 'The rules choose only which service issues the invoice; the first rule that matches is used. They do not decide VAT, OSS, the place of supply or whether you have to issue an e-invoice: set that up with your accountant. A service that has to issue by law goes before the rules, and an order where this is unclear waits for you.',
+    'ui_issuer_rules_countries' => 'Country is the country of the payer, or the delivery country when the order has no country of the payer. Billing country is the country of the payer only. Delivery country is where the goods go, or the country of the payer when nothing is shipped.',
+    // What to do while it is not decided who issues; also shown on the waiting deliveries.
+    'remedy_issuer_not_chosen' => 'Set document_issuers.rules in the aFina settings, so the waiting orders are decided at once, or choose the service for this order in Reviews.',
+    'remedy_issuer_rules_invalid' => 'Correct document_issuers.rules in the aFina settings (afina:documents:issuers lists the mistakes). Until then a new order gets an invoice only from a service that has to issue by law.',
+    'remedy_issuer_no_rule' => 'Add a rule for such orders to document_issuers.rules, or choose the service for this order in Reviews.',
+    'remedy_issuer_no_country' => 'Complete the country in the order (a two-letter code such as SK), or choose the service for this order in Reviews.',
+    'remedy_issuer_fact_missing' => 'Complete the order, change the rule, or choose the service for this order in Reviews.',
+    'remedy_issuer_unclear' => 'Complete the order with what the service asks for, or choose the service for this order in Reviews.',
+    'remedy_issuer_several_required' => 'Ask your accountant which service has to issue for this order, then choose it in Reviews. The rules do not decide it.',
+    'remedy_issuer_may_be_required' => 'Complete the order with what the service asks for, or ask your accountant and choose the service for this order in Reviews. The rules do not decide it.',
+    'remedy_issuer_not_connected' => 'Connect the service or enable its connection, change the rule, or choose another service for this order in Reviews.',
+    'remedy_issuer_check_failed' => 'The order is checked again by itself. If it stays, look in the log for the cause.',
+    'remedy_issuer_conflict' => 'Nothing was cancelled and no new document is issued. Decide which document counts, cancel the other one in its own service, then choose the service that keeps the order.',
+    'remedy_issuer_none' => 'Connect a service that issues invoices, or enable its connection.',
+    'remedy_issuer_not_ready' => 'Run the aFina migrations.',
     'review_digest_actions' => ':source: :n of them wait for a decision in the Reviews tab',
     'review_digest_subject' => 'aFina: reviews need attention',
     'review_digest_intro' => 'These reviews wait for an operator.',
@@ -654,4 +683,5 @@ return [
     'manual_method_cash' => 'Cash',
     'manual_method_card' => 'Card',
     'manual_method_cheque' => 'Cheque',
+    'capability_manual_route' => 'Until this is settled, do it in the accounting service itself or ask your accountant.',
 ];
