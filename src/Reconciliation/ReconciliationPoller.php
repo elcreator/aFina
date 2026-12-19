@@ -164,12 +164,12 @@ final class ReconciliationPoller
             }
 
             if ($seen->state === Observation::DELETED || $schema->covers($seen)) {
-                $this->count($result, $run, $this->guarded($source, $identity, fn () => $this->compare($source, $identity, $links[$stableId], $seen, $token)));
+                $this->count($result, $run, $this->guarded($source, $identity, $links[$stableId], fn () => $this->compare($source, $identity, $links[$stableId], $seen, $token)));
             } elseif ($run->readsLeft > 0 && $run->failedInRow < self::MAX_FAILED) {
                 $this->read($source, $identity, $links[$stableId], $result, $run);
             } else {
                 // Left for the next run, so that the cursor can go on.
-                $this->guarded($source, $identity, fn () => $this->reconciliation->requestRecheck($identity, $links[$stableId]));
+                $this->guarded($source, $identity, $links[$stableId], fn () => $this->reconciliation->requestRecheck($identity, $links[$stableId]));
             }
         }
     }
@@ -178,7 +178,7 @@ final class ReconciliationPoller
     {
         $run->readsLeft--;
         $result->reads++;
-        $this->count($result, $run, $this->guarded($source, $identity, fn () => $this->compare($source, $identity, $local, null, $this->reconciliation->token())));
+        $this->count($result, $run, $this->guarded($source, $identity, $local, fn () => $this->compare($source, $identity, $local, null, $this->reconciliation->token())));
     }
 
     private function count(PollResult $result, object $run, ?ObserveResult $observed): void
@@ -216,7 +216,7 @@ final class ReconciliationPoller
      *
      * @param \Closure(): mixed $work
      */
-    private function guarded(ReconciliationSource $source, EntityIdentity $identity, \Closure $work): ?ObserveResult
+    private function guarded(ReconciliationSource $source, EntityIdentity $identity, Subject $local, \Closure $work): ?ObserveResult
     {
         try {
             $result = $work();
@@ -228,8 +228,10 @@ final class ReconciliationPoller
 
         try {
             $bad = Observation::unavailable(Unavailable::INVALID_ANSWER);
+            // A new record needs its link to be tried again; another link is maybe what was refused.
+            $link = $this->queries->find($identity)?->local === null ? $local : null;
 
-            return $this->reconciliation->observe($identity, $source->schema($identity->entityType), null, $bad, $bad, $this->reconciliation->token());
+            return $this->reconciliation->observe($identity, $source->schema($identity->entityType), $link, $bad, $bad, $this->reconciliation->token());
         } catch (ReconciliationException) {
             return null; // erased: there is no record to try again
         }

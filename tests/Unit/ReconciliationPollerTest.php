@@ -177,6 +177,27 @@ it('does not let one bad entity hold up the others', function () {
         ->and(($this->record)('1')->recheckAt)->toBe('2027-01-20T10:05:00.000Z');
 });
 
+it('reads an entity again whose first reading was invalid, also when no list names it any more', function () {
+    ($this->have)(['1' => ['total' => 12.5]]);
+    $this->source->pages = [['1']];
+    $this->poller->poll($this->scope);
+    expect(($this->record)('1')->failure)->toBe('invalid_answer')->and(($this->record)('1')->local?->entityId)->toBe('1');
+
+    ($this->have)(['1' => []]);
+    $this->source->pages = [[]];
+    Carbon::setTestNow('2027-01-20 10:06:00');
+    expect($this->poller->poll($this->scope)->reads)->toBe(1)->and(($this->record)('1')->classification)->toBe(C::UNCHANGED)->and(($this->record)('1')->failure)->toBeNull();
+});
+
+it('keeps the link of a record, and its failure, when the source names another local entity', function () {
+    ($this->have)(['1' => [], '2' => []]);
+    $this->poller->recheck(afinaZohoInvoice('1'));
+    $this->source->links['1'] = '2';
+    $this->source->pages = [['1']];
+
+    expect($this->poller->poll($this->scope)->failed)->toBe(1)->and(($this->record)('1')->failure)->toBe('invalid_answer')->and(($this->record)('1')->local->entityId)->toBe('1');
+});
+
 it('only records: a comparison and a decision make no event, delivery, job, operation or call that writes', function () {
     $counts = static fn () => array_map(static fn (string $table) => DB::table($table)->count(), ['afina_events', 'afina_deliveries', 'afina_operations', 'afina_jobs', 'afina_wake_signals']);
     $before = $counts();
