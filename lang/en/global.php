@@ -35,6 +35,12 @@ return [
     'scommerce_ledger_rejected' => 'The sCommerce payments ledger rejected the capture. Check the order and the payment.',
     'scommerce_minimisation_policy_missing' => 'The sCommerce ledger consumer received a minimised view without its fields. Restore its allowlist policy.',
 
+    // Delivery of orders with nothing to ship, shown to customers: "Electronically: gift card code by e-mail".
+    'delivery_electronic' => 'Electronically',
+    'delivery_reason_gift_card' => 'gift card code by e-mail',
+    'delivery_reason_subscription' => 'access for the paid period',
+    'delivery_reason_digital' => 'digital product or online service',
+
     // Refunds from the sCommerce order screen; appended to the sCommerce message, so short sentences.
     'refund_pending' => 'aFina sent the refund; the provider confirms it later.',
     'refund_unknown' => 'The provider did not answer clearly. aFina keeps the amount reserved and checks the refund before anything else is refunded.',
