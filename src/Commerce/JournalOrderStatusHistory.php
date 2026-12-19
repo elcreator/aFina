@@ -65,7 +65,7 @@ final class JournalOrderStatusHistory implements OrderStatusHistoryInterface
     private function journal(string $source, string $localId): Builder
     {
         return $this->db()->table('afina_source_journal')
-            ->select(['environment', 'revision', 'event_id', 'before', 'after', 'created_at'])
+            ->select(['environment', 'revision', 'event_id', 'before', 'after', 'created_at', 'recorded_at'])
             ->where('source', $source)->where('aggregate_key', self::ORDER . ':' . $localId);
     }
 
@@ -74,12 +74,23 @@ final class JournalOrderStatusHistory implements OrderStatusHistoryInterface
         return new OrderStatusChange(
             self::status($row->before),
             self::status($row->after),
-            // Stored in the site's time zone.
-            $row->created_at === null ? null : Carbon::parse((string) $row->created_at)->utc()->toDateTimeImmutable(),
+            self::time($row),
             $row->event_id,
             (string) $row->environment,
             (int) $row->revision,
         );
+    }
+
+    private static function time(object $row): ?\DateTimeImmutable
+    {
+        $time = match (true) {
+            $row->recorded_at !== null => Carbon::parse((string) $row->recorded_at, 'UTC'),
+            // An entry from before recorded_at: in the site's time zone.
+            $row->created_at !== null => Carbon::parse((string) $row->created_at)->utc(),
+            default => null,
+        };
+
+        return $time?->toDateTimeImmutable();
     }
 
     private static function status(mixed $snapshot): ?int

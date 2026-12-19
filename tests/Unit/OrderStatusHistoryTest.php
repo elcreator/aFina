@@ -104,6 +104,7 @@ it('gives nulls after a subject erasure', function () {
 
     expect(DB::table('afina_source_journal')->whereNotNull('after')->count())->toBe(0)
         ->and([$change->before, $change->after, $change->entered(AFINA_K88_CANCELLED)])->toBe([null, null, null])
+        ->and($change->at)->not->toBeNull()
         ->and($this->history->lastEntered('scommerce', 'live', '15', AFINA_K88_CANCELLED))->toBeNull();
 });
 
@@ -182,6 +183,28 @@ it('gives the time in UTC on a site in another timezone', function () {
     $at = $this->history->change(afinaK88Save($this->ingest, 1))->at;
 
     expect($at->format(DATE_ATOM))->toBe('2026-12-31T23:30:00+00:00')->and($at->getTimezone()->getName())->toBe('UTC');
+});
+
+it('keeps the exact time in the repeated hour and after the site changes its timezone', function () {
+    date_default_timezone_set('Europe/Bratislava');
+    Carbon::setTestNow(Carbon::parse('2026-10-25 00:30:00', 'UTC')); // 02:30 summer time
+    $first = afinaK88Save($this->ingest, 1);
+    Carbon::setTestNow(Carbon::parse('2026-10-25 01:30:00', 'UTC')); // 02:30 again, winter time
+    $second = afinaK88Save($this->ingest, 6);
+    $times = fn () => array_map(fn ($event) => $this->history->change($event)->at->format(DATE_ATOM), [$first, $second]);
+    $expected = ['2026-10-25T00:30:00+00:00', '2026-10-25T01:30:00+00:00'];
+
+    expect($times())->toBe($expected);
+    date_default_timezone_set('Pacific/Kiritimati');
+    expect($times())->toBe($expected)
+        ->and($this->history->lastEntered('scommerce', 'live', '15', AFINA_K88_CANCELLED)->at->format(DATE_ATOM))->toBe($expected[1]);
+});
+
+it('reads the time of an entry from before the UTC column in the timezone of the site', function () {
+    date_default_timezone_set('Europe/Bratislava');
+    afinaK88Row(1, afinaK88Status(1), afinaK88Status(6));
+
+    expect($this->history->lastEntered('othershop', 'live', '15', AFINA_K88_CANCELLED)->at->format(DATE_ATOM))->toBe('2026-12-01T09:00:00+00:00');
 });
 
 it('resolves on a site without a shop and keeps an implementation bound before it', function () {

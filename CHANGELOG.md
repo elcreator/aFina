@@ -5,8 +5,9 @@
 - Added: a package can tell the event that cancelled an order from a later edit of a cancelled order.
   `Commerce\OrderStatusHistoryInterface::change($event)` gives the order status before and after the event's change and
   its time in UTC, and `lastEntered()` the order's last change into a list of statuses. Unknown is `null`. Events do not
-  change. Run the migrations after updating: one adds an index to `afina_source_journal`, which can take a moment on a
-  large table. On PostgreSQL writes to the table wait while it is built. See
+  change. Run the migrations after updating: one adds an index and the column `recorded_at` (the time in UTC) to
+  `afina_source_journal`, which can take a moment on a large table. On PostgreSQL writes to the table wait while the
+  index is built. Until it has run, order changes are not recorded; the scan catches up afterwards. See
   [What an event did to the order status](docs/integration/accounting-erp.md#what-an-event-did-to-the-order-status).
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now

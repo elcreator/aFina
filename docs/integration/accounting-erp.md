@@ -773,11 +773,13 @@ $last = $history->lastEntered($order->source, $order->environment, $order->local
   statuses since, so check its current status too. An erased change that could be a later one also gives `null`, not an
   older cancellation. It looks at the newest 1,000 changes of the order.
 - `at` is when aFina recorded the change. For a write that only the scan sees, that is up to a minute or more after it,
-  and several changes between two scans are one change.
+  and several changes between two scans are one change. Entries written before this interface existed hold only the
+  site's local time: their `at` can be an hour off when the clocks went back, and is off by the difference if the
+  site's time zone was changed since.
 - A soft-deleted order keeps its status: look at `deleted` in the snapshot.
 - Missing data never throws. A failing database does, so let the delivery retry.
 - Another order source gets both methods by writing its changes to the journal as the bundled adapter does
-  (`aggregate_key` `order:<local id>`, snapshots with `status`), or by binding its own `OrderStatusHistoryInterface`.
+  (`aggregate_key` `order:<local id>`, snapshots with `status`, the time in UTC in `recorded_at`), or by binding its own `OrderStatusHistoryInterface`.
 
 ## Reference
 
