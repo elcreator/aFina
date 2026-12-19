@@ -204,6 +204,20 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // Which service issues the invoices of an order when several packages do (aZoho, aFinaFakturoid,
+    // aFinaEfaktura). Rules per environment, the first match wins:
+    //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
+    //     ['provider' => 'fakturoid'],
+    // Fields: country (the payer's, else the delivery country), delivery_country (the payer's when nothing is
+    // shipped), buyer (business or consumer), currency, domain; a value, a list or '*'. Not needed with one such
+    // package. See docs/document-issuers.md.
+    'document_issuers' => [
+        'rules' => [
+            'live' => [],
+            'test' => [],
+        ],
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's

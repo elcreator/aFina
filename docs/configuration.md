@@ -153,6 +153,17 @@ See [Legal documents](legal-documents.md).
 
 Deadline waivers are decided in the manager (Documents tab).
 
+## Document issuers
+
+See [One invoicing service per order](document-issuers.md).
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `document_issuers.rules.live` | config file | empty list | Ordered rules for which service issues the documents of a live order when several packages can. Needed only with more than one. |
+| `document_issuers.rules.test` | config file | empty list | The same for test orders. |
+
+The service of a single order is chosen in the manager (Reviews tab) or with `afina:documents:issuer`.
+
 ## Reviews
 
 | Option | Where | Default | What it does |
