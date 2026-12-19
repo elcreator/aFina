@@ -32,7 +32,7 @@ return new class extends Migration {
                 $table->unsignedBigInteger('settles_id')->nullable();
                 $table->unsignedInteger('settles_seq')->nullable(); // order in which parts of the target were settled
                 $table->unsignedBigInteger('corrects_id')->nullable();
-                $table->bigInteger('applied_minor')->nullable(); // of the current revision, in the target's original currency
+                $table->bigInteger('applied_minor')->nullable(); // of the current revision, in the target's original currency; negative for money out
                 $table->unsignedInteger('current_revision')->nullable();
                 $table->string('review_code', 40)->nullable(); // of the open review
                 $table->string('decision', 32)->nullable(); // the operator's, while it fits the current revision
