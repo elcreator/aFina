@@ -250,7 +250,9 @@ it('reads the address of the order to pay from what the source passed, else from
         ->and($payments->missing(afinaIssuerIdentity('3')))->toBe(['country', 'street', 'city'])
         ->and($payments->missing($other))->toBe(['country', 'street', 'city'])
         ->and($payments->missing($other, afinaAddress()))->toBe([])
-        ->and(DB::table('afina_order_addresses')->orderBy('local_id')->pluck('cause', 'local_id')->all())->toBe(['1' => 'payment', '2' => 'payment', '3' => 'payment']);
+        ->and(DB::table('afina_order_addresses')->orderBy('local_id')->pluck('cause', 'local_id')->all())->toBe(['1' => 'payment', '2' => 'payment', '3' => 'payment'])
+        // The complete address given for the other shop's order answered its request.
+        ->and(DB::table('afina_order_addresses')->orderBy('local_id')->pluck('state', 'local_id')->all())->toBe(['1' => AddressRequests::DONE, '2' => AddressRequests::OPEN, '3' => AddressRequests::OPEN]);
 
     afinaRunningShop();
     expect($payments->missing(afinaIssuerIdentity('2')))->toBe([]);

@@ -30,7 +30,9 @@ final class PaymentAddresses
 
         $given = $given instanceof \Closure ? $given() : $given;
         $missing = AddressCheck::missing($given ?? $this->stored($order));
-        $this->requests->ask($order, $missing, AddressRequests::PAYMENT);
+
+        // A source that does not report changed orders closes its request this way.
+        $missing === [] ? $this->requests->close($order, AddressRequests::DONE, AddressRequests::SELF) : $this->requests->ask($order, $missing, AddressRequests::PAYMENT);
 
         return $missing;
     }

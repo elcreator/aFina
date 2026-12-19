@@ -30,7 +30,7 @@ final class AddressRequests
     public const DOCUMENT = 'document';
 
     /** Closed by itself, because the order has its address. */
-    private const SELF = 'afina';
+    public const SELF = 'afina';
 
     private bool $installed = false;
 
