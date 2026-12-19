@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: accounting periods. With `Periods\PeriodRegistry` a connector can report which periods of a ledger are open, locked
+  or unknown and check each posting against them. Issue, supply, tax, payment, posting and correction dates are kept
+  apart, each as a local calendar day with time zone and source; a missing one stays missing and none is ever replaced by
+  today. A posting into a locked period, or one the accounting system refuses after the check, waits in the new review
+  source *Accounting periods* with its deadlines. A person posts it on the original day once the period is open, chooses a
+  later day where the connector permits it, or links the accountant's own entry, with evidence. aFina never opens a period, and a
+  retry makes one entry. Setting: `periods.open_valid_minutes` (60). Optional: documents, events and hashes do not change,
+  and connectors that do not call it work as before. Upgrade note: run the migrations (five new tables).
 - Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
   shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for
   connectors. Reading it changes no setting.

@@ -15,7 +15,8 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
 8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
 9. Record the exchange rates of amounts in another currency: [Recording exchange rates](#recording-exchange-rates).
-10. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
+10. Check the period before you post: [Posting into open periods](#posting-into-open-periods).
+11. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 
@@ -826,6 +827,106 @@ $totals = new DocumentTotals(
 );
 ```
 
+## Posting into open periods
+
+Check each entry you write into a ledger with `Periods\PeriodRegistry` (see [Accounting periods](../accounting-periods.md)).
+It is optional: a connector that does not call it works as before.
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationRejectedException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\Periods\AccountingDate;
+use Elcreator\aFina\Periods\AccountingDates;
+use Elcreator\aFina\Periods\Ledger;
+use Elcreator\aFina\Periods\Period;
+use Elcreator\aFina\Periods\PeriodRegistry;
+use Elcreator\aFina\Periods\PostingPlan;
+use Elcreator\aFina\Periods\PostingRecord;
+
+$periods = app(PeriodRegistry::class);
+$order = Subject::of(['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => $orderId]);
+$ledger = new Ledger('zoho', 'live', entity: $organizationId, connectionId: $connection->id());
+
+// 1. Ask the accounting system, when it can tell. Without such a call report nothing: the period is then unknown.
+$askedAt = new DateTimeImmutable();                       // before the request
+$periods->report($ledger, Period::lockedThrough($api->lockDate()), $zone, 'zoho_transaction_lock', $askedAt);
+
+// 2. Plan the posting at every attempt, with the same event key and the same dates.
+$posting = $periods->plan(new PostingPlan(
+    ledger: $ledger,
+    eventKey: "credit_note:refund:{$refundId}",
+    purpose: 'credit_note',
+    dates: new AccountingDates(
+        issue: new AccountingDate($invoiceDate, $zone, 'zoho_invoice'),                 // as the source wrote it
+        posting: AccountingDate::ofInstant($event->occurred_at, $zone, 'shop_refund'),  // never the current time
+        correction: AccountingDate::ofInstant($event->occurred_at, $zone, 'shop_refund'),
+    ),
+    required: [AccountingDates::ISSUE],                   // a missing one waits; posting is always required
+    refusesLocked: true,                                  // only when the system is known to refuse by itself
+    adjustable: true,                                     // you can post it on another day, and the ledger's rules permit it
+    deadlines: [new DocumentDeadline('correct_by', $correctBy, $zone, $basis)],
+    documentId: $documentId,
+    orders: [$order],
+));
+
+// 3. Right before the write.
+$posting = $periods->begin($posting->id);
+
+if ($posting->done()) {
+    return DeliveryOutcome::succeeded(['id' => $posting->reference]);
+}
+
+if (!$posting->sending()) {                               // a decision or an opened period wakes it
+    return DeliveryOutcome::park($posting->reviewCode, 'The posting waits for its period.', $order->toArray());
+}
+
+// 4. Write under the key of the posting, on its day.
+$result = app(OperationRunner::class)->run(
+    new OperationRequest("zoho/post/{$posting->key}", OperationClass::NORMAL_WRITE, ['date' => $posting->postingDate->date], 'postings',
+        recovery: RecoveryStrategy::QUERY),
+    function ($op) use ($api, $posting) {
+        try {
+            return $api->createCreditNote($posting->postingDate->date, adjusts: $posting->adjusts(), key: $op->idempotencyKey);
+        } catch (PeriodLockedByProvider) {
+            throw new OperationRejectedException('PERIOD_REFUSED');
+        }
+    },
+    $findByKey,
+);
+
+// 5. Tell the outcome. Unknown: say nothing, the next attempt finds the same key.
+if ($result->succeeded()) {
+    $periods->posted($posting->id, $posting->key, $result->result['id']);
+} elseif ($result->state === OperationState::FAILED) {
+    str_contains((string) $result->error, 'PERIOD_REFUSED')
+        ? $periods->rejected($posting->id, $posting->key, 'PERIOD_REFUSED')   // the next attempt parks at step 3
+        : $periods->notPosted($posting->id, $posting->key, (string) $result->error);
+}
+```
+
+- **The posting day is stable.** Take it from the event or the source document. A day from the current time would differ
+  at a retry after midnight, and `plan()` refuses it with `PeriodException` and the reason `dates_changed`.
+- **Give only dates you have.** Leave the others out; do not fill one with another or with today. Missing dates can be
+  added by a later `plan()`.
+- **The zone is that of the books**, the same for the posting day and the report.
+- **`refusesLocked`** is a promise about the remote system. Leave it false while that is not verified: an unknown period
+  then asks a person instead of writing into closed books.
+- **`adjustable`** offers the operator a later day. The entry must then say that it adjusts an earlier one
+  (`adjusts()`), and the document keeps its legal dates.
+- **An entry handed to the accountant** comes back as `done()` with the status `PostingRecord::EXTERNAL`. Keep its
+  reference, for reconciliation; never post it.
+- **Two ledgers** locked by themselves, such as sales and VAT, are two `Ledger` objects and two postings.
+- In a transaction that also publishes an event, publish first. Make the remote call outside of any transaction.
+
 ## Reading orders
 
 Events tell you what changed. For a backfill, a reconcile or a list of unpaid orders, query the order source.
@@ -973,6 +1074,7 @@ $last = $history->lastEntered($order->source, $order->environment, $order->local
 - [Document register](../legal-documents.md)
 - [Foreign exchange](../foreign-exchange.md)
 - [Taxes](../taxes.md)
+- [Accounting periods](../accounting-periods.md)
 
 ## Video
 
