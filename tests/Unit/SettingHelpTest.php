@@ -86,7 +86,22 @@ it('names a setting the same way everywhere', function () {
         expect((string) $id)->toBe($text)->and(SettingId::parse($text))->toEqual($id);
     }
 
-    expect($ids['mapping:zoho.azoho.deposit_account']->anchor())->toBe('af-help-mapping-zoho-azoho-deposit_account');
+    expect($ids['mapping:zoho.azoho.deposit_account']->anchor())->toBe('af-help-mapping-zoho-azoho_2edeposit_5faccount');
+});
+
+it('gives different setting ids different anchors', function () {
+    $ids = [
+        new SettingId('connection', 'a', 'tax.code'), new SettingId('connection', 'a', 'tax-code'), new SettingId('connection', 'a', 'tax_code'),
+        new SettingId('connection', 'a', 'tax:code'), new SettingId('connection', 'a', 'Tax.code'), new SettingId('connection', 'a', 'taxcode'),
+        new SettingId('connection.x', 'a', 'k'), new SettingId('connection', 'x_a', 'k'), new SettingId('connection', 'x', 'a-k'), new SettingId('connection', 'x', 'a_k'),
+    ];
+    $anchors = array_map(static fn (SettingId $id) => $id->anchor(), $ids);
+
+    expect($anchors)->toBe(array_values(array_unique($anchors)));
+
+    foreach ($anchors as $anchor) {
+        expect($anchor)->toMatch('/^[a-z][a-z0-9_-]*$/D')->and(rawurlencode($anchor))->toBe($anchor);
+    }
 });
 
 it('refuses a text that is no setting id', function (string $id) {
@@ -148,7 +163,7 @@ it('finds help by id, the added one before the declared one', function () {
 it('shows help under its field, outside the label, and nothing where there is none', function () {
     $html = ($this->page)(['tab' => 'connections', 'add' => 'helperp']);
     preg_match_all('~<label>.*?</label>~s', $html, $labels);
-    preg_match('~<details class="af-act af-help" id="af-help-connection-helperp-invoice_on".*?</details>~s', $html, $help);
+    preg_match('~<details class="af-act af-help" id="af-help-connection-helperp-invoice_5fon".*?</details>~s', $html, $help);
 
     expect(implode('', $labels[0]))->not->toContain('af-help')->not->toContain('<details')
         ->and($help[0])->toContain('<summary>' . AfinaHelpedConnector::LONG . '</summary>')
@@ -173,7 +188,7 @@ it('leaves the stored choice alone while help is read', function () {
     $before = DB::table('afina_connections')->get()->toJson();
     $html = ($this->page)(['tab' => 'connections', 'edit' => $c->id()]);
 
-    expect($html)->toContain('af-help-connection-helperp-invoice_on')->toMatch('~<option value="paid"\s+selected\s*>~')
+    expect($html)->toContain('af-help-connection-helperp-invoice_5fon')->toMatch('~<option value="paid"\s+selected\s*>~')
         ->and(DB::table('afina_connections')->get()->toJson())->toBe($before)
         // The example's rate and amounts are offered as no value.
         ->and($html)->not->toMatch('~value="(20|120|120\.00)"~');
@@ -187,7 +202,7 @@ it('shows aFina\'s own examples and the help of the connection\'s mapping domain
     expect($mappings)->toContain('Which account takes the payments?')->toContain('3.00 EUR go out, and 0.00 EUR is left.');
 
     foreach ([$mappings, ($this->page)(['tab' => 'connections'])] as $html) {
-        expect($html)->toContain('af-help-question-afina-worked_examples')
+        expect($html)->toContain('af-help-question-afina-worked_5fexamples')
             ->toContain('A price of 120.00 EUR that includes tax contains 20.00 EUR tax and 100.00 EUR without tax. The customer pays 120.00 EUR.')
             ->toContain('A price of 120.00 EUR without tax gets 24.00 EUR tax on top. The customer pays 144.00 EUR.')
             ->toContain('made-up rate of 20 %');
@@ -213,4 +228,19 @@ it('brings the help of the fields inside a structured one', function () {
     $ui = new Elcreator\aFina\Manager\Ui($this->app->make('translator'), '', '', 'connections', []);
 
     expect($this->app->make('view')->make('aFina::manager.partials.connection-field', compact('field', 'ui'))->render())->toContain('</label>')->toContain('Which tax code?');
+});
+
+it('shows the help of a list\'s scalar items once, beside the list\'s own', function () {
+    $guide = fn (string $anchor, string $question) => ['id' => 'connection:x.tags', 'anchor' => $anchor, 'question' => $question, 'why' => '', 'choices' => [], 'advice' => '',
+        'consequences' => '', 'later' => '', 'related' => [], 'examples' => []];
+    $field = ['key' => 'tags', 'label' => 'Tags', 'type' => 'list', 'required' => false, 'secret' => false, 'options' => [], 'help' => '',
+        'guide' => $guide('own', 'About the list?'), 'items' => ['key' => 'tags', 'type' => 'string', 'guide' => $guide('item', 'What is a tag for?')]];
+    $ui = new Elcreator\aFina\Manager\Ui($this->app->make('translator'), '', '', 'connections', []);
+    $render = fn (array $f) => $this->app->make('view')->make('aFina::manager.partials.connection-field', ['field' => $f, 'ui' => $ui])->render();
+
+    expect($render($field))->toContain('About the list?')->toContain('What is a tag for?');
+
+    // An item guide at the parent's own anchor is the same help, not a second element with that id.
+    $field['items']['guide']['anchor'] = 'own';
+    expect(substr_count($render($field), 'id="own"'))->toBe(1);
 });

@@ -50,10 +50,19 @@ final readonly class SettingId implements \Stringable
         return new self($parts[1], $parts[2], $parts[3]);
     }
 
-    /** The HTML id of its help on a manager page. */
+    /**
+     * The HTML id of its help on a manager page. Everything but a-z and 0-9 is written as `_` and two hex digits,
+     * so `-` only separates the parts and two different ids never share an anchor.
+     */
     public function anchor(): string
     {
-        return 'af-help-' . strtr($this->kind, '.', '-') . '-' . $this->owner . '-' . strtr($this->key, '.:', '--');
+        $encode = static fn (string $part): string => preg_replace_callback(
+            '/[^a-z0-9]/',
+            static fn (array $m): string => sprintf('_%02x', ord($m[0])),
+            $part,
+        );
+
+        return 'af-help-' . $encode($this->kind) . '-' . $encode($this->owner) . '-' . $encode($this->key);
     }
 
     public function __toString(): string

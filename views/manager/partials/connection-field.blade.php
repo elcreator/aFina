@@ -21,7 +21,11 @@
     };
     // The help stays outside the label, which would pass a click on it to the input. A structured field brings its inner fields' help.
     $inner = $field['items']['fields'] ?? $field['fields'] ?? [];
-    $guides = array_filter([$field['guide'] ?? null, ...array_column($inner, 'guide')]);
+    $guides = [];
+    foreach (array_filter([$field['guide'] ?? null, $field['items']['guide'] ?? null, ...array_column($inner, 'guide')]) as $candidate) {
+        $guides[$candidate['anchor'] ?? count($guides)] ??= $candidate;
+    }
+    $guides = array_values($guides);
 @endphp
 @if($guides !== [])<div>@endif
 <label>
