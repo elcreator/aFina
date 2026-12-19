@@ -297,12 +297,10 @@ final class Operations
                     $action['label'] = $this->translated($action['label'], [], $action['label']);
                     $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
 
-                    foreach ($action['inputs'] ?? [] as &$input) {
-                        $input['label'] = $this->translated($input['label'], [], $input['label']);
-                        $input['help'] = $this->translated($input['help'], [], $input['help']);
+                    foreach ($action['inputs'] ?? [] as $i => $input) {
+                        $action['inputs'][$i]['label'] = $this->translated($input['label'], [], $input['label']);
+                        $action['inputs'][$i]['help'] = $this->translated($input['help'], [], $input['help']);
                     }
-
-                    unset($input);
                 }
             }
         }

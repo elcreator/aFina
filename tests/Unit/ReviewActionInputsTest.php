@@ -33,6 +33,7 @@ final class InputsReviewSource implements ResolvesWithActionInputs
 {
     public array $calls = [];
     public bool $open = true;
+    public ?array $actions = null;
 
     public function key(): string
     {
@@ -56,7 +57,7 @@ final class InputsReviewSource implements ResolvesWithActionInputs
 
     public function find(string $id): ?ReviewItem
     {
-        return $this->open ? new ReviewItem($id, 'PEPPOL_NO_RECIPIENT', 'doc:1', Carbon::parse('2026-12-01'), 'No recipient', '', [], afinaInputItems()) : null;
+        return $this->open ? new ReviewItem($id, 'PEPPOL_NO_RECIPIENT', 'doc:1', Carbon::parse('2026-12-01'), 'No recipient', '', [], $this->actions ?? afinaInputItems()) : null;
     }
 
     public function resolve(string $id, string $actor, string $reason): void {}
@@ -233,4 +234,15 @@ it('takes inputs through the manager form and the MCP tool, with the agent rules
     expect($noConfirm['ok'])->toBeFalse()->and($ok['ok'])->toBeTrue()
         ->and(end($this->source->calls)[3])->toBe('')
         ->and($listed['data']['sources'][0]['items'][0]['actions'][0]['inputs'][0]['key'])->toBe('channel');
+});
+
+it('translates the field labels and help for an agent', function () {
+    $this->app->make('translator')->addLines(['k71.label' => 'Legal basis', 'k71.help' => 'Why the buyer agrees'], 'en', 'afina');
+    $this->source->actions = [new ReviewAction('alternative', 'Alt', '', false, [
+        new ReviewActionInput('basis', 'text', 'afina::k71.label', false, [], 'afina::k71.help'),
+    ])];
+
+    $input = afinaMcpOps()->reviewsForAgent([])['sources'][0]['items'][0]['actions'][0]['inputs'][0];
+
+    expect($input['label'])->toBe('Legal basis')->and($input['help'])->toBe('Why the buyer agrees');
 });
