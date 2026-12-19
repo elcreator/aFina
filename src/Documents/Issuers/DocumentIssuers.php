@@ -24,7 +24,8 @@ use Psr\Log\NullLogger;
  * trigger has fired, before the first write to its service and before every later attempt to create a document.
  *
  * The first claim fixes the owner, whichever service asks: the service that already has a document of the order, else
- * the first matching rule (`document_issuers.rules`), else the only service there is. From then on rules, addresses,
+ * the one that has to issue by law (IssuerAnswer::required()), else the first matching rule (`document_issuers.rules`),
+ * else the only service there is. From then on rules, addresses,
  * disabled connections and time change nothing; only assign() does, while no document exists. An order nobody can be
  * chosen for stays unresolved, one item in the reviews, and is decided again at every later claim.
  */
@@ -322,6 +323,17 @@ final class DocumentIssuers
             return ['state' => ''] + self::unresolved(IssuerDecision::NONE, "No service of the {$environment} environment issues documents.");
         }
 
+        $answers = [];
+
+        foreach ($active as $provider) {
+            $answers[$provider] = $this->ask($provider, fn () => $this->registry->get($provider)->accepts($order));
+        }
+
+        // Before the rules, also missing or wrong ones: they are the shop's preference.
+        if (($duty = self::duty($answers)) !== null) {
+            return $duty;
+        }
+
         $rules = $this->rules($environment);
 
         if ($rules->errors !== []) {
@@ -359,7 +371,7 @@ final class DocumentIssuers
                 return self::unresolved(IssuerDecision::NOT_CONNECTED, "Rule {$number} picks {$provider}, which has no connection that issues documents in the {$environment} environment.");
             }
 
-            $answer = $this->ask($provider, fn () => $this->registry->get($provider)->accepts($order));
+            $answer = $answers[$provider];
 
             if ($answer->answer === IssuerAnswer::YES) {
                 return self::assigned($provider, 'rule:' . $number);
@@ -373,6 +385,35 @@ final class DocumentIssuers
         }
 
         return self::unresolved(IssuerDecision::NO_RULE, 'No rule gives the order to a service' . ($refused === [] ? '.' : '; ' . implode('; ', $refused)));
+    }
+
+    /**
+     * The decision a legal duty makes; null when no service names one.
+     *
+     * @param array<string, IssuerAnswer> $answers by provider
+     * @return array<string, mixed>|null
+     */
+    private static function duty(array $answers): ?array
+    {
+        $reasons = static fn (string $kind) => array_map(static fn (IssuerAnswer $a) => $a->reason,
+            array_filter($answers, static fn (IssuerAnswer $a) => $a->answer === $kind));
+        $list = static fn (array $of) => implode('; ', array_map(static fn (string $p, string $reason) => "{$p}: {$reason}", array_keys($of), $of));
+        $required = $reasons(IssuerAnswer::REQUIRED);
+        $open = $reasons(IssuerAnswer::MAY_BE_REQUIRED);
+
+        // Also beside a certain duty of another service: there may be two.
+        if ($open !== []) {
+            return self::unresolved(IssuerDecision::MAY_BE_REQUIRED, implode(', ', array_keys($open)) . ' may have to issue for this order by law, but cannot tell. '
+                . $list($open) . ($required === [] ? '' : '. Has to issue: ' . $list($required)));
+        }
+
+        if (count($required) > 1) {
+            return self::unresolved(IssuerDecision::SEVERAL_REQUIRED,
+                'Several services have to issue for this order by law (' . implode(', ', array_keys($required)) . '). ' . $list($required));
+        }
+
+        return $required === [] ? null
+            : ['reason' => SecretMask::redact((string) current($required), 500)] + self::assigned((string) array_key_first($required), IssuerDecision::REQUIRED);
     }
 
     /**
@@ -529,6 +570,7 @@ final class DocumentIssuers
         $message = match (true) {
             !$assigned => (string) $row['reason'],
             $owner === IssuerDecision::NOBODY => 'An operator decided that no service issues documents for this order.',
+            $row['rule'] === IssuerDecision::REQUIRED => "{$owner} has to issue the documents of this order by law: {$row['reason']}",
             default => "{$owner} issues the documents of this order.",
         };
 

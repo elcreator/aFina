@@ -21,6 +21,9 @@ final readonly class IssuerDecision
     /** The `skipped` value in the receipt of a delivery another service's order ended. */
     public const SKIPPED = 'other_issuer';
 
+    /** The `rule` of an order its owner has to issue for by law (IssuerAnswer::required()). */
+    public const REQUIRED = 'required';
+
     // Why an order is unresolved: park codes, review codes and the code column.
     public const NOT_CHOSEN = 'ISSUER_NOT_CHOSEN';
     public const RULES_INVALID = 'ISSUER_RULES_INVALID';
@@ -28,6 +31,10 @@ final readonly class IssuerDecision
     public const NO_COUNTRY = 'ISSUER_NO_COUNTRY';
     public const FACT_MISSING = 'ISSUER_FACT_MISSING';
     public const UNCLEAR = 'ISSUER_UNCLEAR';
+    /** Several services have to issue by law. */
+    public const SEVERAL_REQUIRED = 'ISSUER_SEVERAL_REQUIRED';
+    /** A service may have to issue by law, but cannot tell. */
+    public const MAY_BE_REQUIRED = 'ISSUER_MAY_BE_REQUIRED';
     public const NOT_CONNECTED = 'ISSUER_NOT_CONNECTED';
     public const CHECK_FAILED = 'ISSUER_CHECK_FAILED';
     public const CONFLICT = 'ISSUER_CONFLICT';
@@ -40,9 +47,9 @@ final readonly class IssuerDecision
      * @param string $provider who asked
      * @param string $owner the service that issues the order's documents, NOBODY, or '' while unresolved
      * @param string $connectionId the connection recorded at the owner's first claim, '' when none was
-     * @param string $rule `only`, `rule:N` (from 1), `document` (it already had one) or `operator`
+     * @param string $rule `only`, `rule:N` (from 1), `required` (by law), `document` (it already had one) or `operator`
      * @param string $code one of the ISSUER_* codes while unresolved, else ''
-     * @param string $message one sentence for the operator; no customer data
+     * @param string $message for the operator, with the duty of a `required` order; no customer data
      */
     public function __construct(
         public string $status,

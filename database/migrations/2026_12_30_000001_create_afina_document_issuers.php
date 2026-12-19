@@ -26,10 +26,10 @@ return new class extends Migration {
                 $table->string('state', 16); // assigned|unresolved|conflict
                 $table->string('provider', 64)->default(''); // the owner when assigned; `nobody` when an operator said so
                 $table->string('connection_id', 36)->default('');
-                $table->string('rule', 64)->default(''); // only|rule:N|document|operator
+                $table->string('rule', 64)->default(''); // only|rule:N|required|document|operator
                 $table->string('country', 2)->nullable(); // the buyer's country the decision saw
                 $table->string('code', 64)->nullable(); // why it is not assigned
-                $table->string('reason', 500)->nullable();
+                $table->string('reason', 500)->nullable(); // why not, or the duty behind `required`
                 $table->json('providers')->nullable(); // who holds documents, for a conflict
                 $table->string('assigned_by', 64)->nullable();
                 $table->timestamp('assigned_at', 3)->nullable();
