@@ -43,7 +43,7 @@ final class LedgerSubscriber implements EventSubscriberInterface
     /** Logged when a capture leaves the order paid above its cost, e.g. a late capture of an abandoned attempt. */
     public const OVERPAID = 'AFINA_SCOMMERCE_OVERPAID';
 
-    public function __construct(private SCommerceAdapter $adapter, private SCommerceLedger $ledger, private LoggerInterface $logger = new NullLogger())
+    public function __construct(private SCommerceAdapter $adapter, private SCommerceLedger $ledger, private LoggerInterface $logger = new NullLogger(), private ?LedgerMethods $methods = null)
     {
     }
 
@@ -120,14 +120,16 @@ final class LedgerSubscriber implements EventSubscriberInterface
             $at = Timestamp::parse((string) ($p['captured_at'] ?? ''));
 
             try {
+                $provider = SCommerceLedger::provider((string) $p['provider'], (string) $p['environment']);
                 $written = $this->ledger->captured(
                     $order,
                     $p['ledger_kind'],
                     new Money((int) ($allocation['amount_minor'] ?? $p['amount_minor'] ?? 0), $p['currency']),
-                    SCommerceLedger::provider((string) $p['provider'], (string) $p['environment']),
+                    $provider,
                     $ref,
                     self::metadata($p, ['method_code' => $p['method_code'] ?? null]),
                     $at,
+                    $this->methods?->ofCapture($order, (string) ($p['payment_id'] ?? ''), $provider, $ref) ?? [],
                 );
             } catch (\Seiger\sCommerce\Payment\LedgerConflictException $e) {
                 return DeliveryOutcome::permanent('LEDGER_CONFLICT: ' . $e->getMessage(), 'aFina::global.scommerce_ledger_conflict', 'ledger_conflict');
@@ -192,7 +194,7 @@ final class LedgerSubscriber implements EventSubscriberInterface
                     $provider,
                     self::ref((string) $p['provider_ref'], $index, count($allocations)),
                     $parent,
-                    self::metadata($p, ['afina_refund_id' => $p['refund_id'] ?? null]),
+                    self::metadata($p, ['afina_refund_id' => $p['refund_id'] ?? null] + SCommerceLedger::orderScreenRequest(isset($p['refund_id']) ? (string) $p['refund_id'] : null)),
                 );
             } catch (\Seiger\sCommerce\Payment\LedgerConflictException $e) {
                 return DeliveryOutcome::permanent('LEDGER_CONFLICT: ' . $e->getMessage(), 'aFina::global.scommerce_ledger_conflict', 'ledger_conflict');

@@ -294,8 +294,8 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   `afina_<connection>_card`). So every aFina row (one `name`, `afina`, many identifiers) appears as a single entry
   under the title of the last row, and that entry matches no order. Another `name` per method code would only split
   the titles: the stored key still carries the identifier, existing rows and orders would need a migration, and the
-  payment intent key would change. The fix belongs in sCommerce (list the methods by `key` and filter by it); until
-  then filter by order or use aFina's Payments tab.
+  payment intent key would change. sCommerce after 1.4.2 lists the methods by `key`; with 1.4.2 filter by order or
+  use aFina's Payments tab.
 - **Test mode.** The environment comes from the order's stored checkout context (`meta.integration`). A test order is
   paid only through an active test connection of the same provider, never a live one. Guest test orders and
   providers without a test connection are refused with a message.
@@ -317,9 +317,20 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   (6). The ledger consumer takes `PaymentRefunded` too, so a refund from a notification or the provider dashboard
   gets the same row, and a row already written is not repeated. An unclear outcome answers *pending* and keeps the
   amount reserved until it is resolved (see **Refunds** under Finance). Rows aFina did not write, such as a gift
-  card, are refused. Known limit: sCommerce picks the
+  card, are refused. Known limit of sCommerce 1.4.2: it picks the
   order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
   button.
+- **The method of a payment.** sCommerce after 1.4.2 finds the method by the ledger row. aFina records each capture with
+  the aFina row it was paid by: of the same connection and method code, else the order's own row of that provider, else
+  another row of it. It only opens the refund form; the account to refund is always the one the payment was taken by.
+  Payments recorded earlier get their method from `afina:scommerce:scan`, 200 rows a run, each row once. A payment of a
+  method whose row was deleted has none and shows no *Refund* button, so switch such a row off instead of deleting it.
+  Before a refund sCommerce asks aFina what other refunds of the order hold that the ledger does not show yet. The
+  request key and the reason typed on the order page are stored in the refund row, which is how sCommerce recognises a
+  form sent again; the reason of a refund started elsewhere stays in aFina.
+- **Closed orders.** sCommerce after 1.4.2 collects nothing for a cancelled, returned or deleted order: no pay button, no
+  pay link and no receipt. Refunds stay possible. Its pay link also takes only the method saved in the order, so a form
+  for another method is answered with "nothing due".
 
 ## Payments the shop takes itself
 
@@ -351,7 +362,7 @@ snapshot, so one mapping serves both:
 - A sale on credit is not a payment: the order stays unpaid and nothing is sent until the money arrives. A connector
   may act on the order itself, as aZoho does with the trigger `on_order` for the method.
 
-**Choosing how it was paid.** On an order with something left to pay, aFina adds the form *How was it paid?* below the
+**Choosing how it was paid.** On an order with something left to pay (with sCommerce after 1.4.2 never a closed one), aFina adds the form *How was it paid?* below the
 payments: an amount (the balance due at first), *Paid with* and a note. It is for managers with sCommerce's permission
 `scommerce_payment_record`. The list has the order's own method first, then the other active methods of the shop, then
 `scommerce.manual_methods` from `config/aFina.php` (`cash`, `card`, `cheque`). aFina's methods and gift cards are not in
