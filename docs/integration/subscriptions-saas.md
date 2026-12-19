@@ -9,7 +9,9 @@ Developers of packages that sell subscriptions (for example aFinaSubscriptions a
 1. Build the provider first: [Payment provider](payment-provider.md).
 2. Add the recurring capability and open one order per period: [Recurring payments and one order per period](#recurring-payments-and-one-order-per-period).
 3. Refund a period as its order: [Refunds](../finance.md#refunds).
-4. Let customers ask for a refund (withdrawal, a trial that did not suit) and a manager decide: [Refund requests](#refund-requests).
+4. Mark the order of a period as delivered electronically, reason `subscription`: [Declaring the reason from a
+   package](../scommerce-adapter.md#declaring-the-reason-from-a-package).
+5. Let customers ask for a refund (withdrawal, a trial that did not suit) and a manager decide: [Refund requests](#refund-requests).
 
 ## Recurring payments and one order per period
 
