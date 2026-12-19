@@ -33,7 +33,8 @@ the source reports the rate, or an operator approves one.
 Each report that says something new is a new revision. What it leaves out stays known, an operator's rate included,
 and a rate once required stays required. One that contradicts a recorded amount, rate, fee or net waits as a proposal:
 the recorded revision stays in effect until an operator decides or a later report takes the change back; a report that
-only adds to the proposal does not. The replaced, refused and late revisions stay in the history with who decided and
+only adds to the proposal does not. A report older than the newest one is history only, except that a rate it requires
+is required from then on. The replaced, refused and late revisions stay in the history with who decided and
 why.
 Entries have no automatic deletion, and rolling the migration back leaves them.
 

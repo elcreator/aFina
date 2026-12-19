@@ -280,7 +280,8 @@ final class FxRegistry
         if ($late) {
             $this->insert($db, $head, $data, $row + ['status' => FxRecord::SUPERSEDED]);
 
-            return false;
+            // History only, but for the requirement: it holds whenever it was said.
+            return $entry->rateRequired && $this->requireRate($db, $head);
         }
 
         if ($target !== null) {
@@ -417,9 +418,30 @@ final class FxRegistry
     /** @param array{actor: string, reason: ?string} $who */
     private function promote(DbConnection $db, object $head, int $revision, array $who): void
     {
+        $required = self::data($this->currentRow($db, $head))['rate_required'] ?? false;
         $db->table(FxQueries::REVISIONS)->where('entry_id', $head->id)->where('status', FxRecord::CURRENT)->update(['status' => FxRecord::SUPERSEDED]);
         $db->table(FxQueries::REVISIONS)->where('entry_id', $head->id)->where('revision', $revision)->update(['status' => FxRecord::CURRENT] + $who);
         $this->point($db, $head, $revision);
+
+        // A late report may have asked for the rate while the proposal waited.
+        if ($required) {
+            $this->requireRate($db, $this->head($db, (int) $head->id));
+        }
+    }
+
+    /** Adds the requirement to the revision in effect, the rest stays as it is. Returns whether it was new. */
+    private function requireRate(DbConnection $db, object $head): bool
+    {
+        $row = $this->currentRow($db, $head);
+        $data = self::data($row);
+
+        if (($data['rate_required'] ?? false) === true) {
+            return false;
+        }
+
+        $this->replace($db, $head, $row, ['rate_required' => true] + $data, ['origin' => $row->origin, 'actor' => $row->actor, 'reason' => $row->reason]);
+
+        return true;
     }
 
     /** A correction that waited for the rate of what it corrects gets it. */
