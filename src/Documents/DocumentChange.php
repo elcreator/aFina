@@ -117,9 +117,10 @@ final readonly class DocumentChange
     /**
      * The content frozen at issue, normalised.
      *
+     * @param DocumentTotals|null $totals in place of the reported ones
      * @return array<string, mixed>
      */
-    public function content(): array
+    public function content(?DocumentTotals $totals = null): array
     {
         return self::normalise([
             'kind' => $this->kind,
@@ -130,7 +131,7 @@ final readonly class DocumentChange
             'number' => $this->number,
             'format' => $this->format ?? LegalDocument::OTHER,
             'dates' => $this->dates?->toArray(),
-            'totals' => $this->totals?->toArray(),
+            'totals' => ($totals ?? $this->totals)?->toArray(),
             'recipient' => $this->recipient?->toArray(),
         ]);
     }
@@ -138,6 +139,16 @@ final readonly class DocumentChange
     public function contentHash(): string
     {
         return Jcs::hash($this->content());
+    }
+
+    /**
+     * Whether this report is the content stored under $hash, where only one of the two has the tax detail: a package
+     * that began or ceased to send it repeats a report of the same document, it does not change the document.
+     */
+    public function sameBesideTaxDetail(string $hash, ?DocumentTotals $stored): bool
+    {
+        return $this->totals !== null && $stored !== null && $this->totals->hasTaxDetail() !== $stored->hasTaxDetail()
+            && Jcs::hash($this->content($this->totals->withTaxDetailOf($stored))) === $hash;
     }
 
     /**

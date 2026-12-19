@@ -2,6 +2,7 @@
     $connections = $data['connections'] ?? [];
     $m = $data['mappings'] ?? null;
 @endphp
+@include('aFina::manager.partials.advice-notice')
 @if($connections === [])
     <p class="af-muted">{{ $ui->t('ui_connections_none') }}</p>
 @else

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
+  shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for
+  connectors. Reading it changes no setting.
+- Added: a package can tell the event that cancelled an order from a later edit of a cancelled order.
+  `Commerce\OrderStatusHistoryInterface::change($event)` gives the order status before and after the event's change and
+  its time in UTC, and `lastEntered()` the order's last change into a list of statuses. Unknown is `null`. Events do not
+  change. Run the migrations after updating: one adds an index and the column `recorded_at` (the time in UTC) to
+  `afina_source_journal`, which can take a moment on a large table. On PostgreSQL writes to the table wait while the
+  index is built. Until it has run, order changes are not recorded; the scan catches up afterwards. See
+  [What an event did to the order status](docs/integration/accounting-erp.md#what-an-event-did-to-the-order-status).
+- Added: a [wording guide](docs/wording.md) for text that shop owners read, and `Support\WordingCheck`, which finds
+  unsupported legal and tax claims in a package's published files or in a generated page, email or export. Packages can
+  run it in their own suite, or with `php tests/wording.php <path>`.
+- Changed: texts about retention, personal data and gift cards name the setting or the question for an adviser instead of
+  stating a legal result.
+- Added: tax components. An order line, order totals and document totals can list every tax by itself with category,
+  jurisdiction, basis, rate, amount, direction (added or withheld), inclusion in the price, exemption and source code
+  (`Tax\TaxComponent`). An unknown fact stays unknown and is never zero. Equal zero rates with different treatments are
+  never merged, nor are taxes that the source did not fully identify. `Tax\TaxTotals` keeps net, taxes, gross, withheld
+  and payable apart, `Tax\TaxMath` rounds and allocates by line or document in minor units, and `Tax\TaxSupport` lets a
+  connector name each tax it cannot pass on with the manual route. The *Documents* tab shows the components. Optional: payloads, fingerprints and content hashes
+  of orders and documents without them do not change, and connectors that do not read them work as before. No migration.
 - Added: exchange-rate evidence. Packages can record with `Fx\FxRegistry` how an invoice, its VAT, a payment, a payout or
   a correction was valued in another currency: the rate as quoted (pair, direction, exact decimal, source, date), the
   original amount, fees, rounding and net. `Fx\FxQueries::difference()` tells the realized difference apart from fees,

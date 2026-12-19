@@ -90,7 +90,9 @@ with its exception class, never its message, and the other listeners still run. 
 (`afina.subject.*`) cover aFina's own data only and do not fire `evo.SubjectData`.
 
 `retention` lists a period per data category. The values are proposals, not legal advice; nothing is
-deleted automatically without an approval recorded in config.
+deleted automatically without an approval recorded in config. Ask your accountant how long financial records and issued
+documents must stay, and your data-protection adviser when the personal copies must go. Until you set a period, the
+categories without one are kept.
 
 ## Erasure marks and the erasure pepper
 
@@ -136,4 +138,5 @@ the sCommerce bridge read the buyer's `email`, `name` and `phone` from the order
 provider only the fields it declared; never an address, a company id or anything else. Other providers get no
 contact. aFina sends the contact to the provider for that one call and keeps nothing beyond what the order already
 holds: it is not stored in payments, operations or events, not logged, and dumps of `PayerContact` hide its values.
-The provider receives it as a processor of the shop; name it in the shop's privacy notice.
+Ask your data-protection adviser whether the provider acts as your processor or as a controller of its own, and how the
+shop's privacy notice should name it.
