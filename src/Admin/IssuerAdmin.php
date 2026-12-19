@@ -132,6 +132,7 @@ final class IssuerAdmin
 
         $list = array_column($current->entries, 'rule');
         $index = in_array($action, ['change', 'move', 'delete'], true) ? $this->number($a, 'rule', count($list)) - 1 : null;
+        $rule = null;
 
         if ($action === 'add' || $action === 'change') {
             $rule = $this->rule($a);
