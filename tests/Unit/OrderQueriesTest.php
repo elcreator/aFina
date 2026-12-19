@@ -205,11 +205,11 @@ it('maps a registered person with a billing address, language, domain and allowl
         ]);
 });
 
-it('maps a company with a VAT id and keeps a free-text country only as text', function () {
+it('maps a company with a VAT id and keeps a free-text country beside the code it names', function () {
     $snapshot = (new OrderMapper())->snapshot(afinaK40CompanyRow());
 
     expect($snapshot->customer)->toEqual(new OrderCustomer(OrderCustomer::COMPANY, 'Peter Horvath', 'ACME s.r.o.', 'SK2020123456', true, 'billing@acme.example', null))
-        ->and($snapshot->billingAddress)->toEqual(new PostalAddress('Peter Horvath', 'ACME s.r.o.', 'Hlavna 5', null, 'Kosice', '04001', null, null, 'Slovensko'));
+        ->and($snapshot->billingAddress)->toEqual(new PostalAddress('Peter Horvath', 'ACME s.r.o.', 'Hlavna 5', null, 'Kosice', '04001', null, 'SK', 'Slovensko', true));
 
     // The core `user.vat` alone makes a business buyer; a non-boolean flag is no evidence.
     $vatOnly = (new OrderMapper())->snapshot(afinaK40PersonRow(['user_info' => json_encode(['first_name' => 'Eva', 'vat' => 'CZ12345678', 'vat_validated' => 'yes'])]));

@@ -20,12 +20,12 @@ beforeEach(function () {
     AfinaIssuerRules::test(['match' => ['country' => 'SK'], 'provider' => 'fakturoid'], ['provider' => 'zoho']);
 });
 
-it('gives the order to the service that has to issue, whatever the rules say', function (mixed $rules, array $order) {
+it('gives the order to the service that has to issue, whatever the rules say', function (mixed $rules) {
     AfinaIssuerRules::$rules = $rules;
     $this->fakes['efaktura']->answer = IssuerAnswer::required('a domestic company buys');
 
-    $other = $this->issuers->claim(afinaIssuerOrder(...$order), 'fakturoid', 'conn-f');
-    $mine = $this->issuers->claim(afinaIssuerOrder(...$order), 'efaktura', 'conn-e');
+    $other = $this->issuers->claim(afinaIssuerOrder(), 'fakturoid', 'conn-f');
+    $mine = $this->issuers->claim(afinaIssuerOrder(), 'efaktura', 'conn-e');
 
     expect($other)->toMatchObject(['status' => 'other', 'owner' => 'efaktura', 'rule' => 'required', 'code' => ''])
         ->and($other->message)->toBe('efaktura has to issue the documents of this order by law: a domestic company buys')
@@ -34,11 +34,17 @@ it('gives the order to the service that has to issue, whatever the rules say', f
         ->and($this->issuers->assignment(afinaIssuerIdentity()))
         ->toMatchObject(['state' => 'assigned', 'provider' => 'efaktura', 'rule' => 'required', 'reason' => 'a domestic company buys', 'code' => '']);
 })->with([
-    'a rule picks another service' => [['test' => [['provider' => 'fakturoid']]], []],
-    'no rules' => [[], []],
-    'rules with a mistake' => [['test' => [['match' => ['land' => 'SK'], 'provider' => 'zoho']]], []],
-    'no country' => [['test' => [['provider' => 'fakturoid']]], ['country' => null]],
+    'a rule picks another service' => [['test' => [['provider' => 'fakturoid']]]],
+    'no rules' => [[]],
+    'rules with a mistake' => [['test' => [['match' => ['land' => 'SK'], 'provider' => 'zoho']]]],
 ]);
+
+it('waits for the country of the buyer also when a service has to issue', function () {
+    $this->fakes['efaktura']->answer = IssuerAnswer::required('a domestic company buys');
+
+    expect($this->issuers->claim(afinaIssuerOrder(country: null), 'efaktura'))->toMatchObject(['status' => 'unresolved', 'code' => 'ISSUER_NO_COUNTRY'])
+        ->and($this->issuers->claim(afinaIssuerOrder(), 'efaktura'))->toMatchObject(['status' => 'mine', 'rule' => 'required']);
+});
 
 it('leaves the order to a person when two services have to issue, also when a rule picks one of them', function () {
     $this->fakes['efaktura']->answer = IssuerAnswer::required('duty A');
@@ -82,7 +88,7 @@ it('stops the only service just for a duty that may hold', function (?IssuerAnsw
     [$issuers, $fakes] = afinaIssuers('efaktura');
     $fakes['efaktura']->answer = $answer;
 
-    expect($issuers->claim(afinaIssuerOrder(country: null), 'efaktura'))->toMatchObject(['status' => $status, 'rule' => $rule, 'code' => $code]);
+    expect($issuers->claim(afinaIssuerOrder(), 'efaktura'))->toMatchObject(['status' => $status, 'rule' => $rule, 'code' => $code]);
 })->with([
     'yes' => [null, 'mine', 'only', ''],
     'no' => [fn () => IssuerAnswer::no('a consumer'), 'mine', 'only', ''],

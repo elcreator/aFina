@@ -995,7 +995,7 @@ never guessed:
 - `deliveryRequired`: whether anything is shipped; `null` when the source cannot tell.
 - `shippingMethod` with the code `ShippingMethod::ELECTRONIC`: nothing is shipped and something is delivered
   electronically. `electronicReason` on a line says why (`ElectronicReason::ALL`: `gift_card`, `subscription`,
-  `digital`), also in a mixed order. The delivery country of such lines is `electronicCountry()`, the payer's. To tell a
+  `digital`), also in a mixed order. The delivery country of such lines is `electronicCountry()`, the payer's, also `electronic_delivery.country`. To tell a
   changed order, compare `lines` and `shipping_method` of `toArray()`, not `electronic_delivery`. See [Electronic
   delivery](../scommerce-adapter.md#electronic-delivery).
 - `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order

@@ -49,7 +49,7 @@ it('gives every order to the only service when there are no rules, whatever the 
     [$issuers, $fakes] = afinaIssuers('fakturoid');
     $fakes['fakturoid']->answer = IssuerAnswer::no('it does not matter without rules');
 
-    $decision = $issuers->claim(afinaIssuerOrder(country: null), 'fakturoid', 'conn-1');
+    $decision = $issuers->claim(afinaIssuerOrder(country: 'DE'), 'fakturoid', 'conn-1');
     $stored = $issuers->assignment(afinaIssuerIdentity());
 
     expect($decision->isMine())->toBeTrue()
@@ -134,7 +134,9 @@ it('takes the payer country as the delivery country only of an order that ships 
     'digital with a leftover delivery address' => [['delivery' => false, 'shipping' => ['country' => 'CZ']], 'rule:1', null],
     'digital without a country' => [['delivery' => false, 'country' => null], null, 'ISSUER_NO_COUNTRY'],
     'digital without a payer country, with a leftover delivery address' => [['delivery' => false, 'country' => null, 'shipping' => ['country' => 'SK']], null, 'ISSUER_NO_COUNTRY'],
-    'digital with the country as text' => [['delivery' => false, 'country' => null, 'countryText' => 'Slovensko'], null, 'ISSUER_NO_COUNTRY'],
+    'digital with the country by its name' => [['delivery' => false, 'country' => null, 'countryText' => 'Slovensko'], 'rule:1', null],
+    'digital with a text that names no country' => [['delivery' => false, 'country' => null, 'countryText' => 'abroad'], null, 'ISSUER_NO_COUNTRY'],
+    'digital with two letters that are no country' => [['delivery' => false, 'country' => 'XX'], null, 'ISSUER_NO_COUNTRY'],
     'mixed' => [['delivery' => true, 'shipping' => ['country' => 'CZ'], 'lines' => [true, false]], 'rule:2', null],
     'mixed without a delivery country' => [['delivery' => true, 'lines' => [true, false]], null, 'ISSUER_NO_COUNTRY'],
     'a shipped line added to a digital order' => [['delivery' => false, 'lines' => [false, true]], null, 'ISSUER_NO_COUNTRY'],
@@ -148,7 +150,7 @@ it('does not guess a missing country, not even with a rule for everyone after it
     expect($issuers->claim(afinaIssuerOrder(...$order), 'zoho'))->toMatchObject(['status' => 'unresolved', 'code' => 'ISSUER_NO_COUNTRY', 'country' => null]);
 })->with([
     'none' => [['country' => null]],
-    'free text, though the delivery country is known' => [['country' => null, 'countryText' => 'Slovensko', 'shipping' => ['country' => 'CZ']]],
+    'free text, though the delivery country is known' => [['country' => null, 'countryText' => 'Congo', 'shipping' => ['country' => 'CZ']]],
 ]);
 
 it('waits for a person without a country also when no rule looks at it', function () {

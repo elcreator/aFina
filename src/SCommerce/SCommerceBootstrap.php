@@ -2,6 +2,9 @@
 
 namespace Elcreator\aFina\SCommerce;
 
+use Elcreator\aFina\Addresses\AddressRequests;
+use Elcreator\aFina\Addresses\AddressRule;
+use Elcreator\aFina\Addresses\OrderAddressWriter;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\ElectronicReasons;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
@@ -33,6 +36,9 @@ final class SCommerceBootstrap
     public const FACADE = 'Seiger\sCommerce\sCommerce';
     /** Dispatched with the unsaved order by every checkout, the last hook before the order is stored. */
     public const BEFORE_ORDER_CREATE = 'sCommerce.BeforeOrderCreate';
+
+    /** Dispatched with the rules both checkouts validate by. */
+    public const VALIDATION_RULES = 'sCommerce.CheckoutValidationRules';
 
     public const SCAN_COMMAND = 'afina:scommerce:scan';
 
@@ -66,6 +72,8 @@ final class SCommerceBootstrap
             $app->singleton(ElectronicReasons::class, static fn ($app) => new ElectronicReasons(self::logger($app)));
         }
 
+        $app->singletonIf(AddressRule::class);
+        $app->singletonIf(AddressRequests::class);
         $app->singleton(ElectronicDelivery::class, static fn ($app) => ElectronicDelivery::fromSettings(
             $app->bound('config') ? (array) $app['config']->get('cms.settings.aFina', []) : [],
             $app->make(ElectronicReasons::class),
@@ -86,7 +94,9 @@ final class SCommerceBootstrap
 
         $app->make(OrderSources::class)->register(OrderMapper::SOURCE);
 
-        $app->singleton(OrderIngest::class, static fn ($app) => new OrderIngest($app->make(EventPublisher::class), $app->make(OrderMapper::class)));
+        $app->singleton(OrderIngest::class, static fn ($app) => new OrderIngest($app->make(EventPublisher::class), $app->make(OrderMapper::class),
+            addresses: $app->make(AddressRequests::class)));
+        $app->bindIf(OrderAddressWriter::class, static fn ($app) => new OrderAddresses($app->make(SCommerceAdapter::class)));
         $app->singleton(SCommerceAdapter::class, static function ($app) use ($orderModel) {
             $facade = self::FACADE;
 
@@ -151,6 +161,16 @@ final class SCommerceBootstrap
             } catch (\Throwable $e) {
                 // The order is placed as before; its snapshot still tells the electronic delivery.
                 self::logger($app)?->warning('aFina could not mark the electronic delivery of a new order.', ['exception' => $e::class]);
+            }
+        });
+
+        $app->make('events')->listen(self::VALIDATION_RULES, static function (array $payload = []) use ($app): void {
+            $app->make(CheckoutAddress::class)->rules($payload);
+        });
+        // Not caught: the exception is what keeps sCommerce from storing the order.
+        $app->make('events')->listen(self::BEFORE_ORDER_CREATE, static function (array $payload = []) use ($app): void {
+            if (($payload['order'] ?? null) instanceof Model) {
+                $app->make(CheckoutAddress::class)->beforeCreate($payload['order'], (string) ($payload['source'] ?? ''));
             }
         });
 

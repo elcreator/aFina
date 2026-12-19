@@ -205,6 +205,11 @@ operator decides. aFina keeps the review for an undecided order: do not create o
 skipped ones in your receipt, and when one is undecided park the delivery with its code and
 `$decision->wakeOn()` merged into your own subjects. The orders already done are found again by your references.
 
+An order without the payer's country is not given to a service, also when yours is the only one, and neither is one
+without a complete address once the [address rule](../scommerce-adapter.md#the-address-every-order-needs) is on
+(`ISSUER_NO_COUNTRY`, `ISSUER_NO_ADDRESS`). An order that has a document keeps its service: corrections and credit notes go on.
+Park these like the other codes; the delivery wakes when a person writes the address.
+
 Two more codes are not reviews: `ISSUER_NONE` (no service issues in the environment, yours included) and
 `ISSUER_NOT_READY` (the aFina migrations have not run). Both park and wake like the rest.
 
@@ -213,6 +218,10 @@ Two more codes are not reviews: `ISSUER_NONE` (no service issues in the environm
 Work on documents you already issued: recording a payment on your invoice, sending it, a credit note, a correction, a
 cancellation, deadlines, PDF files, inbound status changes. Look for your own document first, and do this work whatever
 the owner is: in a conflict each service looks after its own documents.
+
+One case does need it: a refund or a cancellation of an order you have no document for, and that another service has.
+Before you end that delivery, call `claim()`. aFina then remembers the delivery and runs it again when an operator gives
+the order to you; without the claim the refund would be lost.
 
 Do not cancel your document because the order belongs to another service.
 
