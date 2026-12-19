@@ -5,6 +5,7 @@ namespace Elcreator\aFina\SCommerce\Payments;
 use Illuminate\Container\Container;
 use Seiger\sCommerce\Interfaces\DelegatedPaymentOperationsInterface;
 use Seiger\sCommerce\Interfaces\InstallmentPaymentMethodInterface;
+use Seiger\sCommerce\Models\sOrderPayment;
 use Seiger\sCommerce\Payment\BasePaymentMethod;
 use Seiger\sCommerce\Payment\PaymentOperationRequest;
 use Seiger\sCommerce\Payment\PaymentOperationResult;
@@ -18,7 +19,7 @@ use Seiger\sCommerce\Payment\PaymentOperationResult;
  * and pay buttons always pass one. Runs manager refunds of the order screen through aFina
  * (PaymentOperations); capture and cancel are not offered.
  */
-class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPaymentMethodInterface, DelegatedPaymentOperationsInterface
+class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPaymentMethodInterface, DelegatedPaymentOperationsInterface, RefundReservations
 {
     use AFinaPaymentMethodTrait;
 
@@ -31,6 +32,13 @@ class AFinaPaymentMethod extends BasePaymentMethod implements InstallmentPayment
     {
         return self::operations()?->run($request)
             ?? new PaymentOperationResult(PaymentOperationResult::FAILED, null, (string) __('aFina::global.refund_refused_refund_unsupported'));
+    }
+
+    /** Asked by sCommerce after 1.4.2 before it lets a manager return money of any row of the order. */
+    public function reservedRefundMinor(sOrderPayment $payment, ?string $exceptKey = null): int
+    {
+        // Thrown, sCommerce refuses the refund: without Finance nobody knows what is on its way back.
+        return (self::operations() ?? throw new \RuntimeException('aFina Finance is not available.'))->reservedRefundMinor($payment, $exceptKey);
     }
 
     private static function operations(): ?PaymentOperations

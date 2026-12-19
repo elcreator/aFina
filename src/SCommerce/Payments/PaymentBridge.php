@@ -42,7 +42,8 @@ final class PaymentBridge
             self::returnUrls($app),
             static fn (): ?string => is_callable([SCommerceBootstrap::FACADE, 'currentCurrency']) ? (string) call_user_func([SCommerceBootstrap::FACADE, 'currentCurrency']) : null,
         ));
-        $app->singleton(LedgerSubscriber::class, static fn ($app) => new LedgerSubscriber($app->make(SCommerceAdapter::class), $app->make(SCommerceLedger::class), self::logger($app)));
+        $app->singleton(LedgerMethods::class, static fn ($app) => new LedgerMethods($app->make(SCommerceAdapter::class), $app->make(ConnectionRepository::class), $app->make(CheckpointRepository::class), self::logger($app)));
+        $app->singleton(LedgerSubscriber::class, static fn ($app) => new LedgerSubscriber($app->make(SCommerceAdapter::class), $app->make(SCommerceLedger::class), self::logger($app), $app->make(LedgerMethods::class)));
 
         if ($app->bound(PaymentRefunder::class)) {
             $app->singleton(PaymentOperations::class, static fn ($app) => new PaymentOperations($app->make(ConnectionRepository::class),

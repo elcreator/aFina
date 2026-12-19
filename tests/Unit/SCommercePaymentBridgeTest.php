@@ -45,6 +45,7 @@ use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundInstruction;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Minimisation\Minimiser;
@@ -55,8 +56,10 @@ use Elcreator\aFina\SCommerce\Payments\AFinaPaymentMethod;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFina\SCommerce\Payments\LedgerSubscriber;
 use Elcreator\aFina\SCommerce\Payments\PaymentMethodCatalog;
+use Elcreator\aFina\SCommerce\Payments\PaymentOperations;
 use Elcreator\aFina\SCommerce\Payments\SCommerceLedger;
 use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
+use Elcreator\aFina\SCommerce\Payments\LedgerMethods;
 use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
 use Elcreator\aFina\SCommerce\Payments\ShopPayments;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
@@ -71,9 +74,12 @@ use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
 use Seiger\sCommerce\Interfaces\DelegatedPaymentOperationsInterface;
 use Seiger\sCommerce\Interfaces\PaymentMethodInterface;
+use Seiger\sCommerce\Models\sOrderPayment;
 use Seiger\sCommerce\Models\sPaymentMethod;
+use Seiger\sCommerce\Payment\BasePaymentMethod;
 use Seiger\sCommerce\Payment\LedgerEntry;
 use Seiger\sCommerce\Payment\PaymentFlow;
+use Seiger\sCommerce\Payment\PaymentMethodResolver;
 use Seiger\sCommerce\Payment\PaymentOperationRequest;
 use Seiger\sCommerce\Payment\PaymentOperationResult;
 
@@ -176,6 +182,45 @@ final class AfinaBridgeContactProvider implements PaymentProviderInterface, Need
         }
 
         return new PaymentResult(OutcomeStatus::PENDING, 'ct_' . substr(hash('sha256', $request->idempotencyKey), 0, 12), 'https://pay.example.test/ct');
+    }
+}
+
+/** A payment method of the shop itself. */
+final class AfinaShopOwnMethod extends BasePaymentMethod
+{
+    public function getName(): string
+    {
+        return 'cash';
+    }
+
+    public function getType(): string
+    {
+        return 'cash';
+    }
+
+    public function payButton(int|string|array $data): string
+    {
+        return '';
+    }
+
+    public function validatePayment(array $data): bool
+    {
+        return true;
+    }
+
+    public function processPayment(array $data): array|bool
+    {
+        return true;
+    }
+
+    public function defineSettings(): array
+    {
+        return [];
+    }
+
+    public function defineCredentials(): array
+    {
+        return [];
     }
 }
 
@@ -352,6 +397,8 @@ beforeEach(function () {
     FakeOrderPayment::setEventDispatcher(new Dispatcher($this->app));
 
     $this->app->instance('events', new Dispatcher($this->app));
+    // The real resolver keeps its methods for the process.
+    is_callable([PaymentMethodResolver::class, 'flush']) && PaymentMethodResolver::flush();
     // Missing keys come back as the key, so assertions use lang keys.
     $this->app->instance('translator', new Translator(new ArrayLoader(), 'en'));
     $this->log = new AfinaBridgeLog();
@@ -1549,6 +1596,191 @@ it('keeps what was paid while it was switched off out for good', function (bool 
 
 const AFINA_RECEIPT_NONCE = '0123456789abcdef0123456789abcdef';
 
+/** The sCommerce after 1.4.2, which refunds a ledger row by the method bound to it. */
+function afinaShopBindsMethods(): bool
+{
+    return property_exists(LedgerEntry::class, 'methodKey');
+}
+
+function afinaLedgerRow(FakeOrder $order, string $kind = 'final'): sOrderPayment
+{
+    return sOrderPayment::query()->where('order_id', $order->id)->where('kind', $kind)->orderByDesc('id')->first();
+}
+
+/** The row as an aFina before this release, or an sCommerce 1.4.2, left it. */
+function afinaUnbind(FakeOrder $order): void
+{
+    $row = DB::table('s_order_payments')->where('order_id', $order->id)->where('kind', 'final')->first();
+    $metadata = json_decode($row->metadata, true);
+    unset($metadata['_ledger']['method_key'], $metadata['_ledger']['method_id']);
+    DB::table('s_order_payments')->where('id', $row->id)->update(['metadata' => json_encode($metadata)]);
+}
+
+it('binds a capture to the aFina method it was paid with, also after the order got another method', function () {
+    afinaShopMethod('cash');
+    [$key, $order, $paymentId] = afinaBridgePaid();
+    $row = afinaLedgerRow($order);
+
+    expect(PaymentMethodResolver::forPayment($row)?->getIdentifier())->toBe($key)
+        ->and(PaymentMethodResolver::forPayment($row))->toBeInstanceOf(AFinaPaymentMethod::class);
+
+    // A replay of the event keeps the binding, whatever the order says now.
+    $order->update(['payment_info' => ['method' => 'cash']]);
+    $event = afinaBridgeCaptured($order->fresh(), ['payment_id' => $paymentId, 'provider_ref' => 'cap_' . $order->id]);
+    $again = $this->app->make(LedgerSubscriber::class)->handle($event);
+
+    expect($again->receipt)->toBe(['ledger' => [['order' => (string) $order->id, 'created' => false]]])
+        ->and(PaymentMethodResolver::forPayment(afinaLedgerRow($order))?->getIdentifier())->toBe($key);
+})->skip(fn () => !afinaShopBindsMethods(), 'sCommerce 1.4.2 binds no methods');
+
+it('binds a test order, whose payment has a test connection, to the live method it was placed with', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $order = afinaBridgeOrder('test', 42, extra: ['payment_info' => ['method' => $card['key']]]);
+    $paymentId = afinaCheckoutPay($card['key'], $order)['afina_payment_id'];
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_t', 'payment.captured', $paymentId, ['capture_id' => 'cap_t'], false), 'test');
+    afinaBridgeWorker()->run(100);
+
+    expect(PaymentMethodResolver::forPayment(afinaLedgerRow($order))?->getIdentifier())->toBe($card['key']);
+})->skip(fn () => !afinaShopBindsMethods(), 'sCommerce 1.4.2 binds no methods');
+
+it('records a capture without a method when the shop has none for it', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+    $order = afinaBridgeOrder();
+    $paymentId = afinaCheckoutPay($card['key'], $order)['afina_payment_id'];
+    sPaymentMethod::query()->whereKey($card['id'])->delete();
+    afinaFinanceDeliver(afinaFinanceBody('evt_cap_n', 'payment.captured', $paymentId, ['capture_id' => 'cap_n'], true), 'live');
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaBridgeLedger($order->id))->toBe([['final', 'captured', '49.90', 'mock-live', 'cap_n']])
+        ->and(json_decode(DB::table('s_order_payments')->value('metadata'), true)['_ledger']['method_key'] ?? null)->toBeNull()
+        ->and((int) $order->fresh()->payment_status)->toBe(3);
+});
+
+it('gives payments recorded before the binding their method by the scan, once, and changes nothing else', function () {
+    [$key, $order] = afinaBridgePaid();
+    afinaUnbind($order);
+    $gift = afinaBridgeOrder();
+    afinaShopRow($gift, ['kind' => 'final', 'provider' => 'giftcard-live', 'ref' => 'gift_1', 'metadata' => ['afina_payment_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e99']], report: false);
+    $before = afinaBridgeLedger($order->id);
+    $methods = $this->app->make(LedgerMethods::class);
+
+    expect(PaymentMethodResolver::forPayment(afinaLedgerRow($order)))->toBeNull()
+        ->and([$methods->bindRecorded(1), $methods->bindRecorded(1), $methods->bindRecorded()])->toBe([1, 0, 0])
+        ->and(PaymentMethodResolver::forPayment(afinaLedgerRow($order))?->getIdentifier())->toBe($key)
+        ->and(PaymentMethodResolver::forPayment(afinaLedgerRow($gift)))->toBeNull()
+        ->and(afinaBridgeLedger($order->id))->toBe($before);
+})->skip(fn () => !afinaShopBindsMethods(), 'sCommerce 1.4.2 binds no methods');
+
+it('leaves older payments to the scan after an sCommerce 1.4.2 is updated', function () {
+    [, $order] = afinaBridgePaid();
+    $before = afinaLedgerRow($order)->getAttributes();
+
+    expect($this->app->make(LedgerMethods::class)->bindRecorded())->toBe(0)
+        ->and(DB::table('afina_checkpoints')->where('consumer_id', 'scommerce.ledger-methods')->count())->toBe(0)
+        ->and(afinaLedgerRow($order)->getAttributes())->toBe($before);
+})->skip(fn () => afinaShopBindsMethods(), 'for sCommerce 1.4.2');
+
+it('does not tell sCommerce that nothing is held when Finance is not there to ask', function () {
+    [$key, $order] = afinaBridgePaid();
+    $method = afinaCheckoutMethods()[$key];
+    $this->app->offsetUnset(PaymentOperations::class);
+
+    // sCommerce catches it and lets nothing be refunded.
+    expect(fn () => $method->reservedRefundMinor(afinaLedgerRow($order)))->toThrow(\RuntimeException::class);
+});
+
+it('tells sCommerce what refunds hold that its ledger does not show', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order] = afinaBridgePaid();
+    $method = afinaCheckoutMethods()[$key];
+    $row = afinaLedgerRow($order);
+    $held = static fn (?string $except = null): int => $method->reservedRefundMinor($row, $except);
+
+    expect($held())->toBe(0);
+
+    // Confirmed and in the ledger: sCommerce counts it itself.
+    afinaBridgeRefund($key, $order, 10.00, 'n1');
+    expect($held())->toBe(0);
+
+    afinaFinanceMock()->nextRefund = OutcomeStatus::UNKNOWN;
+    afinaBridgeRefund($key, $order, 5.50, 'n2');
+    expect($held())->toBe(550)
+        ->and($held("refund/{$order->id}/{$row->id}/n2"))->toBe(0)
+        ->and($held("refund/{$order->id}/{$row->id}/n1"))->toBe(550);
+
+    // Found applied, but the ledger consumer has not written it yet.
+    $this->app->make(PaymentRefunder::class)->recover();
+    expect($held())->toBe(550);
+    afinaBridgeWorker()->run(100);
+    expect($held())->toBe(0);
+
+    if (afinaShopBindsMethods()) {
+        expect($method)->toBeInstanceOf(\Seiger\sCommerce\Interfaces\PaymentRefundReservationInterface::class);
+    }
+});
+
+it('counts minor units in the hundredths of the ledger', function (int $minor, string $currency, int $expected) {
+    expect(SCommerceLedger::hundredths($minor, $currency))->toBe($expected);
+})->with([[4990, 'EUR', 4990], [500, 'JPY', 50000], [1230, 'KWD', 123], [1231, 'KWD', 124]]);
+
+it('leaves the request of the order screen in the refund row, whoever writes it first', function (bool $webhookFirst) {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [$key, $order, $paymentId] = afinaBridgePaid();
+
+    if ($webhookFirst) {
+        afinaFinanceMock()->beforeRefundAnswer = function ($request, $applied) use ($paymentId, $order) {
+            afinaFinanceDeliver(afinaFinanceBody('evt_rq_' . $order->id, 'refund.succeeded', $paymentId,
+                ['refund_id' => $applied->providerRefundId, 'refund_ref' => $request->refundId, 'capture_id' => 'cap_' . $order->id, 'amount_minor' => 1000], true), 'live');
+            afinaBridgeWorker()->run(100);
+        };
+    }
+
+    afinaBridgeRefund($key, $order, 10.00, 'n1');
+    $row = afinaLedgerRow($order);
+
+    expect(json_decode(DB::table('s_order_payments')->where('kind', 'refund')->value('metadata'), true))
+        ->toMatchArray(['operation_key' => "refund/{$order->id}/{$row->id}/n1", 'reason' => 'returned goods']);
+})->with([false, true]);
+
+it('keeps the reason of a refund made elsewhere in aFina out of the shop', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [, $order, $paymentId] = afinaBridgePaid();
+    $this->app->make(PaymentRefunder::class)->refund(new RefundInstruction($paymentId, Money::fromDecimalString('10.00', 'EUR'), 'mcp:1', 'manager:42', 'a private remark'));
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaLedgerRow($order, 'refund')->getAttributes()['metadata'])->not->toContain('private')->not->toContain('operation_key');
+});
+
+it('refunds from the order screen of the real sCommerce, and answers a form sent again', function (bool $recordedBefore) {
+    $_SESSION = ['mgrValidated' => true];
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund', 'exec_module', 'scommerce_payment_refund'];
+    (require dirname((new ReflectionClass(PaymentFlow::class))->getFileName(), 3) . '/database/migrations/2026_10_20_000002_create_payment_operations_table.php')->up();
+    [$key, $order] = afinaBridgePaid();
+    $order->update(['payment_info' => ['method' => $key]]);
+
+    if ($recordedBefore) {
+        afinaUnbind($order);
+        $this->app->make(LedgerMethods::class)->bindRecorded();
+    }
+
+    $screen = new \Seiger\sCommerce\Services\OrderPaymentAction();
+    $actions = $screen->panel($order->fresh())['rows'][0]['actions'];
+
+    expect(array_keys($actions))->toBe(['refund']);
+
+    $send = static fn () => $screen->run('refund', $order->fresh(), afinaLedgerRow($order), $actions['refund'], 49.90, 'returned goods', 42)['state'];
+
+    expect([$send(), $send()])->toBe(['succeeded', 'succeeded'])
+        ->and(afinaFinanceMock()->refunds)->toHaveCount(1)
+        ->and(array_column(afinaBridgeLedger($order->id), 0))->toBe(['final', 'refund'])
+        ->and((int) $order->fresh()->payment_status)->toBe(6);
+})->with([false, true])->skip(fn () => !afinaRealSCommerce(), 'needs the real sCommerce');
+
 function afinaManualReceipt(FakeOrder $order, string $amount, string $method, string $nonce = AFINA_RECEIPT_NONCE, string $note = ''): array
 {
     return Container::getInstance()->make(ManualReceipts::class)->record((int) $order->id, $amount, $method, $note, $nonce, 7);
@@ -1631,6 +1863,27 @@ it('records a form once, and never more than is left to pay', function () {
         ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '0.01', 'cash', str_repeat('b', 32))))->toBe('too_much')
         ->and(DB::table('s_order_payments')->count())->toBe(2);
 });
+
+it('takes no money for a closed order where sCommerce would not', function (int $status) {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    $receipts = $this->app->make(ManualReceipts::class);
+    $order = afinaBridgeOrder(extra: ['status' => $status]);
+
+    // sCommerce 1.4.2 has no such rule and records the balance due of any order.
+    expect($receipts->outstanding($order))->toBe(afinaShopBindsMethods() ? 0 : 4990)
+        ->and($receipts->form($order, 'en') === null)->toBe(afinaShopBindsMethods())
+        ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '10.00', 'cash')))->toBe(afinaShopBindsMethods() ? 'too_much' : null);
+})->with(['cancelled' => 9, 'returned' => 12]);
+
+it('binds a receipt to the chosen one of several methods with the same name', function () {
+    afinaShopMethod('cash');
+    afinaShopMethod('cash', '_courier');
+    DB::table('s_payment_methods')->update(['class' => AfinaShopOwnMethod::class]);
+    $order = afinaBridgeOrder();
+    afinaManualReceipt($order, '49.90', 'cash_courier');
+
+    expect(PaymentMethodResolver::forPayment(afinaLedgerRow($order))?->getIdentifier())->toBe('cash_courier');
+})->skip(fn () => !afinaShopBindsMethods(), 'sCommerce 1.4.2 binds no methods');
 
 it('counts money on its way as received', function () {
     $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
