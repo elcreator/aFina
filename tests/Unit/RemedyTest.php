@@ -3,7 +3,9 @@
 use Carbon\Carbon;
 use Elcreator\aFina\Console\DeliverCommand;
 use Elcreator\aFina\Delivery\Backoff;
+use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
@@ -36,7 +38,7 @@ function afinaRemedyTranslator(string $locale = 'en'): Translator
 
 final class AfinaRemedySubscriber implements EventSubscriberInterface
 {
-    public function __construct(private string $remedy)
+    public function __construct(private string $remedy, private string $error = 'MINIMISATION_POLICY_MISSING: the view lacks the order link. [product_sku:A-1]')
     {
     }
 
@@ -52,7 +54,7 @@ final class AfinaRemedySubscriber implements EventSubscriberInterface
 
     public function handle(IntegrationEvent $event): DeliveryOutcome
     {
-        throw new PermanentIntegrationException('MINIMISATION_POLICY_MISSING: the view lacks the order link. [product_sku:A-1]', $this->remedy);
+        throw new PermanentIntegrationException($this->error, $this->remedy);
     }
 }
 
@@ -60,8 +62,8 @@ beforeEach(function () {
     $this->app = afinaBoot();
     Carbon::setTestNow('2026-12-06 10:00:00');
     $this->subscriptions = new SubscriptionRegistry();
-    $this->deliver = function (string $remedy): object {
-        $this->subscriptions->register(new AfinaRemedySubscriber($remedy));
+    $this->deliver = function (string $remedy, string ...$error): object {
+        $this->subscriptions->register(new AfinaRemedySubscriber($remedy, ...$error));
         (new OutboxPublisher($this->subscriptions, 'eu'))->publish(IntegrationEvent::fromArray([
             'event_id' => IntegrationEvent::newId(), 'event_type' => 'OrderCreated', 'schema_version' => 1, 'source' => 'shop',
             'source_entity_type' => 'order', 'source_entity_id' => '1001', 'occurred_at' => '2026-12-06T10:00:00.000Z',
@@ -87,6 +89,19 @@ it('stores a translation key verbatim, apart from the error, even when redact() 
         ->and(Remedy::store($key))->toBe($key)
         ->and(Remedy::store('Rotate the api_key=sk_live_abcdef0123456789'))->not->toContain('sk_live_abcdef0123456789')
         ->and(Remedy::store('  '))->toBeNull();
+});
+
+it('stores and shows a long error code of a failed delivery, and masks a token in its message', function () {
+    $code = 'SAMPLE_POLICY_CANCEL_WITH_PAYMENTS';
+
+    ($this->deliver)('', "{$code}: refused for " . str_repeat('x9Y8', 10))->run();
+    $row = DB::table('afina_deliveries')->first();
+    $shown = (new DeliveryQueries())->list(new DeliveryFilter('erp'))[0];
+
+    expect($row->last_error)->toBe("PermanentIntegrationException: {$code}: refused for ********")
+        ->and($row->error_code)->toBe($code)
+        ->and($shown->error)->toBe($row->last_error)
+        ->and($shown->errorCode)->toBe($code);
 });
 
 it('translates a package key in the reader language, falls back to English and shows anything else as it is', function () {
