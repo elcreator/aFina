@@ -66,19 +66,21 @@ final class FxFindings
         }
 
         if ($entry->net !== null && $value !== null) {
-            $expected = $value;
+            $fees = new Money(0, $entry->currency);
 
             foreach ($entry->fees ?? [] as $fee) {
-                $expected = $fee->direction === PaymentFee::RETURNED ? $expected->add($fee->money) : $expected->subtract($fee->money);
+                $fees = $fee->direction === PaymentFee::RETURNED ? $fees->subtract($fee->money) : $fees->add($fee->money);
             }
 
+            // A fee makes less of the money that arrives and more of the money that leaves.
+            $expected = $entry->direction === FxEntry::OUT ? $value->add($fees) : $value->subtract($fees);
             $gap = $entry->net->subtract($expected);
 
             // Every cent the source told counts; only aFina's own conversion may be off by its rounding. Unknown fees
             // explain nothing, not even a net equal to the value.
             if ($entry->fees === null || abs($gap->amount_minor) > ($entry->computed() ? $this->tolerance : 0)) {
                 $out[self::NET_VARIANCE] = ['value' => self::text($value), 'net' => self::text($entry->net),
-                    'fees' => $entry->fees === null ? 'unknown' : self::text($value->subtract($expected)), 'unexplained' => self::text($gap)];
+                    'fees' => $entry->fees === null ? 'unknown' : self::text($fees), 'unexplained' => self::text($gap)];
             }
         }
 

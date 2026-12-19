@@ -60,7 +60,7 @@ final readonly class FxEntry
      * @param string|null $corrects id of the entry a CORRECTION corrects
      * @param list<PaymentFee>|null $fees in $currency
      * @param Money|null $rounding a difference between value and rate the source declares as rounding
-     * @param Money|null $net what arrived after fees
+     * @param Money|null $net what arrived after fees; for OUT what left with them
      * @param Money|null $difference the realized difference the source calculated: a gain is positive, a loss negative
      * @param string|null $differenceBy BY_ERP or BY_CONNECTOR; null when not known, and then nothing may be posted
      * @param list<Subject> $orders whose parked deliveries an operator's decision wakes

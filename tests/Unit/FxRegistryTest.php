@@ -179,6 +179,19 @@ it('takes back over partial refunds what partial payments released, to the cent'
     expect($carrying)->toBe([3333, 3334, 3333, 6667, 3333])->and(afinaFxCodes())->toBe([]);
 });
 
+it('adds the fee of a chargeback to what left', function (string $direction, string $net, ?string $code) {
+    $invoice = $this->fx->record(afinaFxInvoice());
+    $this->fx->record(afinaFxSettlement($invoice->id));
+    $back = $this->fx->record(afinaFxSettlement($invoice->id, ['eventKey' => 'dispute:1', 'direction' => FxEntry::OUT,
+        'fees' => [new PaymentFee(afinaFxMoney('15'), direction: $direction)], 'net' => afinaFxMoney($net)]));
+
+    expect($back->reviewCode)->toBe($code)->and($this->queries->difference($back->id)->total->toDecimalString())->toBe('-2.00');
+})->with([
+    'charged' => [PaymentFee::CHARGED, '107', null],
+    'given back' => [PaymentFee::RETURNED, '77', null],
+    'charged, but told as less' => [PaymentFee::CHARGED, '77', FxFindings::NET_VARIANCE],
+]);
+
 it('settles a refund by the payout that left the provider', function () {
     $refund = $this->fx->record(afinaFxInvoice(['purpose' => FxEntry::PAYMENT, 'eventKey' => 'refund:1', 'direction' => FxEntry::OUT]));
     $payout = fn (int $n) => $this->fx->record(afinaFxSettlement($refund->id, ['eventKey' => "txn:{$n}", 'direction' => FxEntry::OUT]));
