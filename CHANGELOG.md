@@ -13,6 +13,25 @@
   everything else is masked as before, also text that only looks like a code. Such a code is now also stored as the delivery's
   error code, so deliveries can be filtered and retried by it. Errors stored before the update keep their asterisks until
   the delivery runs again.
+- Fixed: the label, warning or help of a review action showed as asterisks when its translation key had a word of 32 or
+  more characters, because the key was masked like a token before it was translated. Plain text is masked as before.
+- Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
+  payment provider with the new optional `ReportsRefunds` (`refundsOf()`) about captured payments for 30 days after the
+  capture and records each refund once, also when its notification arrives later. Settings: `finance.refund_scan_days`,
+  `finance.refund_scan_first_hours`, `finance.refund_scan_max_days`. Run the migrations after updating.
+- Added: a payment fee has a direction. A provider package reports a fee the provider gave back, e.g. on a refund, as
+  `new PaymentFee($money, direction: PaymentFee::RETURNED)`; the event's `fees` item then has `direction: returned`. A
+  charged fee has no `direction`, so existing events and hashes do not change and the payment contract stays version 1.
+  An older aFina refuses the new member, so a package that reports returned fees must require this release.
+- Changed: `PaymentFact::feesIn()` is the net cost, charged minus returned, and can be negative; the new
+  `chargedFeesIn()` and `returnedFeesIn()` give the two sums. The result is the same for events without returned fees.
+- Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
+  caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
+  and this limit.
+- Added: review actions can ask for input fields. `ReviewAction` takes `inputs` (`ReviewActionInput`: `text`, `enum`, `date`,
+  `bool`), a source that implements the new `ResolvesWithActionInputs` receives the checked values in
+  `resolveWithInputs()`, the Reviews tab draws the fields and `afina.review.act` takes an `inputs` object. A source without
+  the interface does not show such actions.
 
 - Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
   every single read in `.get`.
