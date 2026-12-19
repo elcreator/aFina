@@ -9,6 +9,34 @@
   everything unknown is unverified. What a law asks for is kept apart. aFina's own lines are in [Accounting
   capabilities](docs/accounting-capabilities.md). Optional: packages without a declaration work as before and show as
   unverified. No migration, no new settings.
+- Added: an order with nothing to ship gets the delivery method *Electronically* (code `electronic`) instead of an empty
+  one, with the reason on each electronic line: `gift_card`, `subscription` or `digital`. Products of the type Virtual
+  are electronic; a Service is not, unless `scommerce.electronic_services` is on. Packages declare their lines with
+  `Commerce\ElectronicReasons`, templates print the text with `SCommerce\ElectronicDelivery`, and snapshots carry
+  `electronic_delivery` and `OrderLine::$electronicReason`. Older orders are read by the same rule without a write, a new
+  event or a changed fingerprint. Switch it off with `scommerce.electronic_delivery` = `off`. sCommerce needs no change.
+  See [Electronic delivery](docs/scommerce-adapter.md#electronic-delivery).
+- Added: one service issues the invoices of an order. Packages that issue documents register a `DocumentIssuer` in
+  `IssuerRegistry` and ask `DocumentIssuers::claim()` before the first write to their service; aFina gives each order to
+  one of them, by `document_issuers.rules` (the buyer's country, delivery country, business or consumer, currency, domain),
+  and keeps the decision. The delivery country of an order where nothing is shipped is the payer's country; without one
+  the order waits for a person. With one such package nothing changes and no rules are needed. With several and no rules, no
+  invoice is issued for a new order until the rules or an operator say who does: one item per order in the Reviews tab.
+  Orders that already have a document stay with the service that issued it; an order with documents of two services is
+  shown as a conflict and nothing is cancelled. New commands: `afina:documents:issuers` (scheduled every minute) checks
+  the rules, `afina:documents:issuer` shows or changes the service of one order. See
+  [One invoicing service per order](docs/document-issuers.md) and, for packages,
+  [Issuing documents for orders](docs/integration/document-issuer.md). Packages can read where an operation stands with
+  the new `OperationQueries::states()`.
+  Upgrade note: run the migrations (three new, empty tables). It takes effect for a package from the version that
+  registers itself; update all invoicing packages of a shop together, and set the rules before that when there are several.
+- Added: a legal duty to issue goes before `document_issuers.rules`. A package answers `IssuerAnswer::required()` when its
+  service has to issue for the order by law and gets it whatever the rules say; after `IssuerAnswer::mayBeRequired()`, or
+  when two services have to issue, the order waits for a person, also in a shop with one service and no rules. The
+  reason is kept with the decision and shown in the review, the preview and `afina:documents:issuer`. aFina itself knows
+  no duty of any country. `DocumentIssuer::accepts()` is now asked of every connected service while an order is undecided.
+- Added: the rule condition `billing_country`, the payer's country without the fallback to the delivery country that
+  `country` has.
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund

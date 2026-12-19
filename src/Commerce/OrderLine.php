@@ -30,6 +30,8 @@ final readonly class OrderLine
      * @param Money|null $taxNet whole line without tax, as the source stored it
      * @param Money|null $taxGross whole line with tax, as the source stored it
      * @param string|null $gtin EAN/GTIN of the item as the source stored it, digits only; null when it has none
+     * @param string|null $electronicReason why the line is delivered electronically (ElectronicReason); null when it is not, or nobody knows
+     * @param bool $reasonDerived the order does not store the reason and aFina worked it out; such a reason stays out of toArray()
      */
     public function __construct(
         public string $lineKey,
@@ -54,10 +56,22 @@ final readonly class OrderLine
         public ?Money $taxNet = null,
         public ?Money $taxGross = null,
         public ?string $gtin = null,
+        public ?string $electronicReason = null,
+        public bool $reasonDerived = false,
     ) {
     }
 
-    /** @return array<string, mixed> */
+    public function withDerivedReason(string $reason): self
+    {
+        return new self(...array_replace(get_object_vars($this), ['electronicReason' => $reason, 'reasonDerived' => true]));
+    }
+
+    /**
+     * Only what the order stores. `electronic_reason` is absent rather than null without a stored reason: consumers
+     * hash the lines to tell a changed order, so a new key must not appear on existing ones.
+     *
+     * @return array<string, mixed>
+     */
     public function toArray(): array
     {
         return [
@@ -83,6 +97,6 @@ final readonly class OrderLine
             'tax_net' => $this->taxNet?->toArray(),
             'tax_gross' => $this->taxGross?->toArray(),
             'gtin' => $this->gtin,
-        ];
+        ] + ($this->electronicReason === null || $this->reasonDerived ? [] : ['electronic_reason' => $this->electronicReason]);
     }
 }
