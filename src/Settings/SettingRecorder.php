@@ -66,6 +66,14 @@ final class SettingRecorder
         return $this->history->latest($key);
     }
 
+    /** Whether the history ends with the setting as it is stored, so observe() would record nothing. */
+    public function isCurrent(SettingKey $key, SettingState $state): bool
+    {
+        $last = $this->history->latest($key);
+
+        return $last === null ? $state->value === null : SettingRedactor::same($last->redacted(), SettingRedactor::redact($state->value, $state->secrets, $last->hidden));
+    }
+
     /** @param ?list<array<string, mixed>> $diff */
     private function append(SettingKey $key, SettingState $state, RedactedValue $value, ?array $diff, SettingDecision $decision, ?SettingRevision $last, bool $timeKnown = true): int
     {

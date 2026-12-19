@@ -268,6 +268,12 @@ final class SettingChanges
             try {
                 foreach ($kind->watched() as $key) {
                     $seen++;
+
+                    // Locked only when there is something to record: this runs every minute.
+                    if ($this->recorder->isCurrent($key, $kind->read($key))) {
+                        continue;
+                    }
+
                     $this->db()->transaction(fn () => $this->recorder->observe($key, $kind->read($key, true)));
                 }
             } catch (\Throwable $e) {

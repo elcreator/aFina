@@ -110,6 +110,14 @@ it('records a setting stored before the history, and one written past aFina, wit
         ->and([$found->origin, $found->actor, $found->reason])->toBe(['outside', null, null]);
 });
 
+it('locks no row while nothing was changed', function () {
+    afinaFakeConnection();
+    $statements = afinaLockedStatements();
+    afinaSettings()->observe();
+
+    expect(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'for update')))->toBe([]);
+});
+
 it('separates a change made past aFina from the save that follows it', function () {
     $this->mappings->put(new MappingChange('tax', 'SK-23', 'S23'));
     DB::table('afina_mappings')->update(['target_value' => '"S20"']);

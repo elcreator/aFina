@@ -126,6 +126,9 @@ $settings = $use->value;
 `SettingUses::of()` lists the versions a transaction used, for explaining it later. Work of packages that do not ask
 has no recorded version. `SettingHistory::at()` then says which version was in force, which is not proof of what was used.
 
+A mapping is asked for by its exact key. A package that falls back to the wildcard key or the default scope asks for each
+key it looked at, so that a mapping added later does not change a started transaction.
+
 Ask outside database transactions, and use the value only for the work at hand: unlike the history it holds the real
 values.
 
