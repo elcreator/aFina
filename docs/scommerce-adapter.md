@@ -109,6 +109,8 @@ or `"8.5"`.
   digits, else `null`.
 - `shipping_method`: `{code, name, tax_code}` from `delivery_info` (`method` is the code; `method_name` or `title`
   the name; `tax_code`), or `null` without a method. `shipping` keeps the flat fields as before.
+- `electronic_delivery`, and `electronic_reason` on a line: only for what is delivered electronically. See [Electronic
+  delivery](#electronic-delivery).
 - Order sources: `Commerce\OrderSources::names()` lists the sources installed on the site; the sCommerce adapter
   registers `scommerce`. The manager and `afina.mapping.save` refuse a mapping `source` outside a non-empty list.
   An order whose snapshot carries none of line `gtin`, `totals.discount_net` and `shipping_method` takes the new
@@ -220,6 +222,122 @@ unchanged takes the new fingerprint on its next ingest without a revision or an 
 change after the deploy that touches only the new fields (billing address, schedule, `lang`, `domain`) is taken
 without an event too. It reaches consumers with the order's next change. An order with a payment method is the
 exception: it matches no earlier fingerprint and comes as `OrderUpdated`.
+
+## Electronic delivery
+
+sCommerce stores an empty delivery method for a cart with nothing to ship. aFina fills it just before the order is saved
+(`sCommerce.BeforeOrderCreate`, so a full checkout and a quick order alike): `s_orders.delivery_info` becomes
+`{method: "electronic", title: "Electronically", required: false, cost: 0}`, with the title in the order's language. A
+method the buyer chose is never replaced, no line changes its `requires_shipping`, and no price or tax changes. If the
+marking fails, the order is placed as before and the failure is logged. sCommerce itself needs no change; 1.4.2 and the
+version after it work the same.
+
+Which lines are electronic, of those that are not shipped:
+
+| Line | Reason | Who says so |
+|---|---|---|
+| a gift card whose code goes out by e-mail | `gift_card` | the gift card package (aVoucher) |
+| access for a paid period | `subscription` | the subscription package (aFinaSubscriptions) |
+| any other product of the type **Virtual** | `digital` | aFina |
+| a product of the type **Service** | none: it is done on site | `digital` with `scommerce.electronic_services` on |
+
+The order gets the method when no line is shipped and at least one is electronic. In a mixed order the method of the
+shipped part stays, and the electronic lines still carry their reasons. The reason is stored on the order line in
+`s_orders.products` as `electronic_reason`. Without aVoucher and aFinaSubscriptions everything works with `digital`.
+
+`scommerce.electronic_delivery` = `off` in `config/aFina.php` leaves new orders as sCommerce stores them and stops the
+reading of older ones described below. What an order already stores, its method or the reason on a line, is still read.
+The names are the translations
+`aFina::global.delivery_electronic` and `aFina::global.delivery_reason_*`; a site changes them by overriding these keys.
+
+### In the snapshot
+
+- `OrderSnapshot::$shippingMethod` is `electronic`, `deliveryRequired` is `false`, and `OrderLine::$electronicReason` is
+  one of `ElectronicReason::ALL`, or `null`.
+- `electronic_delivery` in the payload, present only when something is delivered electronically:
+  `{method: {code, name} | null, lines: [{line_key, reason}]}`. `method` is `null` when another part of the order is
+  shipped, or when the order stores none and electronic delivery is off. It is not personal data, but an observe-only consumer does not get it; an allowlist names
+  `/electronic_delivery`.
+- `OrderSnapshot::electronicCountry()`: the delivery country of the electronic lines is the payer's
+  (`billing_address.country`), also in a mixed order. `null` when the order has no such country. aFina decides no VAT.
+
+Orders stored before this release, and orders another path created without the mark, are read by the same rule from
+today's product types; nothing is written to them. Such a value is derived (`ShippingMethod::$derived`,
+`OrderLine::$reasonDerived`): the typed properties and `electronic_delivery` show it, while `shipping_method` and `lines`
+in the payload keep what the order stores, so `shipping_method` stays `null` there. The fingerprint leaves `electronic_delivery` out. So an unchanged order is not
+sent again, and a consumer that hashes `shipping_method` or `lines` does not take it for changed. Compare those, not
+`electronic_delivery`, which may follow a product's type or a translation.
+
+An order repeated in the manager keeps the method, and the snapshot still says that nothing is shipped. When a shipped
+line is added to an electronic order, the snapshot has no shipping method and `deliveryRequired` is `true`; the flat
+`shipping` then has `required: true` and no `method` or `title`.
+
+A delivery method of the shop's own that happens to have the code `electronic` stays as stored, as long as aFina did not
+mark the order.
+
+### Declaring the reason from a package
+
+Declare your lines at boot, in `boot()` of the service provider. The registry exists with or without sCommerce, and the
+order in which packages boot does not matter:
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\ElectronicReason;
+use Elcreator\aFina\Commerce\ElectronicReasons;
+use Elcreator\aFina\Commerce\OrderLine;
+
+$this->app->make(ElectronicReasons::class)->declare('aVoucher',
+    fn (OrderLine $line): ?string => $this->settings()->isGiftCard($line) ? ElectronicReason::GIFT_CARD : null);
+```
+
+- Return `null` for a line that is not yours. Other values than `ElectronicReason::ALL` are ignored.
+- You are asked only about lines that are not shipped, also for carts and older orders, so answer from settings already
+  read, without a request or a query per line. A declared line is electronic whatever the type of its product, also a
+  Service.
+- An exception skips your package for that line and is logged once.
+
+A package that creates orders itself bypasses the checkout hook. It writes the reason on its line and marks the order
+before the first save:
+
+```php
+<?php
+
+use Elcreator\aFina\Commerce\ElectronicReason;
+use Elcreator\aFina\SCommerce\ElectronicDelivery;
+
+$line['requires_shipping'] = false;
+$line[ElectronicDelivery::LINE_KEY] = ElectronicReason::SUBSCRIPTION;
+
+$order->forceFill(['products' => [$line], 'delivery_info' => [], 'currency' => 'EUR', 'lang' => $lang]);
+app(ElectronicDelivery::class)->applyTo($order);
+$order->save();
+```
+
+Set `lang` and `currency` before the call. `applyTo()` does nothing when the shop switched electronic delivery off.
+
+### In a shop template
+
+`ElectronicDelivery` gives one line of text, such as "Electronically: gift card code by e-mail", or an empty string when
+nothing is electronic. In a mixed cart it speaks of the electronic lines only, so show it next to the chosen method.
+
+```blade
+{{-- cart or checkout --}}
+@php($cart = sCart::getMiniCart())
+@php($electronic = app(\Elcreator\aFina\SCommerce\ElectronicDelivery::class)->cartLabel($cart['items'], sCommerce::currentCurrency()))
+@if($electronic !== '')
+    <p>Delivery: {{ $electronic }}</p>
+@endif
+
+{{-- order page or e-mail, in the language of the order --}}
+@php($electronic = app(\Elcreator\aFina\SCommerce\ElectronicDelivery::class)->orderLabel($order))
+@if($electronic !== '')
+    <p>Delivery: {{ $electronic }}</p>
+@endif
+```
+
+sCommerce's own order list shows the stored title. Its order page still says "Delivery not required", since the method is
+not one of its own.
 
 ## Payment methods
 

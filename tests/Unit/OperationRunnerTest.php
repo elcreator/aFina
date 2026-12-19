@@ -598,3 +598,19 @@ it('orders operation classes so a caller can enforce a minimum', function () {
         ->and(OperationClass::NORMAL_WRITE->atLeast(OperationClass::FINANCIAL_WRITE))->toBeFalse()
         ->and(OperationClass::READ->atLeast(OperationClass::READ))->toBeTrue();
 });
+
+it('tells a package where its operations stand without recording any', function () {
+    $runner = new DatabaseOperationRunner();
+    $recover = fn () => Recovery::inconclusive('not found yet');
+    $runner->run(afinaOperation(), fn () => ['id' => 'R-1'], $recover);
+
+    try {
+        $runner->run(afinaOperation(['idempotencyKey' => 'invoice:order-1002']), fn () => throw new RuntimeException('timeout'), $recover);
+    } catch (Throwable) {
+        // The outcome is what the query below reports.
+    }
+
+    expect((new Elcreator\aFina\Operations\OperationQueries())->states(['invoice:order-1001', 'invoice:order-1002', 'invoice:order-1003']))
+        ->toEqual(['invoice:order-1001' => OperationState::SUCCEEDED, 'invoice:order-1002' => OperationState::UNKNOWN])
+        ->and(DB::table('afina_operations')->count())->toBe(2);
+});

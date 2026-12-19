@@ -180,11 +180,8 @@ final class SCommerceAdapter implements OrderQueryProviderInterface, CustomerPro
         $rows = array_values(array_map(static fn (Model $order) => $order->getAttributes(), $rows->all()));
         $revisions = $this->ingest->revisions(array_map(static fn (array $row) => (string) $row['id'], $rows));
 
-        return array_map(function (array $row) use ($revisions): OrderSnapshot {
-            $draft = $this->mapper->snapshot($row);
-
-            return $draft->withRevision($revisions[$draft->environment . ':' . $draft->localId] ?? 0);
-        }, $rows);
+        return array_map(static fn (OrderSnapshot $draft) => $draft->withRevision($revisions[$draft->environment . ':' . $draft->localId] ?? 0),
+            $this->mapper->snapshots($rows));
     }
 
     private function softDeletes(): bool

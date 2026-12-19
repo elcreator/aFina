@@ -12,7 +12,9 @@ Developers of connectors such as aDolibarr, aZoho, Fakturoid or eFaktura that se
 4. Call the service through recoverable operations: [Operations with an external service](#operations-with-an-external-service).
 5. Remember what you created there: [Mappings](#mappings) and [External references](#external-references).
 6. Read orders: [Reading orders](#reading-orders).
-7. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+7. If you issue invoices, claim the order first: [Issuing documents for orders](document-issuer.md).
+8. Record invoices and fiscal documents: [Recording legal documents](#recording-legal-documents) and [Document deadlines](#document-deadlines).
+9. Declare what your package does for the books: [Accounting capabilities](../accounting-capabilities.md#declaring-the-capabilities-of-a-package).
 
 ## Connection kinds of other packages
 
@@ -713,6 +715,11 @@ never guessed:
   (`/customer/vat_id`, `/billing_address/country`) in your allowlist. `country` is ISO 3166-1 alpha-2 or `null`;
   `countryText` keeps what the buyer entered. `vatValidated` is only a flag the site stored; aFina validates nothing.
 - `deliveryRequired`: whether anything is shipped; `null` when the source cannot tell.
+- `shippingMethod` with the code `ShippingMethod::ELECTRONIC`: nothing is shipped and something is delivered
+  electronically. `electronicReason` on a line says why (`ElectronicReason::ALL`: `gift_card`, `subscription`,
+  `digital`), also in a mixed order. The delivery country of such lines is `electronicCountry()`, the payer's. To tell a
+  changed order, compare `lines` and `shipping_method` of `toArray()`, not `electronic_delivery`. See [Electronic
+  delivery](../scommerce-adapter.md#electronic-delivery).
 - `paymentSchedule`: a list of `PaymentInstallment` (`id`, `kind`, `amount`, `due`, `label`), `null` for an order
   paid in one payment.
 - `meta` (allowlisted, non-personal keys only), `lang` and `domain`.
