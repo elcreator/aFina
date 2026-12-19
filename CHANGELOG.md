@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `PaymentQueries::forOrder()` tells the stage of a pending payment. `PaymentRecord::$pendingStage` is `processing`
+  when the customer has paid and the money is on its way, and `awaiting_customer` when only the payment page was opened.
 - Documentation: how a background job of a package waits for an order without a chosen invoicing service, or runs again
   after a reassignment: [Background jobs](docs/integration/document-issuer.md#background-jobs).
 - Fixed: a delivery that waits for who issues the documents of an order runs as soon as the first claim stores it, for
