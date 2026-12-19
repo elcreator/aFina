@@ -339,8 +339,7 @@ final class OrderMapper
         $method = self::shippingMethod($delivery);
 
         if ($method === null) {
-            return [$required, $required === false && $this->electronic !== null && ElectronicDelivery::isElectronic($lines)
-                ? new ShippingMethod(ShippingMethod::ELECTRONIC, $this->electronic->title($lang), null, true) : null];
+            return [$required, $required === false ? $this->electronic?->derivedMethod($lines, $lang) : null];
         }
 
         if ($method->code !== ShippingMethod::ELECTRONIC || $lines === []) {

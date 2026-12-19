@@ -248,6 +248,11 @@ it('counts services as electronic when the shop says so, and nothing when switch
         ->and($snapshot->shippingMethod)->toBeNull()
         ->and($snapshot->toArray())->not->toHaveKey('electronic_delivery')
         ->and($app->make(ElectronicDelivery::class)->cartLabel([afinaK86Line(4)], 'EUR'))->toBe('');
+
+    // A reason a package stored on its line is read as any stored value, but no method is worked out of it.
+    $marked = $app->make(OrderMapper::class)->snapshot(afinaK86Row([], ['requires_shipping' => false, 'electronic_reason' => 'subscription']));
+    expect($marked->shippingMethod)->toBeNull()
+        ->and($marked->toArray()['electronic_delivery'])->toBe(['method' => null, 'lines' => [['line_key' => '3:0', 'reason' => 'subscription']]]);
 });
 
 it('places the order when a package or the marking fails', function () {

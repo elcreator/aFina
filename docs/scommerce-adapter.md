@@ -245,7 +245,8 @@ shipped part stays, and the electronic lines still carry their reasons. The reas
 `s_orders.products` as `electronic_reason`. Without aVoucher and aFinaSubscriptions everything works with `digital`.
 
 `scommerce.electronic_delivery` = `off` in `config/aFina.php` leaves new orders as sCommerce stores them and stops the
-reading of older ones described below. Orders already marked keep their mark. The names are the translations
+reading of older ones described below. What an order already stores, its method or the reason on a line, is still read.
+The names are the translations
 `aFina::global.delivery_electronic` and `aFina::global.delivery_reason_*`; a site changes them by overriding these keys.
 
 ### In the snapshot
@@ -254,7 +255,7 @@ reading of older ones described below. Orders already marked keep their mark. Th
   one of `ElectronicReason::ALL`, or `null`.
 - `electronic_delivery` in the payload, present only when something is delivered electronically:
   `{method: {code, name} | null, lines: [{line_key, reason}]}`. `method` is `null` when another part of the order is
-  shipped. It is not personal data, but an observe-only consumer does not get it; an allowlist names
+  shipped, or when the order stores none and electronic delivery is off. It is not personal data, but an observe-only consumer does not get it; an allowlist names
   `/electronic_delivery`.
 - `OrderSnapshot::electronicCountry()`: the delivery country of the electronic lines is the payer's
   (`billing_address.country`), also in a mixed order. `null` when the order has no such country. aFina decides no VAT.
@@ -262,7 +263,7 @@ reading of older ones described below. Orders already marked keep their mark. Th
 Orders stored before this release, and orders another path created without the mark, are read by the same rule from
 today's product types; nothing is written to them. Such a value is derived (`ShippingMethod::$derived`,
 `OrderLine::$reasonDerived`): the typed properties and `electronic_delivery` show it, while `shipping_method` and `lines`
-in the payload keep what the order stores. The fingerprint leaves `electronic_delivery` out. So an unchanged order is not
+in the payload keep what the order stores, so `shipping_method` stays `null` there. The fingerprint leaves `electronic_delivery` out. So an unchanged order is not
 sent again, and a consumer that hashes `shipping_method` or `lines` does not take it for changed. Compare those, not
 `electronic_delivery`, which may follow a product's type or a translation.
 

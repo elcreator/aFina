@@ -122,11 +122,22 @@ final class ElectronicDelivery
     }
 
     /**
+     * The method of an order that stores none; null when a line is shipped, none is electronic or the shop switched
+     * electronic delivery off.
+     *
+     * @param array<array-key, OrderLine> $lines
+     */
+    public function derivedMethod(array $lines, ?string $lang = null): ?ShippingMethod
+    {
+        return $this->enabled && self::isElectronic($lines) ? new ShippingMethod(ShippingMethod::ELECTRONIC, $this->title($lang), null, true) : null;
+    }
+
+    /**
      * Nothing is shipped and at least one line is electronic.
      *
      * @param array<array-key, OrderLine> $lines
      */
-    public static function isElectronic(array $lines): bool
+    private static function isElectronic(array $lines): bool
     {
         $electronic = false;
 
