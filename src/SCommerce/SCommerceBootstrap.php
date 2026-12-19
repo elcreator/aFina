@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\SCommerce;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Commerce\ElectronicReasons;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Commerce\OrderQueryProviderInterface;
@@ -19,6 +20,7 @@ use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\Payments\PaymentBridge;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Database\Eloquent\Model;
 
 /**
  * Wires the adapter into a running site. Referenced only after the capability check in the
@@ -29,6 +31,9 @@ final class SCommerceBootstrap
     public const ORDER_MODEL = 'Seiger\sCommerce\Models\sOrder';
     public const PAYMENT_MODEL = 'Seiger\sCommerce\Models\sOrderPayment';
     public const FACADE = 'Seiger\sCommerce\sCommerce';
+    /** Dispatched with the unsaved order by every checkout, the last hook before the order is stored. */
+    public const BEFORE_ORDER_CREATE = 'sCommerce.BeforeOrderCreate';
+
     public const SCAN_COMMAND = 'afina:scommerce:scan';
 
     /** sCommerce domain events (`order-events`) of orders and their ledger; each carries `orderId`. */
@@ -57,11 +62,21 @@ final class SCommerceBootstrap
             return;
         }
 
+        if (!$app->bound(ElectronicReasons::class)) {
+            $app->singleton(ElectronicReasons::class, static fn ($app) => new ElectronicReasons(self::logger($app)));
+        }
+
+        $app->singleton(ElectronicDelivery::class, static fn ($app) => ElectronicDelivery::fromSettings(
+            $app->bound('config') ? (array) $app['config']->get('cms.settings.aFina', []) : [],
+            $app->make(ElectronicReasons::class),
+        ));
+
         // One mapper for ingest and reads, so both fingerprint alike.
         if (!$app->bound(OrderMapper::class)) {
             $app->singleton(OrderMapper::class, static fn ($app) => OrderMapper::fromSettings(
                 $app->bound('config') ? (array) $app['config']->get('cms.settings.aFina', []) : [],
                 self::providerOf($app),
+                $app->make(ElectronicDelivery::class),
             ));
         }
 
@@ -125,6 +140,17 @@ final class SCommerceBootstrap
                 }
             } catch (\Throwable) {
                 // The scan recovers it; sCommerce only logs listener failures.
+            }
+        });
+
+        $app->make('events')->listen(self::BEFORE_ORDER_CREATE, static function (array $payload = []) use ($app): void {
+            try {
+                if (($payload['order'] ?? null) instanceof Model) {
+                    $app->make(ElectronicDelivery::class)->applyTo($payload['order']);
+                }
+            } catch (\Throwable $e) {
+                // The order is placed as before; its snapshot still tells the electronic delivery.
+                self::logger($app)?->warning('aFina could not mark the electronic delivery of a new order.', ['exception' => $e::class]);
             }
         });
 
