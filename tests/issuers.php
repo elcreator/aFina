@@ -99,10 +99,10 @@ function afinaIssuersOn(?string $connection): DocumentIssuers
 
 /** A paid test order; `country` is the payer's and null leaves the address out. */
 function afinaIssuerOrder(string $id = '42', ?string $country = 'SK', string $buyer = OrderCustomer::PERSON, array $shipping = [],
-    ?bool $delivery = null, string $currency = 'EUR', ?string $domain = null, ?string $countryText = null, string $environment = 'test'): OrderSnapshot
+    ?bool $delivery = null, string $currency = 'EUR', ?string $domain = null, ?string $countryText = null, string $environment = 'test', array $lines = []): OrderSnapshot
 {
     return new OrderSnapshot('scommerce', $id, null, 1, $environment, null, null, [], $shipping, 1, 2, '2027-01-15T09:00:00.000Z',
-        '2027-01-15T09:00:00.000Z', $currency, new Money(12300, $currency), [], false,
+        '2027-01-15T09:00:00.000Z', $currency, new Money(12300, $currency), $lines, false,
         customer: new OrderCustomer($buyer),
         billingAddress: $country === null && $countryText === null ? null : new PostalAddress(country: $country, countryText: $countryText ?? $country),
         deliveryRequired: $delivery, domain: $domain);

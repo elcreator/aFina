@@ -5,6 +5,7 @@ require_once __DIR__ . '/../issuers.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderCustomer;
+use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentStatus;
@@ -18,6 +19,7 @@ use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Events\Money;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -103,7 +105,7 @@ it('takes the first matching rule', function (array $order, string $provider, st
     'the delivery without a payer country' => [['country' => null, 'shipping' => ['country' => 'cz']], 'fakturoid', 'rule:2', 'CZ'],
 ]);
 
-it('matches on delivery country, currency and domain, and leaves a digital order without delivery to the next rule', function () {
+it('matches on delivery country, currency and domain', function () {
     [$issuers] = afinaIssuers('fakturoid', 'zoho');
     AfinaIssuerRules::test(
         ['match' => ['delivery_country' => '*', 'currency' => 'czk'], 'provider' => 'fakturoid'],
@@ -112,11 +114,33 @@ it('matches on delivery country, currency and domain, and leaves a digital order
     $ask = static fn (array $order) => $issuers->preview(afinaIssuerOrder(...$order), 'zoho');
 
     expect($ask(['shipping' => ['country' => 'CZ'], 'currency' => 'CZK'])->rule)->toBe('rule:1')
-        ->and($ask(['delivery' => false, 'currency' => 'CZK', 'domain' => 'shop.example'])->rule)->toBe('rule:2')
+        ->and($ask(['delivery' => false, 'currency' => 'CZK'])->rule)->toBe('rule:1')
+        ->and($ask(['shipping' => ['country' => 'CZ'], 'domain' => 'shop.example'])->rule)->toBe('rule:2')
         ->and($ask(['delivery' => true, 'currency' => 'CZK'])->code)->toBe('ISSUER_NO_COUNTRY')
         ->and($ask(['currency' => 'EUR'])->code)->toBe('ISSUER_FACT_MISSING')
         ->and($ask(['currency' => 'EUR', 'domain' => 'other.example'])->code)->toBe('ISSUER_NO_RULE');
 });
+
+it('takes the payer country as the delivery country only of an order that ships nothing', function (array $order, ?string $rule, ?string $code) {
+    [$issuers] = afinaIssuers('fakturoid', 'zoho');
+    AfinaIssuerRules::test(['match' => ['delivery_country' => 'SK'], 'provider' => 'fakturoid'], ['provider' => 'zoho']);
+    $lines = array_map(static fn (bool $ships) => new OrderLine('l' . (int) $ships, 1, 0, 'S', 'S', 'Item', '1', new Money(100, 'EUR'),
+        new Money(100, 'EUR'), $ships, false), $order['lines'] ?? []);
+
+    expect($issuers->preview(afinaIssuerOrder(...['lines' => $lines] + $order), 'zoho'))->toMatchObject(['rule' => $rule, 'code' => $code]);
+})->with([
+    'digital' => [['delivery' => false, 'lines' => [false]], 'rule:1', null],
+    'digital, another country' => [['delivery' => false, 'country' => 'DE'], 'rule:2', null],
+    'digital with a leftover delivery address' => [['delivery' => false, 'shipping' => ['country' => 'CZ']], 'rule:1', null],
+    'digital without a country' => [['delivery' => false, 'country' => null], null, 'ISSUER_NO_COUNTRY'],
+    'digital without a payer country, with a leftover delivery address' => [['delivery' => false, 'country' => null, 'shipping' => ['country' => 'SK']], null, 'ISSUER_NO_COUNTRY'],
+    'digital with the country as text' => [['delivery' => false, 'country' => null, 'countryText' => 'Slovensko'], null, 'ISSUER_NO_COUNTRY'],
+    'mixed' => [['delivery' => true, 'shipping' => ['country' => 'CZ'], 'lines' => [true, false]], 'rule:2', null],
+    'mixed without a delivery country' => [['delivery' => true, 'lines' => [true, false]], null, 'ISSUER_NO_COUNTRY'],
+    'a shipped line added to a digital order' => [['delivery' => false, 'lines' => [false, true]], null, 'ISSUER_NO_COUNTRY'],
+    'not known whether it ships' => [['delivery' => null, 'lines' => [false]], null, 'ISSUER_NO_COUNTRY'],
+    'not known whether it ships, with a delivery country' => [['delivery' => null, 'country' => 'DE', 'shipping' => ['country' => 'SK']], 'rule:1', null],
+]);
 
 it('does not guess a missing country, not even with a rule for everyone after it', function (array $order) {
     [$issuers] = ($this->three)();
@@ -131,7 +155,8 @@ it('waits for a person without a country also when no rule looks at it', functio
     [$issuers] = afinaIssuers('fakturoid', 'zoho');
     AfinaIssuerRules::test(['match' => ['currency' => 'CZK'], 'provider' => 'fakturoid'], ['provider' => 'zoho']);
 
-    expect($issuers->claim(afinaIssuerOrder(country: null), 'zoho')->code)->toBe('ISSUER_NO_COUNTRY');
+    expect($issuers->claim(afinaIssuerOrder(country: null), 'zoho')->code)->toBe('ISSUER_NO_COUNTRY')
+        ->and($issuers->claim(afinaIssuerOrder('43', country: null, delivery: false), 'zoho')->code)->toBe('ISSUER_NO_COUNTRY');
 });
 
 it('goes on to the next matching rule after a no, and to a person after an unclear answer', function () {
@@ -169,6 +194,7 @@ it('refuses a list of rules with any mistake', function (mixed $rules, string $e
     'no provider' => [[['match' => ['country' => 'SK']]], 'it names no provider'],
     'unknown key' => [[['when' => [], 'provider' => 'zoho']], 'unknown keys when'],
     'unreachable' => [[['match' => ['country' => '*', 'buyer' => ['business', 'consumer']], 'provider' => 'zoho'], ['provider' => 'fakturoid']], 'rule 2 never applies, because rule 1 takes every order'],
+    'unreachable after any delivery country' => [[['match' => ['delivery_country' => '*'], 'provider' => 'zoho'], ['provider' => 'fakturoid']], 'rule 2 never applies, because rule 1 takes every order'],
     'a country name' => [[['match' => ['country' => 'Slovakia'], 'provider' => 'zoho']], 'country takes two-letter country codes'],
     'an unknown buyer' => [[['match' => ['buyer' => 'company'], 'provider' => 'zoho']], 'buyer takes business or consumer'],
     'a star beside values' => [[['match' => ['country' => ['*', 'SK']], 'provider' => 'zoho']], 'lists * beside other values'],

@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Documents\Issuers;
 
 use Elcreator\aFina\Commerce\OrderCustomer;
+use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 
 /**
@@ -13,7 +14,10 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
  */
 final readonly class IssuerRules
 {
-    /** `country` is the payer's country, or the delivery country when the order has no payer's country. */
+    /**
+     * `country` is the payer's country, or the delivery country when the order has no payer's country.
+     * `delivery_country` is where the goods go, or the payer's country when nothing is shipped.
+     */
     public const FIELDS = ['country', 'delivery_country', 'buyer', 'currency', 'domain'];
 
     public const BUSINESS = 'business';
@@ -82,7 +86,7 @@ final readonly class IssuerRules
      * Whether the conditions hold for the facts of an order.
      *
      * @param array<string, list<string>> $match
-     * @param array<string, string|false|null> $facts see facts()
+     * @param array<string, string|null> $facts see facts()
      * @return bool|string true, false, or the field whose missing value would decide it
      */
     public static function matches(array $match, array $facts): bool|string
@@ -94,7 +98,7 @@ final readonly class IssuerRules
 
             if ($fact === null) {
                 $missing ??= $field;
-            } elseif ($fact === false || ($values !== [self::ANY] && !in_array($fact, $values, true))) {
+            } elseif ($values !== [self::ANY] && !in_array($fact, $values, true)) {
                 return false;
             }
         }
@@ -103,26 +107,35 @@ final readonly class IssuerRules
     }
 
     /**
-     * What the rules look at: null is not known, false is known to be none (a digital order has no delivery country).
+     * What the rules look at; null is not known.
      *
-     * @return array<string, string|false|null>
+     * @return array<string, string|null>
      */
     public static function facts(OrderSnapshot $order): array
     {
+        $digital = self::digital($order);
         $delivery = $order->shipping['country'] ?? null;
-        $delivery = is_string($delivery) && trim($delivery) !== '' ? self::country($delivery) : ($order->deliveryRequired === false ? false : null);
+        // Nothing goes to an address that a digital order still carries.
+        $delivery = !$digital && is_string($delivery) ? self::country($delivery) : null;
         $billing = $order->billingAddress;
         // A payer's country the shop stored as free text is still the payer's: the delivery country would be a guess.
-        $country = $billing?->country ?? (trim((string) $billing?->countryText) !== '' ? null : ($delivery ?: null));
+        $country = $billing?->country ?? (trim((string) $billing?->countryText) !== '' ? null : $delivery);
         $domain = strtolower(trim((string) $order->domain));
 
         return [
             'country' => $country,
-            'delivery_country' => $delivery,
+            'delivery_country' => $digital ? $country : $delivery,
             'buyer' => $order->customer === null ? null : ($order->customer->type === OrderCustomer::COMPANY ? self::BUSINESS : self::CONSUMER),
             'currency' => strtoupper($order->currency),
             'domain' => $domain === '' ? null : $domain,
         ];
+    }
+
+    /** Known to ship nothing. An order can get a shipped line after the checkout stored that it needs no delivery. */
+    private static function digital(OrderSnapshot $order): bool
+    {
+        return $order->deliveryRequired === false
+            && array_filter($order->lines, static fn (OrderLine $line) => $line->requiresShipping) === [];
     }
 
     /**
@@ -202,8 +215,8 @@ final readonly class IssuerRules
     private static function takesAll(array $match): bool
     {
         foreach ($match as $field => $values) {
-            // A digital order has no delivery country, so even `*` leaves it to a later rule.
-            if ($field === 'delivery_country' || ($values !== [self::ANY] && !($field === 'buyer' && count($values) === 2))) {
+            // `*` never leaves an order to a later rule: a missing value waits for a person.
+            if ($values !== [self::ANY] && !($field === 'buyer' && count($values) === 2)) {
                 return false;
             }
         }

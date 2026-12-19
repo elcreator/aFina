@@ -5,7 +5,8 @@
 - Added: one service issues the invoices of an order. Packages that issue documents register a `DocumentIssuer` in
   `IssuerRegistry` and ask `DocumentIssuers::claim()` before the first write to their service; aFina gives each order to
   one of them, by `document_issuers.rules` (the buyer's country, delivery country, business or consumer, currency, domain),
-  and keeps the decision. With one such package nothing changes and no rules are needed. With several and no rules, no
+  and keeps the decision. The delivery country of an order where nothing is shipped is the payer's country; without one
+  the order waits for a person. With one such package nothing changes and no rules are needed. With several and no rules, no
   invoice is issued for a new order until the rules or an operator say who does: one item per order in the Reviews tab.
   Orders that already have a document stay with the service that issued it; an order with documents of two services is
   shown as a conflict and nothing is cancelled. New commands: `afina:documents:issuers` (scheduled every minute) checks

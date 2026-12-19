@@ -203,8 +203,9 @@ return [
     // aFinaEfaktura). Rules per environment, the first match wins:
     //     ['match' => ['country' => ['SK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
     //     ['provider' => 'fakturoid'],
-    // Fields: country (the payer's, else the delivery country), delivery_country, buyer (business or consumer),
-    // currency, domain; a value, a list or '*'. Not needed with one such package. See docs/document-issuers.md.
+    // Fields: country (the payer's, else the delivery country), delivery_country (the payer's when nothing is
+    // shipped), buyer (business or consumer), currency, domain; a value, a list or '*'. Not needed with one such
+    // package. See docs/document-issuers.md.
     'document_issuers' => [
         'rules' => [
             'live' => [],

@@ -33,13 +33,15 @@ The rules are read from the top and the first one that matches the order is used
 | Condition | Values |
 | --- | --- |
 | `country` | Country of the payer (billing address), or the delivery country when the order has no payer's country. Two-letter codes such as `SK`. |
-| `delivery_country` | Country the goods go to. An order that needs no delivery never matches. |
+| `delivery_country` | Country the goods go to. For an order where nothing is shipped (digital goods, services), the country of the payer. An order with both kinds of goods has the country its shipped part goes to. |
 | `buyer` | `business` or `consumer`. Business is an order with a company name, a company id or a VAT id. It is what the order says, not a check. |
 | `currency` | Three-letter codes such as `EUR`. |
 | `domain` | The site or domain key the shop stores on its orders. |
 
 With rules set, an order without a known country always waits for you, also when no rule looks at the country. A country
-the shop stored as text (`Slovensko`) counts as unknown; the delivery country is not used in its place.
+the shop stored as text (`Slovensko`) counts as unknown; the delivery country is not used in its place. The same holds
+for a digital order without the payer's country. When the shop does not say whether anything is shipped, the order is
+not taken for a digital one: a rule on `delivery_country` then needs a delivery address.
 
 A condition takes one value, a list of values, or `*` for any known value. A rule without `match` takes every order and
 has to be the last one.

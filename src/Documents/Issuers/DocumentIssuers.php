@@ -310,7 +310,7 @@ final class DocumentIssuers
     /**
      * The owner of an order without any document.
      *
-     * @param array<string, string|false|null> $facts
+     * @param array<string, string|null> $facts
      * @param array<string, bool> $issuing by registered provider
      * @return array<string, mixed>
      */
