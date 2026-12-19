@@ -25,7 +25,7 @@ return [
     'correction_example_month' => 'Goods come back on 10 March and the money is paid back on 20 April. Counted by the return, the period starts at the end of March; counted by the payment, at the end of April. Ask which of the two decides.',
     'correction_example_day' => 'Goods come back on 10 March and the money is paid back on 20 April. The period is counted from 10 March if the return decides, and from 20 April if the payment does. Ask which of the two it is.',
 
-    'sk_correction_when' => 'The tax base is corrected when a supply is cancelled or goods are returned, in full or in part, and when the price changes (§ 25(1)). A repayment of money by itself is not in that list.',
+    'sk_correction_when' => 'The tax base is corrected when a supply is cancelled or goods are returned, in full or in part, and when the price changes (§ 25(1)).',
     'sk_correction_15_days' => 'The corrective invoice is made out within 15 days from the end of the calendar month in which the event that decides the correction happened (§ 73(1)(e)).',
     'sk_e_correction_15_days' => 'The correction of a mandatory electronic invoice has the same period: 15 days from the end of that month (§ 85o(6)(c)).',
     'sk_correction_10_days' => 'The corrective invoice is made out within ten days from the day on which the event that decides the correction happened (§ 73(1)(e) in the text from 1 July 2030). The end of the month no longer counts.',

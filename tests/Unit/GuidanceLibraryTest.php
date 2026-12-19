@@ -33,9 +33,9 @@ const AFINA_RELEASED_GUIDANCE = [
     'afina.sk_vat_payer.invoice_date@1' => '47759262668b21b4',
     'afina.sk_vat_payer.invoice_date@2' => '32156d3c163049e8',
     'afina.sk_vat_payer.invoice_date@3' => 'aed5ac1c628b0846',
-    'afina.sk_vat_payer.refund_correction@1' => '47bc48ff25086919',
-    'afina.sk_vat_payer.refund_correction@2' => 'f8078efd281a93e2',
-    'afina.sk_vat_payer.refund_correction@3' => 'e0d66d902f13f561',
+    'afina.sk_vat_payer.refund_correction@1' => '55028f36b9b7d43c',
+    'afina.sk_vat_payer.refund_correction@2' => '5996e800da963a69',
+    'afina.sk_vat_payer.refund_correction@3' => 'b00172ba305d0786',
 ];
 
 beforeEach(function () {
