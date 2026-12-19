@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Manager;
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\Support\AdviceNotice;
 
 /**
  * Presentation helpers of the module views: strings from `aFina::global` (English when the
@@ -63,6 +64,12 @@ final class Ui
         }
 
         return $label;
+    }
+
+    /** The notice about the limits of guidance, in the manager's language. */
+    public function advice(): AdviceNotice
+    {
+        return AdviceNotice::for($this->translator);
     }
 
     public function locale(): string

@@ -19,6 +19,24 @@
   invoicing package, and `country` and `delivery_country` in the rules must be ISO codes (`GB`, not `UK`).
   For packages: pass `PaymentInitiation::$billingAddress` for orders of a source without an order provider, and expect
   `AddressRequiredException` (`AFINA_ADDRESS_REQUIRED`) from `PaymentInitiator::initiate()`.
+- Added: accounting periods. With `Periods\PeriodRegistry` a connector can report which periods of a ledger are open, locked
+  or unknown and check each posting against them. Issue, supply, tax, payment, posting and correction dates are kept
+  apart, each as a local calendar day with time zone and source; a missing one stays missing and none is ever replaced by
+  today. A posting into a locked period, or one the accounting system refuses after the check, waits in the new review
+  source *Accounting periods* with its deadlines. A person posts it on the original day once the period is open, chooses a
+  later day where the connector permits it, or links the accountant's own entry, with evidence. aFina never opens a period, and a
+  retry makes one entry. Setting: `periods.open_valid_minutes` (60). Optional: documents, events and hashes do not change,
+  and connectors that do not call it work as before. Upgrade note: run the migrations (five new tables).
+- Added: a versioned [notice about the limits of guidance](docs/professional-advice.md): a short summary and the full text,
+  shown on the connections, mappings and reviews tabs without a dialog or a network call, and `Support\AdviceNotice` for
+  connectors. Reading it changes no setting.
+- Added: a package can tell the event that cancelled an order from a later edit of a cancelled order.
+  `Commerce\OrderStatusHistoryInterface::change($event)` gives the order status before and after the event's change and
+  its time in UTC, and `lastEntered()` the order's last change into a list of statuses. Unknown is `null`. Events do not
+  change. Run the migrations after updating: one adds an index and the column `recorded_at` (the time in UTC) to
+  `afina_source_journal`, which can take a moment on a large table. On PostgreSQL writes to the table wait while the
+  index is built. Until it has run, order changes are not recorded; the scan catches up afterwards. See
+  [What an event did to the order status](docs/integration/accounting-erp.md#what-an-event-did-to-the-order-status).
 - Added: a [wording guide](docs/wording.md) for text that shop owners read, and `Support\WordingCheck`, which finds
   unsupported legal and tax claims in a package's published files or in a generated page, email or export. Packages can
   run it in their own suite, or with `php tests/wording.php <path>`.

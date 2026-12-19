@@ -47,6 +47,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
 - [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
 - [Taxes](docs/taxes.md): several taxes per line, withheld ones and equal zero rates kept apart; unknown is never zero.
+- [Accounting periods](docs/accounting-periods.md): posting dates apart from legal ones, locked periods, corrections decided by a person.
 
 ### Connections and OAuth
 - [Connections](docs/connections.md#creating-connections): created in the manager, per environment and account.
@@ -111,13 +112,14 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Delivery](docs/delivery.md), [Operations and background jobs](docs/operations.md)
 - [Connections and secrets](docs/connections.md)
 - [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md), [Foreign exchange](docs/foreign-exchange.md), [One invoicing service per order](docs/document-issuers.md)
-- [Taxes](docs/taxes.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
+- [Taxes](docs/taxes.md), [Accounting periods](docs/accounting-periods.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
 - [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
 - [Data minimisation and data subjects](docs/privacy.md)
 - [sCommerce adapter](docs/scommerce-adapter.md), [Optional transport](docs/transport.md)
 - [Configuration reference](docs/configuration.md): every option and where it is set
 - [Development](docs/development.md): running the tests
 - [Wording](docs/wording.md): how to write about tax, law and money without claiming what the software cannot know
+- [About examples and settings](docs/professional-advice.md): the notice that examples are not professional advice
 
 ## Videos
 

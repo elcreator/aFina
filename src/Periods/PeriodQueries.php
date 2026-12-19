@@ -1,0 +1,216 @@
+<?php
+
+namespace Elcreator\aFina\Periods;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Events\Timestamp;
+use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Support\Facades\DB;
+
+/** Reads what accounting systems reported about their periods, and the postings checked against it. */
+final class PeriodQueries
+{
+    public const LEDGERS = 'afina_period_ledgers';
+    public const REPORTS = 'afina_period_reports';
+    public const POSTINGS = 'afina_postings';
+    public const LOG = 'afina_posting_log';
+    public const REVIEWS = 'afina_posting_reviews';
+
+    /** @param int $openMinutes how long an `open` answer is relied on; a locked one holds until a newer report */
+    public function __construct(private int $openMinutes = 60, private ?string $connection = null)
+    {
+    }
+
+    /** @param array<string, mixed> $settings the `periods` config section */
+    public static function fromSettings(array $settings): self
+    {
+        return new self(max(1, (int) ($settings['open_valid_minutes'] ?? 60)));
+    }
+
+    /** Whether a day can be posted to the ledger, by the newest report. Unknown is not open. */
+    public function state(Ledger $ledger, AccountingDate $date): PeriodCheck
+    {
+        $row = $this->ledger($ledger);
+
+        return $row === null ? new PeriodCheck(Period::UNKNOWN, PeriodCheck::NO_REPORT) : $this->check($this->db(), $row, $date);
+    }
+
+    /** @return list<Period> the periods of the newest report, in its order; empty when nothing was reported */
+    public function periods(Ledger $ledger): array
+    {
+        $reportId = $this->ledger($ledger)?->report_id;
+
+        return $reportId === null ? [] : self::periodsOf($this->db()->table(self::REPORTS)->where('id', $reportId)->first());
+    }
+
+    /** A posting by its id. */
+    public function find(string $id): ?PostingRecord
+    {
+        return $this->records(static fn ($q) => $q->where('uuid', $id))[0] ?? null;
+    }
+
+    /** A posting by what its connector calls it. */
+    public function findByEvent(Ledger $ledger, string $eventKey): ?PostingRecord
+    {
+        $row = $this->ledger($ledger);
+
+        return $row === null ? null : $this->records(static fn ($q) => $q->where('ledger_id', $row->id)->where('event_key', $eventKey))[0] ?? null;
+    }
+
+    /** @return list<PostingRecord> the postings of an aFina document, oldest first */
+    public function forDocument(string $documentId): array
+    {
+        return $this->records(static fn ($q) => $q->where('document_id', $documentId));
+    }
+
+    /** @return list<array{event: string, attempt: int, data: array<string, mixed>, actor: ?string, reason: ?string, at: string}> what happened to a posting, oldest first */
+    public function history(string $id): array
+    {
+        $postingId = $this->db()->table(self::POSTINGS)->where('uuid', $id)->value('id');
+        $rows = $postingId === null ? [] : $this->db()->table(self::LOG)->where('posting_id', $postingId)->orderBy('id')->get()->all();
+
+        return array_map(static fn (object $row) => ['event' => (string) $row->event, 'attempt' => (int) $row->attempt, 'data' => self::decode($row->data),
+            'actor' => $row->actor, 'reason' => $row->reason, 'at' => Timestamp::format(Carbon::parse((string) $row->created_at))], $rows);
+    }
+
+    /**
+     * @internal
+     * @param bool $lock a locking read: within the registry's transaction an older snapshot could miss a newer report
+     */
+    public function check(DbConnection $db, object $ledger, AccountingDate $date, bool $lock = false): PeriodCheck
+    {
+        $shared = static fn ($q) => $q->sharedLock();
+        $report = $ledger->report_id === null ? null : $db->table(self::REPORTS)->where('id', $ledger->report_id)->when($lock, $shared)->first();
+
+        if ($report === null) {
+            return new PeriodCheck(Period::UNKNOWN, PeriodCheck::NO_REPORT);
+        }
+
+        $answer = static fn (string $state, ?string $why = null, ?Period $period = null): PeriodCheck
+            => new PeriodCheck($state, $why, $period, (string) $report->checked_at, (string) $report->source);
+        $periods = self::periodsOf($report);
+        $found = [];
+
+        // In a zone where it begins or ends at another moment the day touches its neighbours: it has a state only when they share it.
+        foreach ($date->sameMidnightIn((string) $report->time_zone) ? [0] : [0, -1, 1] as $offset) {
+            $found[] = self::covering($periods, (new \DateTimeImmutable($date->date, new \DateTimeZone('UTC')))->modify("{$offset} days")->format('Y-m-d'));
+        }
+
+        $period = $found[0];
+        $state = $period->state ?? Period::UNKNOWN;
+
+        foreach ($found as $other) {
+            if (($other->state ?? Period::UNKNOWN) !== $state) {
+                return $answer(Period::UNKNOWN, PeriodCheck::OTHER_ZONE);
+            }
+        }
+
+        if ($state !== Period::OPEN) {
+            return $answer($state, $state === Period::UNKNOWN ? PeriodCheck::NOT_COVERED : null, $period);
+        }
+
+        $refused = $db->table(self::POSTINGS)->where('ledger_id', $ledger->id)->where('rejected_date', $date->date)
+            ->where('rejected_at', '>=', $report->checked_at)->when($lock, $shared)->first(['id']) !== null;
+        $stale = (string) $report->checked_at < Timestamp::format(Carbon::now()->subMinutes($this->openMinutes));
+
+        return $refused || $stale ? $answer(Period::UNKNOWN, $refused ? PeriodCheck::REFUSED_SINCE : PeriodCheck::STALE, $period) : $answer(Period::OPEN, null, $period);
+    }
+
+    /** @internal */
+    public function hydrate(object $row, object $ledger): PostingRecord
+    {
+        $dates = AccountingDates::fromArray(self::decode($row->dates));
+        $period = self::decode($row->period);
+
+        return new PostingRecord(
+            (string) $row->uuid,
+            new Ledger((string) $ledger->provider, (string) $ledger->environment, (string) $ledger->entity, (string) $ledger->ledger, (string) $ledger->connection_id),
+            (string) $row->event_key, (string) $row->purpose, (string) $row->status, $dates,
+            self::postingDate($row),
+            "{$row->uuid}:{$row->attempt}",
+            new PeriodCheck($period['state'], $period['why'], $period['period'] === null ? null : Period::fromArray($period['period']), $period['checked_at'], $period['source']),
+            $row->route, $row->review_code, $row->actor, $row->reason, $row->evidence, $row->reference, $row->rejection, $row->rejected_at,
+            array_map(DocumentDeadline::fromArray(...), self::decode($row->deadlines)),
+            (bool) $row->adjustable, $row->document_id, Subject::list(self::decode($row->orders)),
+        );
+    }
+
+    /** @internal the day a person chose, else the source's; for the accountant's own entry only a day that was told */
+    public static function postingDate(object $row): ?AccountingDate
+    {
+        if ($row->route_date !== null) {
+            return AccountingDate::fromArray(self::decode($row->route_date));
+        }
+
+        return $row->status === PostingRecord::EXTERNAL ? null : AccountingDates::fromArray(self::decode($row->dates))->posting;
+    }
+
+    /**
+     * @internal
+     * @return array<array-key, mixed>
+     */
+    public static function decode(?string $json): array
+    {
+        return $json === null ? [] : json_decode($json, true, 16, JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @internal
+     * @return array<string, string>
+     */
+    public static function identity(Ledger $ledger): array
+    {
+        return ['provider' => $ledger->provider, 'connection_id' => $ledger->connectionId, 'environment' => $ledger->environment,
+            'entity' => $ledger->entity, 'ledger' => $ledger->ledger];
+    }
+
+    /**
+     * The strictest period of the day.
+     *
+     * @param list<Period> $periods
+     */
+    private static function covering(array $periods, string $day): ?Period
+    {
+        foreach (Period::STATES as $state) {
+            foreach ($periods as $period) {
+                if ($period->state === $state && $period->covers($day)) {
+                    return $period;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<Period> */
+    private static function periodsOf(object $report): array
+    {
+        return array_map(Period::fromArray(...), self::decode($report->periods));
+    }
+
+    private function ledger(Ledger $ledger): ?object
+    {
+        return $this->db()->table(self::LEDGERS)->where(self::identity($ledger))->first();
+    }
+
+    /**
+     * @param \Closure(\Illuminate\Database\Query\Builder): mixed $scope
+     * @return list<PostingRecord>
+     */
+    private function records(\Closure $scope): array
+    {
+        $query = $this->db()->table(self::POSTINGS);
+        $scope($query);
+        $rows = $query->orderBy('id')->get()->all();
+        $ledgers = $this->db()->table(self::LEDGERS)->whereIn('id', array_unique(array_column($rows, 'ledger_id')))->get()->keyBy('id');
+
+        return array_map(fn (object $row) => $this->hydrate($row, $ledgers[$row->ledger_id]), $rows);
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection($this->connection);
+    }
+}

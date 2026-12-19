@@ -83,6 +83,7 @@ final class OrderIngest
                 'after' => json_encode($snapshot->toArray(), JSON_THROW_ON_ERROR),
                 'fingerprint' => $fingerprint,
                 'created_at' => $now,
+                'recorded_at' => Carbon::now('UTC')->format('Y-m-d H:i:s.v'),
             ]);
 
             // A concurrent path won the same mutation identity.

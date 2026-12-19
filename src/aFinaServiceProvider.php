@@ -3,6 +3,8 @@
 namespace Elcreator\aFina;
 
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Commerce\JournalOrderStatusHistory;
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -119,6 +121,9 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(Review\ReviewSources::class);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
             ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
+            ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
+                $app->bound('translator') ? $app->make('translator') : null)) : null);
         // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
         $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
@@ -174,6 +179,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(SubscriptionRegistry::class);
         $this->app->singleton(EventStore::class);
         $this->app->singleton(CheckpointRepository::class);
+        $this->app->bindIf(OrderStatusHistoryInterface::class, static fn () => new JournalOrderStatusHistory());
         $this->app->singleton(Minimiser::class, static fn ($app) => Minimiser::fromConfig(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.minimisation', []),
         ));
@@ -297,6 +303,10 @@ class aFinaServiceProvider extends ServiceProvider
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),
             $app->make(DocumentQueries::class),
         ));
+        $this->app->singleton(Periods\PeriodQueries::class, static fn ($app) => Periods\PeriodQueries::fromSettings(
+            (array) $app['config']->get('cms.settings.' . self::NAME . '.periods', []),
+        ));
+        $this->app->singleton(Periods\PeriodRegistry::class, static fn ($app) => new Periods\PeriodRegistry($app->make(Periods\PeriodQueries::class)));
         $this->app->singleton(Fx\FxQueries::class);
         $this->app->singleton(Fx\FxRegistry::class, static fn ($app) => Fx\FxRegistry::fromSettings(
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
