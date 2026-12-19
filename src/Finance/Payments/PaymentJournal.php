@@ -112,7 +112,7 @@ final class PaymentJournal
     }
 
     /**
-     * @internal For PendingPayments: locks a payment as apply() does, in the same order, so what a lookup reads next
+     * @internal For PendingPayments and RefundReconciliation: locks a payment as apply() does, in the same order, so what a lookup reads next
      * includes every fact a concurrent notification committed for it.
      */
     public function lock(object $payment): void
