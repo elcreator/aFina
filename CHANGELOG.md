@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: indexes for the lists, counters and last-task lookups of packages: `afina_operations_list` (`connection_id`,
+  `scope`, `created_at`, `id`), `afina_jobs_last` (`job_type`, `deduplication_key`, `created_at`, `updated_at`) and
+  `afina_deliveries_consumer_status` (`consumer_id`, `status`). The newest operations of a connection and the last task
+  of a type no longer read and sort the whole history. No data changes, and the migration can be rolled back.
+  Upgrade note: the migration builds three indexes, which can take a moment, up to minutes on tables with millions of
+  rows. On PostgreSQL writes to a table wait while its index is built; run it at a quiet time on a busy site.
 - Fixed: the label, warning or help of a review action showed as asterisks when its translation key had a word of 32 or
   more characters, because the key was masked like a token before it was translated. Plain text is masked as before.
 - Added: refunds made in the provider's dashboard whose notification was lost are found. `afina:finance:recover` asks a
