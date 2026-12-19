@@ -75,8 +75,10 @@ that knows them, and so does the responsibility for the date. aFina keeps it, wa
   names the statuses that meet it when recording it (`fulfilledBy`, such as reporting `reported`): the first of them
   that becomes current fulfils it, as of the status time, also when the status came first. A report older than the
   current status of its dimension fulfils nothing. A manager with `afina_manage` can **waive** a deadline on the
-  Documents tab, with a reason. `fulfilled` and `waived` are final: neither the watcher nor a late report moves
-  them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
+  Documents tab, with a reason. A package that learns that a deadline it set no longer applies, because the invoice was
+  cancelled or handed over another way, says so with `DocumentRegistry::noLongerApplies()`: the deadline becomes
+  `not_applicable` with the package's reason code, the time and the evidence, and counts neither as met nor as waived.
+  `fulfilled`, `waived` and `not_applicable` are final: neither the watcher nor a late report moves them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
   and an end it had before comes back with what was announced for it, so no end is announced twice.
 - **Events.** `DocumentDeadlineApproaching` and `DocumentDeadlineMissed` are contract v1 document events
   (`DocumentContract::DEADLINE_TYPES`, kept apart from `DocumentContract::TYPES`), with the document as their subject.

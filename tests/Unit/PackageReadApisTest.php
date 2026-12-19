@@ -384,6 +384,19 @@ it('reverses many remote ids at once and tells whether a connection holds refere
 
 // ---------------------------------------------------------------- payments
 
+it('tells the stage of the pending payments of an order', function () {
+    foreach ([['p-1', 'pending', 'awaiting_customer'], ['p-2', 'pending', 'processing'], ['p-3', 'captured', 'processing'], ['p-4', 'pending', null]] as [$uuid, $status, $stage]) {
+        DB::table('afina_payments')->insert([
+            'uuid' => $uuid, 'connection_id' => 'c-1', 'provider' => 'stripe', 'environment' => 'live', 'commerce_source' => 'scommerce', 'order_local_type' => 'order',
+            'order_local_id' => '813', 'context' => '{}', 'amount_minor' => 1500, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => $status,
+            'pending_stage' => $stage, 'create_operation_key' => 'k-' . $uuid, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+        ]);
+    }
+
+    expect(array_map(static fn ($p) => [rtrim($p->id), $p->pendingStage], (new PaymentQueries())->forOrder('813', 'live')))
+        ->toBe([['p-4', null], ['p-3', null], ['p-2', 'processing'], ['p-1', 'awaiting_customer']]);
+});
+
 it('lists the payments of an order in one environment, newest first, and none without Finance tables', function () {
     $row = static fn (string $uuid, string $order, string $environment, string $source = 'scommerce', string $type = 'order') => DB::table('afina_payments')->insert([
         'uuid' => $uuid, 'connection_id' => 'c-1', 'provider' => 'stripe', 'environment' => $environment, 'commerce_source' => $source, 'order_local_type' => $type,

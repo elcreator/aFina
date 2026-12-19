@@ -179,7 +179,8 @@ if (($outcome = $decision->outcome()) !== null) {
   give the order away for the next 15 minutes (or twice the lease, if that is longer).
 - **Claim in the delivery,** also when a background job does the writing: aFina runs a delivery again that was told
   "another service" if the order later becomes yours, and it can only do that for a delivery. Then claim again in
-  the job right before the write. A claim inside a batch subscriber is not remembered for this.
+  the job right before the write. A claim inside a batch subscriber is not remembered for this. A job that starts from a
+  schedule and not from a delivery hands the wait to one: [Background jobs](#background-jobs).
 - **By hand too.** A button or an agent tool that issues makes the same claim with `actor: 'manager:5'`. Without an
   outcome to return, show `$decision->message` when `$decision->isMine()` is false. Do not offer to issue anyway; the
   operator changes the owner in aFina.
@@ -213,6 +214,49 @@ Park these like the other codes; the delivery wakes when a person writes the add
 Two more codes are not reviews: `ISSUER_NONE` (no service issues in the environment, yours included) and
 `ISSUER_NOT_READY` (the aFina migrations have not run). Both park and wake like the rest.
 
+## Background jobs
+
+Only a delivery can wait on subjects and run again after a reassignment; a `JobOutcome` cannot. When a job meets an order
+that is not yours, let it publish an event of your own and end. Your subscriber for that event claims, so the delivery
+parks with aFina's code or is remembered as skipped, and queues the job once the order is yours:
+
+```php
+use Carbon\Carbon;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Jobs\JobOutcome;
+
+// In the job, right before the write:
+if (!app(DocumentIssuers::class)->claim($order, 'example', $connectionId)->isMine()) {
+    $now = Timestamp::format(Carbon::now());
+
+    app(EventPublisher::class)->publish(new IntegrationEvent(
+        event_id: IntegrationEvent::newId(),
+        event_type: 'ExampleFinalInvoiceDue',
+        schema_version: 1,
+        source: 'example',
+        source_entity_type: 'final_invoice',
+        source_entity_id: $order->environment . ':' . $order->localId,
+        connection_id: $connectionId,
+        occurred_at: $now,
+        recorded_at: $now,
+        correlation_id: IntegrationEvent::newId(),
+        causation_id: null,
+        payload: ['environment' => $order->environment, 'order_id' => $order->localId],
+    ));
+
+    return JobOutcome::succeeded(['waits_in' => 'delivery']);
+}
+```
+
+- The subscriber takes `ExampleFinalInvoiceDue`, reads the order, claims, returns `outcome()` when there is one, and else
+  enqueues the job with a deduplication key of the order, so two such events still make one job.
+- Note in your own table that the event is out, and let the schedule skip such an order. Without that every run of the
+  schedule adds a delivery.
+- Do not use `JobOutcome::deferred()` for this: it would ask again for as long as nobody decides.
+
 ## What needs no claim
 
 Work on documents you already issued: recording a payment on your invoice, sending it, a credit note, a correction, a
@@ -222,6 +266,10 @@ the owner is: in a conflict each service looks after its own documents.
 One case does need it: a refund or a cancellation of an order you have no document for, and that another service has.
 Before you end that delivery, call `claim()`. aFina then remembers the delivery and runs it again when an operator gives
 the order to you; without the claim the refund would be lost.
+
+A refund or a deposit that comes before anybody claimed the order waits with your own code. Add
+`OrderIdentity::of($order)->issuerSubject()->toArray()` to the subjects you park it on: it wakes when the first claim, of any
+package, stores who issues. The delivery that made that claim is not woken by it.
 
 Do not cancel your document because the order belongs to another service.
 
