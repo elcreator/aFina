@@ -137,8 +137,8 @@ Failed readings wait 5 minutes, then twice as long each time, up to a day.
 An entity without a local link is not read and opens no review: it may be the accountant's own, or its link is about to
 be stored. aFina keeps its identity for 7 days after a list last named it, asks `links()` for it 5 minutes later and then
 after twice as long each time, and reads the entity once the link is there. One run asks for at most 2000 of them, in
-batches of 200, the longest waiting first; what a scope that is polled no more left goes after 30 days. A package that links an entity later than that, such as when a person matches
-old invoices, calls `Reconciliation::requestRecheck()` with the local entity right after it stored the link; otherwise
+batches of 200, the longest waiting first; those of a scope nobody polls any more are deleted after 30 days. A package that links an
+entity after the 7 days, such as when a person matches old invoices, calls `Reconciliation::requestRecheck()` with the local entity right after it stored the link; otherwise
 the entity is compared when the service lists it again.
 
 For one entity there are two ways: `Reconciliation::requestRecheck()` asks for a reading at the next poll and fits a
