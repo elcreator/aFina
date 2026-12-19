@@ -279,6 +279,9 @@ Implement `ReportsPaymentStatus` when the provider notifies only on success, or 
 `afina:finance:recover` calls `paymentStatus()` with a backoff, and a checkout retry calls it for a payment still
 waiting for the customer (see [Pending payments](../finance.md#pending-payments)).
 
+- Declare the manifest limit `poll_max_minutes` (whole minutes, 1 or more) when the provider itself drops an
+  unprocessed payment after some time: the pause between lookups never exceeds it (the smaller of it and
+  `finance.recover_max_minutes` applies; lookups already scheduled keep their time).
 - Only read the remote; throw on a transport error. Return no facts while the payment is still open or the answer
   is unclear.
 - Return the facts the remote state proves now: `CAPTURE` (money taken), `PENDING` (the customer finished, money on

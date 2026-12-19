@@ -12,6 +12,9 @@
   An older aFina refuses the new member, so a package that reports returned fees must require this release.
 - Changed: `PaymentFact::feesIn()` is the net cost, charged minus returned, and can be negative; the new
   `chargedFeesIn()` and `returnedFeesIn()` give the two sums. The result is the same for events without returned fees.
+- Added: the manifest limit `poll_max_minutes` (whole minutes, 1 or more). A provider that drops an unprocessed payment itself
+  caps the pause between status lookups of its pending payments: the pause is the smaller of `finance.recover_max_minutes`
+  and this limit.
 - Changed: the agent tools have new names, without aliases: a singular resource, then the verb. Every list ends in `.list`,
   every single read in `.get`.
 

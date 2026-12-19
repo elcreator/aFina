@@ -35,6 +35,9 @@ final readonly class ProviderManifest
     /** Limit flag: a refund may return less than the capture, and several refunds may follow one capture. */
     public const LIMIT_PARTIAL_REFUND = 'partial_refund';
 
+    /** Limit int >= 1: the longest pause in minutes between status lookups of a pending payment (the provider drops it itself). */
+    public const LIMIT_POLL_MAX_MINUTES = 'poll_max_minutes';
+
     public const WEBHOOK_AUTH = ['none', 'signature', 'status_fetch'];
 
     private const FIELD_TYPES = ['string', 'secret', 'enum', 'bool', 'int'];
@@ -167,6 +170,11 @@ final readonly class ProviderManifest
 
         if (($this->limits[self::LIMIT_PARTIAL_REFUND] ?? false) !== false && !$this->has(self::CAPABILITY_REFUND)) {
             $fail('partial_refund needs the refund capability.');
+        }
+
+        if (array_key_exists(self::LIMIT_POLL_MAX_MINUTES, $this->limits)
+            && (!is_int($this->limits[self::LIMIT_POLL_MAX_MINUTES]) || $this->limits[self::LIMIT_POLL_MAX_MINUTES] < 1)) {
+            $fail('poll_max_minutes is a whole number of minutes, 1 or more.');
         }
 
         // Renewals, failed attempts and state changes reach Finance only by notification.
