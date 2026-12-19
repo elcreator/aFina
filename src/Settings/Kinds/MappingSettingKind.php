@@ -31,7 +31,11 @@ final class MappingSettingKind implements SettingKind
 
     public static function key(string $domain, string $sourceKey, string $connectionId = '', string $environment = '', string $source = ''): SettingKey
     {
-        return new SettingKey(self::KIND, json_encode([$connectionId, $source, $domain, $sourceKey], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $environment, $connectionId);
+        $parts = [$connectionId, $source, $domain, $sourceKey];
+        // A key that is not UTF-8 is a mapping too.
+        $id = json_encode($parts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: json_encode(['base64', ...array_map(base64_encode(...), $parts)], JSON_THROW_ON_ERROR);
+
+        return new SettingKey(self::KIND, $id, $environment, $connectionId);
     }
 
     /** The state of a mapping row for the settings history; null for one that was never saved. */
@@ -112,6 +116,10 @@ final class MappingSettingKind implements SettingKind
     private static function query(SettingKey $key): MappingQuery
     {
         $parts = json_decode($key->id, true);
+
+        if (is_array($parts) && count($parts) === 5 && $parts[0] === 'base64' && array_filter($parts, 'is_string') === $parts) {
+            $parts = array_map(static fn (string $part) => (string) base64_decode($part, true), array_slice($parts, 1));
+        }
 
         if (!is_array($parts) || count($parts) !== 4 || array_filter($parts, 'is_string') !== $parts || $parts[0] !== $key->connectionId || $parts[2] === '' || $parts[3] === '') {
             throw new SettingException(SettingException::INVALID, 'The key does not name a mapping.', $key);

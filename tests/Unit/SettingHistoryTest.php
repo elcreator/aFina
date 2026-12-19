@@ -13,6 +13,8 @@ use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
+use Elcreator\aFina\Settings\SettingKey;
+use Elcreator\aFina\Settings\SettingKinds;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Settings\SettingRedactor;
 use Illuminate\Support\Facades\DB;
@@ -280,4 +282,50 @@ it('saves settings as before while the migration has not run', function () {
         ->and(afinaSettings()->activateDue())->toBe(['applied' => [], 'review' => []])
         ->and($this->history->latest(ConnectionSettingKind::key($c)))->toBeNull()
         ->and(afinaSettingRefusal(fn () => afinaSettings()->preview([new SettingProposal(FakeRoutingKind::key(), [])])))->toBe('not_found');
+});
+
+/** The longest scope the mapping columns take, and one that is not UTF-8. */
+dataset('mapping scopes', [
+    'four-byte characters' => [static fn (int $length) => str_repeat("\u{1F9FE}", $length)],
+    'characters JSON escapes' => [static fn (int $length) => str_repeat("\x01", $length)],
+    'quotes and separators' => [static fn (int $length) => substr(str_repeat("\"\\/", $length), 0, $length)],
+    'bytes that are not UTF-8' => [static fn (int $length) => str_repeat("\xE9", $length)],
+]);
+
+it('saves, records and deletes a mapping whose scope fills its columns', function (Closure $text, bool $migrated) {
+    foreach ($migrated ? [] : ['afina_setting_uses', 'afina_setting_revisions', 'afina_setting_changes', 'afina_settings'] as $table) {
+        Schema::drop($table);
+    }
+
+    [$domain, $sourceKey, $connection, $environment, $source] = array_map($text, [64, 191, 36, 32, 64]);
+    $this->mappings->put(new MappingChange($domain, $sourceKey, 'S20', $connection, $environment, $source));
+    $this->mappings->put(new MappingChange($domain, $sourceKey, 'S23', $connection, $environment, $source, expectedRevision: 1));
+    $gone = $this->mappings->delete($connection, $environment, $domain, $sourceKey, 2, 'manager:5', 'closed', $source);
+    $key = MappingSettingKind::key($domain, $sourceKey, $connection, $environment, $source);
+
+    expect($gone->tombstone)->toBeTrue()
+        ->and($migrated ? array_column($this->history->revisions($key), 'value') : null)->toBe($migrated ? [null, 'S23', 'S20'] : null)
+        ->and($this->history->latest($key)?->key->id)->toBe($migrated ? $key->id : null);
+})->with('mapping scopes')->with(['with the history' => [true], 'before its migration' => [false]]);
+
+it('changes a mapping with a full scope by a decision and takes it back', function () {
+    $text = static fn (int $length) => str_repeat("\u{1F9FE}", $length);
+    $key = MappingSettingKind::key($text(64), $text(191), '', $text(32), $text(64));
+    $other = MappingSettingKind::key($text(64), $text(190) . 'x', '', $text(32), $text(64));
+    afinaDecide([new SettingProposal($key, 'S20'), new SettingProposal($other, 'S5')]);
+    $change = afinaDecide([new SettingProposal($key, 'S23')]);
+    afinaDecide(afinaSettings()->revert($change->id));
+
+    expect(array_column($this->history->revisions($key), 'value'))->toBe(['S20', 'S23', 'S20'])
+        ->and(array_column($this->history->revisions($other), 'value'))->toBe(['S5']);
+});
+
+it('keeps settings with long ids apart in their indexed column', function () {
+    $keys = array_map(static fn (string $end) => new SettingKey('invoice_routing', str_repeat("\u{1F9FE}", 300) . $end, 'live'), ['a', 'b']);
+    afinaDecide([new SettingProposal($keys[0], [['provider' => 'books']]), new SettingProposal($keys[1], [['provider' => 'ledger']]), new SettingProposal(FakeRoutingKind::key(), [])]);
+    $ids = DB::table('afina_settings')->pluck('setting_id')->all();
+
+    expect(array_map(fn (SettingKey $key) => $this->app->make(SettingKinds::class)->get('invoice_routing')->read($key)->value[0]['provider'], $keys))->toBe(['books', 'ledger'])
+        ->and($ids)->toContain('rules', 'sha256:' . $keys[0]->hash)
+        ->and(max(array_map(mb_strlen(...), $ids)))->toBeLessThanOrEqual(191);
 });

@@ -51,7 +51,7 @@ return new class extends Migration {
                 $table->bigIncrements('id');
                 $table->string('target', 64); // sha256 of kind, environment and target_id
                 $table->string('kind', 64);
-                $table->string('target_id', 500);
+                $table->text('target_id'); // as the kind gave it; a mapping's names its whole scope
                 $table->string('environment', 32)->default('');
                 $table->string('connection_id', 36)->default('');
                 $table->string('label', 191)->default('');
@@ -92,10 +92,10 @@ return new class extends Migration {
         }
 
         if (!Schema::hasTable('afina_settings')) {
-            Schema::create('afina_settings', function (Blueprint $table) {
+            Schema::create('afina_settings', function (Blueprint $table) use ($driver) {
                 $table->bigIncrements('id');
                 $table->string('kind', 64);
-                $table->string('setting_id', 191);
+                IdentityCollation::apply($table->string('setting_id', 191), $driver); // sha256:<hash> for a longer id
                 $table->string('environment', 32)->default('');
                 $table->longText('value')->nullable();
                 $table->unsignedBigInteger('version')->default(0);

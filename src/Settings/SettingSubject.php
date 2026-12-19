@@ -14,8 +14,8 @@ final readonly class SettingSubject
             }
         }
 
-        if (strlen($environment) > 32 || strlen($purpose) > 64) {
-            throw new \InvalidArgumentException('The environment is at most 32 bytes and the purpose at most 64.');
+        if (mb_strlen($environment) > 32 || strlen($purpose) > 64) {
+            throw new \InvalidArgumentException('The environment is at most 32 characters and the purpose at most 64 bytes.');
         }
     }
 

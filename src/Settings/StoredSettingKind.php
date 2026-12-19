@@ -53,7 +53,7 @@ abstract class StoredSettingKind implements SettingKind
     public function write(SettingKey $key, mixed $value, SettingState $current, SettingDecision $decision): void
     {
         $now = Carbon::now();
-        $this->db()->table(self::TABLE)->insertOrIgnore(['kind' => $key->kind, 'setting_id' => $key->id, 'environment' => $key->environment, 'version' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        $this->db()->table(self::TABLE)->insertOrIgnore(['kind' => $key->kind, 'setting_id' => self::id($key), 'environment' => $key->environment, 'version' => 0, 'created_at' => $now, 'updated_at' => $now]);
         $written = $this->row($key)->where('version', $current->version)
             ->update(['value' => $value === null ? null : json_encode($value, JSON_THROW_ON_ERROR), 'version' => $current->version + 1, 'updated_at' => $now]);
 
@@ -68,9 +68,15 @@ abstract class StoredSettingKind implements SettingKind
     {
     }
 
+    /** The id as it is, or its hash when it is too long for the index. */
+    private static function id(SettingKey $key): string
+    {
+        return mb_strlen($key->id) > 191 ? 'sha256:' . $key->hash : $key->id;
+    }
+
     private function row(SettingKey $key): \Illuminate\Database\Query\Builder
     {
-        return $this->db()->table(self::TABLE)->where('kind', $key->kind)->where('setting_id', $key->id)->where('environment', $key->environment);
+        return $this->db()->table(self::TABLE)->where('kind', $key->kind)->where('setting_id', self::id($key))->where('environment', $key->environment);
     }
 
     private function db(): \Illuminate\Database\Connection
