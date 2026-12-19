@@ -14,7 +14,7 @@ it('reads English without a translator and falls back to it for a missing transl
     expect(AdviceNotice::for()->summary())->toStartWith('These examples explain how the software works.')
         ->and(AdviceNotice::for($silent)->summary())->toBe('english aFina::global.advice_notice_summary')
         ->and(AdviceNotice::for()->paragraphs())->toHaveCount(4)
-        ->and(AdviceNotice::for()->plain())->toContain('(version ' . AdviceNotice::VERSION . ')');
+        ->and(AdviceNotice::for()->plain())->toContain('(version ' . AdviceNotice::VERSION . ')')->toContain(AdviceNotice::for()->summary());
 });
 
 it('keeps docs/professional-advice.md equal to the shipped text', function () {
