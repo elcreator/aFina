@@ -188,11 +188,11 @@ it('answers for the kind of legal entity only, as the connection knows it or the
 
     expect($ask('vat_payer'))->toBe([Level::AUTOMATED, null])
         ->and($ask('', 'vat_payer'))->toBe([Level::AUTOMATED, null])
-        ->and($ask('non_payer'))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
-        ->and($ask('non_payer', 'vat_payer'))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
+        ->and($ask('non_vat_payer'))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
+        ->and($ask('non_vat_payer', 'vat_payer'))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
         ->and($ask(''))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
         ->and($ask('', 'vat_payer', Area::RECEIPT))->toBe([Level::UNVERIFIED, Reason::ENTITY_UNTESTED])
-        ->and($ask('non_payer', null, Area::VOUCHER, Type::ANY))->toBe([Level::UNSUPPORTED, null]);
+        ->and($ask('non_vat_payer', null, Area::VOUCHER, Type::ANY))->toBe([Level::UNSUPPORTED, null]);
 });
 
 it('tells two configurations of one connector apart: a refund export switched off', function () {
@@ -344,7 +344,7 @@ it('keeps what the law asks for apart from what a package does', function () {
     expect($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE')))->toBe(['LB-DE-A'])
         ->and($registry->forConnection(afinaCapConnection(), new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE'))->level)->toBe(Level::UNVERIFIED)
         ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE', day: '2027-01-01')))->toBe(['LB-DE-A', 'LB-DE-C'])
-        ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE', 'non_payer', day: '2027-01-01')))->toBe(['LB-DE-A'])
+        ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'DE', 'non_vat_payer', day: '2027-01-01')))->toBe(['LB-DE-A'])
         ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE, 'AT')))->toBe([])
         ->and($ids(new CapabilityQuery(Area::INVOICE, Type::SALE)))->toBe([])
         ->and($requirement('LB-DE-A')->verified())->toBeFalse()

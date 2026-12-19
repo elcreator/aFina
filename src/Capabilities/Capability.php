@@ -15,7 +15,7 @@ final readonly class Capability
      * @param string $jurisdiction ISO 3166 code (`SK`, `CA-QC`) the line was tested for; '' for behaviour that does
      *        not look at the country. '' never answers for a country, except `unsupported`.
      * @param string $entity kind of legal entity the line was tested for, as the package names it (`vat_payer`,
-     *        `non_payer`); '' when the package does not tell them apart
+     *        `non_vat_payer`); '' when the package does not tell them apart
      * @param string $edition API edition as the package names it; '' when the package knows one only
      * @param CapabilityEvidence|null $evidence required for every level but `unverified`
      * @param string|null $effectiveFrom first day it holds, Y-m-d; required for every level but `unverified`
