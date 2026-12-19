@@ -12,6 +12,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Webhooks\WebhookReceipts;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
@@ -36,6 +37,9 @@ use Illuminate\Support\Str;
  * different-content conflict. Crypto-shredding was not chosen: payloads are stored in clear
  * (nothing encrypts per subject yet), and it would leave undecryptable rows that still hash
  * personal data. Erased identifiers are remembered as hashes; ExternalReferenceRepository refuses them.
+ *
+ * A reconciliation record of the subject itself, such as its customer in an accounting service, is deleted with its
+ * history; the one of a document or order stays, since it holds personal texts as keyed fingerprints only.
  *
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
@@ -77,7 +81,7 @@ final class SubjectData
         'documents' => ['id', ['recipient']],
     ];
 
-    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents'];
+    public const LOCATIONS = ['external_refs', 'webhook_receipts', 'deliveries', 'facts', 'events', 'source_state', 'source_journal', 'documents', 'reconciliations'];
 
     /** @param list<string> $keep payload keys an erased event keeps */
     public function __construct(
@@ -309,6 +313,7 @@ final class SubjectData
                 }
             })->get(),
             'documents' => $this->documents($db, $locals, $needles, $named),
+            'reconciliations' => collect($this->reconciliations($db, $subject, $locals, $externals)),
         ];
 
         $rows = array_map(static fn ($set) => $set->map(static fn ($row) => (array) $row)->values()->all(), $rows);
@@ -507,6 +512,14 @@ final class SubjectData
 
             foreach ($rows['external_refs'] as $ref) {
                 $summary['external_refs'] += $db->table('afina_external_refs')->where('id', $ref['id'])->delete();
+            }
+
+            foreach (array_column($rows['reconciliations'], 'id') as $id) {
+                foreach ([ReconciliationQueries::OBSERVATIONS, ReconciliationQueries::BASELINES, ReconciliationQueries::LOG, ReconciliationQueries::REVIEWS] as $table) {
+                    $db->table($table)->where('reconciliation_id', $id)->delete();
+                }
+
+                $summary['reconciliations'] += $db->table(ReconciliationQueries::RECORDS)->where('id', $id)->delete();
             }
 
             $db->table('afina_erasures')->insert([
@@ -764,6 +777,7 @@ final class SubjectData
 
         return [
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['external_id']], $own),
+            ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['stable_id']], $rows['reconciliations']),
             ...array_map(static fn (array $r) => [(string) $r['connection_id'], (string) $r['dedup_key']],
                 array_filter($rows['webhook_receipts'], static fn (array $r) => in_array((string) $r['dedup_key'], $externals, true))),
         ];
@@ -802,6 +816,30 @@ final class SubjectData
         }
 
         return $query->get()->map(static fn ($r) => (array) $r)->all();
+    }
+
+    /**
+     * Reconciliation records of the subject itself, matched with its type like refs().
+     *
+     * @param list<array{0: string, 1: string, 2?: string}> $locals
+     * @param list<array{0: ?string, 1: string}> $externals entity type null: any
+     * @return list<array<string, mixed>>
+     */
+    private function reconciliations(DbConnection $db, SubjectSelector $subject, array $locals, array $externals): array
+    {
+        if (($locals === [] && $externals === []) || !$db->getSchemaBuilder()->hasTable(ReconciliationQueries::RECORDS)) {
+            return [];
+        }
+
+        return $db->table(ReconciliationQueries::RECORDS)->where(function (Builder $q) use ($locals, $externals) {
+            foreach ($locals as $l) {
+                $q->orWhere(fn (Builder $q) => $q->where('local_type', $l[0])->where('local_id', $l[1])->when(($l[2] ?? '') !== '', fn (Builder $q) => $q->where('local_source', $l[2])));
+            }
+
+            foreach ($externals as [$type, $id]) {
+                $q->orWhere(fn (Builder $q) => $q->where('stable_id', $id)->when($type !== null, fn (Builder $q) => $q->where('entity_type', $type)));
+            }
+        })->when($subject->provider !== '', fn (Builder $q) => $q->where('provider', $subject->provider))->get()->map(static fn ($r) => (array) $r)->all();
     }
 
     /**

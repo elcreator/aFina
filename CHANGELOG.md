@@ -23,6 +23,16 @@
   no duty of any country. `DocumentIssuer::accepts()` is now asked of every connected service while an order is undecided.
 - Added: the rule condition `billing_country`, the payer's country without the fallback to the delivery country that
   `country` has.
+- Added: reconciliation for connectors. A package that exports to a service can register a read-only
+  `Reconciliation\ReconciliationSource`; aFina then compares both sides of each linked entity with the pair they last
+  agreed on and tells unchanged, converged, changed here, changed there, conflicting, missing and unknown apart, with
+  status and balance kept apart from the content. What could not be read is unknown, and only evidence makes something
+  deleted. Differences wait in the new review source *Differences to the accounting system*; accepting one holds for
+  exactly that pair, and a later change asks again. Polling resumes after a crash, one entity can be read again on
+  request, and a reading that an export overtook is dropped. aFina only reads and records here, it never writes to a
+  service. Personal texts are stored as keyed fingerprints, and erasing a subject deletes its own records. Optional:
+  connectors that do not use it work as before, and no event, payload or hash changes. See
+  [Reconciliation](docs/reconciliation.md). Upgrade note: run the migrations (five new, empty tables).
 - Fixed: with the sCommerce after 1.4.2 the order page offered no *Refund* for payments through aFina. That sCommerce
   looks the payment method up by the ledger row, not by the order, and asks it what refunds still hold. aFina now
   records the method with each payment, answers that question, and leaves the request key and the reason in the refund

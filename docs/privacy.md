@@ -9,7 +9,7 @@ order link of each allocation (see **Consuming payment facts for analytics**). R
 number (Luhn) or a card key such as `cvv` are refused before they are hashed or stored.
 
 `afina:subject:find|export|erase --local=customer:42 --external=cus_123` locate a subject through
-external refs, webhook receipts, deliveries, facts, events and source copies. `erase` needs `--force`,
+external refs, webhook receipts, deliveries, facts, events, source copies and its own reconciliation records. `erase` needs `--force`,
 `--actor` and `--reason`: personal data is replaced by a tombstone and an audit row, and a replay,
 redelivery or re-import cannot restore it.
 

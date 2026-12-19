@@ -1,0 +1,130 @@
+<?php
+
+require_once __DIR__ . '/../reconciliation.php';
+require_once __DIR__ . '/../documents.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Privacy\SubjectData;
+use Elcreator\aFina\Privacy\SubjectSelector;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Reconciliation\EntityIdentity;
+use Elcreator\aFina\Reconciliation\Observation;
+use Elcreator\aFina\Reconciliation\Reconciliation;
+use Elcreator\aFina\Reconciliation\ReconciliationException;
+use Elcreator\aFina\Reconciliation\ReconciliationPoller;
+use Elcreator\aFina\Reconciliation\ReconciliationReviews;
+use Elcreator\aFina\Reconciliation\ReconciliationSources;
+use Elcreator\aFina\Reconciliation\Unavailable;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ReviewSources;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    $this->app = afinaDocumentsBoot();
+    Carbon::setTestNow('2027-01-20 10:00:00');
+    [$this->store, $this->queries, $this->poller, $this->source] = afinaReconciliation();
+    $sources = new ReconciliationSources();
+    $sources->add($this->source);
+    $this->reviews = new ReconciliationReviews($this->store, $this->queries, $this->poller, $sources);
+    $this->id = afinaZohoInvoice('1');
+    $this->source->links = ['1' => '42'];
+    $this->source->orders = ['42' => afinaInvoice()];
+    $this->source->invoices = ['1' => afinaInvoice()];
+    $this->poller->recheck($this->id);
+    $this->edit = function (array $with): void {
+        $this->source->invoices['1'] = afinaInvoice($with);
+        $this->poller->recheck($this->id);
+    };
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+it('shows a difference with both sides and what was agreed, without personal values', function () {
+    ($this->edit)(['total' => '130', 'customer' => 'Jana Nováková']);
+    $item = $this->reviews->open(1)[0];
+    $row = $item->toArray();
+
+    expect($this->reviews->openCount())->toBe(1)->and($item->code)->toBe(Reconciliation::EXTERNAL_CHANGE)->and($item->subject)->toBe('order:42')
+        ->and($item->closableBy)->toBe(ReviewItem::CLOSABLE_ACTIONS_ONLY)->and(array_column($row['actions'], 'key'))->toBe(['recheck', 'accept'])
+        ->and($row['details']['total'])->toContain('130')->toContain('120')->and($row['details']['customer'])->toContain('****')
+        ->and(json_encode($row, JSON_UNESCAPED_UNICODE))->not->toContain('Jana')
+        ->and(fn () => $this->reviews->dismiss($item->id, 'm', ''))->toThrow(ReviewException::class);
+});
+
+it('accepts the difference that was shown and no other', function () {
+    ($this->edit)(['total' => '130']);
+    $shown = $this->reviews->open(1)[0]->id;
+    ($this->edit)(['total' => '140']);
+
+    expect(fn () => $this->reviews->resolveWithInputs($shown, 'accept', 'manager:1', 'ok', []))->toThrow(ReviewException::class);
+
+    $now = $this->reviews->open(1)[0]->id;
+    $this->reviews->resolveWithInputs($now, 'accept', 'manager:1', 'ok', ['evidence' => 'mail of 2027-01-19']);
+    expect($this->reviews->openCount())->toBe(0)->and($this->queries->history($this->queries->find($this->id)->id, 'decided')[0]['data']['evidence'])->toBe('mail of 2027-01-19')
+        // sent twice
+        ->and(fn () => $this->reviews->resolveWithInputs($now, 'accept', 'manager:1', 'ok', []))->toThrow(ReviewException::class);
+
+    ($this->edit)(['total' => '150']);
+    expect($this->reviews->openCount())->toBe(1);
+});
+
+it('closes the case when a reading finds the repair, and keeps it when the reading fails', function () {
+    ($this->edit)(['total' => '130']);
+    $id = $this->reviews->open(1)[0]->id;
+    $this->source->unreadable = ['1' => Unavailable::TIMEOUT];
+    expect(fn () => $this->reviews->resolveWith($id, 'recheck', 'm', ''))->toThrow(ReviewException::class)->and($this->reviews->openCount())->toBe(1);
+
+    $this->source->unreadable = [];
+    $this->source->invoices['1'] = afinaInvoice();
+    $this->reviews->resolveWith($id, 'recheck', 'm', '');
+    expect($this->reviews->openCount())->toBe(0);
+});
+
+it('offers only another reading for what cannot be read, and nothing without the package', function () {
+    ($this->edit)(['total' => new Unavailable()]);
+    $item = $this->reviews->open(1)[0];
+    expect(array_column($item->toArray()['actions'], 'key'))->toBe(['recheck'])
+        ->and(fn () => $this->reviews->resolveWith($item->id, 'accept', 'm', ''))->toThrow(ReviewException::class);
+
+    $without = new ReconciliationReviews($this->store, $this->queries, $this->poller, new ReconciliationSources());
+    expect($without->open(1)[0]->actions)->toBe([])->and(fn () => $without->resolveWith($item->id, 'recheck', 'm', ''))->toThrow(ReviewException::class);
+});
+
+it('has a text for every code', function () {
+    $lang = require afinaPath('lang/en/global.php');
+
+    foreach ((new ReflectionClass(Reconciliation::class))->getConstants() as $code) {
+        if (is_string($code) && str_starts_with($code, 'RECONCILE_')) {
+            expect($lang)->toHaveKeys(['review_' . strtolower($code), 'review_' . strtolower($code) . '_remedy']);
+        }
+    }
+});
+
+it('is wired by the provider', function () {
+    (new Elcreator\aFina\aFinaServiceProvider($this->app))->register();
+
+    expect($this->app->make(ReconciliationPoller::class))->toBeInstanceOf(ReconciliationPoller::class)
+        ->and($this->app->make(ReconciliationSources::class))->toBe($this->app->make(ReconciliationSources::class))
+        ->and($this->app->make(ReviewSources::class)->get('reconciliation'))->toBeInstanceOf(ReconciliationReviews::class);
+});
+
+it('deletes the records of an erased subject itself, keeps those of its documents and records it no more', function () {
+    putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
+    $buyer = new EntityIdentity('zoho', 'live', 'contact', 'contact-777', 'c1', 'org-1');
+    $customer = Subject::of(['source' => 'scommerce', 'entity_type' => 'customer', 'entity_id' => '42']);
+    $side = Observation::present(afinaInvoice());
+
+    try {
+        $this->store->agree($buyer, afinaInvoiceSchema(), $customer, $side, $side);
+        $data = new SubjectData();
+        $subject = new SubjectSelector([['type' => 'customer', 'id' => '42']]);
+
+        expect($data->counts($subject)['reconciliations'])->toBe(1)->and($data->erase($subject, 'dpo', 'request')['summary']['reconciliations'])->toBe(1)
+            ->and($this->queries->find($buyer))->toBeNull()->and($this->queries->find($this->id))->not->toBeNull()
+            ->and(DB::table('afina_reconciliation_log')->distinct()->count('reconciliation_id'))->toBe(1)
+            ->and(fn () => $this->store->requestRecheck($buyer))->toThrow(ReconciliationException::class);
+    } finally {
+        putenv('AFINA_ERASURE_PEPPER');
+    }
+});

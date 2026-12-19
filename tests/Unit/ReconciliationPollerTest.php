@@ -38,9 +38,9 @@ it('polls page by page, and a page repeated after a crash leaves no trace', func
     $this->source->pages = [['1', '2'], ['3', '99']];
 
     // Killed after the entities of the first page and before its cursor.
-    DB::unprepared("CREATE TRIGGER crash BEFORE INSERT ON afina_checkpoints BEGIN SELECT RAISE(ABORT, 'killed'); END");
+    $restart = afinaRefuseInserts('afina_checkpoints', 'cursor_type', 'invoice');
     expect(fn () => $this->poller->poll($this->scope))->toThrow(Illuminate\Database\QueryException::class);
-    DB::unprepared('DROP TRIGGER crash');
+    $restart();
 
     $rows = static fn () => [DB::table('afina_reconciliation_log')->count(), DB::table('afina_reconciliation_observations')->count(), DB::table('afina_reconciliation_reviews')->count()];
     $before = $rows();
@@ -54,7 +54,7 @@ it('polls page by page, and a page repeated after a crash leaves no trace', func
     expect($result->pages)->toBe(1)->and($result->stopped)->toBeNull()->and($result->unlinked)->toBe(1)
         ->and($this->source->calls)->toBe(['scan 0', 'scan 0', 'scan 1'])
         ->and(($this->record)('99'))->toBeNull()->and(($this->record)('3')->classification)->toBe(C::UNCHANGED);
-})->skip(fn () => DB::connection()->getDriverName() !== 'sqlite', 'The crash is a SQLite trigger.');
+});
 
 it('does not take an entity a page leaves out for deleted, also when the page was cut short', function () {
     ($this->have)(['1' => [], '2' => []]);

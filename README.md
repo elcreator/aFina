@@ -43,6 +43,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Document register](docs/legal-documents.md): one history per invoice, receipt or fiscal document; issued evidence never changes.
 - [Document deadlines](docs/legal-documents.md#deadlines): what is due, and when.
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
+- [Reconciliation](docs/reconciliation.md): what an accountant changed in the service is found, kept and decided by a person, never overwritten.
 
 ### Connections and OAuth
 - [Connections](docs/connections.md#creating-connections): created in the manager, per environment and account.
