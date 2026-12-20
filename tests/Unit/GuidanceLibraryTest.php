@@ -28,14 +28,14 @@ use Elcreator\aFina\Guidance\Testing\GuidanceCheck;
  * next version instead and its line here (docs/guidance.md). Only a corrected spelling may replace a value.
  */
 const AFINA_RELEASED_GUIDANCE = [
-    'afina.cz_vat_payer.invoice_date@1' => '921c606e76563aac',
-    'afina.cz_vat_payer.refund_correction@1' => 'b45c4ea403a187f8',
-    'afina.sk_vat_payer.invoice_date@1' => '47759262668b21b4',
-    'afina.sk_vat_payer.invoice_date@2' => '32156d3c163049e8',
-    'afina.sk_vat_payer.invoice_date@3' => 'aed5ac1c628b0846',
-    'afina.sk_vat_payer.refund_correction@1' => '55028f36b9b7d43c',
-    'afina.sk_vat_payer.refund_correction@2' => '5996e800da963a69',
-    'afina.sk_vat_payer.refund_correction@3' => 'b00172ba305d0786',
+    'afina.cz_vat_payer.invoice_date@1' => 'ac6446f2c07289a7',
+    'afina.cz_vat_payer.refund_correction@1' => 'ab115d654d76daeb',
+    'afina.sk_vat_payer.invoice_date@1' => '6dad3fb50621f92e',
+    'afina.sk_vat_payer.invoice_date@2' => '8df12710307009e2',
+    'afina.sk_vat_payer.invoice_date@3' => '12c6d82e0e15a9dc',
+    'afina.sk_vat_payer.refund_correction@1' => 'a9f6ccb110b29044',
+    'afina.sk_vat_payer.refund_correction@2' => 'f5da0660d5eb0313',
+    'afina.sk_vat_payer.refund_correction@3' => 'd98cac2c0bc3c276',
 ];
 
 beforeEach(function () {
@@ -204,6 +204,21 @@ it('leaves out the guidance of a package that is refused and says that something
         ->and(afinaGuideAsk($library, jurisdiction: 'AT')->gaps)->toBe([Gap::NOT_COVERED, Gap::UNREADABLE]);
 });
 
+it('lets neither of two packages answer that have the same version', function (bool $swap) {
+    $library = new GuidanceLibrary();
+    $own = ['books' => [afinaGuide(1, ['id' => 'books.tax.invoice'])], 'books.tax' => [afinaGuide(1, ['id' => 'books.tax.invoice', 'title' => 'Another'])],
+        'shop' => [afinaGuide(1, ['id' => 'shop.a'])]];
+
+    foreach ($swap ? array_reverse($own) : $own as $package => $records) {
+        $library->register($package, static fn () => $records);
+    }
+
+    expect(array_keys($library->version('shop.a@1') === null ? [] : $library->errors()))->toEqualCanonicalizing(['books', 'books.tax'])
+        ->and($library->version('books.tax.invoice@1'))->toBeNull()
+        ->and($library->errors()['books'])->toContain('books.tax.invoice@1: more than one package')
+        ->and(afinaGuideAsk($library)->gaps)->toContain(Gap::UNREADABLE);
+})->with([false, true]);
+
 it('takes a blank reviewer for nobody', function (string $blank) {
     $answer = afinaGuideAsk(afinaGuideLibrary(afinaGuide(1, ['reviewer' => $blank])));
 
@@ -287,6 +302,7 @@ it('finds a reference that leads nowhere and a released version that was changed
     $law = static fn (array $o) => ['statements' => [Says::law(afinaGuideLaw($o), 'Rule 1 (§ 1).')]];
     $problems = static fn (array $o, array $released = []) => GuidanceCheck::problems([afinaGuide(1, $o)], $root, $text, $released);
     $ref = 'books.sk_vat_payer.invoice@1';
+    $print = static fn (array $statements) => GuidanceCheck::fingerprint(afinaGuide(1, ['statements' => $statements]), $text);
     $released = [$ref => GuidanceCheck::fingerprint(afinaGuide(), $text)];
 
     expect($problems([], $released))->toBe([])
@@ -298,6 +314,9 @@ it('finds a reference that leads nowhere and a released version that was changed
         ->and($problems($law(['id' => 'LB-XX-10', 'checkedOn' => null])))->toBe([])
         ->and($problems(['effectiveUntil' => '2026-12-31'], $released)[0])->toContain('was changed')
         ->and($problems(['title' => 'Bills'], $released)[0])->toContain('was changed')
+        // The same texts and the same sources, told as something else.
+        ->and(array_unique([$print([Says::product('A'), Says::law(afinaGuideLaw(), 'B')]), $print([Says::example('A'), Says::law(afinaGuideLaw(), 'B')]),
+            $print([Says::law(afinaGuideLaw(), 'A'), Says::product('B')])]))->toHaveCount(3)
         ->and($problems([], ['books.sk_vat_payer.invoice@9' => 'x']))->toBe(['books.sk_vat_payer.invoice@9: a released version is gone'])
         // A later review is no change of the text.
         ->and($problems(['reviewer' => 'J. Example', 'reviewedOn' => '2026-12-05', 'reviewBy' => '2028-01-01'], $released))->toBe([]);

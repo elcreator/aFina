@@ -90,18 +90,33 @@ final class GuidanceLibrary
             return array_values($this->records);
         }
 
-        $records = [];
+        $byPackage = $owners = [];
         $this->errors = [];
 
         foreach ($this->registered as $package => $make) {
             try {
-                $records += self::checked((string) $package, $make());
+                $byPackage[(string) $package] = self::checked((string) $package, $make());
             } catch (\Throwable $e) {
                 // Another exception's text may hold anything; only its class is shown.
                 $this->errors[(string) $package] = $e instanceof GuidanceException ? $e->getMessage() : (new \ReflectionClass($e))->getShortName();
             }
         }
 
+        foreach ($byPackage as $package => $own) {
+            foreach (array_keys($own) as $ref) {
+                $owners[$ref][] = (string) $package;
+            }
+        }
+
+        // `books` and `books.tax` may both give `books.tax.invoice@1`. Which one is right is not known, so neither answers.
+        foreach (array_filter($owners, static fn (array $o) => count($o) > 1) as $ref => $several) {
+            foreach ($several as $package) {
+                $this->errors[$package] = "{$ref}: more than one package has this version: " . implode(', ', $several) . '.';
+                unset($byPackage[$package]);
+            }
+        }
+
+        $records = array_merge([], ...array_values($byPackage));
         uasort($records, static fn (GuidanceRecord $a, GuidanceRecord $b) => [$a->id, $a->version] <=> [$b->id, $b->version]);
         $this->records = $records;
 

@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Guidance\Testing;
 
 use Elcreator\aFina\Capabilities\StatutoryRequirement;
 use Elcreator\aFina\Guidance\GuidanceRecord;
+use Elcreator\aFina\Guidance\GuidanceStatement;
 
 /**
  * For a package's test suite: whether everything its guidance refers to is there. It reads files only and opens no
@@ -59,9 +60,11 @@ final class GuidanceCheck
      */
     public static function fingerprint(GuidanceRecord $r, \Closure $english): string
     {
+        // Which text is the law, an example or the software, and which source belongs to which.
+        $statements = array_map(static fn (GuidanceStatement $s) => [$s->kind->value, $s->source?->id], $r->statements);
         $data = array_diff_key($r->toArray(), array_flip(['review_by', 'reviewer', 'reviewed_on']));
 
-        return substr(hash('sha256', (string) json_encode([$data, array_map($english, self::texts($r))], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), 0, 16);
+        return substr(hash('sha256', (string) json_encode([$data, array_map($english, self::texts($r)), $statements], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), 0, 16);
     }
 
     /** @return list<string> */
