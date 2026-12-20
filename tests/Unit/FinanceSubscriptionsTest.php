@@ -1217,7 +1217,7 @@ it('returns the checkout a key has opened whatever address a retry gives, and as
     DB::table('afina_operations')->update(['state' => 'unknown']);
     $done = false;
     DB::listen(function ($query) use (&$done): void {
-        if (!$done && str_contains($query->sql, 'select "idempotency_key", "state"')) {
+        if (!$done && str_contains(afinaPlainSql($query->sql), 'select idempotency_key, state')) {
             $done = true;
             DB::table('afina_operations')->update(['state' => 'pending']);
         }
