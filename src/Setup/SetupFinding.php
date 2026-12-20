@@ -67,16 +67,25 @@ final readonly class SetupFinding
             'who' => $this->who->value,
             'action' => self::masked($this->action),
             'target' => $this->target?->toArray(),
-            'params' => array_map(static fn (string $value) => SecretMask::redact($value, 300), $this->params),
+            'params' => self::maskedParams($this->params),
             'deadline' => $this->deadline?->format('Y-m-d'),
             'deadline_source' => self::masked($this->deadlineSource),
         ];
     }
 
     /** A translation key as it is; text without what looks like a secret. */
-    private static function masked(string $text): string
+    public static function masked(string $text): string
     {
         return preg_match('/^[A-Za-z0-9_.:\\-]+$/D', $text) === 1 ? $text : SecretMask::redact($text, 1000);
+    }
+
+    /**
+     * @param array<string, string> $params
+     * @return array<string, string>
+     */
+    public static function maskedParams(array $params): array
+    {
+        return array_map(static fn (string $value) => SecretMask::redact($value, 300), $params);
     }
 
     /** @param array<string, mixed> $a */

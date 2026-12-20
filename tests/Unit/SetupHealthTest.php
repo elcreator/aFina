@@ -218,6 +218,11 @@ it('refuses findings that could mislead and masks what looks like a secret', fun
     $finding = new SetupFinding(SetupStatus::ATTENTION, 'leak', 'password=hunter2hunter2', action: 'aFina::setup.secret_missing_action', params: ['x' => 'Bearer abcdefghijklmnop']);
     expect(json_encode($finding->toArray()))->not->toContain('hunter2')->not->toContain('abcdefghijklmnop')->toContain('secret_missing_action')
         ->and(SetupFinding::fromArray($finding->toArray())->status)->toBe(SetupStatus::ATTENTION);
+
+    $noted = SetupResult::of([], 'Refund by hand with password=hunter2hunter2', params: ['x' => 'Bearer abcdefghijklmnop'])->toArray();
+    expect(json_encode([$noted, SetupResult::inapplicable('token=hunter2hunter2')->toArray()]))->not->toContain('hunter2')->not->toContain('abcdefghijklmnop')
+        ->and($noted['note'])->toContain('Refund by hand')
+        ->and(SetupResult::of([], 'aFina::setup.ok_mappings')->toArray()['note'])->toBe('aFina::setup.ok_mappings');
 });
 
 it('has an English text for everything its own checks say', function () {

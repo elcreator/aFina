@@ -60,6 +60,19 @@ it('finds a working connection without its tax mappings, and passes once they ar
     expect(afinaSetupCodes('mappings'))->toBe(['passed']);
 });
 
+it('finds the one mapping of the needed source behind a thousand others', function () {
+    afinaSetupDescribe(new PackageSetup(mappings: [new MappingNeed('account', source: 'shop')], syncs: [], questions: []));
+    $id = afinaFakeConnection()->id();
+    ($this->map)($id, 'account', 'a-0000');
+    $row = (array) DB::table('afina_mappings')->first();
+    $rows = array_map(static fn (int $i) => ['id' => (string) \Illuminate\Support\Str::uuid(), 'source_key' => sprintf('a-%04d', $i)] + $row, range(1, 1000));
+    array_map(static fn (array $part) => DB::table('afina_mappings')->insert($part), array_chunk($rows, 50));
+    expect(afinaSetupCodes('mappings'))->toBe(['blocked:mapping_none']);
+
+    DB::table('afina_mappings')->insert(['id' => (string) \Illuminate\Support\Str::uuid(), 'source_key' => 'z', 'source' => 'shop'] + $row);
+    expect(afinaSetupCodes('mappings'))->toBe(['passed']);
+});
+
 it('asks for one mapping of a domain whose keys are not known beforehand', function () {
     afinaSetupDescribe(new PackageSetup(mappings: [new MappingNeed('account', blocks: false, who: SetupRole::MANAGER)]));
     $id = afinaFakeConnection()->id();

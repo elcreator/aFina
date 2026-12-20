@@ -58,8 +58,8 @@ final readonly class SetupResult
     {
         return [
             'status' => $this->status->value,
-            'note' => $this->note,
-            'params' => $this->params,
+            'note' => SetupFinding::masked($this->note),
+            'params' => SetupFinding::maskedParams($this->params),
             'evidence_at' => $this->evidenceAt === null ? null : Timestamp::format($this->evidenceAt),
             'findings' => array_map(static fn (SetupFinding $f) => $f->toArray(), $this->findings),
         ];

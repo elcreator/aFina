@@ -70,11 +70,17 @@ final class MappingsCheck extends ConnectionKernelCheck
         }
 
         foreach ([[$connection->id(), $need->source], ...($need->allowDefault ? [['', '']] : [])] as [$id, $source]) {
-            foreach ($mappings->list($id, $connection->environment(), 1000, [$need->domain]) as $mapping) {
-                if ($mapping->source === $source) {
-                    return null;
+            $cursor = null;
+
+            do {
+                $page = $mappings->page($id, $connection->environment(), MappingRepository::MAX_PAGE, [$need->domain], $cursor);
+
+                foreach ($page->items as $mapping) {
+                    if ($mapping->source === $source) {
+                        return null;
+                    }
                 }
-            }
+            } while (($cursor = $page->nextCursor) !== null);
         }
 
         return [];
