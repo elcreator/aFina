@@ -97,7 +97,7 @@ final class PaymentQueries
      * Call it in the transaction that takes the money, after locking the shop's order row and before locking rows of your
      * own or publishing an event; read the shop's own sums after locking the order row. Call no provider until the commit.
      *
-     * @throws FinanceException outside a transaction
+     * @throws FinanceException outside a transaction, and before the aFina migrations ran: then nothing can be locked
      */
     public function onItsWay(OrderIdentity $order): MoneyOnItsWay
     {
@@ -111,7 +111,8 @@ final class PaymentQueries
             return new MoneyOnItsWay([], []);
         }
 
-        $noted = OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId, $this->connection);
+        $noted = OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId, $this->connection)
+            ?? throw new FinanceException('The table of the order money lock is missing; run the aFina migrations.');
         $ids = $db->table('afina_payments')->where('order_local_id', $order->localId)->where('environment', $order->environment)
             ->where('commerce_source', $order->source)->where('order_local_type', $order->localType)->pluck('id')->map(static fn ($id) => (int) $id)->all();
         $ids = array_unique([...$ids, ...OrderMoneyLock::ids($noted->payment_ids)]);

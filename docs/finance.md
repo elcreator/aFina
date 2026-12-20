@@ -496,13 +496,17 @@ DB::transaction(function () use ($orderId, $environment, $currency) {
 - **Unknown is not zero.** `unknown` lists payments aFina cannot judge: the create has no answer or an unclear one, the
   payment was pending before stages were stored, or only a part of it arrived and nothing says the rest will.
   `unrecorded` is null when the order has captures and its source does not tell which of them it recorded. Then
-  `known()` is false and the sum is null, as it is when a part is in another currency.
+  `known()` is false and the sum is null, as it is when a part is in another currency. It can stay so: a create that was
+  never answered or an unclear part keeps the order unknown until the provider's fact or a retry settles it.
+- **Opening a payment takes no lock.** One opened while the caller's transaction runs may be missing from the answer. Its
+  customer has not paid yet as far as anybody told aFina; when that changes, the record waits for the caller's commit.
 - **One of the two always sees the other.** Whoever records that a payment was submitted or captured (a notification, a
   status lookup, a capture after approval, an internal source, an allocated subscription invoice) takes the same lock.
   What was recorded first is in the answer, also when the caller's transaction began earlier (MySQL `REPEATABLE READ`).
   What comes later waits for the caller's commit. Money that arrives after it is recorded as always: nothing can refuse it.
-- **Lock order**, for every path: the shop's order row, the invoice row of a subscription payment, the order's money
-  (`afina_order_money`), the remote payment id, the payment row, its refunds, the outbox counter. So ask after locking
+- **Lock order**: the shop's order row, the invoice row of a subscription payment, the order's money
+  (`afina_order_money`), the remote payment id, the payment row, its refunds, the outbox counter. A
+  notification about several payments locks the money of all their orders first. So ask after locking
   the shop's order row, and before you lock rows of your own or publish an event. Do not call a provider until the
   commit: notifications for the order wait meanwhile.
 - **Order sources** tell what they recorded through `Commerce\CaptureRecordsInterface`, registered with

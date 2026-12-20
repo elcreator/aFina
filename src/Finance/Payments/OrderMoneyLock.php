@@ -11,8 +11,9 @@ use Illuminate\Support\Facades\DB;
  * submitted or captured holds it, and so does PaymentQueries::onItsWay() until its caller commits: one of the two
  * always sees the other.
  *
- * Lock order, for every path: the shop's order row, the invoice row of a subscription payment, this lock, the remote
+ * Lock order: the shop's order row, the invoice row of a subscription payment, this lock, the remote
  * payment id, the payment row, its refunds, the outbox counter. So a payment is never locked before its order's money.
+ * Only a notification about several payments locks the money of all their orders ahead of any invoice row; it is retried on a deadlock.
  *
  * The row also lists the payments and captures recorded under it. It is read with the lock and so is always current,
  * while on MySQL (REPEATABLE READ) a plain read shows the snapshot of the caller's transaction, and a locking read by
@@ -22,10 +23,10 @@ final class OrderMoneyLock
 {
     public const TABLE = 'afina_order_money';
 
-    /** @return object|null the locked row; null for money without an order */
+    /** @return object|null the locked row; null for money without an order, and before the migration ran: money received is recorded even then */
     public static function take(string $environment, string $source, string $type, string $id, ?string $connection = null): ?object
     {
-        if ($id === '') {
+        if ($id === '' || !DB::connection($connection)->getSchemaBuilder()->hasTable(self::TABLE)) {
             return null;
         }
 

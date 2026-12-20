@@ -209,6 +209,15 @@ it('is asked only inside a transaction and finds nothing without Finance', funct
     expect(afinaMoneyAsk()->none())->toBeTrue();
 });
 
+it('records money before the migration ran, but tells nobody that none is on its way', function () {
+    Schema::drop(OrderMoneyLock::TABLE);
+    $payment = afinaFinancePay();
+
+    expect(afinaMoneyFact(FactKind::CAPTURE, $payment))->toBe(PaymentJournal::APPLIED)
+        ->and((int) afinaFinancePayment($payment)->captured_minor)->toBe(12500)
+        ->and(fn () => afinaMoneyAsk())->toThrow(FinanceException::class, 'run the aFina migrations');
+});
+
 it('locks the money of the order before the payment, whoever records the fact', function () {
     $payment = afinaFinancePay();
     $seen = afinaLockedStatements();

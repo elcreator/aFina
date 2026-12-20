@@ -1510,6 +1510,21 @@ it('tells what the ledger of an order does not show yet: not a capture once it h
         ->and($ask($marked)->none())->toBeTrue();
 });
 
+it('knows a capture a package put into the ledger under a key of its own by its fact id', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $order = afinaBridgeOrder(cost: '100.00');
+    $money = DB::transaction(static function () use ($order) {
+        $fact = app(InternalPayments::class)->capture(new InternalCapture('giftcard', 'gift-old', new Money(2500, 'EUR'), 'live', 'final', 'scommerce', (string) $order->id));
+        $ask = static fn () => (new PaymentQueries(sources: app(OrderSources::class)))->onItsWay(new OrderIdentity('live', 'scommerce', (string) $order->id));
+        $before = $ask()->minor('EUR');
+        (new PaymentFlow())->record($order, new LedgerEntry('final', 'captured', 25.0, 'EUR', 'giftcard', 'gift-old', null, ['afina_fact_id' => $fact->factId]));
+
+        return [$before, $ask()->minor('EUR')];
+    });
+
+    expect($money)->toBe([2500, 0]);
+});
+
 it('shows a gift card paid before to the next card only through the ledger', function () {
     $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
     $order = afinaBridgeOrder(cost: '100.00');
