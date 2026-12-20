@@ -151,7 +151,8 @@ shop of an entity no list names is found by the export or by the next reading of
 
 Open differences are in the *Reviews* tab as *Differences to the accounting system*. An operator can have both sides read
 again or accept the difference. *Compare both sides* shows every field with what the shop and the service have now and
-what was agreed, the rows that differ one by one, and who decided what before.
+what was agreed, the rows that differ one by one, and who decided what before. There `(empty)` is a value known to be
+empty, a reason in brackets such as `(timeout)` one that could not be read, and `-` means that nothing is recorded.
 
 A decision counts for exactly what was shown. Each change of the entity is a new revision and the form names the one it
 was made for, so a page that was open before, and the same form sent twice, are refused. Before a difference is accepted

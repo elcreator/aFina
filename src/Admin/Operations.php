@@ -324,6 +324,10 @@ final class Operations
 
         foreach ($result['sources'] as &$source) {
             foreach ($source['items'] as &$item) {
+                foreach ($item['links'] ?? [] as $i => $link) {
+                    $item['links'][$i]['label'] = $this->translated($link['label'], [], $link['label']);
+                }
+
                 foreach ($item['actions'] as &$action) {
                     $action['label'] = $this->translated($action['label'], [], $action['label']);
                     $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
@@ -365,7 +369,7 @@ final class Operations
         }
 
         if (isset($row['deadline'])) {
-            $row['overdue'] = $row['deadline'] < Carbon::now()->format('Y-m-d');
+            $row['overdue'] = $row['deadline'] < Carbon::now('UTC')->format('Y-m-d');
         }
 
         return $row + ($source instanceof ShowsReviewCase ? ['has_case' => true] : []);
@@ -415,8 +419,8 @@ final class Operations
             'source' => $key,
             'label' => $this->reviewLabel($key, $source),
             'item' => $this->reviewRow($source, $case->item),
-            'fields' => SecretMask::tree($case->fields, [], 300),
-            'history' => SecretMask::tree($history, [], 500),
+            'fields' => self::redactLeaves($case->fields, 300),
+            'history' => self::redactLeaves($history, 500),
             'written' => $written,
             'personal' => $case->personal,
             'can_reveal' => $case->hasPersonal && $this->access->can(Permissions::DOCUMENTS),
@@ -1504,6 +1508,16 @@ final class Operations
         }
 
         return $out;
+    }
+
+    /** By value alone: the keys are fields of a package, and one such as `tax_authority` is no credential. */
+    private static function redactLeaves(array $values, int $limit): array
+    {
+        array_walk_recursive($values, static function (mixed &$value) use ($limit): void {
+            $value = is_string($value) ? SecretMask::redact($value, $limit) : $value;
+        });
+
+        return $values;
     }
 
     /** @throws AdminFailure when the source no longer has this review open */

@@ -413,6 +413,7 @@ return [
     'ui_review_back' => 'Back to the reviews',
     'ui_review_gone' => 'That review is closed, or another one replaced it.',
     'ui_review_field' => 'Field',
+    'ui_review_value_empty' => '(empty)',
     'ui_review_side_local' => 'Shop now',
     'ui_review_side_agreed_local' => 'Shop, as agreed',
     'ui_review_side_agreed_external' => 'Service, as agreed',

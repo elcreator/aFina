@@ -3,7 +3,7 @@
 require_once __DIR__ . '/../reconciliation.php';
 
 use Carbon\Carbon;
-use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Mcp\Tools\ReviewActTool;
 use Elcreator\aFina\Reconciliation\CaseAction;
 use Elcreator\aFina\Reconciliation\CaseOffer;
 use Elcreator\aFina\Reconciliation\EntitySchema;
@@ -30,6 +30,12 @@ use Illuminate\Support\Facades\DB;
 class AfinaDecidingSource extends AfinaFakeReconciliationSource implements OffersDecisions
 {
     public ?Closure $offer = null;
+    public ?EntitySchema $other = null;
+
+    public function schema(string $entityType): EntitySchema
+    {
+        return $this->other ?? parent::schema($entityType);
+    }
 
     public function caseOffer(ReconciliationCase $case): CaseOffer
     {
@@ -147,6 +153,11 @@ it('lets the connector write after a decision for it, by who has the permission,
 
     ($this->as)(Permissions::REFUND);
     expect(($this->send)($id, 'restore_local')->getStatusCode())->toBe(403)->and(($this->record)()->decision)->toBeNull();
+
+    // An agent has no more rights than its manager.
+    ($this->as)(Permissions::MANAGE);
+    $agent = afinaMcpCall(ReviewActTool::class, ['source' => 'reconciliation', 'id' => $id, 'action' => 'restore_local', 'confirm' => true]);
+    expect(json_encode($agent))->toContain('afina_refund')->and(($this->record)()->decision)->toBeNull();
 
     ($this->as)(Permissions::MANAGE, Permissions::REFUND);
     $calls = count($this->source->calls);
@@ -281,6 +292,22 @@ it('shows reasons to who may decide, and personal values only on request to who 
     expect((string) $personal()->getContent())->toContain('Eva Mala')->toContain('not any more as this review says');
     $this->source->unreadable = ['1' => 'throw'];
     expect((string) $personal()->getContent())->toContain('could not be read now')->not->toContain('Eva');
+});
+
+it('shows fields whose name only sounds like a credential, and an empty value apart from none', function () {
+    $this->source->other = new EntitySchema([
+        FieldSpec::text('note', clear: true),
+        FieldSpec::rows('taxes', [FieldSpec::text('tax_authority', clear: true), FieldSpec::decimal('amount')]),
+    ]);
+    $side = static fn (string $amount, ?string $note) => ['note' => $note, 'taxes' => [['tax_authority' => 'CZ-FU', 'amount' => $amount]]];
+    $this->id = afinaZohoInvoice('5');
+    $this->source->links['5'] = '45';
+    $this->source->orders['45'] = $side('1', null);
+    $this->source->invoices['5'] = $side('2', 'x');
+    $this->poller->recheck($this->id);
+    ($this->as)();
+
+    expect(($this->case)())->toContain('tax_authority')->toContain('CZ-FU')->toContain('(empty)')->toContain('<td>-</td>');
 });
 
 it('goes back to the list when the case is closed', function () {

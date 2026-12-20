@@ -2,7 +2,8 @@
 @php
     $item = $case['item'];
     $sides = ['local', 'agreed_local', 'agreed_external', 'external'];
-    $shown = static fn (?string $v) => $v === null || $v === '' ? '-' : $v;
+    // Known to be empty is not the same as nothing there.
+    $shown = static fn (?string $v) => $v === '' ? $ui->t('ui_review_value_empty') : $v ?? '-';
     $tones = ['changed' => 'is-warn', 'unknown' => 'is-warn', 'same' => 'is-ok'];
 @endphp
 @include('aFina::manager.partials.advice-notice')
