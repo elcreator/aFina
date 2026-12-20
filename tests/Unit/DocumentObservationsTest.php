@@ -2,11 +2,11 @@
 
 require_once __DIR__ . '/../documents.php';
 require_once __DIR__ . '/../issuers.php';
+require_once __DIR__ . '/../reconciliation.php';
 
 use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\Operations;
-use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentConflictException;
 use Elcreator\aFina\Documents\DocumentDates;
 use Elcreator\aFina\Documents\DocumentException;
@@ -22,6 +22,8 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Elcreator\aFina\Reconciliation\DeletionEvidence;
+use Elcreator\aFina\Reconciliation\EntityIdentity;
+use Elcreator\aFina\Reconciliation\Observation;
 use Elcreator\aFina\Reconciliation\Unavailable;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
@@ -47,7 +49,7 @@ afterEach(function () {
 it('keeps the issued invoice through an external edit, another file, a void and a deletion, each recorded beside it', function () {
     $before = ($this->frozen)();
     $events = DB::table('afina_events')->count();
-    $wakes = Schema::hasTable('afina_delivery_wakes') ? DB::table('afina_delivery_wakes')->get()->toArray() : [];
+    $wakes = DB::table('afina_wake_signals')->count();
 
     ($this->observe)(Seen::content(($this->by)(1, actor: 'user:12', evidence: 'log-77'), ['number' => 'FA-2027-0099', 'total' => new Money(12300, 'EUR')]));
     ($this->observe)(Seen::file(($this->by)(2), hash('sha256', 'other'), 5));
@@ -74,11 +76,46 @@ it('keeps the issued invoice through an external edit, another file, a void and 
         ->and(stream_get_contents(afinaDocFiles()->read($document->original())))->toBe(AFINA_DOC_UBL)
         ->and(DB::table('afina_documents')->count())->toBe(1)
         ->and(DB::table('afina_events')->count())->toBe($events)
-        ->and(Schema::hasTable('afina_delivery_wakes') ? DB::table('afina_delivery_wakes')->get()->toArray() : [])->toEqual($wakes);
+        ->and(DB::table('afina_wake_signals')->count())->toBe($wakes);
 
     // A retry of the issue, such as after a lost answer, finds the document and starts nothing.
     $retry = afinaDocRegistry()->record(afinaDocInvoice(files: [$this->ubl]));
     expect($retry->created)->toBeFalse()->and($retry->changed)->toBeFalse()->and($retry->eventIds)->toBe([]);
+
+    // Only the lifecycle, which the package reports itself, announces the void and wakes the order.
+    afinaDocRegistry()->transition($this->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, source: 'efaktura'));
+    expect(DB::table('afina_wake_signals')->count())->toBeGreaterThan($wakes)->and(DB::table('afina_events')->count())->toBe($events + 1);
+});
+
+it('records a repeated observation once more when it is the first to name an actor, a time or a proof', function () {
+    $voided = fn (int $minute, mixed ...$more) => ($this->observe)(Seen::voided(($this->by)($minute, ...$more)));
+
+    expect($voided(1, evidence: 'webhook-1')->standing)->toBeTrue()
+        ->and($voided(2))->toBeNull()
+        ->and($voided(3, evidence: 'webhook-2'))->toBeNull()
+        ->and($voided(4, actor: 'user:12', occurredAt: '2027-01-20T09:00:00.000Z')->actor)->toBe('user:12')
+        ->and($voided(5, evidence: 'webhook-3'))->toBeNull() // known from the first one
+        ->and(($this->observe)(Seen::inForce(($this->by)(6)))->kind)->toBe('reopened')
+        ->and($voided(7, actor: 'user:12')->kind)->toBe('voided')
+        ->and(($this->kinds)(true))->toBe(['voided']);
+});
+
+it('links the comparison that showed it, and refuses one aFina does not have', function () {
+    [$reconciliation] = afinaReconciliation();
+    $record = $reconciliation->observe(new EntityIdentity('efaktura', 'test', 'invoice', 'ef-7781'), afinaInvoiceSchema(), null,
+        Observation::present(afinaInvoice()), Observation::present(afinaInvoice(['total' => '130'])), $reconciliation->token())->record;
+
+    expect(($this->observe)(Seen::content(($this->by)(1, reconciliationId: $record->id), ['total' => new Money(13000, 'EUR')]))->reconciliationId)->toBe($record->id)
+        ->and(fn () => ($this->observe)(Seen::voided(($this->by)(2, reconciliationId: 'nope'))))->toThrow(DocumentException::class, 'reconciliation');
+});
+
+it('keeps the number of a deleted document taken, and names the one that got it', function () {
+    ($this->observe)(Seen::deleted(($this->by)(1), DeletionEvidence::event('evt-1')));
+    $reused = afinaDocInvoice(externalId: 'ef-9000');
+
+    expect(fn () => afinaDocRegistry()->record($reused))->toThrow(DocumentConflictException::class)
+        ->and(($this->observe)(Seen::followedBy(($this->by)(2), 'replaces', 'ef-9000', 'FA-2027-0001'))->standing)->toBeTrue()
+        ->and(DB::table('afina_documents')->count())->toBe(1);
 });
 
 it('records a reading once however often it is repeated, and every step of a change back and forth', function () {

@@ -60,7 +60,8 @@ documents of an order when several are installed: [One invoicing service per ord
 
 Somebody can still change, void or delete a document in the service that issued it. aFina keeps what was issued and
 records beside it what a package sees later. Such an observation says what was seen, when it was read, when it happened
-if the service tells, which package read it, who did it if known, and the evidence. Observations are only ever added.
+if the service tells, which package read it, who did it if known, and the evidence. Observations are only ever added; a repeated reading adds one only for
+a first actor, time or proof.
 
 | Observation | Means |
 |---|---|
@@ -87,6 +88,8 @@ Not covered:
 - An original the package never stored cannot be recovered, and a later download does not prove what was issued.
 - A service that builds a PDF anew for each download gives another hash each time, so its package cannot report a replaced file.
 - A stored file changed on the disk is found when it is read: the download is refused. The tab only checks that it is there.
+- The number of a deleted document stays taken. When the service gives it to a new document, aFina cannot record that one and names it
+  only as following the original.
 - An observation opens no review. A package that needs a person raises its own.
 - An order from before *One invoicing service per order* that nobody claimed yet, with only cancelled documents, is given out by
   today's rules, not to the service that issued them.

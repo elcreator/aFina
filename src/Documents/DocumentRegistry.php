@@ -8,6 +8,7 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
@@ -181,7 +182,7 @@ final class DocumentRegistry
      *
      * @return RecordedObservation|null null when there is nothing new, when aFina kept nothing to compare with, and for
      *         the content, file or follower of a document that was never issued
-     * @throws DocumentException an unknown document, a following document aFina does not know, or the migrations did not run
+     * @throws DocumentException an unknown document, following document or reconciliation record, or the migrations did not run
      */
     public function observe(string $documentId, DocumentObservation $seen): ?RecordedObservation
     {
@@ -197,6 +198,10 @@ final class DocumentRegistry
                 if ($follower === (string) $row->uuid || !$db->table('afina_documents')->where('uuid', $follower)->exists()) {
                     throw new DocumentException("The following document is not another recorded one: {$follower}.");
                 }
+            }
+
+            if ($seen->by->reconciliationId !== null && (new ReconciliationQueries($this->connection))->get($seen->by->reconciliationId) === null) {
+                throw new DocumentException("No reconciliation record {$seen->by->reconciliationId}.");
             }
 
             return $row->issued_at === null && $seen->aspect !== DocumentObservation::STATE ? null : ObservationStore::add($db, (int) $row->id, $this->hydrate($row), $seen);

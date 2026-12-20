@@ -11,7 +11,8 @@ use Illuminate\Support\Str;
 
 /**
  * The rows of `afina_document_observations`. A row is added only when it says something the latest one of the same aspect
- * and subject does not, so a repeated reading adds nothing, and a change back and forth keeps every step.
+ * and subject does not, or names an actor, a time or a proof for the first time. So a repeated reading adds nothing, and a
+ * change back and forth keeps every step.
  *
  * @internal for the kernel (DocumentRegistry, DocumentQueries, the admin layer and privacy)
  */
@@ -39,7 +40,17 @@ final class ObservationStore
 
         $same = static fn (?object $row): bool => $row !== null && $row->kind === $kind && self::equal(self::plain(self::decode($row->data)), self::plain($data));
 
-        if ($kind === null || $same($latest)) {
+        $restricted = $document->restrictedAt !== null;
+        $text = static fn (?string $value, int $max): ?string => $value === null || ($value = trim(SecretMask::redact($value, $max))) === '' ? null : $value;
+        $told = [
+            'actor' => $restricted ? null : $seen->by->actor,
+            'reason' => $restricted ? null : $text($seen->by->reason, 500),
+            'evidence' => $text($seen->evidence ?? $seen->by->evidence, 191),
+            'reconciliation_id' => $seen->by->reconciliationId,
+            'occurred_at' => $seen->by->occurredAt === null ? null : self::column($seen->by->occurredAt),
+        ];
+
+        if ($kind === null || ($same($latest) && ($late || !self::tellsMore($db, $documentId, $seen, $same, $told)))) {
             return null;
         }
 
@@ -47,8 +58,6 @@ final class ObservationStore
             return null; // a retry of a reading that is recorded already
         }
 
-        $restricted = $document->restrictedAt !== null;
-        $text = static fn (?string $value, int $max): ?string => $value === null || ($value = trim(SecretMask::redact($value, $max))) === '' ? null : $value;
         $id = $db->table(self::TABLE)->insertGetId([
             'uuid' => (string) Str::uuid(),
             'document_id' => $documentId,
@@ -57,16 +66,11 @@ final class ObservationStore
             'kind' => $kind,
             'data' => json_encode((object) $data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             'source' => $seen->by->source,
-            'actor' => $restricted ? null : $seen->by->actor,
-            'reason' => $restricted ? null : $text($seen->by->reason, 500),
             'evidence_kind' => $seen->evidenceKind,
-            'evidence' => $text($seen->evidence ?? $seen->by->evidence, 191),
-            'reconciliation_id' => $seen->by->reconciliationId,
             'seen_at' => self::column($seen->by->seenAt),
-            'occurred_at' => $seen->by->occurredAt === null ? null : self::column($seen->by->occurredAt),
             'applied' => !$late,
             'created_at' => Carbon::now(),
-        ]);
+        ] + $told);
 
         return self::hydrate($db->table(self::TABLE)->where('id', $id)->first(), !$late && !in_array($kind, RecordedObservation::ENDS, true));
     }
@@ -97,6 +101,20 @@ final class ObservationStore
         }
 
         return $out;
+    }
+
+    /**
+     * Whether a repeated observation brings an actor, a reason, a time or a proof that none of those before it had since
+     * the last change, such as an audit log read after a poll.
+     *
+     * @param \Closure(?object): bool $same
+     * @param array<string, ?string> $told by column
+     */
+    private static function tellsMore(DbConnection $db, int $documentId, DocumentObservation $seen, \Closure $same, array $told): bool
+    {
+        $before = self::of($db, $documentId, $seen)->where('applied', true)->orderByDesc('id')->get()->takeWhile($same);
+
+        return array_filter(array_keys(array_filter($told, static fn (?string $v) => $v !== null)), static fn (string $column) => $before->every(static fn (object $r) => $r->{$column} === null)) !== [];
     }
 
     /**
@@ -131,16 +149,16 @@ final class ObservationStore
 
         ksort($fields);
 
-        return $fields !== [] ? [RecordedObservation::EDITED, $fields] : ($before === [] ? null : [RecordedObservation::RESTORED, []]);
+        return $fields !== [] ? [RecordedObservation::EDITED, $fields] : ($latest === null ? null : [RecordedObservation::RESTORED, []]);
     }
 
     /** @return array{0: string, 1: array<string, mixed>}|null */
     private static function state(LegalDocument $document, DocumentObservation $seen, ?object $latest, bool $late): ?array
     {
         // In force is worth a record only when something said otherwise, the lifecycle aFina keeps included.
-        $ended = $latest === null ? $document->status() === DocumentStatus::CANCELLED : $latest->kind !== RecordedObservation::REOPENED;
+        $known = $latest !== null || $document->status() === DocumentStatus::CANCELLED;
 
-        return $seen->kind === RecordedObservation::REOPENED && ($late || !$ended) ? null : [$seen->kind, $seen->data];
+        return $seen->kind === RecordedObservation::REOPENED && ($late || !$known) ? null : [$seen->kind, $seen->data];
     }
 
     /** @return array{0: string, 1: array<string, mixed>}|null null also when aFina keeps no file in that role to compare with */
@@ -152,7 +170,7 @@ final class ObservationStore
         return match (true) {
             $kept === [] => null,
             !in_array($seen->data['sha256'], $kept, true) => [RecordedObservation::FILE_REPLACED, ['issued_sha256' => $kept[0]] + $data],
-            !$late && $latest?->kind === RecordedObservation::FILE_REPLACED => [RecordedObservation::FILE_RESTORED, $data],
+            !$late && $latest !== null => [RecordedObservation::FILE_RESTORED, $data],
             default => null,
         };
     }
