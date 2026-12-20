@@ -151,7 +151,7 @@ final readonly class ServicePeriod
             'end_included' => $this->end !== null && $this->end !== self::OPEN && $this->endIncluded === null,
             'time_zone' => $this->timeZone === null,
             'amount' => $this->amount === null,
-            'amount_includes_tax' => $this->amount !== null && $this->amountIncludesTax === null,
+            'amount_includes_tax' => $this->amountIncludesTax === null,
         ]));
     }
 

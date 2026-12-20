@@ -178,10 +178,10 @@ it('tells an unknown end from an open one and from a service that nobody describ
     $bare = new ServicePeriod('subscriptions', 'p');
 
     expect($open->unknowns())->toBe([])->and($open->lastDay())->toBeNull()
-        ->and($bare->unknowns())->toBe(['start', 'end', 'time_zone', 'amount'])
+        ->and($bare->unknowns())->toBe(['start', 'end', 'time_zone', 'amount', 'amount_includes_tax'])
         ->and($bare->toArray()['end'])->toBeNull()
         ->and(afinaAnnual(endIncluded: null, amountIncludesTax: null)->unknowns())->toBe(['end_included', 'amount_includes_tax'])
-        ->and(afinaChange(ServicePeriod::CREDIT, 'c', null, original: null)->unknowns())->toBe(['original', 'amount'])
+        ->and(afinaChange(ServicePeriod::CREDIT, 'c', null, original: null)->unknowns())->toBe(['original', 'amount', 'amount_includes_tax'])
         ->and(ServicePeriod::unknown('subscriptions', 'p')->unknowns())->toContain('kind', 'start');
 });
 
@@ -463,6 +463,7 @@ it('names every period a connector cannot pass on, with the manual route', funct
         ->and($codes([$ended, afinaAnnual()]))->toBe([ServicePeriodGap::KIND, ServicePeriodGap::SEVERAL])
         ->and($codes([ServicePeriod::unknown('subscriptions', 'x')]))->toBe(['kind', 'start', 'end', 'time_zone'])
         ->and($codes([$ended], new ServicePeriodSupport('By hand.', [ServicePeriod::ENDED], openEnd: true, requires: ['amount'])))->toBe(['amount'])
+        ->and($codes([$ended], new ServicePeriodSupport('By hand.', [ServicePeriod::ENDED], requires: ['amount_includes_tax'])))->toBe(['amount_includes_tax'])
         ->and($support->gaps([afinaAnnual(end: null, endIncluded: null)])[0]->message())
         ->toBe('Service period subscriptions:period-1 (2026-09-30T22:00:00.000Z to end unknown) cannot be passed on: its end is unknown.')
         ->and($support->gaps([$ended])[0]->manualRoute)->toBe('aDemo::global.remedy_period')
