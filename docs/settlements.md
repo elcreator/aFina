@@ -128,8 +128,8 @@ is reported with the next reading of the account.
 
 ## What the providers document
 
-Read on 2026-12-20. The Stripe and PayPal packages read none of these reports yet. They keep
-the fee of a capture or refund where the notification or lookup has one.
+Read on 2026-12-20. The Stripe and PayPal packages read none of these reports yet. The PayPal package keeps the fee of a
+capture or refund when PayPal tells it; the Stripe package keeps none.
 
 **Stripe**
 
@@ -146,6 +146,8 @@ the fee of a capture or refund where the notification or lookup has one.
   `itemized: true`. For manual payouts Stripe [cannot tell](https://docs.stripe.com/payouts/reconciliation).
 - Opening and closing balances are in the [balance summary report](https://docs.stripe.com/reports/balance), per currency
   and including pending and reserved funds. A day is complete there by noon of the next one.
+- A [restricted key](https://docs.stripe.com/payouts/reconciliation) needs the permission `balance_read` for these lists on
+  connected accounts. What it needs for the account itself and for the reports was not checked.
 
 **PayPal**
 
@@ -161,13 +163,17 @@ the fee of a capture or refund where the notification or lookup has one.
 - The balances call tells the total, available and withheld balance at a moment, which can be up to three hours late too.
   The [settlement report](https://developer.paypal.com/docs/reports/sftp-reports/settlement-report/) has beginning and
   ending balances per currency, for merchants PayPal approved for it.
-- Neither lists what a withdrawal carried, so membership is `Unavailable`.
+- The pages above name no list of what a withdrawal carried, so membership is `Unavailable`.
+- The app needs the scope `https://uri.paypal.com/services/reporting/search/read`. Whether the apps shops use today have it
+  was not checked.
 
 ## What is not covered
 
 - No package reports settlements yet, and no real account was read. The tests use a made-up report.
 - Nothing reads periods on a schedule, and the manager shows the reviews but no statement.
+- A movement is not linked to the payment or refund aFina recorded. It only keeps the provider's ids of them.
 - A payout is not matched with the deposit at the bank or in the accounting system.
 - A conversion is not compared with its rate, and the amounts of a movement and its reversal are not compared.
 - Nothing is posted to any books, and which account a fee or a reserve belongs to is for the accountant.
-- Records have no automatic deletion, and rolling the migration back leaves them.
+- Records have no automatic deletion, and rolling the migration back leaves them. They hold ids and amounts only, and erasing a
+  customer leaves them as they are.

@@ -385,16 +385,21 @@ it('keeps accounts, connections and environments apart', function () {
 });
 
 it('makes no sale, payment or event of a payout', function () {
+    // The booted fixtures have events of their own.
+    $tables = [];
+
+    foreach (['afina_events', 'afina_deliveries', 'afina_facts', 'afina_source_journal', 'afina_external_refs', 'afina_payments', 'afina_transactions', 'afina_fx_entries'] as $table) {
+        $tables[$table] = DB::table($table)->count();
+    }
+
     $this->source->add(afinaMovement('txn_1', 'payout', '-100', '2027-01-05', ['payout' => 'po_1']))->balance('2027-01', '100', '0');
     ($this->read)('2027-01');
 
-    foreach (['afina_events', 'afina_outbox', 'afina_payments', 'afina_transactions', 'afina_deliveries'] as $table) {
-        if (DB::connection()->getSchemaBuilder()->hasTable($table)) {
-            expect(DB::table($table)->count())->toBe(0);
-        }
-    }
+    expect(($this->revisions)())->toBe(1);
 
-    expect(DB::connection()->getSchemaBuilder()->hasTable('afina_payments'))->toBeTrue();
+    foreach ($tables as $table => $rows) {
+        expect([$table => DB::table($table)->count()])->toBe([$table => $rows]);
+    }
 });
 
 it('refuses two balances for one and a provider nobody reports for', function () {

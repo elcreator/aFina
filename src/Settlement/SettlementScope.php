@@ -16,8 +16,8 @@ final readonly class SettlementScope
     public function __construct(public string $provider, public string $environment, public string $connectionId = '', public string $account = '')
     {
         if (preg_match(DocumentChange::PROVIDER, $provider) !== 1 || !in_array($environment, ['live', 'test'], true)
-            || !EventValidator::boundedString($connectionId, 0, 64) || !EventValidator::boundedString($account, 0, 64)) {
-            throw new \InvalidArgumentException('A settlement scope has a lowercase provider, the environment live or test, and a connection id and an account of at most 64 characters.');
+            || !EventValidator::boundedString($connectionId, 0, 36) || !EventValidator::boundedString($account, 0, 64)) {
+            throw new \InvalidArgumentException('A settlement scope has a lowercase provider, the environment live or test, and a connection id of at most 36 and an account of at most 64 characters.');
         }
     }
 
