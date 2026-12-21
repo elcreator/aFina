@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added: [Obligations](docs/obligations.md), a tab and two agent tools (`afina.obligation.list`, `.fulfil`, `.reopen`) that show
+- Added: [Obligations](docs/obligations.md), a tab and three agent tools (`afina.obligation.list`, `.fulfil`, `.reopen`) that show
   what still has to happen on the accounting side, apart from whether an event was delivered. A duty is due, overdue,
   blocked, skipped, unknown, done by hand or verified, with where it comes from and when its source last looked. The
   kernel reports document deadlines (by the clock, in the deadline's own time zone), linked entities not read back from

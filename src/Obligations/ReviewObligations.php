@@ -41,6 +41,12 @@ final class ReviewObligations implements ObligationSource
         return $this->source->label();
     }
 
+    /** Every open review is an outstanding duty, so a badge needs no more than their number. */
+    public function openCount(): int
+    {
+        return max(0, $this->source->openCount(null));
+    }
+
     public function filters(): array
     {
         return ['code'];

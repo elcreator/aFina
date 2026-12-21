@@ -26,22 +26,24 @@ duties as unknown, never as zero.
 | --- | --- | --- |
 | `deadlines` | The deadlines packages recorded on documents ([Deadlines](legal-documents.md#deadlines)). `due` until the end of the last day in the deadline's own time zone, `overdue` after; read by the clock, so a list is right before the watcher ran. A fulfilled deadline is `verified`, a waived one `manually_fulfilled` (its reason stays on the Documents tab); one a package marked as no longer applying is no duty and not listed. The last check is the newest status the issuing package reported on the document. | entity (the issuer of the document), connection, environment, order, period (month of the last day), code (kind) |
 | `polls` | Linked entities of a connection, legal entity and kind that were not read back from the accounting service for `obligations.poll_stale_days` days, whose last read failed, or that were never compared. The outcome is `unknown`; the last check is the newest read of any entity of the group. A group never read is also flagged as a historical gap. | entity, connection, environment |
-| `configuration` | Work a package declares ([Accounting capabilities](accounting-capabilities.md)) that this connection cannot do as it is set up: an export switched off (flag `disabled_export`), a missing permission, a connection that is not active. `blocked`, or `unknown` where the setting could not be read. The package's own manual route is the remedy. | connection, environment |
+| `configuration` | Work a package declares ([Accounting capabilities](accounting-capabilities.md)), each line asked in its own jurisdiction, that this connection cannot do as it is set up (lines for one kind of legal entity are left out): an export switched off (flag `disabled_export`), a missing permission, a connection that is not active. `blocked`, or `unknown` where the setting could not be read. The package's own manual route is the remedy. | connection, environment |
 | `review_<key>` | Every open review of a [review source](integration/operator.md#operator-reviews): `overdue` once its deadline day is past (a calendar date, read in the shop's time zone), `blocked` while a decision already taken waits for something outside, `due` otherwise. The review keeps its own decisions. | code |
 
 A source that cannot apply a filter you set is left out and named under the list ("not filtered by the scope you
 chose"), so a list never shows more than was asked for. Each source is paged on its own, 50 to a page.
 
 Every duty has a ref that changes when the duty does: a deadline with a new end, a review on a later revision and a
-read-back group that was read again are new duties, so a statement about the old one never covers them.
+read-back group whose oldest unread entity was read are new duties, so a statement about the old one never covers them.
 
 ## Who sees what
 
 - `afina_view` shows the tab and the duties. Amounts and the facts of a review, which may hold amounts, need
   `afina_documents_view`. No kernel source reports customer data; the link to the document opens the Documents tab,
   where the recipient needs `afina_documents_view` too.
-- `afina_manage` shows who recorded a duty as done by hand, and their reason and evidence, and allows recording and
-  reopening. Both are free text from people: they are kept in `afina_obligation_marks` and are not part of any event.
+- `afina_manage` on the manager pages shows who recorded a duty as done by hand, and their reason and evidence, and allows
+  recording and reopening. The agent tools show only when. Both are free text from people: they are kept in
+  `afina_obligation_marks`, are not part of any event, and a reason and evidence of a deadline are blanked when an erasure
+  restricts its document. The other sources have no subject to follow: keep no personal data in them.
 
 ## Done by hand
 
@@ -50,7 +52,8 @@ service, the accountant confirmed. The manager asks for a reason and the evidenc
 accountant's note) and a confirmation. The statement writes nothing to any service, closes no review and never authorizes
 a refund or a new document; it only moves the duty out of the work still to do. If the source later reports the outcome,
 the duty shows as `verified`. *Reopen* ends the statement and keeps it in the record. Where a duty comes back as a new one,
-the statement does not cover it.
+the statement does not cover it. It is not offered for the duties of a review, which is decided in its own tab, nor for a
+connection setting, which is changed and not claimed; both would outlive their cause.
 
 An agent (`afina.obligation.fulfil`) passes `confirm=true` and may omit the reason or the evidence when the owner says to
 skip it; that is stored as none, never as filler text, and shown as "none given".

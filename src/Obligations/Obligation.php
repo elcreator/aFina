@@ -80,6 +80,15 @@ final readonly class Obligation
         }
     }
 
+    /**
+     * Whether a person may mark it as done by hand. A review is decided in its own tab, and a setting is changed, not
+     * claimed: a statement about either would outlive the cause or hide a review that is still open.
+     */
+    public function manualAllowed(): bool
+    {
+        return $this->source !== ConfigurationObligations::KEY && !str_starts_with($this->source, ObligationSources::REVIEW_PREFIX);
+    }
+
     /** The key a manual fulfilment is recorded under: the source and the ref, both as they are. */
     public function key(): string
     {
@@ -116,6 +125,7 @@ final readonly class Obligation
             'title_params' => array_map(static fn ($v) => SecretMask::redact((string) $v, 100), $this->titleParams),
             'state' => $this->state,
             'outstanding' => $this->outstanding(),
+            'manual_allowed' => $this->manualAllowed(),
             'origin' => SecretMask::redact($this->origin, 300),
             'legal_entity' => $this->legalEntity,
             'connection_id' => $this->connectionId,

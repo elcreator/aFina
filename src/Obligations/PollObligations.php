@@ -81,6 +81,7 @@ final class PollObligations implements ObligationSource
         }
 
         $cut = Timestamp::format(Carbon::instance($scope->now)->subDays($this->staleDays));
+        $created = Carbon::instance($scope->now)->subDays($this->staleDays)->utc()->format('Y-m-d H:i:s');
         $query = $db->table(ReconciliationQueries::RECORDS)->whereNotNull('local_id');
 
         foreach (['entity' => 'organization', 'connection' => 'connection_id', 'environment' => 'environment'] as $name => $column) {
@@ -93,9 +94,10 @@ final class PollObligations implements ObligationSource
             'provider, connection_id, environment, organization, entity_type, count(*) as linked,'
             . ' sum(case when checked_at is null and created_at < ? then 1 else 0 end) as never,'
             . ' sum(case when failure is not null then 1 else 0 end) as failing,'
+            . ' min(case when failure is not null or (checked_at is not null and checked_at < ?) or (checked_at is null and created_at < ?) then coalesce(checked_at, created_at) end) as oldest,'
             . ' sum(case when checked_at is not null and checked_at < ? then 1 else 0 end) as stale,'
             . ' max(checked_at) as last_ok',
-            [Carbon::instance($scope->now)->subDays($this->staleDays)->utc()->format('Y-m-d H:i:s'), $cut],
+            [$created, $cut, $created, $cut],
         )->get()->all();
 
         $groups = [];
@@ -109,8 +111,9 @@ final class PollObligations implements ObligationSource
                 'provider' => (string) $r->provider, 'connection' => (string) $r->connection_id, 'environment' => (string) $r->environment,
                 'entity' => (string) $r->organization, 'type' => (string) $r->entity_type, 'linked' => (int) $r->linked, 'never' => (int) $r->never,
                 'failing' => (int) $r->failing, 'stale' => (int) $r->stale, 'last_ok' => $r->last_ok === null ? null : (string) $r->last_ok,
-                // a new ref once the group was read again, so a statement about the earlier gap does not cover a later one
-                'ref' => hash('sha1', implode("\n", [$r->provider, $r->connection_id, $r->environment, $r->organization, $r->entity_type, $r->last_ok === null ? 'never' : substr((string) $r->last_ok, 0, 10)])),
+                // The day its oldest problem goes back to: the same while the problem lasts, however many others were read
+                // meanwhile, and new once that entity was read, so a statement about one gap does not cover a later one.
+                'ref' => hash('sha1', implode("\n", [$r->provider, $r->connection_id, $r->environment, $r->organization, $r->entity_type, substr((string) $r->oldest, 0, 10)])),
             ];
         }
 

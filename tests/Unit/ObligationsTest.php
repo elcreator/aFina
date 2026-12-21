@@ -461,7 +461,7 @@ it('lets an agent leave out the reason or the evidence and stores none, never fi
     $listed = afinaMcpCall(ObligationsTool::class, ['source' => 'fakebooks', 'state' => 'all']);
 
     expect($listed['data']['sources'][0]['items'][0]['title'])->toBe('Credit note for refund refund-9')
-        ->and($listed['data']['sources'][0]['items'][0]['manual']['reason'])->toBeNull()
+        ->and($listed['data']['sources'][0]['items'][0]['manual'])->toHaveKey('at')->not->toHaveKey('reason')->not->toHaveKey('by')
         ->and(afinaMcpCall(ObligationReopenTool::class, $args)['ok'])->toBeTrue()
         ->and(afinaMcpCall(ObligationReopenTool::class, $args)['ok'])->toBeFalse();
 });
@@ -564,4 +564,123 @@ it('hides a source that is not installed on the site as empty, not as an error',
     expect((new ObligationMarks())->standing(['a']))->toBe([])
         ->and((new ObligationMarks())->standingOf('deadlines'))->toBe([])
         ->and(($this->ops)([Permissions::VIEW])->obligations(['source' => 'deadlines'])['sources'][0]['failed'])->toBeFalse();
+});
+
+it('keeps what people wrote off the agent channel, also in the answer to the agent that recorded it', function () {
+    ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'deadlines', 'ref' => $this->late->id . ':report_by:2027-01-14', 'reason' => 'Jana Nováková sent it by post',
+        'evidence' => 'Receipt 7', 'confirm' => true]);
+    afinaMcpAs(7, [Permissions::VIEW, Permissions::MANAGE]);
+    $list = afinaMcpCall(ObligationsTool::class, ['source' => 'deadlines', 'state' => 'all']);
+    $this->connector->rows = ['refund-9' => afinaObligationDuty('refund-9', 'skipped')];
+    $fulfilled = afinaMcpCall(ObligationFulfilTool::class, ['source' => 'fakebooks', 'ref' => 'refund-9', 'reason' => 'Petra Nová confirmed', 'confirm' => true]);
+
+    expect($list['json'])->not->toContain('Jana')->not->toContain('Receipt 7')->not->toContain('manager:7')
+        ->and($fulfilled['json'])->not->toContain('Petra')
+        ->and((string) afinaManagerGet(['tab' => 'obligations', 'state' => 'manually_fulfilled'])->getContent())->toContain('Jana Nováková sent it by post');
+});
+
+it('blanks what people wrote about the duties of a document when an erasure restricts it', function () {
+    ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'deadlines', 'ref' => $this->late->id . ':report_by:2027-01-14', 'reason' => 'Jana Nováková sent it by post',
+        'evidence' => 'Receipt 7', 'confirm' => true]);
+    $other = ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'deadlines', 'ref' => $this->soon->id . ':issue_by:2027-01-15', 'reason' => 'Another order',
+        'evidence' => 'Receipt 8', 'confirm' => true]);
+    (new Elcreator\aFina\Privacy\SubjectData())->erase(new Elcreator\aFina\Privacy\SubjectSelector([['type' => 'order', 'id' => '42']]), 'admin', 'GDPR request');
+    $rows = DB::table('afina_obligation_marks')->orderBy('id')->get();
+
+    // Order 42 owns the first document only; the other statement is somebody else's.
+    expect([$rows[0]->reason, $rows[0]->evidence])->toBe([null, null])
+        ->and([$rows[1]->reason, $rows[1]->evidence])->toBe(['Another order', 'Receipt 8'])
+        ->and($other['state'])->toBe('manually_fulfilled');
+});
+
+it('does not let a person mark a review or a connection setting as done by hand', function () {
+    $this->review->items = [new ReviewItem('r1', 'X', 'order:42', Carbon::now(), 'Case')];
+    $this->connections = [new Connection('2', 'books', 'accounting', 'live', 'beta', 'active', ['refund_export' => false], 1, 1, null, true)];
+    $listed = ($this->items)(['state' => 'all']);
+
+    foreach ([['review_refunds', 'r1'], ['configuration', '2:adjustment/refund:setting_off']] as [$source, $ref]) {
+        expect(fn () => ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => $source, 'ref' => $ref, 'reason' => 'r', 'evidence' => 'e', 'confirm' => true]))
+            ->toThrow(AdminFailure::class, 'dealt with where it comes from');
+    }
+
+    expect(array_column(array_filter($listed, static fn (array $i) => in_array($i['source'], ['review_refunds', 'configuration'], true)), 'manual_allowed'))->toBe([false, false])
+        ->and(array_column(array_filter($listed, static fn (array $i) => $i['source'] === 'deadlines'), 'manual_allowed'))->each->toBeTrue()
+        ->and(DB::table('afina_obligation_marks')->count())->toBe(0)
+        ->and((string) afinaManagerGet(['tab' => 'obligations', 'state' => 'all'])->getContent())->not->toContain('name="ref" value="r1"');
+});
+
+it('keeps the ref of a read-back gap while its oldest problem lasts, however many siblings were read', function () {
+    $row = fn (string $id, array $o) => DB::table('afina_reconciliations')->insert($o + ['uuid' => "00000000-0000-4000-8000-0000000000{$id}", 'identity_hash' => str_repeat($id, 32),
+        'provider' => 'books', 'connection_id' => 'c1', 'environment' => 'live', 'organization' => 'org-1', 'entity_type' => 'invoice', 'stable_id' => "inv-{$id}",
+        'local_id' => $id, 'created_at' => '2026-11-01 10:00:00']);
+    $row('11', ['checked_at' => '2027-01-14T09:00:00.000Z']);
+    $row('12', ['checked_at' => '2027-01-02T08:00:00.000Z']);
+    $ref = fn () => ($this->items)(['source' => 'polls'])[0]['ref'];
+    $first = $ref();
+    ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'polls', 'ref' => $first, 'reason' => 'Read by the accountant', 'evidence' => 'Call of 2027-01-15', 'confirm' => true]);
+
+    // A healthy sibling is read again a day later; the stale one is not.
+    DB::table('afina_reconciliations')->where('local_id', '11')->update(['checked_at' => '2027-01-16T09:00:00.000Z']);
+    Carbon::setTestNow('2027-01-16 10:00:00');
+
+    expect(($this->items)(['source' => 'polls']))->toBe([])
+        ->and(($this->items)(['source' => 'polls', 'state' => 'manually_fulfilled'])[0]['ref'])->toBe($first);
+
+    // Once that entity is read, a later gap is a new duty.
+    DB::table('afina_reconciliations')->where('local_id', '12')->update(['checked_at' => '2027-01-16T09:30:00.000Z']);
+    Carbon::setTestNow('2027-02-10 10:00:00');
+
+    expect(($this->items)(['source' => 'polls'])[0]['ref'])->not->toBe($first);
+});
+
+it('asks for each declared line in its own jurisdiction, so a line for one country is not missed', function () {
+    $line = new Capability(CapabilityArea::ADJUSTMENT, TransactionType::REFUND, CapabilityLevel::ASSISTED, 'SK',
+        evidence: new CapabilityEvidence('docs/refunds.md#refunds', 'tests/Unit/RefundsTest.php::exports a refund', ['Books 3.1'], '2026-12-01'),
+        effectiveFrom: '2026-01-01', manualRoute: 'Create the credit note in Books.', needs: [CapabilityNeed::setting('refund_export', 'Switch on the refund export.')]);
+    $this->registry = new CapabilityRegistry();
+    $this->registry->register('books', static fn () => new CapabilityDeclaration('books', 'example/books', 1, [$line]),
+        static fn (Connection $c) => new LiveCapabilities(settings: ['refund_export' => $c->config()['refund_export'] ?? null]));
+    $this->connections = [
+        new Connection('1', 'books', 'accounting', 'live', 'acme', 'active', ['refund_export' => true], 1, 1, null, true),
+        new Connection('2', 'books', 'accounting', 'live', 'beta', 'active', ['refund_export' => false], 1, 1, null, true),
+    ];
+    $items = ($this->items)(['source' => 'configuration']);
+
+    expect(array_column($items, 'connection_id'))->toBe(['2'])
+        ->and($items[0])->toMatchArray(['kind' => 'setting_off', 'ref' => '2:adjustment/refund/SK:setting_off', 'flags' => ['disabled_export', 'missing_configuration']]);
+});
+
+it('resolves the obligations and the digest from the service provider', function () {
+    $provider = new Elcreator\aFina\aFinaServiceProvider($this->app);
+    $provider->register();
+    $this->app->forgetInstance(ObligationSources::class);
+    $this->app->forgetInstance(ReviewSources::class);
+    $this->app->bind(DigestMailer::class, ObligationDigestMailer::class);
+    $this->app['config']->set('cms.settings.aFina.operator_email', 'ops@example.test');
+
+    $read = $this->app->make(Obligations::class)->read(new ObligationScope());
+    $digest = $this->app->make(ReviewDigest::class)->run();
+
+    expect(array_column($read['sources'], 'source'))->toContain('deadlines', 'polls', 'configuration')
+        ->and(array_column($read['sources'], 'failed'))->each->toBeFalse()
+        ->and($read['outstanding'])->toBeGreaterThan(0)
+        ->and($digest['sent'])->toBeTrue();
+});
+
+it('names the obligations in the subject and intro of a digest only they triggered', function () {
+    $mailer = new ObligationDigestMailer();
+    $subjects = [];
+    $capture = new class($subjects) implements DigestMailer {
+        public function __construct(public array &$subjects)
+        {
+        }
+
+        public function send(string $to, string $subject, string $body): void
+        {
+            $this->subjects[] = [$subject, $body];
+        }
+    };
+    (new ReviewDigest($this->app->make(ReviewSources::class), $capture, $this->app->make('translator'), 'ops@example.test', 3, '', $this->app->make(Obligations::class)))->run();
+
+    expect($subjects[0][0])->toBe('aFina: accounting obligations need attention')->and($subjects[0][1])->toStartWith('These obligations wait for an operator.');
 });

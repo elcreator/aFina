@@ -138,7 +138,19 @@ final class Obligations
     /** What still waits across every source, for a badge: no filters. */
     public function outstanding(?ObligationScope $scope = null): int
     {
-        return $this->read($scope ?? new ObligationScope(), 1, null, false)['outstanding'];
+        $scope ??= new ObligationScope();
+        $total = 0;
+
+        foreach ($this->sources() as $key => $source) {
+            try {
+                // reviews may not be marked as done by hand, so their count is the count of what is open
+                $total += $source instanceof ReviewObligations ? $source->openCount() : array_sum(array_intersect_key($this->counted($source, $scope), array_flip(ObligationState::OUTSTANDING)));
+            } catch (\Throwable $e) {
+                $this->logger?->warning('aFina obligation source failed.', ['source' => $key, 'error' => $e::class]);
+            }
+        }
+
+        return $total;
     }
 
     /**
@@ -164,6 +176,10 @@ final class Obligations
 
         if (!$duty->outstanding()) {
             throw new ObligationException(ObligationException::STALE, "The obligation is {$duty->state} now: open the list again.");
+        }
+
+        if (!$duty->manualAllowed()) {
+            throw new ObligationException(ObligationException::REFUSED, 'This duty is dealt with where it comes from: decide its review, or fix the connection setting.');
         }
 
         if (!$this->marks->fulfil($duty, $actor, $reason, $evidence)) {

@@ -4,6 +4,7 @@ namespace Elcreator\aFina\Obligations;
 
 use Elcreator\aFina\Capabilities\CapabilityAnswer;
 use Elcreator\aFina\Capabilities\CapabilityLevel;
+use Elcreator\aFina\Capabilities\CapabilityQuery;
 use Elcreator\aFina\Capabilities\CapabilityReason;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\ConnectionInterface;
@@ -84,7 +85,7 @@ final class ConfigurationObligations implements ObligationSource
 
             $inactive = false;
 
-            foreach ($this->capabilities->overview($connection) as $answer) {
+            foreach ($this->answers($connection) as $answer) {
                 if (!$this->lowered($answer)) {
                     continue;
                 }
@@ -105,6 +106,28 @@ final class ConfigurationObligations implements ObligationSource
         return $out;
     }
 
+    /**
+     * One answer per declared line, asked in the line's own jurisdiction: a line declared for one country is not asked
+     * without it, which would answer that nobody tested it. A line for one kind of legal entity is left to the
+     * setup (the entity is not known here).
+     *
+     * @return list<CapabilityAnswer>
+     */
+    private function answers(ConnectionInterface $connection): array
+    {
+        $out = [];
+
+        foreach ($this->capabilities->declaration($connection->provider())?->capabilities ?? [] as $line) {
+            $key = "{$line->area->value}/{$line->transaction->value}/{$line->jurisdiction}";
+
+            if ($line->entity === '' && !isset($out[$key])) {
+                $out[$key] = $this->capabilities->forConnection($connection, new CapabilityQuery($line->area, $line->transaction, $line->jurisdiction));
+            }
+        }
+
+        return array_values($out);
+    }
+
     private function lowered(CapabilityAnswer $a): bool
     {
         $declared = $a->capability?->level;
@@ -116,7 +139,7 @@ final class ConfigurationObligations implements ObligationSource
     {
         $inactive = $a->reason === CapabilityReason::CONNECTION_INACTIVE;
         $needs = array_map(static fn ($n) => $n->key, [...$a->unmet, ...$a->unknown]);
-        $part = $inactive ? 'connection' : $a->query->area->value . '/' . $a->query->transaction->value;
+        $part = $inactive ? 'connection' : $a->query->area->value . '/' . $a->query->transaction->value . ($a->query->jurisdiction === '' ? '' : '/' . $a->query->jurisdiction);
 
         return new Obligation(
             source: self::KEY,
@@ -125,7 +148,7 @@ final class ConfigurationObligations implements ObligationSource
             title: $inactive ? 'aFina::global.obligation_configuration_inactive' : 'aFina::global.obligation_configuration',
             state: $a->reason === CapabilityReason::LIVE_STATE_UNKNOWN ? ObligationState::UNKNOWN : ObligationState::BLOCKED,
             origin: 'aFina::global.obligation_origin_capability',
-            titleParams: ['provider' => $provider, 'area' => $a->query->area->value, 'transaction' => $a->query->transaction->value],
+            titleParams: ['provider' => $provider, 'area' => $a->query->area->value, 'transaction' => $a->query->transaction->value . ($a->query->jurisdiction === '' ? '' : ' ' . $a->query->jurisdiction)],
             connectionId: $connection,
             provider: $provider,
             environment: $environment,

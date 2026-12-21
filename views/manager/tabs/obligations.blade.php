@@ -92,7 +92,7 @@
                                         </form>
                                     </details>
                                 @endif
-                            @elseif($canManage && $o['outstanding'])
+                            @elseif($canManage && $o['outstanding'] && $o['manual_allowed'])
                                 <details class="af-act"><summary>{{ $ui->t('ui_obligation_fulfil') }}</summary>
                                     <form class="af-form" method="post" action="{{ $ui->action('obligations/fulfil') }}">
                                         @include('aFina::manager.partials.form')

@@ -103,7 +103,8 @@ final class ReviewDigest
             return ['sent' => false, 'reason' => 'nothing_new', 'counts' => $counts];
         }
 
-        $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels, $deciding, $reminders['states']));
+        $subject = $counts === [] ? $this->t('review_digest_subject_obligations', 'aFina: accounting obligations need attention') : $this->t('review_digest_subject', 'aFina: reviews need attention');
+        $this->mailer->send($to, $subject, $this->body($counts, $labels, $deciding, $reminders['states']));
         DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($counts + ['_seen' => $seen] + ($failed === [] ? [] : ['_failed' => $failed])
             + ($reminders['hashes'] === [] ? [] : ['_obligations' => $reminders['hashes']]), JSON_THROW_ON_ERROR)]);
 
@@ -205,7 +206,7 @@ final class ReviewDigest
      */
     private function body(array $counts, array $labels, array $deciding = [], array $reminders = []): string
     {
-        $lines = [$this->t('review_digest_intro', 'These reviews wait for an operator.'), ''];
+        $lines = [$counts === [] ? $this->t('review_digest_intro_obligations', 'These obligations wait for an operator.') : $this->t('review_digest_intro', 'These reviews wait for an operator.'), ''];
 
         foreach ($counts as $key => $c) {
             $lines[] = $this->t('review_digest_line', ':source: :open open, :new new, :overdue overdue', [

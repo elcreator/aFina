@@ -437,7 +437,7 @@ final class Operations
      * settings that switch an export off, open reviews and what packages add) with their state, scoped by `entity` (legal
      * entity), `connection`, `environment`, `order`, `period` (YYYY-MM), `code`, `state` (outstanding by default, all, or one state), one
      * `source` and a `page`. A source that cannot apply a filter is left out and named in `unscoped`. Amounts need
-     * afina_documents_view; who fulfilled a duty by hand, and why, needs afina_manage. No customer data.
+     * afina_documents_view. Who fulfilled a duty by hand, and what they wrote, is for the manager pages with afina_manage. No customer data.
      *
      * @param array<string, mixed> $a
      * @return array<string, mixed>
@@ -471,10 +471,12 @@ final class Operations
         $page = $this->int($a, 'page', 1, 1, 100000);
         $read = $service->read($scope, $page, $only === '' ? null : $only);
         $written = $this->access->can(Permissions::MANAGE);
+        // What people wrote stays on the manager pages, as the reasons of document statuses do.
+        $text = $written && $this->access->channel === Access::MANAGER;
 
         foreach ($read['sources'] as &$source) {
             foreach ($source['items'] as &$item) {
-                isset($item['manual']) && !$written && $item['manual'] = ['at' => $item['manual']['at']];
+                isset($item['manual']) && !$text && $item['manual'] = ['at' => $item['manual']['at']];
             }
         }
 
@@ -537,12 +539,19 @@ final class Operations
         try {
             $duty = $this->obligationService()->fulfil($source, $ref, $this->access->actorId(), $reason === '' ? null : $reason, $evidence === '' ? null : $evidence, new ObligationScope());
         } catch (ObligationException $e) {
-            throw $e->reason === ObligationException::UNKNOWN ? AdminFailure::notFound(SecretMask::redact($e->getMessage(), 300)) : AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+            throw match ($e->reason) {
+                ObligationException::UNKNOWN => AdminFailure::notFound(SecretMask::redact($e->getMessage(), 300)),
+                ObligationException::REFUSED => AdminFailure::refused(SecretMask::redact($e->getMessage(), 300)),
+                default => AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300)),
+            };
         }
 
         $this->logger()->info('aFina obligation fulfilled by hand.', ['source' => $source, 'actor' => $this->access->actorId(), 'reason' => $reason !== '', 'evidence' => $evidence !== '']);
 
-        return ['source' => $source, 'ref' => $ref, 'state' => $duty->state, 'obligation' => $duty->toArray()];
+        $shown = $duty->toArray();
+        $agent && isset($shown['manual']) && $shown['manual'] = ['at' => $shown['manual']['at']];
+
+        return ['source' => $source, 'ref' => $ref, 'state' => $duty->state, 'obligation' => $shown];
     }
 
     /**

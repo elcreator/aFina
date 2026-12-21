@@ -1024,6 +1024,8 @@ return [
     'obligation_link_review' => 'Review',
     'obligation_link_reviews' => 'Reviews',
     'obligation_link_connections' => 'Connection',
+    'review_digest_subject_obligations' => 'aFina: accounting obligations need attention',
+    'review_digest_intro_obligations' => 'These obligations wait for an operator.',
     'review_digest_obligations' => ':n accounting obligations need attention (:overdue overdue, :blocked blocked, :skipped skipped, :unknown unknown)',
     'review_digest_obligations_link' => 'Open the Obligations tab:',
 ];
