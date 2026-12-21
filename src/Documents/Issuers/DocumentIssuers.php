@@ -307,7 +307,9 @@ final class DocumentIssuers
      */
     public function refresh(string $environment): bool
     {
-        $state = hash('sha256', json_encode([$this->rulesAt($environment, null, false)->setting, array_keys($this->issuing($environment)), array_keys($this->registry->all())],
+        $rules = $this->rulesAt($environment, null, false);
+        // The review too: orders held by a plan that was not applied are decided again once it is closed.
+        $state = hash('sha256', json_encode([$rules->setting, $rules->review, array_keys($this->issuing($environment)), array_keys($this->registry->all())],
             JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '');
         $scope = new CheckpointScope('afina.document_issuers', 'rules', environment: $environment);
 

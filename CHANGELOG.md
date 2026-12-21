@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: the rules for who issues invoices are versioned (settings kind `document_issuers`). An order is decided by the
+  rules in force when it was placed, one that waited for a decision by the rules of now, and keeps the version with its
+  service (`IssuerAssignment::$rulesRevision`, `IssuerDecision::$rulesRevision`). The Invoicing tab previews a change with
+  what it affects, plans it for a business date in a named time zone, lists and withdraws planned changes, lists every
+  version and takes one back as a new version; *Check an order* names the version that decided it. Orders placed after a
+  plan that could not be applied wait with `ISSUER_RULES_PLAN_OPEN`. Rules stored before keep their meaning; their first
+  version is recorded when they are next read. Upgrade note: run the migrations (two new columns). See
+  [Preview, plan and take back](docs/document-issuers.md#preview-plan-and-take-back).
 - Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
   (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
   incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the

@@ -164,9 +164,12 @@ it('holds the orders after a plan that could not be applied, and decides those b
         ->and($this->issuers->claim(afinaOrderAt('41', '2027-01-15 10:00:00'), 'zoho'))->toMatchObject(['owner' => 'efaktura', 'rulesRevision' => 2])
         ->and(IssuerDecision::RULES_PLAN_OPEN)->not->toBe('');
 
+    $this->issuers->refresh('test');
     $this->changes->cancel($plan->id, 'manager:5', 'kept the direct change');
 
-    expect($this->issuers->claim(afinaOrderAt('42', '2027-01-15 23:01:00'), 'zoho'))->toMatchObject(['owner' => 'efaktura', 'rulesRevision' => 2]);
+    // The scheduler's minute wakes the held orders once the plan is closed elsewhere.
+    expect($this->issuers->refresh('test'))->toBeTrue()
+        ->and($this->issuers->claim(afinaOrderAt('42', '2027-01-15 23:01:00'), 'zoho'))->toMatchObject(['owner' => 'efaktura', 'rulesRevision' => 2]);
 });
 
 it('refuses the second of two edits made from the same preview state, and a failed change leaves nothing', function () {
