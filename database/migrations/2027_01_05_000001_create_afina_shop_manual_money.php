@@ -34,7 +34,7 @@ return new class extends Migration {
                 $table->string('code', 48)->nullable(); // of the open review
                 $table->unsignedInteger('revision')->default(1);
                 $table->dateTime('opened_at', 3)->nullable();
-                $table->char('payment_uuid', 36)->nullable(); // afina_payments.uuid once it counts
+                $table->char('payment_uuid', 36)->nullable(); // the Finance payment uuid once it counts
                 $table->string('decision', 16)->nullable();
                 $table->string('decided_by', 64)->nullable();
                 $table->text('reason')->nullable();

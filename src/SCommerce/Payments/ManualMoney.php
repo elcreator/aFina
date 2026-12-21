@@ -105,7 +105,7 @@ final class ManualMoney
     public function keepsOut(int $rowId): bool
     {
         return $this->installed() && DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)
-            ->whereIn('state', [self::HELD, self::DECLINED, self::WITHDRAWN])->exists();
+            ->whereIn('state', [self::HELD, self::DECLINED])->exists();
     }
 
     /** A paid status to decide on; nothing when it is there already. */
@@ -116,6 +116,11 @@ final class ManualMoney
         }
 
         $now = Carbon::now();
+        // Marked paid again after the shop took the status back: a new question.
+        DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', (int) $row->id)->where('state', self::WITHDRAWN)
+            ->update(['state' => self::HELD, 'code' => self::CODE_PAID_FLAG, 'revision' => DB::raw('revision + 1'), 'opened_at' => $now,
+                'amount_minor' => SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency))->amount_minor, 'method_code' => $method,
+                'decision' => null, 'decided_by' => null, 'reason' => null, 'decided_at' => null, 'updated_at' => $now]);
         DB::table(self::TABLE)->insertOrIgnore($this->base($row, $order, $environment) + [
             'basis' => self::PAID_FLAG,
             'method_code' => $method,
@@ -148,11 +153,14 @@ final class ManualMoney
         ]);
     }
 
-    /** The row is not captured any more (marked unpaid again, or gone): its open review closes, nothing was counted. */
+    /**
+     * The row is not captured any more (marked unpaid again): its open review closes, nothing was counted. A decision of
+     * no money ends with it too, so marking the order paid again asks again.
+     */
     public function withdraw(int $rowId): void
     {
         if ($this->installed()) {
-            DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)->where('state', self::HELD)
+            DB::table(self::TABLE)->where('commerce_source', OrderMapper::SOURCE)->where('ledger_row_id', $rowId)->whereIn('state', [self::HELD, self::DECLINED])
                 ->update(['state' => self::WITHDRAWN, 'code' => null, 'revision' => DB::raw('revision + 1'), 'updated_at' => Carbon::now()]);
         }
     }

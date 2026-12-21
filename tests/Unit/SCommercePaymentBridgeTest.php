@@ -2194,6 +2194,14 @@ it('refuses money received without a method or a day, and closes the review when
     expect($reviews->openCount())->toBe(0)
         ->and(DB::table(ManualMoney::TABLE)->value('state'))->toBe('withdrawn')
         ->and(afinaShopCaptures())->toBe([]);
+
+    // Marked paid again: the question is asked again, under a new revision.
+    DB::table('s_order_payments')->where('id', $row)->update(['status' => 'captured']);
+    $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+
+    expect($reviews->openCount())->toBe(1)
+        ->and($reviews->open(1)[0]->id)->not->toBe($id)
+        ->and(afinaShopCaptures())->toBe([]);
 });
 
 it('counts a paid status at once when the shop is set to', function () {
