@@ -115,7 +115,8 @@ final class IssuerRuleStore
             'own' => $row !== null && $row->rules !== null,
             'revision' => (int) ($row->revision ?? 0),
             'updated_by' => $row?->updated_by,
-            'updated_at' => $row?->updated_at === null ? null : Carbon::parse((string) $row->updated_at),
+            // Revision 0: nobody changed the rules; the row may only be there to be locked.
+            'updated_at' => $row?->updated_at === null || (int) $row->revision === 0 ? null : Carbon::parse((string) $row->updated_at),
         ];
     }
 

@@ -277,19 +277,20 @@ it('hides nothing of realistic rules, so they can be planned and taken back', fu
 it('gives the config file a row to lock before its rules are first recorded, so concurrent first claims queue', function () {
     AfinaIssuerRules::$rules = ['test' => [['provider' => 'fakturoid']]];
     $statements = [];
+    // With the transaction level of the default connection: the row is made before the claim's transaction opens.
     DB::listen(static function ($query) use (&$statements) {
-        $statements[] = $query->sql;
+        $statements[] = DB::connection()->transactionLevel() . ' ' . $query->sql;
     });
     $first = static function (string $pattern) use (&$statements): ?int {
         return array_key_first(array_filter($statements, static fn (string $sql) => preg_match($pattern, $sql) === 1));
     };
 
     expect($this->issuers->claim(afinaIssuerOrder(), 'fakturoid'))->toMatchObject(['owner' => 'fakturoid', 'rulesRevision' => 1])
-        ->and($first('/insert or ignore into "afina_document_issuer_rules"/'))->toBeLessThan($first('/insert into "afina_setting_revisions"/'))
+        ->and($first('/^0 insert or ignore into "afina_document_issuer_rules"/'))->toBeInt()->toBeLessThan($first('/insert into "afina_setting_revisions"/'))
         ->and($this->issuers->claim(afinaIssuerOrder('43'), 'fakturoid'))->toMatchObject(['owner' => 'fakturoid', 'rulesRevision' => 1])
         ->and(DB::table('afina_document_issuer_rules')->get(['environment', 'rules', 'revision', 'updated_by'])->map(static fn ($row) => (array) $row)->all())
         ->toBe([['environment' => 'test', 'rules' => null, 'revision' => 0, 'updated_by' => null]])
-        ->and($this->store->state('test'))->toMatchArray(['own' => false, 'revision' => 0, 'updated_by' => null])
+        ->and($this->store->state('test'))->toMatchArray(['own' => false, 'revision' => 0, 'updated_by' => null, 'updated_at' => null])
         ->and($this->store->setting('test'))->toBe(AfinaIssuerRules::$rules)
         ->and($this->history->revisions($this->key))->toHaveCount(1)
         ->and($this->history->latest($this->key))->toMatchObject(['revision' => 1, 'managedBy' => SettingState::FILE, 'diff' => null]);
