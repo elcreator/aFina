@@ -533,3 +533,23 @@ it('keeps listing the changes from before the versions however many came after',
         ->and(($this->html)())->toContain('Changes before versions were kept')->toContain('the very first rule')
         ->and(($this->rule)('change', ['rule' => '1', 'provider' => 'efaktura', 'preview' => '1'])->getStatusCode())->toBe(422);
 });
+
+it('still shows the tab while the settings history is not installed', function () {
+    $schema = DB::connection()->getSchemaBuilder();
+
+    foreach (['afina_setting_uses', 'afina_setting_revisions', 'afina_setting_changes', 'afina_settings'] as $table) {
+        $schema->drop($table);
+    }
+
+    try {
+        $page = ($this->html)();
+        $rule = ($this->rule)('add', ['provider' => 'efaktura', 'accept_warnings' => '1']);
+
+        expect($page)->toContain('Invoicing')->not->toContain('Planned changes')
+            ->and($rule->getStatusCode())->toBe(303)
+            ->and(($this->providers)())->toBe(['efaktura']);
+    } finally {
+        // The test database is shared: the next test needs the history tables back.
+        (require afinaPath('database/migrations/2026_12_31_000270_create_afina_setting_history.php'))->up();
+    }
+});

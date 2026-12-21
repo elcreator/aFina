@@ -364,6 +364,11 @@ final class IssuerAdmin
     /** @return list<array<string, mixed>> planned changes of the rules and those that could not be applied */
     private function plans(string $environment): array
     {
+        // Before the history migration nothing is planned, and the tab still has to say that migrations are needed.
+        if (!$this->history()->installed()) {
+            return [];
+        }
+
         $key = IssuerRuleSetting::key($environment);
 
         return array_map(static function (SettingChange $plan) use ($key) {
@@ -484,6 +489,10 @@ final class IssuerAdmin
     /** @return list<array{id: int, date: ?string, zone: ?string}> changes of the environment's rules that wait for their date */
     private function plansDue(string $environment): array
     {
+        if (!$this->history()->installed()) {
+            return [];
+        }
+
         return array_values(array_map(static fn (SettingChange $c) => ['id' => $c->id, 'date' => $c->effectiveOn, 'zone' => $c->timeZone],
             array_filter($this->history()->open(IssuerRuleSetting::key($environment)), static fn (SettingChange $c) => $c->status === SettingChange::SCHEDULED)));
     }
