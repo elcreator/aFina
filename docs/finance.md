@@ -369,7 +369,8 @@ payment of such a provider would wait for ever, and the order could not be paid 
   cancels on its own, also not when a checkout replaces an attempt.
 - **For packages.** `PaymentQueries::pending($connectionId, olderThanMinutes: 30)` lists a connection's pending
   payments, oldest first, as `PendingPayment` (uuid, remote id, stage, amount, created time, `ageSeconds()`), for a
-  package that sweeps its own; it never reads `afina_payments` itself.
+  package that sweeps its own; it never reads `afina_payments` itself. Before a package takes other money for an order it
+  asks `PaymentQueries::onItsWay()`, see [Money of an order on its way](#money-of-an-order-on-its-way).
 
 ## Capture after approval
 
@@ -467,6 +468,50 @@ DB::transaction(function () use ($redemption, $order) {
   reference as `providerRef`. A source that already wrote that row in its own transaction gets no second row.
 - Refunds back to a source are not recorded through Finance: `PaymentRefunder` refuses internal payments, and the
   source refunds through its own package.
+- A source whose money is already in the order source's own ledger passes `shopRecorded: true`: the capture then does
+  not wait for the lock of the next section. Only for a row the shop wrote itself before the capture.
+
+### Money of an order on its way
+
+Before a gift card pays an order, its package has to know what else is coming for it: a payment the customer submitted
+(a SEPA debit) and a capture the shop's ledger does not show yet. `PaymentQueries::onItsWay()` tells both and locks the
+order's money until the caller's transaction ends:
+
+```php
+DB::transaction(function () use ($orderId, $environment, $currency) {
+    $order = /* the shop's order row, locked */;
+    $due = /* what the shop's own ledger leaves open, read after that lock */;
+    $coming = app(PaymentQueries::class)->onItsWay(new OrderIdentity($environment, 'scommerce', $orderId))->minor($currency);
+
+    if ($coming === null || $due <= $coming) {
+        return; // unknown, or nothing is left: take nothing now
+    }
+
+    // ... debit at most $due - $coming, then InternalPayments::capture() ...
+});
+```
+
+- **The answer** is a `MoneyOnItsWay`. `submitted` lists the payments at stage `processing` with the amount not captured
+  yet. `unrecorded` lists the captures the order source does not show, each whole, whatever was refunded since. A
+  payment page that was only opened is not on its way.
+- **Unknown is not zero.** `unknown` lists payments aFina cannot judge: the create has no answer or an unclear one, the
+  payment was pending before stages were stored, or only a part of it arrived and nothing says the rest will.
+  `unrecorded` is null when the order has captures and its source does not tell which of them it recorded. Then
+  `known()` is false and the sum is null, as it is when a part is in another currency. It can stay so: a create that was
+  never answered or an unclear part keeps the order unknown until the provider's fact or a retry settles it.
+- **Opening a payment takes no lock.** One opened while the caller's transaction runs may be missing from the answer. Its
+  customer has not paid yet as far as anybody told aFina; when that changes, the record waits for the caller's commit.
+- **One of the two always sees the other.** Whoever records that a payment was submitted or captured (a notification, a
+  status lookup, a capture after approval, an internal source, an allocated subscription invoice) takes the same lock.
+  What was recorded first is in the answer, also when the caller's transaction began earlier (MySQL `REPEATABLE READ`).
+  What comes later waits for the caller's commit. Money that arrives after it is recorded as always: nothing can refuse it.
+- **Lock order**: the shop's order row, the invoice row of a subscription payment, the order's money
+  (`afina_order_money`), the remote payment id, the payment row, its refunds, the outbox counter. A
+  notification about several payments locks the money of all their orders first. So ask after locking
+  the shop's order row, and before you lock rows of your own or publish an event. Do not call a provider until the
+  commit: notifications for the order wait meanwhile.
+- **Order sources** tell what they recorded through `Commerce\CaptureRecordsInterface`, registered with
+  `OrderSources::registerCaptureRecords()`. The sCommerce adapter answers from the sCommerce payments ledger.
 
 ## Recurring payments
 
@@ -513,7 +558,8 @@ belong to a subscriptions package.
   existing payment has, uses that payment when it carries no order and pays no other invoice, and is quarantined the
   same way otherwise; when that payment's captures are announced already, the invoice takes no order. An invoice
   payment reported under another remote id is quarantined (`remote_payment_mismatch`). `SubscriptionInvoicePaid`
-  is published once per invoice.
+  is published once per invoice. Where the provider states them, it carries the service intervals of the invoice lines
+  as `service_periods` ([Service periods](service-periods.md)).
   A failed attempt (`FactKind::FAILURE` with the invoice) publishes
   `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
 - **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of

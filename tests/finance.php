@@ -28,10 +28,10 @@ use Illuminate\Container\Container;
 const AFINA_FINANCE_SECRET = 'whsec_demo_fixture';
 const AFINA_FINANCE_CORRELATION = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02';
 
-/** Boots the database and Finance services with the mock provider and a test and a live connection. */
-function afinaFinanceBoot(): Container
+/** Boots the database (see afinaBoot() for $file) and Finance services with the mock provider and a test and a live connection. */
+function afinaFinanceBoot(?string $file = null): Container
 {
-    $app = afinaBoot();
+    $app = afinaBoot($file);
     Carbon::setTestNow('2026-12-06 10:00:00');
 
     $app->instance(Crypt::class, new Crypt(Crypt::generateKey()));

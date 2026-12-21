@@ -147,7 +147,7 @@ it('saves a value among the choices, refuses one outside them or an unreachable 
     $blind = afinaChoicesRefusal(fn () => $m->update($c->id(), $same->configRevision(), ['label' => 'y', 'organization_id' => '111']));
 
     expect([$outside->reason, $outside->field])->toBe([ConnectionRefused::INVALID, 'config.organization_id'])
-        ->and($c->config())->toBe(['organization_id' => '222', 'label' => 'x'])
+        ->and(afinaCanon($c->config()))->toBe(['label' => 'x', 'organization_id' => '222'])
         ->and($same->config()['organization_id'])->toBe('222')
         ->and($blind->reason)->toBe(ConnectionRefused::CHOICES_UNAVAILABLE)
         ->and($m->get($c->id())->config()['organization_id'])->toBe('222')

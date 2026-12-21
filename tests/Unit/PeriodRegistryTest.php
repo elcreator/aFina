@@ -463,29 +463,13 @@ it('wakes the parked deliveries of the order when the period opens', function ()
 it('reads everything it decides on with locks', function () {
     $this->periods->report($this->ledger, [new Period(Period::OPEN)], 'Europe/Bratislava', 'x');
     $posting = $this->periods->plan(afinaPosting());
-    $db = DB::connection();
-    // The grammar of a server database shows the locks SQLite leaves out.
-    $grammar = new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
-        public array $unlocked = [];
-
-        public function compileSelect(Illuminate\Database\Query\Builder $query): string
-        {
-            $sql = parent::compileSelect($query);
-
-            if ($query->lock === null) {
-                $this->unlocked[] = $sql;
-            }
-
-            return $sql;
-        }
-    };
-    $db->setQueryGrammar($grammar);
+    $grammar = afinaUnlockedReads();
     $this->periods->plan(afinaPosting());
     $this->periods->begin($posting->id);
     $this->periods->rejected($posting->id, $posting->key, 'locked');
 
     // Only which ledger the posting belongs to, which never changes.
-    expect(array_values(array_unique($grammar->unlocked)))->toBe(['select "id", "ledger_id" from "afina_postings" where "uuid" = ? limit 1']);
+    expect(array_values(array_unique($grammar->unlocked)))->toBe(['select id, ledger_id from afina_postings where uuid = ? limit 1']);
 });
 
 it('changes no hash of documents and exchange-rate entries recorded before', function () {

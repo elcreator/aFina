@@ -55,7 +55,7 @@ afterEach(function () {
 function afinaManagerTabs(): array
 {
     return [
-        ['tab' => 'overview'], ['tab' => 'connections'], ['tab' => 'deliveries'], ['tab' => 'mappings'], ['tab' => 'payments'], ['tab' => 'documents'], ['tab' => 'issuers'], ['tab' => 'consumers'],
+        ['tab' => 'overview'], ['tab' => 'setup'], ['tab' => 'connections'], ['tab' => 'deliveries'], ['tab' => 'mappings'], ['tab' => 'payments'], ['tab' => 'documents'], ['tab' => 'issuers'], ['tab' => 'consumers'],
         ['tab' => 'deliveries', 'status' => 'dead', 'order' => '813'],
     ];
 }
@@ -442,8 +442,8 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'refundRequestApprove' => 'post', 'paymentCancel' => 'post', 'refundRequestReject' => 'post', 'deadlineWaive' => 'post',
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
-        'reviewAct' => 'post',
-        'issuerRules' => 'post', 'issuerAssign' => 'post',
+        'reviewAct' => 'post', 'reviewPersonal' => 'post',
+        'setupCheck' => 'post', 'issuerRules' => 'post', 'issuerAssign' => 'post',
         'oauthConnect' => 'post', 'oauthCallback' => 'get', 'oauthDone' => 'get',
     ])->and($routes)->not->toContain('withoutMiddleware')->not->toContain('prefix(');
 });
