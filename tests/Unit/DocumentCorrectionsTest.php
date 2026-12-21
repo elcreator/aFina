@@ -390,3 +390,11 @@ it('leaves the issued documents and their events as they were', function () {
 
     expect($frozen())->toBe($before);
 });
+
+it('gives packages one ledger from the service provider', function () {
+    $app = Illuminate\Container\Container::getInstance();
+    (new Elcreator\aFina\aFinaServiceProvider($app))->register();
+
+    expect($app->make(CorrectionLedger::class))->toBe($app->make(CorrectionLedger::class))
+        ->and($app->make(CorrectionQueries::class)->position($this->invoice)->remainingMinor)->toBe(12300);
+});

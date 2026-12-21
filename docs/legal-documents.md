@@ -98,6 +98,41 @@ Not covered:
 - An order from before *One invoicing service per order* that nobody claimed yet, with only cancelled documents, is given out by
   today's rules, not to the service that issued them.
 
+## Corrections
+
+A refund, a credit note, a debit note and a correction of the tax alone can each happen without the others, and in
+any order. aFina keeps what a correction changes apart from the money that settles it, in
+`Documents\Corrections\CorrectionLedger` ([how a package records them](integration/accounting-erp.md#corrections-and-how-they-were-settled)).
+
+- **What a correction changes.** Signed amounts per tax treatment (VAT rate and category, as in the VAT breakdown) and,
+  optionally, per line of the original: below zero a credit, above zero a debit, both together with a net of zero a
+  tax-only correction. A correction has its own status (`pending` while reserved and not issued yet, `issued`,
+  `abandoned`), its legal issue date, its route (`api`, or `external` with evidence and who issued it), and is linked to
+  the original and, once recorded, to the correcting document. A cancellation or replacement takes everything left.
+- **Never more than was issued.** Under the original's lock, a credit must leave every known remaining amount at zero or
+  above: in total, per tax treatment, and per line whose original amounts the issuer told. A debit raises what is left. So
+  two workers can never credit more between them, and a correction reserved before the issuer is asked holds its amount
+  until it is issued or abandoned. The currency is the original's.
+- **Unknown stays unknown.** An original with only a total is checked in total; a tax-only correction of it cannot be
+  checked and is refused (`remaining_unknown`). A credit note recorded without a correction counts from its own VAT
+  breakdown; a correcting document whose direction or amounts cannot be told makes what is left unknown, and a credit is
+  then refused until a person looks.
+- **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
+  or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
+  keeps, or the payment of a debit. A refund settles at most its own amount, across all corrections; one that fails no
+  longer settles anything. Two refunds of the same amount stay two.
+- **A document never moves money.** No correction, credit note or settlement starts a refund or asks for one. A manager
+  refunds as before (see [Refunds](finance.md#refunds)).
+- **Duties**, each on its own, from `CorrectionQueries::position($documentId)`: `issue_due` (reserved, not issued; with
+  the issuer's code when its API cannot issue it, so a manager issues it outside and records it with evidence),
+  `settlement_due` (a credit not refunded, applied or kept yet), `payment_due` (a debit not paid), `correction_due` (money
+  went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose
+  settlement cannot be tracked) and `review` (a correction whose effect is unknown, or remaining amounts below zero).
+
+Not covered yet: the Documents tab, agents and events do not show corrections; a correction is not checked against
+locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never
+converted.
+
 ## Deadlines
 
 A package that knows a document must be issued, reported or delivered by a certain day records that as a

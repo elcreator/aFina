@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: [corrections](docs/legal-documents.md#corrections) kept apart from refunds. `Documents\Corrections\CorrectionLedger`
+  records what a credit note, a debit note, a tax-only correction, a cancellation or a replacement changes per tax treatment
+  and line, never more than is left, reserved before issue so two workers cannot over-credit, and how each was settled (an
+  aFina refund, a refund outside aFina, an offset, a credit kept, a payment). `CorrectionQueries::position()` gives what is
+  left and the open duties. Nothing here starts a refund. Optional: credit notes of packages that do not call it are
+  counted from their VAT breakdown, and no payload or content hash changes. Upgrade note: run the migrations (three new tables).
+
 - Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
   documents again can record with `DocumentRegistry::observe()` that one was edited, voided, deleted, given another file or
   followed by another document in its service, with source, time and evidence. The issued record and its files stay as issued, no
