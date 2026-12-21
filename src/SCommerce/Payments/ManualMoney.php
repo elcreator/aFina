@@ -165,6 +165,45 @@ final class ManualMoney
         return is_string($ref) && $ref !== '' ? $ref : null;
     }
 
+    /**
+     * Refunds of an aFina payment that a person recorded in the shop (sCommerce's "record external refund") and that
+     * aFina has not heard of yet: minor units by the capture's provider fact id (PaymentRefunder::countOutside()).
+     *
+     * @return array<string, int>
+     */
+    public function refundedOutside(object $payment): array
+    {
+        if ($payment->commerce_source !== OrderMapper::SOURCE || $payment->connection_id === '' || !Schema::hasTable('s_order_payments')) {
+            return [];
+        }
+
+        try {
+            $provider = SCommerceLedger::provider((string) $payment->provider, (string) $payment->environment);
+        } catch (\InvalidArgumentException) {
+            return [];
+        }
+
+        $known = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereNotNull('provider_refund_id')->pluck('provider_refund_id')
+            ->map(static fn ($ref) => (string) $ref)->all();
+        $held = [];
+
+        foreach (DB::table('s_order_payments')->where('order_id', (int) $payment->order_local_id)->where('kind', 'refund')->where('provider', $provider)
+            ->whereIn('status', ['pending', 'refunded', 'partially_refunded'])->get(['amount', 'currency', 'provider_ref', 'metadata']) as $row) {
+            $metadata = OrderMapper::json($row->metadata ?? null);
+            $parent = (string) preg_replace('/#\d+$/D', '', trim((string) ($metadata['_ledger']['parent_provider_ref'] ?? '')));
+
+            // Rows aFina wrote, and refunds the provider reported since, are in Finance already.
+            if ($parent === '' || isset($metadata['afina_refund_id']) || isset($metadata['afina_fact_id']) || in_array((string) $row->provider_ref, $known, true)
+                || strtoupper((string) $row->currency) !== $payment->currency) {
+                continue;
+            }
+
+            $held[$parent] = ($held[$parent] ?? 0) + SCommerceLedger::money((string) $row->amount, (string) $payment->currency)->amount_minor;
+        }
+
+        return $held;
+    }
+
     /** The manager's actor id written by the receipt form. */
     public static function recordedBy(object $row): ?string
     {

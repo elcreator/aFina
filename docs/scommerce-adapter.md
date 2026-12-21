@@ -519,7 +519,10 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   provider refund id, parent = the capture row), and sCommerce sets the order to partially refunded (7) or refunded
   (6). The ledger consumer takes `PaymentRefunded` too, so a refund from a notification or the provider dashboard
   gets the same row, and a row already written is not repeated. An unclear outcome answers *pending* and keeps the
-  amount reserved until it is resolved (see **Refunds** under Finance). Rows aFina did not write, such as a gift
+  amount reserved until it is resolved (see **Refunds** under Finance). A refund recorded on an aFina row in the shop
+  without aFina (sCommerce's "record external refund", after 1.4.2: money returned in the provider's dashboard) is taken
+  off what aFina lets refund of that capture until the provider reports the same refund id, so it is never returned
+  twice through aFina; aFina calls no provider for it. Rows aFina did not write, such as a gift
   card, are refused. Known limit of sCommerce 1.4.2: it picks the
   order's method from the order, so on an order paid with a gift card and a card, the card row shows no *Refund*
   button.

@@ -112,6 +112,15 @@ final class PaymentBridge
 
         $app->afterResolving(ExternalMoneyLedger::class, $recognise);
 
+        // A refund recorded in the shop before the provider reports it is not refunded again through aFina.
+        $outside = static fn (PaymentRefunder $refunder) => $refunder->countOutside(static fn (object $payment): array => $app->make(ManualMoney::class)->refundedOutside($payment));
+
+        if ($app->resolved(PaymentRefunder::class)) {
+            $outside($app->make(PaymentRefunder::class));
+        }
+
+        $app->afterResolving(PaymentRefunder::class, $outside);
+
         $app->singleton(ManualReceipts::class, static fn ($app) => new ManualReceipts(
             $app->make(SCommerceAdapter::class),
             $app->make(ProviderRegistry::class),

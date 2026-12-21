@@ -2289,3 +2289,36 @@ it('takes no second receipt or paid status for money adopted from the accounting
         ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '100.00', 'transfer')))->toBe('too_much')
         ->and(DB::table('afina_payments')->count())->toBe(1);
 });
+
+it('never refunds again what a person recorded in the shop as refunded outside aFina, and counts it once the provider reports it', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [, $order, $paymentId] = afinaBridgePaid();
+    // sCommerce's "record external refund": money returned in the provider's dashboard, recorded on the capture's row.
+    (new PaymentFlow())->record($order, new LedgerEntry('refund', 'refunded', 20.00, 'EUR', 'mock-live', 're_dash_1', 'cap_' . $order->id,
+        ['reason' => 'returned in the dashboard', 'external_refund' => true]));
+    $refund = fn (string $amount, string $key) => $this->app->make(PaymentRefunder::class)->refund(new RefundInstruction($paymentId, Money::fromDecimalString($amount, 'EUR'), $key, 'manager:42'));
+    $refused = static function (callable $call): ?string {
+        try {
+            $call();
+        } catch (Elcreator\aFina\Finance\Refunds\RefundRefusedException $e) {
+            return $e->reason;
+        }
+
+        return null;
+    };
+
+    expect($refused(fn () => $refund('49.90', 'k1')))->toBe('exceeds_refundable')
+        ->and(afinaFinanceMock()->refunds)->toBe([]);
+
+    $refund('29.90', 'k2');
+    // The provider reports the dashboard refund later: Finance has it now, and it is not taken off twice.
+    afinaFinanceDeliver(afinaFinanceBody('evt_dash_ext', 'refund.succeeded', $paymentId, ['refund_id' => 're_dash_1', 'capture_id' => 'cap_' . $order->id, 'amount_minor' => 2000], true), 'live');
+    afinaBridgeWorker()->run(100);
+
+    expect(afinaFinanceMock()->refunds)->toHaveCount(1)
+        ->and((int) DB::table('afina_payments')->where('uuid', $paymentId)->value('refunded_minor'))->toBe(4990)
+        ->and($this->app->make(ManualMoney::class)->refundedOutside(DB::table('afina_payments')->where('uuid', $paymentId)->first()))->toBe([])
+        ->and(DB::table('s_order_payments')->where('order_id', $order->id)->where('kind', 'refund')->count())->toBe(2)
+        ->and($refused(fn () => $refund('0.01', 'k3')))->toBe('exceeds_refundable');
+});
