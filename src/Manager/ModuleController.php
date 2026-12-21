@@ -31,27 +31,31 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'reviews', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'setup', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'reviews', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
         'overview' => [],
+        'setup' => ['environment', 'connection', 'status'],
         'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
-        'documents' => ['order', 'number', 'deadline', 'page'],
+        'documents' => ['order', 'number', 'deadline', 'changed', 'page'],
         'issuers' => ['environment', 'edit', 'order'],
-        'reviews' => ['source', 'code', 'page'],
+        'reviews' => ['source', 'code', 'page', 'case'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
+
+    /** A change on these tabs may settle a finding of the setup checks. */
+    private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
 
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -222,8 +226,23 @@ final class ModuleController
     public function reviewAct(Request $request): HttpResponse
     {
         return $this->change($request, 'reviews', static fn (Operations $o, array $in) => [
-            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]), 'review_acted',
+            $o->reviewAct(self::pick($in, ['source', 'id', 'action', 'reason', 'confirm']) + ['inputs' => $in['inputs'] ?? []]), 'review_acted', null, ['case' => null],
         ]);
+    }
+
+    /** Shows one review with the personal values of both sides, read for this answer only. */
+    public function reviewPersonal(Request $request): HttpResponse
+    {
+        $in = self::pick($request->request->all(), ['source', 'case']);
+        $query = ['tab' => 'reviews'] + $in;
+
+        try {
+            $case = $this->operations()->reviewCase($in, true);
+        } catch (AdminFailure $e) {
+            return $this->page($request, $query, $e);
+        }
+
+        return $this->page($request, $query, data: $case === null ? [] : ['case' => $case]);
     }
 
     /** Every change of the rules for who issues invoices. */
@@ -247,6 +266,12 @@ final class ModuleController
 
             return [$done, 'issuer_plan_cancelled', null, ['environment' => $done['environment']]];
         });
+    }
+
+    /** Runs the setup checks on request; after a change of a setting they run by themselves. */
+    public function setupCheck(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [$o->setupAdmin()->recheck(), 'setup_checked']);
     }
 
     public function issuerAssign(Request $request): HttpResponse
@@ -307,6 +332,8 @@ final class ModuleController
         } catch (AdminFailure $e) {
             return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
         }
+
+        $this->operations()->setupAdmin()->settingChanged();
 
         return self::oauthBack($request, $done['connection'], $done['outcome']);
     }
@@ -385,6 +412,10 @@ final class ModuleController
             return $this->page($request, $query, $e, $request->request->all());
         }
 
+        if (in_array($tab, self::SETTING_TABS, true)) {
+            $this->operations()->setupAdmin()->settingChanged();
+        }
+
         $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);
         $query = array_filter(array_replace($query, $result[3] ?? []), static fn ($v) => $v !== null);
 
@@ -394,8 +425,9 @@ final class ModuleController
     /**
      * @param array<string, mixed> $query
      * @param array<string, mixed> $old the form of a refused change, for a tab that fills it in again
+     * @param array<string, mixed> $data what the tab shows, when it was read already
      */
-    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = []): Response
+    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = [], array $data = []): Response
     {
         $access = Access::current(Access::MANAGER);
 
@@ -408,13 +440,12 @@ final class ModuleController
         $tab = $package?->key ?? (in_array($query['tab'] ?? null, self::TABS, true) ? (string) $query['tab'] : 'overview');
         $filters = self::filters($tab, $query);
         $operations = new Operations(Container::getInstance(), $access);
-        $data = [];
         $packageHtml = null;
 
         try {
             if ($package !== null) {
                 $packageHtml = ($package->render)($filters, $this->ui($request, $tab, $filters));
-            } else {
+            } elseif ($data === []) {
                 $data = (new Tabs($operations))->{$tab}($filters);
             }
         } catch (AdminFailure $e) {

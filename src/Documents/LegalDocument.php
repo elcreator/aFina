@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Documents;
 
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 
 /**
  * A legal document a package issued, as aFina holds it: an invoice delivered through Peppol or KSeF, a
@@ -47,6 +48,7 @@ final readonly class LegalDocument
      * @param array<string, RecipientCheck> $checks the latest discovery and VAT validation, by kind
      * @param string|null $retainUntil the last day it must be kept (Y-m-d), null until a period applies
      * @param string|null $restrictedAt set by an erasure: access restricted, renderings and copies of personal data removed
+     * @param list<ServicePeriod>|null $servicePeriods as the document states them; empty: it has none, null: nobody told
      */
     public function __construct(
         public string $id,
@@ -77,6 +79,7 @@ final readonly class LegalDocument
         public string $createdAt,
         public string $updatedAt,
         public ?string $restrictedAt = null,
+        public ?array $servicePeriods = null,
     ) {
     }
 
@@ -154,6 +157,7 @@ final readonly class LegalDocument
             'format' => $this->format,
             'dates' => $this->dates?->toArray(),
             'totals' => $personal ? $this->totals?->toArray() : self::publicTotals($this->totals),
+            'service_periods' => ServicePeriod::arrays($this->servicePeriods),
             'issued_at' => $this->issuedAt,
             'statuses' => $this->statuses,
             'status_times' => $this->statusTimes,

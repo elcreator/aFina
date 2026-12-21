@@ -99,3 +99,23 @@ it('requires an address once live rules are saved in the manager', function () {
     expect($this->app->make(AddressDuty::class)->check())->toBe('document_issuers.rules')
         ->and($this->app->make(AddressRule::class)->enforced())->toBeTrue();
 });
+
+it('runs every setup check in the container of the service providers, and schedules them once', function () {
+    afinaSchedule($this->app);
+    $this->provider->boot();
+    $scheduled = afinaScheduled($this->app, 'afina:setup:check');
+    expect($scheduled)->toHaveCount(1)->and($scheduled[0]->command)->toEndWith('afina:setup:check --due')->and($scheduled[0]->expression)->toBe('* * * * *')
+        ->and($scheduled[0]->withoutOverlapping)->toBeTrue();
+
+    $health = $this->app->make(Elcreator\aFina\Setup\SetupHealth::class);
+    $health->run('console');
+    $answers = [];
+
+    foreach ($health->rows() as $row) {
+        $answers[$row->check][] = $row->status()->value;
+        expect(array_column(array_map(static fn ($f) => $f->toArray(), $row->result->findings), 'code'))->not->toContain('check_failed')->not->toContain('package_failed');
+    }
+
+    expect(count($answers))->toBe(count($this->app->make(Elcreator\aFina\Setup\SetupChecks::class)->all()))
+        ->and(array_filter($health->rows(), static fn ($row) => $row->stale !== null))->toBe([]);
+});

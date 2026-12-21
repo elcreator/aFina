@@ -9,6 +9,9 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
   24 hours by error code and consumer, and a warning while the encryption key is missing, unreadable or malformed.
   The components list names the optional [hosted transport](transport.md) only while one is enabled.
+- **Setup**: what is missing for the accounting work, per connection and environment, with the person who can settle it,
+  the next step and what goes on meanwhile. Overview shows the numbers. *Check again* needs the permission to
+  manage ([Setup checks](setup-checks.md)).
 - **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
   change by the connector and the end of a rate-limit window still in the future), sync mode and whether
   credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating
@@ -17,7 +20,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   payment methods of the checkout and
   "Add payment method to sCommerce" for each live payment connection.
   Where a package explains a setting, its question opens below the field ([Help beside settings](settings-help.md));
-  aFina's own worked examples are at the top of this tab and of *Mappings*.
+  aFina's own worked examples are at the top of this tab and of *Mappings*, with the
+  [rules by country and registration](guidance.md) that the installed packages know.
 - **Deliveries**: filters by consumer, status, error code and order; the error code and the connector's remedy in
   the manager's language; "Retry" for failed or closed deliveries and "Close without delivery" (confirmed,
   irreversible) for waiting or failed ones. Details show the event in its observe view and the action history.
@@ -41,7 +45,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   stored decision under the same refund key, so the money goes back at most once.
 - **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
   dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
-  tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
+  tab shows how many documents have an overdue deadline. Under "Seen later in the service" it lists edits, voids and
+  deletions packages saw after the issue (filter "Changed after issue"); the issued document stays as it was. "Waive" sets a deadline aside with a reason. With
   `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
   its hash).
 - **Invoicing**: which service issues the invoice of an order when several can: the services, the rules of live and
@@ -54,7 +59,7 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked
   `actions_only` closes only through one of them; `reviews.confirm_all_actions: false` limits the confirmation of decision
   buttons to the ones the source flagged ([Review actions](integration/operator.md#review-actions)). A daily digest (`afina:reviews:digest`, to `operator_email`)
-  counts them; see [Operator reviews](integration/operator.md#operator-reviews).
+  counts them. A difference to the accounting system has a page that compares both sides ([Decisions](reconciliation.md#decisions)); see [Operator reviews](integration/operator.md#operator-reviews).
 - **Consumers**: subscriptions, live pauses (resume), a live lane retrying after errors (shown as *Retrying*, not
   paused) and the history lane (pause, resume), with their history.
 - **sCommerce**: with the sCommerce order adapter, the backfill of existing orders: count, start (confirmed),

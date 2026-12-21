@@ -59,12 +59,24 @@ it('is not touched by a broken config file once it has its own list', function (
     expect($this->issuers->ruleErrors('test'))->toBe([])->and($this->issuers->ruleErrors('live'))->not->toBe([]);
 });
 
-it('takes a list it cannot read as a mistake, not as no list', function () {
+it('takes a list it cannot read as a mistake, not as no list', function (string $stored) {
+    if (afinaOnServer() && !json_validate($stored)) {
+        $this->markTestSkipped('a server json column refuses malformed text');
+    }
+
     AfinaIssuerRules::test(['provider' => 'fakturoid']);
     ($this->save)([['provider' => 'zoho']]);
-    DB::table('afina_document_issuer_rules')->update(['rules' => '{broken']);
+    DB::table('afina_document_issuer_rules')->update(['rules' => $stored]);
 
     expect($this->issuers->preview(afinaIssuerOrder(), 'zoho'))->toMatchObject(['owner' => '', 'code' => 'ISSUER_RULES_INVALID']);
+})->with(['malformed JSON' => '{broken', 'the JSON value null' => 'null', 'a text' => '"broken"']);
+
+it('reads the conditions of a rule in one order, whatever order the database returns them in', function () {
+    $read = static fn (array $match) => IssuerRules::fromConfig(['test' => [['match' => $match, 'provider' => 'zoho']]], 'test', ['zoho'])->rules[0]['match'];
+
+    expect($read(['buyer' => 'business', 'currency' => 'EUR', 'country' => ['SK', 'CZ']]))
+        ->toBe(['country' => ['SK', 'CZ'], 'buyer' => ['business'], 'currency' => ['EUR']])
+        ->and($read([]))->toBe([]);
 });
 
 it('keeps who, when, why and what it was, and refuses a change made from an old list', function () {

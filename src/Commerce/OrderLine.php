@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Commerce;
 
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Elcreator\aFina\Tax\TaxComponent;
 
 final readonly class OrderLine
@@ -17,7 +18,7 @@ final readonly class OrderLine
     public const K51_KEYS = ['gtin'];
 
     /** Present in toArray() only when the source gave them, so a line without them keeps its hash. */
-    public const COMPONENT_KEYS = ['tax_components'];
+    public const COMPONENT_KEYS = ['tax_components', 'service_periods'];
 
     /**
      * Price semantics: `unitPrice` is the price of one unit before any discount, in the line's price mode
@@ -38,6 +39,8 @@ final readonly class OrderLine
      * @param bool $reasonDerived the order does not store the reason and aFina worked it out; such a reason stays out of toArray()
      * @param list<TaxComponent>|null $taxComponents every tax of the whole line as the source stated it, beside the single
      *        rate above; an empty list: none applies, null: the source told nothing about them
+     * @param list<ServicePeriod>|null $servicePeriods the time the line's service is supplied in; an empty list: it has none,
+     *        null: the source told nothing
      */
     public function __construct(
         public string $lineKey,
@@ -65,8 +68,10 @@ final readonly class OrderLine
         public ?string $electronicReason = null,
         public bool $reasonDerived = false,
         public ?array $taxComponents = null,
+        public ?array $servicePeriods = null,
     ) {
         TaxComponent::assertList($taxComponents, $lineTotal->currency);
+        ServicePeriod::assertList($servicePeriods, $lineTotal->currency);
     }
 
     public function withDerivedReason(string $reason): self
@@ -106,6 +111,7 @@ final readonly class OrderLine
             'tax_gross' => $this->taxGross?->toArray(),
             'gtin' => $this->gtin,
         ] + ($this->electronicReason === null || $this->reasonDerived ? [] : ['electronic_reason' => $this->electronicReason])
-            + ($this->taxComponents === null ? [] : ['tax_components' => TaxComponent::arrays($this->taxComponents)]);
+            + ($this->taxComponents === null ? [] : ['tax_components' => TaxComponent::arrays($this->taxComponents)])
+            + ($this->servicePeriods === null ? [] : ['service_periods' => ServicePeriod::arrays($this->servicePeriods)]);
     }
 }

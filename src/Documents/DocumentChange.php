@@ -5,13 +5,14 @@ namespace Elcreator\aFina\Documents;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 
 /**
  * What a package reports about one legal document, for DocumentRegistry::record(). The report is
  * identified by provider, connection, environment and the issuing system's own id (`externalId`);
  * recording it again changes nothing.
  *
- * The content (kind, direction, issuer, jurisdiction, series, number, format, dates, totals, recipient)
+ * The content (kind, direction, issuer, jurisdiction, series, number, format, dates, totals, recipient, service periods)
  * may change while the document is a draft and is frozen once it is issued: a report with other content
  * is refused. Links, files, provider identifiers, deadlines, recipient checks and statuses are added
  * later, never taken away.
@@ -41,6 +42,8 @@ final readonly class DocumentChange
      * @param string $lifecycle draft, issued or cancelled
      * @param list<StatusReport> $statuses reports of the other dimensions (submission, delivery, response, reporting)
      * @param \DateTimeInterface|string|null $issuedAt when it was issued (UTC); the time of recording when issued now
+     * @param list<ServicePeriod>|null $servicePeriods the service periods the document states, each with its line and amount; an
+     *        empty list: it has none, null: the issuing system told nothing. Its dates are never filled in from them
      */
     public function __construct(
         public string $provider,
@@ -65,6 +68,7 @@ final readonly class DocumentChange
         public array $statuses = [],
         \DateTimeInterface|string|null $issuedAt = null,
         public string $direction = LegalDocument::OUTBOUND,
+        public ?array $servicePeriods = null,
     ) {
         $this->connectionId = $connectionId ?? '';
         $this->issuedAt = $issuedAt instanceof \DateTimeInterface ? Timestamp::format($issuedAt) : $issuedAt;
@@ -106,6 +110,12 @@ final readonly class DocumentChange
             $check(!$report instanceof StatusReport || $report->dimension !== DocumentStatus::LIFECYCLE, 'the lifecycle is given as lifecycle, not in statuses');
         }
 
+        try {
+            ServicePeriod::assertList($servicePeriods, $totals?->total->currency);
+        } catch (\InvalidArgumentException $e) {
+            $errors[] = rtrim($e->getMessage(), '.');
+        }
+
         $originals = array_filter($files, static fn ($f) => $f instanceof DocumentFile && $f->role === DocumentFile::ORIGINAL);
         $check(count(array_unique(array_map(static fn (DocumentFile $f) => $f->sha256, $originals))) <= 1, 'a document has one original file');
 
@@ -122,6 +132,15 @@ final readonly class DocumentChange
      */
     public function content(?DocumentTotals $totals = null): array
     {
+        return $this->contentWith($totals ?? $this->totals, $this->servicePeriods);
+    }
+
+    /**
+     * @param list<ServicePeriod>|null $servicePeriods
+     * @return array<string, mixed>
+     */
+    private function contentWith(?DocumentTotals $totals, ?array $servicePeriods): array
+    {
         return self::normalise([
             'kind' => $this->kind,
             'direction' => $this->direction,
@@ -131,8 +150,9 @@ final readonly class DocumentChange
             'number' => $this->number,
             'format' => $this->format ?? LegalDocument::OTHER,
             'dates' => $this->dates?->toArray(),
-            'totals' => ($totals ?? $this->totals)?->toArray(),
+            'totals' => $totals?->toArray(),
             'recipient' => $this->recipient?->toArray(),
+            'service_periods' => ServicePeriod::arrays($servicePeriods),
         ]);
     }
 
@@ -147,8 +167,23 @@ final readonly class DocumentChange
      */
     public function sameBesideTaxDetail(string $hash, ?DocumentTotals $stored): bool
     {
-        return $this->totals !== null && $stored !== null && $this->totals->hasTaxDetail() !== $stored->hasTaxDetail()
-            && Jcs::hash($this->content($this->totals->withTaxDetailOf($stored))) === $hash;
+        return $this->sameBesideDetail($hash, $stored, $this->servicePeriods);
+    }
+
+    /**
+     * The same for the tax detail and the service periods: each may be on one side only, the rest has to be equal.
+     *
+     * @param list<ServicePeriod>|null $storedPeriods
+     */
+    public function sameBesideDetail(string $hash, ?DocumentTotals $stored, ?array $storedPeriods): bool
+    {
+        $tax = $this->totals !== null && $stored !== null && $this->totals->hasTaxDetail() !== $stored->hasTaxDetail();
+        $periods = ($this->servicePeriods === null) !== ($storedPeriods === null);
+
+        return ($tax || $periods) && $hash === Jcs::hash($this->contentWith(
+            $tax ? $this->totals->withTaxDetailOf($stored) : $this->totals,
+            $periods ? $storedPeriods : $this->servicePeriods,
+        ));
     }
 
     /**

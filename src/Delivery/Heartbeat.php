@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\DB;
 /** Liveness of background workers for health checks: one row per worker name, overwritten on every beat. */
 final class Heartbeat
 {
+    /** A worker whose last beat is older than this does not run. */
+    public const STALE_SECONDS = 600;
+
     public function __construct(private ?string $connection = null)
     {
     }

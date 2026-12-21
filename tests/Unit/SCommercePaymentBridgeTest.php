@@ -16,6 +16,8 @@ use Elcreator\aFina\Addresses\AddressRequests;
 use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Addresses\OrderAddressWriter;
 use Elcreator\aFina\Addresses\PaymentAddresses;
+use Elcreator\aFina\Commerce\OrderSources;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\Operations;
 use Elcreator\aFina\Connections\ConnectionChange;
@@ -47,6 +49,7 @@ use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\Payments\PaymentJournal;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
 use Elcreator\aFina\Finance\Refunds\RefundInstruction;
@@ -1481,6 +1484,61 @@ it('turns an order marked paid in sCommerce into one capture with the method of 
         ->and(afinaBridgeLedger($order->id))->toBe([['manual', 'captured', '49.90', 'manual', null]])
         ->and((int) $order->fresh()->payment_status)->toBe(3)
         ->and(DB::table('afina_deliveries')->where('consumer_id', LedgerSubscriber::ID)->pluck('status')->all())->toBe(['succeeded']);
+});
+
+it('tells what the ledger of an order does not show yet: not a capture once it has its row, nor the shop\'s own money', function () {
+    $order = afinaBridgeOrder(cost: '100.00');
+    $ask = static fn (FakeOrder $of) => DB::transaction(static fn () => (new PaymentQueries(sources: app(OrderSources::class)))
+        ->onItsWay(new OrderIdentity('live', 'scommerce', (string) $of->id)));
+    $payment = afinaCheckoutPay(afinaBridgeAdd('live', 'card')['key'], $order)['afina_payment_id'];
+    $opened = $ask($order);
+    afinaFinanceDeliver(afinaFinanceBody('evt_pend', 'payment.captured', $payment, ['capture_id' => 'cap_late', 'amount_minor' => 6000], true), 'live');
+    $captured = $ask($order);
+    afinaBridgeWorker()->run(100);
+    $projected = $ask($order);
+
+    expect($opened->none())->toBeTrue()
+        ->and(array_map(static fn ($c) => [$c->providerRef, $c->amountMinor], $captured->unrecorded))->toBe([['cap_late', 6000]])
+        ->and($projected->unrecorded)->toBe([]);
+
+    // Marked paid by a manager: the shop knew it first.
+    $marked = afinaBridgeOrder();
+    afinaShopScan();
+    afinaShopRow($marked);
+
+    expect(afinaShopCaptures())->toHaveCount(1)
+        ->and($ask($marked)->none())->toBeTrue();
+});
+
+it('knows a capture a package put into the ledger under a key of its own by its fact id', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $order = afinaBridgeOrder(cost: '100.00');
+    $money = DB::transaction(static function () use ($order) {
+        $fact = app(InternalPayments::class)->capture(new InternalCapture('giftcard', 'gift-old', new Money(2500, 'EUR'), 'live', 'final', 'scommerce', (string) $order->id));
+        $ask = static fn () => (new PaymentQueries(sources: app(OrderSources::class)))->onItsWay(new OrderIdentity('live', 'scommerce', (string) $order->id));
+        $before = $ask()->minor('EUR');
+        (new PaymentFlow())->record($order, new LedgerEntry('final', 'captured', 25.0, 'EUR', 'giftcard', 'gift-old', null, ['afina_fact_id' => $fact->factId]));
+
+        return [$before, $ask()->minor('EUR')];
+    });
+
+    expect($money)->toBe([2500, 0]);
+});
+
+it('shows a gift card paid before to the next card only through the ledger', function () {
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $order = afinaBridgeOrder(cost: '100.00');
+    $queries = new PaymentQueries(sources: $this->app->make(OrderSources::class));
+    $card = static fn (string $ref) => DB::transaction(static function () use ($order, $queries, $ref) {
+        $money = $queries->onItsWay(new OrderIdentity('live', 'scommerce', (string) $order->id));
+        app(InternalPayments::class)->capture(new InternalCapture('giftcard', $ref, new Money(2500, 'EUR'), 'live', 'final', 'scommerce', (string) $order->id));
+        (new PaymentFlow())->record($order, new LedgerEntry('final', 'captured', 25.0, 'EUR', 'giftcard-live', $ref, null, ['environment' => 'live']));
+
+        return [$money->none(), (new PaymentFlow())->summary($order)->capturedMinor];
+    });
+
+    expect($card('gift-1'))->toBe([true, 2500])
+        ->and($card('gift-2'))->toBe([true, 5000]);
 });
 
 it('takes the method sCommerce names, and never an aFina one', function (?string $method, string $provider, string $expected) {

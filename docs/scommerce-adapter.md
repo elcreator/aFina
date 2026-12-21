@@ -109,6 +109,10 @@ or `"8.5"`.
   `payable_total` and `tax_rounding`: several taxes per line, in the shape of `TaxComponent::toArray()` ([Taxes](taxes.md)).
   They are in the snapshot only when the order stores them. sCommerce does not keep them yet: its tax event drops keys
   it does not know. A stored component that cannot be read stays in the list as an unknown tax.
+- `service_periods` on a line: the time its service is supplied in, in the shape of `ServicePeriod::toArray()` ([Service
+  periods](service-periods.md)). They are in the snapshot only when the order stores them, and are not made up from other
+  keys such as `period_start`. One that cannot be read stays in the list as an unknown period. The package that writes the
+  order puts them on the line: sCommerce's tax event keeps them there, but takes none from a listener.
 - On each line `gtin`: the product's `gtin` (or `ean`) with spaces and hyphens removed, kept only as 8, 12, 13 or 14
   digits, else `null`.
 - `shipping_method`: `{code, name, tax_code}` from `delivery_info` (`method` is the code; `method_name` or `title`

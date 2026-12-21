@@ -10,6 +10,67 @@
   plan that could not be applied wait with `ISSUER_RULES_PLAN_OPEN`. Rules stored before keep their meaning; their first
   version is recorded when they are next read. Upgrade note: run the migrations (two new columns). See
   [Preview, plan and take back](docs/document-issuers.md#preview-plan-and-take-back).
+- Added: provider settlements. A payment package can report with `Settlement\SettlementSource` what moved its account at the
+  provider: charges, refunds, fees, chargebacks, reserves, conversions and payouts. aFina records each movement once, keeps
+  every correction, and checks per balance and currency that the opening balance and the movements make the closing one, to
+  the cent. Unknown fees are never zero. What does not fit, is missing or was read in part waits in the Reviews tab
+  (*Settlements of payment providers*). Nothing becomes a payment or an event. No package reports settlements yet. See
+  [Provider settlements](docs/settlements.md).
+  Upgrade note: run the migrations (five new tables).
+- Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
+  documents again can record with `DocumentRegistry::observe()` that one was edited, voided, deleted, given another file or
+  followed by another document in its service, with source, time and evidence. The issued record and its files stay as issued, no
+  event is published and nothing issues a new document. The Documents tab shows the observations, filters by *Changed after
+  issue*, and says when aFina holds no original file or a stored file is missing on the disk. `afina.document.list` gives them too, without persons and reasons.
+  Optional: packages that do not call it work as before. Upgrade note: run the migrations (one new table).
+- Added: decisions of packages on [differences to the accounting system](docs/reconciliation.md#decisions-of-a-package). A
+  reconciliation source that implements `OffersDecisions` adds its own actions, links, a deadline and what follows to each
+  review. An action is a note, an agreement, or a decision its own export may write for; taking one writes nothing. An
+  action may need one more permission, such as `afina_refund`. A page compares both sides with the agreed pair, line by
+  line, with the history; personal values are read on request for managers with `afina_documents_view`.
+  A difference is accepted only after both sides were read again and are as shown. The id of such a review changes with
+  its entity, so a page opened before, and a form sent twice, are refused. Sources without the interface need no change.
+- Added: `PaymentQueries::onItsWay()` tells a package that is about to take other money for an order (a gift card) what is
+  already coming: payments the customer submitted and captures the shop's ledger does not show yet, with their ids and
+  sum. It locks the order's money until the caller's transaction ends, and everything that records a submitted or
+  captured payment takes the same lock, so neither can miss the other. What aFina cannot tell is unknown, never zero. See
+  [Money of an order on its way](docs/finance.md#money-of-an-order-on-its-way). Upgrade note: run the migrations (one new
+  table). A shop adapter other than sCommerce registers `Commerce\CaptureRecordsInterface`, otherwise it stays unknown
+  which captures its shop has recorded.
+- Fixed: on MySQL, attaching a reference again with the same metadata raised its revision, because MySQL returns the keys
+  of a JSON object in its own order. Only metadata that differs does now, on every database.
+- Fixed: the conditions of an invoicing rule are read in one order on every database. On MySQL a rule saved again without
+  a change could count as a changed one. When an order lacks several values a rule asks for, the one named first is now
+  the first in the order of the form, not of the configuration file.
+- Fixed: on MySQL a reconciliation run read an entity again when its last check was in the same millisecond.
+- Added: [setup checks](docs/setup-checks.md). The new Setup tab shows per connection and environment what is missing for
+  the accounting work: expired or missing permissions, invoices no service or more than one may issue, mappings without a value,
+  refunds that are not recorded, runs that stopped and decisions nobody has taken. Each finding says what it affects,
+  whether that goes on, who can settle it and the next step. Passed, needs attention, blocked, unknown and not
+  applicable are kept apart; a check that fails or is out of date is unknown. The checks run after a change, on
+  schedule (`afina:setup:check`) and on request, call no service and stop no sale, payment or delivery. Packages describe
+  their setup with `Setup\SetupChecks::describe()`; until they do, those answers are unknown.
+  Upgrade note: run the migrations (one new table), then test each connection once: earlier tests do not say which
+  settings they used, so these connections are unknown until then.
+- Added: [service periods](docs/service-periods.md). An order line, a document and the paid invoice of a subscription can say
+  for which time a service is sold: ids of the subscription, billing period and interval, start and end as stated, time
+  zone, the part of the amount and how it was prorated (`ServicePeriods\ServicePeriod`). Unknown dates stay unknown and
+  are never taken from the invoice or the payment. Upgrades, cancellations and credits are entries against the original
+  period, which is not rewritten. `ServicePeriods\ServicePeriodRegistry` keeps each of them once, with or without a shop,
+  `ServicePeriods\ServicePeriodSupport` lets a connector name what it cannot pass on, and
+  `afina:service-periods:export` writes them as CSV for the accountant. The *Documents* tab shows those of a document. aFina
+  spreads no amount and makes no recognition entry. Optional: payloads, fingerprints and content hashes without them do
+  not change. `SubscriptionInvoicePaid` has the new optional member `service_periods`.
+  Upgrade note: run the migrations (one new table, one new column of `afina_documents`).
+- Added: [guidance by country and registration](docs/guidance.md) beside settings. A package can put a provision,
+  what the software does and a made-up example beside a setting, in versions with first and last day, sources, limits, a question for
+  the accountant and the day to read the sources again. aFina ships the dates of invoices and corrections for VAT payers
+  in Slovakia (with the changes of 1 January 2027 and 1 July 2030) and in the Czech Republic. No accountant or tax
+  adviser has reviewed these texts, and the manager says so next to them. The owner states the registrations in
+  `guidance.registrations`; nothing is concluded from a language, a currency or a country alone. A case that is not
+  covered, overlaps, is out of its days or overdue is explained and goes to the accountant. Old versions stay available by
+  `id@version`. Reading guidance changes no setting and calls no service. The declaration `afina` (revision 2) lists the
+  provisions as requirements. For packages: `SettingHelp` takes `topics`, and `Guidance\GuidanceLibrary` their records.
 - Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
   (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
   incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the
