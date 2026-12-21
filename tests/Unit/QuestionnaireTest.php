@@ -234,6 +234,17 @@ it('stores a submission sent twice once', function () {
         ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $first['answer'], 'reason' => 'ok']))->error)->toBe('invalid');
 });
 
+it('shows the recipient their newest answer to a question when they read the request again', function () {
+    $id = ($this->shared)();
+    $answer = ['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the orders.', 'value' => 'orders'];
+    ($this->accountant)()->answer($answer);
+    $newest = ($this->accountant)()->answer(['explanation' => 'Book the invoices.', 'value' => 'invoices'] + $answer);
+    $mine = ($this->accountant)()->open(['id' => $id])['answers'][AFINA_Q_MODE];
+
+    expect($mine['answer'])->toBe($newest['answer'])->and($mine['explanation'])->toBe('Book the invoices.')->and($mine['proposed'])->toBe('invoices')
+        ->and($mine['status'])->toBe('submitted');
+});
+
 it('takes a shared request away while the owner edits it and outdates only answers to changed questions', function () {
     $id = ($this->shared)([AFINA_Q_GIFT]);
     $kept = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax is due when the card is used.']);

@@ -281,8 +281,9 @@ final class Questionnaires
         $mine = [];
 
         foreach ($this->answers($id) as $answer) {
+            // The answers come newest first: an older one never replaces the current submission.
             if ($answer['source'] === self::ACCOUNTANT && $answer['revision'] === (int) $row->revision) {
-                $mine[$answer['subject']] = ['answer' => $answer['id'], 'status' => $answer['status'], 'explanation' => $answer['explanation'],
+                $mine[$answer['subject']] ??= ['answer' => $answer['id'], 'status' => $answer['status'], 'explanation' => $answer['explanation'],
                     'proposed' => $answer['proposed'], 'answered_on' => $answer['answered_on']];
             }
         }
