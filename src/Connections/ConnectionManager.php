@@ -367,8 +367,11 @@ final class ConnectionManager
         }
 
         $this->replaceCredentials($connection, $credentials, $expectedRevision);
+        $saved = $this->test($id, $actorId);
+        // Work parked under the old credentials is due now, as after update().
+        $this->wakeParked($saved->connection, 'connection_updated');
 
-        return $this->test($id, $actorId);
+        return $saved;
     }
 
     /**
