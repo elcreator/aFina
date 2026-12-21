@@ -61,6 +61,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 
 ### Operator
 - [Manager module](docs/manager.md): overview, deliveries, mappings, payments and retries without a console.
+- [Setup checks](docs/setup-checks.md): what is missing for the accounting work, who can settle it and what goes on meanwhile.
 - [AI agents (MCP)](docs/mcp.md): the same actions as tools for an agent, with scoped tokens.
 - [Permissions](docs/permissions.md): view, manage, refund and capture are separate.
 - [Optional transport](docs/transport.md): a signed hosted transport; local direct mode needs none.

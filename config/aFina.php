@@ -204,6 +204,18 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // The checks of the accounting setup (the Setup tab, afina:setup:check). They read this site's data only.
+    'setup' => [
+        // The scheduler runs them after a setting changed, and at least this often.
+        'every_minutes' => 15,
+        // Older answers are shown as unknown.
+        'outdated_minutes' => 60,
+        // How long a check of a connection or of its permissions by the service is relied on.
+        'evidence_days' => 30,
+        // Deliveries due for longer than this and not tried count as late.
+        'late_minutes' => 60,
+    ],
+
     // Exchange-rate evidence that packages record with Fx\FxRegistry.
     'fx' => [
         // Minor units a converted amount may differ from its rate, or a reported difference from the calculated one,

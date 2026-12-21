@@ -9,6 +9,9 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   its own, `afina:jobs:drain` runs from the CMS scheduler), the queue, paused consumers and failures of the last
   24 hours by error code and consumer, and a warning while the encryption key is missing, unreadable or malformed.
   The components list names the optional [hosted transport](transport.md) only while one is enabled.
+- **Setup**: what is missing for the accounting work, per connection and environment, with the person who can settle it,
+  the next step and what goes on meanwhile. Overview shows the numbers. *Check again* needs the permission to
+  manage ([Setup checks](setup-checks.md)).
 - **Connections**: provider, environment, status (with the last check's reason, the reason and time of its last
   change by the connector and the end of a rate-limit window still in the future), sync mode and whether
   credentials are present, never the credentials or settings. *Add connection* and *Edit* (see **Creating

@@ -355,6 +355,7 @@ class aFinaServiceProvider extends ServiceProvider
             addressRequests: $app->make(Addresses\AddressRequests::class),
         ));
         $this->registerAddresses();
+        Setup\SetupServices::register($this->app);
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(IssuerReviews::KEY) === null
             && $sources->add(new IssuerReviews($app->make(DocumentIssuers::class), $app->make(IssuerRegistry::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
@@ -470,13 +471,14 @@ class aFinaServiceProvider extends ServiceProvider
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
-            Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
+            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
             Console\SettingsActivateCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::everyMinute($this->app, 'afina:settings:activate');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
         Schedules::everyMinute($this->app, 'afina:documents:issuers');
+        Schedules::everyMinute($this->app, 'afina:setup:check --due');
         Schedules::every($this->app, 'afina:webhooks:purge-bodies', 60);
         Schedules::daily($this->app, 'afina:reviews:digest', (string) $this->app['config']->get('cms.settings.' . self::NAME . '.reviews.digest_at', '08:00'));
 

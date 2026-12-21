@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [setup checks](docs/setup-checks.md). The new Setup tab shows per connection and environment what is missing for
+  the accounting work: expired or missing permissions, invoices no service or more than one may issue, mappings without a value,
+  refunds that are not recorded, runs that stopped and decisions nobody has taken. Each finding says what it affects,
+  whether that goes on, who can settle it and the next step. Passed, needs attention, blocked, unknown and not
+  applicable are kept apart; a check that fails or is out of date is unknown. The checks run after a change, on
+  schedule (`afina:setup:check`) and on request, call no service and stop no sale, payment or delivery. Packages describe
+  their setup with `Setup\SetupChecks::describe()`; until they do, those answers are unknown.
+  Upgrade note: run the migrations (one new table), then test each connection once: earlier tests do not say which
+  settings they used, so these connections are unknown until then.
 - Added: [service periods](docs/service-periods.md). An order line, a document and the paid invoice of a subscription can say
   for which time a service is sold: ids of the subscription, billing period and interval, start and end as stated, time
   zone, the part of the amount and how it was prorated (`ServicePeriods\ServicePeriod`). Unknown dates stay unknown and

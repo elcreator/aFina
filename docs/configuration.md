@@ -194,6 +194,17 @@ that has to issue by law goes before them.
 
 The service of a single order is chosen in the manager (Reviews tab, or Invoicing once it has one) or with `afina:documents:issuer`.
 
+## Setup checks
+
+See [Setup checks](setup-checks.md).
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `setup.every_minutes` | config file | `15` | How often the checks run while no setting changes. After a change they run within a minute. |
+| `setup.outdated_minutes` | config file | `60` | An answer older than this is shown as out of date, and "passed" as unknown. |
+| `setup.evidence_days` | config file | `30` | How long a successful test of a connection, or a list of its permissions, is relied on. |
+| `setup.late_minutes` | config file | `60` | Deliveries that are due for longer than this and were not tried count as late. |
+
 ## Reviews
 
 | Option | Where | Default | What it does |
