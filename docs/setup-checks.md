@@ -103,7 +103,7 @@ The owner can put open decisions of one connection to a named accountant (`Advic
 `Operations::questionnaireAdmin()`), without sharing the shop's administration:
 
 1. **Draft.** Choose decisions that the professional review lists for the connection, the accountant's manager account
-   and their name, and optionally the date the decision is meant to apply from with the business time zone. Anything
+   (not the owner's own) and their name, and optionally the date the decision is meant to apply from with the business time zone. Anything
    else (another setting, another connection or business, a question that is not open) is refused.
 2. **Preview and share.** The preview is exactly what the accountant will see: the question, its help, the choices and
    worked examples of the setting, and its current value with secrets masked. It carries no credentials, related settings,

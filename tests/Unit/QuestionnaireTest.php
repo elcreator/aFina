@@ -118,6 +118,8 @@ it('drafts only open questions of the connection named, never another setting, b
     expect(($this->refused)(fn () => $draft(['connection:fakeerp.base_url']))->error)->toBe('not_found')
         ->and(($this->refused)(fn () => $draft(['connection:fakeerp.api_key']))->error)->toBe('not_found')
         ->and(($this->refused)(fn () => $draft([]))->error)->toBe('invalid')
+        ->and(($this->refused)(fn () => ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_OWNER, 'recipient' => 'Artur K',
+            'subjects' => [AFINA_Q_MODE]]))->extra['errors'])->toHaveKey('recipient_user_id')
         ->and(($this->refused)(fn () => ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'my accountant',
             'subjects' => [AFINA_Q_MODE]]))->error)->toBe('invalid');
 

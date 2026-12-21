@@ -25,6 +25,11 @@ final class QuestionnaireAdmin
     {
         $this->manage(true);
 
+        // An answer of one's own would pass for an accountant's.
+        if ((int) ($a['recipient_user_id'] ?? 0) === $this->access->userId) {
+            throw AdminFailure::invalid('recipient_user_id', 'Ask the accountant through their own manager account, not yours.');
+        }
+
         return ['id' => $this->guard(fn (Questionnaires $q) => $q->draft(self::text($a, 'connection', 36), (int) ($a['recipient_user_id'] ?? 0), self::text($a, 'recipient', 191),
             self::subjects($a), $this->access->actorId(), self::text($a, 'effective_on', 10) ?: null, self::text($a, 'time_zone', 64) ?: null))];
     }
