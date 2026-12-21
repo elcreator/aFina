@@ -5,7 +5,7 @@
 @forelse($advice['rows'] as $a)
     <section class="af-panel" data-advice="{{ $a['subject'] }}" data-advice-state="{{ $a['state'] }}">
         <h3 style="margin-top:0"><span class="af-badge {{ $a['state'] === 'due' ? 'is-warn' : '' }}">{{ $ui->t('ui_advice_state_' . $a['state']) }}</span> {{ $a['topic'] }}</h3>
-        <p class="af-small af-muted">{{ $a['title'] !== '' ? $a['title'] . ' · ' : '' }}{{ $ui->t($a['open'] ? 'ui_advice_open' : 'ui_advice_not_open') }}</p>
+        <p class="af-small af-muted">{{ $a['title'] !== '' ? $a['title'] . ' · ' : '' }}{{ $ui->t($a['open'] === null ? 'ui_advice_open_unknown' : ($a['open'] ? 'ui_advice_open' : 'ui_advice_not_open')) }}</p>
         <ul style="margin:.3rem 0">
             @if($a['recorded_at'] === null)
                 <li>{{ $ui->t('ui_advice_unverified') }}</li>

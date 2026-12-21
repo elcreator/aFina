@@ -14,7 +14,7 @@ final readonly class AdviceRow
 
     /**
      * @param string $subject the setting id
-     * @param bool $open whether a setup check still lists the decision as open
+     * @param ?bool $open whether a setup check still lists the decision as open; null when the checks are not known
      * @param array<string, string> $topicParams for the placeholders of the topic
      * @param ?AdviceState $recorded the state of the statement before it fell due; null while there is none
      * @param ?string $due DUE_DATE or DUE_CHANGED while the state is `due`
@@ -26,7 +26,7 @@ final readonly class AdviceRow
         public string $topic,
         public SetupRole $role,
         public AdviceState $state,
-        public bool $open,
+        public ?bool $open,
         public ?AdviceState $recorded = null,
         public ?string $due = null,
         public ?string $on = null,

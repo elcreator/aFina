@@ -34,6 +34,7 @@ final class AdviceBoard
         $notes = $this->app->bound(AdviceNotes::class) ? $this->app->make(AdviceNotes::class) : new AdviceNotes();
         $standing = $notes->standing();
         $questions = $this->questions();
+        $known = null;
         $rows = [];
 
         foreach ($questions as $key => $question) {
@@ -52,7 +53,8 @@ final class AdviceBoard
                 $question['topic'] ?? (string) $note->topic,
                 $question['role'] ?? (SetupRole::tryFrom((string) $note->role) ?? SetupRole::ACCOUNTANT),
                 $due === null ? $state : AdviceState::DUE,
-                $question !== null,
+                // A decision the checks do not list is closed only when the decisions checks are known.
+                $question !== null ? true : (($known ??= $this->known()) ? false : null),
                 $due === null ? null : $state,
                 $due,
                 $note->on_date === null ? null : (string) $note->on_date,
@@ -124,7 +126,19 @@ final class AdviceBoard
 
         $rows = $this->app->make(SetupHealth::class)->rows();
 
-        return $rows !== [] && array_filter($rows, static fn ($row) => $row->check === 'decisions' && $row->status() === SetupStatus::UNKNOWN) === [];
+        return $rows !== [] && array_filter($rows, static fn ($row) => $row->check === 'decisions' && ($row->status() === SetupStatus::UNKNOWN || self::beforeSubjects($row))) === [];
+    }
+
+    /** A decisions result stored before findings carried a subject lists decisions this board cannot read until the checks run again. */
+    private static function beforeSubjects(object $row): bool
+    {
+        foreach ($row->result->findings as $finding) {
+            if ($finding->subject === '' && in_array($finding->code, ['decision_open', 'setting_open'], true) && in_array($finding->who, self::ADVISERS, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return array<string, array{subject: string, connection: string, topic: string, params: array<string, string>, role: SetupRole}> by scope key */
