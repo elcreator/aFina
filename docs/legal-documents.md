@@ -116,7 +116,9 @@ any order. aFina keeps what a correction changes apart from the money that settl
 - **Unknown stays unknown.** An original with only a total is checked in total; a tax-only correction of it cannot be
   checked and is refused (`remaining_unknown`). A credit note recorded without a correction counts from its own VAT
   breakdown; a correcting document whose direction or amounts cannot be told makes what is left unknown, and a credit is
-  then refused until a person looks.
+  then refused until a person looks. So does a document the service shows [following the original](#after-issue) that
+  aFina holds neither as a document nor as a correction of that key, until it is recorded (by the external route when no
+  package can). Lines that differ from what the correcting credit note says are refused (`document_mismatch`).
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
   or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
   keeps, or the payment of a debit. A refund settles at most its own amount, across all corrections; one that fails no
@@ -127,11 +129,13 @@ any order. aFina keeps what a correction changes apart from the money that settl
   the issuer's code when its API cannot issue it, so a manager issues it outside and records it with evidence),
   `settlement_due` (a credit not refunded, applied or kept yet), `payment_due` (a debit not paid), `correction_due` (money
   went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose
-  settlement cannot be tracked) and `review` (a correction whose effect is unknown, or remaining amounts below zero).
+  settlement cannot be tracked) and `review` (a correction whose effect is unknown, one the service shows that aFina does
+  not hold, a correction whose correcting document was cancelled later and still counts, or remaining amounts below zero).
 
 Not covered yet: the Documents tab, agents and events do not show corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never
-converted.
+converted; treatments are VAT rate and category only, so other [tax components](taxes.md) are not corrected apart; the
+external route takes any actor, so the manager action that checks a permission for it is still to come.
 
 ## Deadlines
 
