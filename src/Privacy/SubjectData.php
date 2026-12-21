@@ -718,6 +718,9 @@ final class SubjectData
         $only($db->table('afina_document_statuses')->where('document_id', $document['id']), 'statuses')->update(['reason' => null, 'actor' => null]);
         $scope === null ? DeadlineStore::forget($db, (int) $document['id'])
             : (DeadlineStore::installed($db) && $only($db->table(DeadlineStore::TABLE)->where('document_id', $document['id']), 'deadlines')->update(['waive_reason' => null]));
+        // What a person wrote about its duties (ref = document id, kind and end) is personal data like a waiver's reason.
+        ($scope === null || ($scope['deadlines'] ?? []) !== []) && $db->getSchemaBuilder()->hasTable('afina_obligation_marks')
+            && $db->table('afina_obligation_marks')->where('source', 'deadlines')->where('ref', 'like', $document['uuid'] . ':%')->update(['reason' => null, 'evidence' => null, 'reopen_reason' => null]);
         ObservationStore::installed($db) && $only($db->table(ObservationStore::TABLE)->where('document_id', $document['id']), 'observations')->update(['reason' => null, 'actor' => null]);
         $visuals = $only($db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'), 'files')->get();
         $removed = [];

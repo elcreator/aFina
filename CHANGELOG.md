@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: [Obligations](docs/obligations.md), a tab and three agent tools (`afina.obligation.list`, `.fulfil`, `.reopen`) that show
+  what still has to happen on the accounting side, apart from whether an event was delivered. A duty is due, overdue,
+  blocked, skipped, unknown, done by hand or verified, with where it comes from and when its source last looked. The
+  kernel reports document deadlines (by the clock, in the deadline's own time zone), linked entities not read back from
+  the accounting service, work a connection cannot do as it is set up (an export switched off, a missing permission) and
+  every open review; a package adds its own with `ObligationSource`. The lists are paged per source and scoped by legal
+  entity, connection, order and period; amounts need `afina_documents_view`. A person can record that a duty was done by
+  hand with a reason and evidence; that writes nothing to any service. The review digest also reminds about overdue,
+  blocked, skipped and unknown obligations, each once per `reviews.overdue_days`. Upgrade note: run the migrations (one
+  new table); new option `obligations.poll_stale_days`.
 - Added: the manager has a *Setting history* tab and the agent tools `afina.setting.preview`, `.apply`, `.plan`,
   `.cancel`, `.revert` and `.history` (all `afina_manage`, the history included). The connection settings form and the
   mapping forms show a preview of what changes and who is affected before they save, and can plan the change for a

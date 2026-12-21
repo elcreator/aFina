@@ -197,6 +197,7 @@ mapping so its deliveries run again, use `afina.mapping.save`. Never put a secre
 | `afina.mapping.list` | read | `connection`* |
 | `afina.payment.list` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
 | `afina.review.list` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
+| `afina.obligation.list` | read | `source`, `state` (outstanding by default, `all` or one state), `entity`, `connection`, `environment`, `order`, `period` (YYYY-MM), `code`, `page` (what still has to happen on the accounting side; delivery success is not an outcome; `unscoped` names the sources a filter left out; a `failed` source is unknown, not zero) |
 | `afina.refund_request.list` | read | `status`, `payment`, `page`, `limit` |
 | `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `changed` (seen changed after issue), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operation.list` | read | none |
@@ -222,6 +223,8 @@ mapping so its deliveries run again, use `afina.mapping.save`. Never put a secre
 | `afina.refund_request.approve` | destructive, money | `request`*, `amount_minor`, `reason`, `confirm`* (`afina_refund`) |
 | `afina.refund_request.reject` | destructive | `request`*, `reason`*, `confirm`* (`afina_refund`) |
 | `afina.review.act` | destructive | `source`*, `id`*, `action`* (one of the review's `actions`), `inputs` (object by key, when the action lists `inputs`: ask the owner for each value, never guess), `reason` (optional; never invent one), `confirm`* (`afina_manage`) |
+| `afina.obligation.fulfil` | write | `source`*, `ref`* (as listed), `reason` and `evidence` (optional; ask the owner for both, never invent one), `confirm`* (`afina_manage`; records a statement, sends nothing and cannot authorize a refund or a document) |
+| `afina.obligation.reopen` | write | `source`*, `ref`*, `reason` (optional), `confirm`* (`afina_manage`) |
 | `afina.mapping.delete` | destructive | `connection`*, `domain`*, `key`*, `source`, `expected_revision`*, `reason`*, `confirm`* |
 | `afina.scommerce.backfill.run` | destructive | `from`, `to`, `status`, `ids`, `dry_run`, `cancel`, `reason`*, `confirm`* (not for `dry_run`; sCommerce only) |
 | `afina.subject.find` | personal data | `local`, `external`, `provider` (off by default) |

@@ -46,6 +46,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Guidance by country and registration](docs/guidance.md): dates of invoices and corrections for Slovak and Czech VAT payers, with sources, beside the settings. Nobody has reviewed these texts yet.
 - [An address for every order](docs/scommerce-adapter.md#the-address-every-order-needs): the checkout, payments and invoices ask for the payer's country and address, also for digital goods.
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
+- [Obligations](docs/obligations.md): what still has to happen on the accounting side, apart from what was delivered.
 - [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
 - [Provider settlements](docs/settlements.md): fees, refunds, chargebacks, reserves, conversions and payouts against the provider's balance, to the cent.
 - [Reconciliation](docs/reconciliation.md): what an accountant changed in the service is found, kept and decided by a person, never overwritten.

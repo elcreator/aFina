@@ -41,7 +41,7 @@
 
     <nav class="af-tabs" aria-label="{{ $ui->t('module_name') }}">
         @foreach(\Elcreator\aFina\Manager\ModuleController::TABS as $name)
-            <a class="af-tab" href="{{ $ui->url(['tab' => $name]) }}" @if($name === $tab) aria-current="page" @endif>{{ $ui->t('tab_' . $name) }}@if($badges[$name] ?? 0) <span class="af-badge is-bad" title="{{ $ui->t('ui_tab_badge_' . $name, ['n' => $badges[$name]]) }}">{{ $badges[$name] }}</span>@endif</a>
+            <a class="af-tab" href="{{ $ui->url(['tab' => $name]) }}" @if($name === $tab) aria-current="page" @endif>{{ $ui->t('tab_' . $name) }}@if($badges[$name] ?? 0) <span class="af-badge is-bad" title="{{ $badges[$name] === '?' ? $ui->t('ui_tab_badge_unknown') : $ui->t('ui_tab_badge_' . $name, ['n' => $badges[$name]]) }}">{{ $badges[$name] }}</span>@endif</a>
         @endforeach
         @foreach($packageTabs ?? [] as $extra)
             <a class="af-tab" href="{{ $ui->url(['tab' => $extra->key]) }}" @if($extra->key === $tab) aria-current="page" @endif>{{ $ui->label($extra->label) }}</a>

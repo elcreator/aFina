@@ -23,6 +23,10 @@ as `overflow`, with a `next` cursor to page on. The row content is never include
 and without `--force`) print or return the list, the admin and MCP subject tools return it, and each erasure keeps it
 in `afina_erasures.needs_review`.
 
+What a person wrote when they recorded an [obligation](obligations.md) as done by hand (`afina_obligation_marks`: reason,
+evidence, reason to reopen) is blanked for the deadlines of a document that an erasure restricts. The statements about
+other sources have no subject to follow and need none of it.
+
 Reviewing the rows:
 
 - `afina:subject:review --local=customer:42 --location=webhook_receipts [--after=<next>] [--limit=200]` pages through

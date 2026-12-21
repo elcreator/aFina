@@ -73,6 +73,10 @@ use Elcreator\aFina\SCommerce\InvalidOrderBackfillFilter;
 use Elcreator\aFina\SCommerce\OrderBackfillException;
 use Elcreator\aFina\SCommerce\OrderBackfillFilter;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
+use Elcreator\aFina\Obligations\ObligationException;
+use Elcreator\aFina\Obligations\ObligationScope;
+use Elcreator\aFina\Obligations\ObligationState;
+use Elcreator\aFina\Obligations\Obligations;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewItem;
@@ -430,6 +434,167 @@ final class Operations
             'can_reveal' => $case->hasPersonal && $this->access->can(Permissions::DOCUMENTS),
             'confirm_all_actions' => $this->confirmAllReviewActions(),
         ];
+    }
+
+    /**
+     * What still has to happen on the accounting side, by source: the duties (deadlines, reads of the accounting service,
+     * settings that switch an export off, open reviews and what packages add) with their state, scoped by `entity` (legal
+     * entity), `connection`, `environment`, `order`, `period` (YYYY-MM), `code`, `state` (outstanding by default, all, or one state), one
+     * `source` and a `page`. A source that cannot apply a filter is left out and named in `unscoped`. Amounts need
+     * afina_documents_view. Who fulfilled a duty by hand, and what they wrote, is for the manager pages with afina_manage. No customer data.
+     *
+     * @param array<string, mixed> $a
+     * @return array<string, mixed>
+     */
+    public function obligations(array $a): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $filters = [];
+
+        foreach (ObligationScope::FILTERS as $name) {
+            if (($value = $this->text($a, $name, 191)) !== '') {
+                $filters[$name] = $value;
+            }
+        }
+
+        $only = $this->text($a, 'source', 64);
+        $service = $this->obligationService();
+        $keys = array_keys($service->sources());
+
+        if ($only !== '' && !in_array($only, $keys, true)) {
+            throw AdminFailure::invalid('source', 'Unknown obligation source "' . SecretMask::redact($only, 64) . '"; known: ' . implode(', ', $keys) . '.');
+        }
+
+        try {
+            $state = $this->text($a, 'state', 24);
+            $scope = new ObligationScope($filters, $state === '' ? ObligationState::FILTER_OUTSTANDING : ($state === 'all' ? null : $state), $this->access->can(Permissions::DOCUMENTS));
+        } catch (\InvalidArgumentException $e) {
+            throw AdminFailure::invalid('filter', $e->getMessage());
+        }
+
+        $page = $this->int($a, 'page', 1, 1, 100000);
+        $read = $service->read($scope, $page, $only === '' ? null : $only);
+        $written = $this->access->can(Permissions::MANAGE);
+        // What people wrote stays on the manager pages, as the reasons of document statuses do.
+        $text = $written && $this->access->channel === Access::MANAGER;
+
+        foreach ($read['sources'] as &$source) {
+            foreach ($source['items'] as &$item) {
+                isset($item['manual']) && !$text && $item['manual'] = ['at' => $item['manual']['at']];
+                // The evidence a source reports is free text, as restricted as the reasons of document statuses.
+                !$text && $item['evidence'] = null;
+            }
+        }
+
+        unset($source, $item);
+
+        return $read + ['page' => $page, 'state' => $scope->state, 'choices' => $service->choices(), 'states' => ObligationState::ALL, 'can_see_amounts' => $scope->amounts, 'can_fulfil' => $written];
+    }
+
+    /** The obligations for an agent, which cannot resolve translation keys: titles, origins, remedies and link labels come as text. */
+    public function obligationsForAgent(array $a): array
+    {
+        $result = $this->obligations($a);
+
+        foreach ($result['sources'] as &$source) {
+            $source['label'] = $this->translated($source['label'], [], $source['label']);
+
+            foreach ($source['items'] as &$item) {
+                $item['title'] = $this->translated($item['title'], $item['title_params'], $item['title']);
+
+                foreach (['origin', 'remedy'] as $field) {
+                    $item[$field] = $this->translated($item[$field], [], $item[$field]);
+                }
+
+                foreach ($item['links'] as $i => $link) {
+                    $item['links'][$i]['label'] = $this->translated($link['label'], [], $link['label']);
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Duties that still wait, for a badge: every source, no filters. `failed` is true when a source could not be read,
+     * so the count is not the whole.
+     *
+     * @return array{count: int, failed: bool}
+     */
+    public function obligationCount(): array
+    {
+        $this->access->require(Permissions::VIEW);
+        $read = $this->obligationService()->outstanding();
+
+        return ['count' => $read['count'], 'failed' => $read['failed'] !== []];
+    }
+
+    /**
+     * Records that a person did an outstanding duty by hand. It writes nothing to any service, closes nothing in the source
+     * and cannot authorize a money movement or a document. The manager gives a reason and the evidence (a document number, a
+     * link, the accountant's note) and confirms; an agent passes confirm=true and may omit either when the owner said to skip
+     * it, which is stored as none.
+     *
+     * @param array<string, mixed> $a source, ref (as listed), reason, evidence, confirm
+     */
+    public function obligationFulfil(array $a, bool $agent = false): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $source = $this->required($a, 'source', 64);
+        $this->required($a, 'ref', \Elcreator\aFina\Obligations\Obligation::MAX_REF_BYTES);
+        $ref = (string) $a['ref']; // as listed: never trimmed
+        $reason = $agent ? $this->text($a, 'reason', 500) : $this->reason($a);
+        $evidence = $agent ? $this->text($a, 'evidence', 500) : $this->required($a, 'evidence', 500);
+        $this->confirmed($a);
+
+        try {
+            $duty = $this->obligationService()->fulfil($source, $ref, $this->access->actorId(), $reason === '' ? null : $reason, $evidence === '' ? null : $evidence, new ObligationScope());
+        } catch (ObligationException $e) {
+            throw match ($e->reason) {
+                ObligationException::UNKNOWN => AdminFailure::notFound(SecretMask::redact($e->getMessage(), 300)),
+                ObligationException::REFUSED => AdminFailure::refused(SecretMask::redact($e->getMessage(), 300)),
+                default => AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300)),
+            };
+        }
+
+        $this->logger()->info('aFina obligation fulfilled by hand.', ['source' => $source, 'actor' => $this->access->actorId(), 'reason' => $reason !== '', 'evidence' => $evidence !== '']);
+
+        $shown = $duty->toArray();
+        $agent && isset($shown['manual']) && $shown['manual'] = ['at' => $shown['manual']['at']];
+
+        return ['source' => $source, 'ref' => $ref, 'state' => $duty->state, 'obligation' => $shown];
+    }
+
+    /**
+     * Takes back a statement that a duty was done by hand: it counts as outstanding again, as its source reports it.
+     *
+     * @param array<string, mixed> $a source, ref, reason, confirm
+     */
+    public function obligationReopen(array $a, bool $agent = false): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $source = $this->required($a, 'source', 64);
+        $this->required($a, 'ref', \Elcreator\aFina\Obligations\Obligation::MAX_REF_BYTES);
+        $ref = (string) $a['ref'];
+        $reason = $agent ? $this->text($a, 'reason', 500) : $this->reason($a);
+        $this->confirmed($a);
+
+        try {
+            $this->obligationService()->reopen($source, $ref, $this->access->actorId(), $reason === '' ? null : $reason);
+        } catch (ObligationException $e) {
+            throw $e->reason === ObligationException::UNKNOWN ? AdminFailure::notFound(SecretMask::redact($e->getMessage(), 300)) : AdminFailure::conflict(SecretMask::redact($e->getMessage(), 300));
+        }
+
+        $this->logger()->info('aFina obligation reopened.', ['source' => $source, 'actor' => $this->access->actorId()]);
+
+        return ['source' => $source, 'ref' => $ref, 'status' => 'reopened'];
+    }
+
+    private function obligationService(): Obligations
+    {
+        return $this->app->make(Obligations::class);
     }
 
     /** A source whose label fails is shown by its key, not as a broken tab. */
