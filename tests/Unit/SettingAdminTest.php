@@ -4,6 +4,7 @@ require_once __DIR__ . '/../settings.php';
 
 use AfinaTests\Settings\FakeRoutingKind;
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Mappings\MappingChange;
@@ -382,4 +383,32 @@ it('refuses a set that is empty, too large or not a list of settings', function 
     }
 
     expect(($this->call)('Preview', ['settings' => [['connection' => 'nope', 'config' => ['timeout' => 1]]]])['data']['error'])->toBe('not_found');
+});
+
+it('refuses a mapping for an unknown order source however it is named, and keeps the known ones and removals', function () {
+    $conn = $this->connection->id();
+    $mapping = static fn (string $source, array $more = []) => ['settings' => [['connection' => $conn, 'domain' => 'tax', 'key' => 'SK', 'source' => $source, 'value' => ['code' => 'S23']] + $more]];
+    $raw = static fn (string $source, array $more = []) => ['settings' => [['kind' => 'mapping', 'id' => json_encode([$conn, $source, 'tax', 'SK']), 'environment' => 'live', 'connection_id' => $conn, 'value' => ['code' => 'S23']] + $more]];
+    $count = fn () => DB::table('afina_setting_changes')->count();
+
+    // No adapter reported: nothing can be judged unknown.
+    expect(($this->call)('Preview', $mapping('ghostshop'))['ok'])->toBeTrue();
+
+    $this->app->singleton(OrderSources::class, fn () => tap(new OrderSources(), fn ($s) => $s->register('scommerce')));
+    $before = $count();
+
+    foreach ([$mapping('ghostshop'), $raw('ghostshop')] as $args) {
+        foreach (['Preview', 'Apply', 'Plan'] as $tool) {
+            $answer = ($this->call)($tool, $args + ['token' => 'x', 'confirm' => true] + ($tool === 'Apply' ? [] : ['effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava']))['data'];
+            expect($answer['error'] ?? null)->toBe('invalid', $tool)->and(json_encode($answer['errors']))->toContain('source');
+        }
+    }
+
+    expect($count())->toBe($before)->and(($this->taxCode)())->toBe('S20');
+
+    // A known source, no source, and the removal of a mapping of a source that is gone.
+    expect(($this->call)('Preview', $mapping('scommerce'))['ok'])->toBeTrue()
+        ->and(($this->call)('Preview', $mapping(''))['ok'])->toBeTrue()
+        ->and(($this->call)('Preview', $raw('scommerce'))['ok'])->toBeTrue()
+        ->and(($this->call)('Preview', $mapping('ghostshop', ['remove' => true]))['ok'])->toBeTrue();
 });

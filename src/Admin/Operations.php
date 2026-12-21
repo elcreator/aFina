@@ -2712,7 +2712,7 @@ final class Operations
 
         $sources = $this->app->make(OrderSources::class);
 
-        if ($sources->names() !== [] && !$sources->has($source)) {
+        if ($sources->isUnknown($source)) {
             throw AdminFailure::invalid('source', 'Unknown order source "' . $source . '"; known: ' . implode(', ', $sources->names()) . '.');
         }
     }

@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Admin;
 
+use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -325,10 +326,27 @@ final class SettingAdmin
                 throw AdminFailure::invalid('settings', 'A value is at most 64 KiB of JSON.');
             }
 
+            $this->requireKnownSource($proposal);
+
             $out[] = $proposal;
         }
 
         return $out;
+    }
+
+    /** A mapping saved for a source no adapter reported is never applied; removing one stays possible. */
+    private function requireKnownSource(SettingProposal $proposal): void
+    {
+        if ($proposal->value === null || $proposal->key->kind !== MappingSettingKind::KIND || !$this->app->bound(OrderSources::class)) {
+            return;
+        }
+
+        $source = (string) MappingSettingKind::sourceOf($proposal->key);
+        $sources = $this->app->make(OrderSources::class);
+
+        if ($sources->isUnknown($source)) {
+            throw AdminFailure::invalid('source', 'Unknown order source "' . $source . '"; known: ' . implode(', ', $sources->names()) . '.');
+        }
     }
 
     /** @param array<string, mixed> $item */
