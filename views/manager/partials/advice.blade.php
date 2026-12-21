@@ -1,7 +1,7 @@
 {{-- Professional review of the decisions, apart from the checks. View data: $ui, $canManage, $advice (Admin\SetupAdmin::report()['advice']). --}}
 <h2>{{ $ui->t('ui_advice_title') }}</h2>
 <p class="af-note">{{ $ui->t('ui_advice_intro') }}</p>
-@include('aFina::manager.partials.advice-counts', ['counts' => $advice['counts']])
+@include('aFina::manager.partials.advice-counts', ['counts' => $advice['counts'], 'known' => $advice['known']])
 @forelse($advice['rows'] as $a)
     <section class="af-panel" data-advice="{{ $a['subject'] }}" data-advice-state="{{ $a['state'] }}">
         <h3 style="margin-top:0"><span class="af-badge {{ $a['state'] === 'due' ? 'is-warn' : '' }}">{{ $ui->t('ui_advice_state_' . $a['state']) }}</span> {{ $a['topic'] }}</h3>
@@ -56,5 +56,5 @@
         @endif
     </section>
 @empty
-    <p class="af-muted">{{ $ui->t('ui_advice_none') }}</p>
+    <p class="af-muted">{{ $ui->t($advice['known'] ? 'ui_advice_none' : 'ui_advice_none_known') }}</p>
 @endforelse

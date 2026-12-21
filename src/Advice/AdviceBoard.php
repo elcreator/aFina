@@ -8,12 +8,12 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Setup\SetupHealth;
 use Elcreator\aFina\Setup\SetupRole;
-use Elcreator\aFina\Setup\SetupTarget;
+use Elcreator\aFina\Setup\SetupStatus;
 use Illuminate\Contracts\Container\Container;
 
 /**
  * Where professional review of each decision stands, apart from what the setup checks say. It reads the decisions the
- * last setup answers still list for an accountant or a tax adviser, and what the owner recorded; it runs no check and
+ * last setup answers still list for an accountant or a tax adviser (a finding with a subject), and what the owner recorded; it runs no check and
  * writes nothing. Whether a check passed or a service is out of reach changes none of it, and none of it changes a check.
  */
 final class AdviceBoard
@@ -111,6 +111,22 @@ final class AdviceBoard
         }
     }
 
+    /**
+     * Whether the decisions that wait for an adviser are known: the checks ran, and none of the decisions checks is
+     * unknown (a package that does not say, a check that failed, an answer that is out of date). When not, the list is
+     * what is recorded and what the answers still list, and may be missing decisions.
+     */
+    public function known(): bool
+    {
+        if (!$this->app->bound(SetupHealth::class) || !$this->app->make(SetupHealth::class)->installed()) {
+            return false;
+        }
+
+        $rows = $this->app->make(SetupHealth::class)->rows();
+
+        return $rows !== [] && array_filter($rows, static fn ($row) => $row->check === 'decisions' && $row->status() === SetupStatus::UNKNOWN) === [];
+    }
+
     /** @return array<string, array{subject: string, connection: string, topic: string, params: array<string, string>, role: SetupRole}> by scope key */
     public function questions(): array
     {
@@ -122,20 +138,14 @@ final class AdviceBoard
         $out = [];
 
         foreach ($health->installed() ? $health->rows() : [] as $row) {
-            if ($row->check !== 'decisions') {
-                continue;
-            }
-
             foreach ($row->result->findings as $finding) {
-                $target = $finding->target;
-
-                if ($target?->kind !== SetupTarget::SETTING || !in_array($finding->who, self::ADVISERS, true)
-                    || !in_array($finding->code, ['decision_open', 'setting_open'], true)) {
+                // A check of any package lists a decision by giving its finding a subject and naming an adviser.
+                if ($finding->subject === '' || !in_array($finding->who, self::ADVISERS, true)) {
                     continue;
                 }
 
-                $connection = $target->connectionId !== '' ? $target->connectionId : $row->scope->connectionId;
-                $out[AdviceNotes::key($target->value, $connection)] ??= ['subject' => $target->value, 'connection' => $connection, 'topic' => $finding->message, 'params' => $finding->params, 'role' => $finding->who];
+                $out[AdviceNotes::key($finding->subject, $row->scope->connectionId)] ??= ['subject' => $finding->subject, 'connection' => $row->scope->connectionId,
+                    'topic' => $finding->message, 'params' => $finding->params, 'role' => $finding->who];
             }
         }
 
@@ -152,8 +162,8 @@ final class AdviceBoard
         if ($note->fingerprint !== null) {
             $now = $this->fingerprint((string) $note->subject, (string) $note->connection_id);
 
-            // A setting that cannot be read now has not been shown to be unchanged.
-            return $now !== null && !hash_equals((string) $note->fingerprint, $now) ? AdviceRow::DUE_CHANGED : null;
+            // A setting that cannot be read now, or whose connection is gone, has not been shown to be unchanged.
+            return $now === null || !hash_equals((string) $note->fingerprint, $now) ? AdviceRow::DUE_CHANGED : null;
         }
 
         return null;

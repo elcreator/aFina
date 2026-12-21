@@ -10,8 +10,14 @@ use Elcreator\aFina\Mcp\Tools\SetupTool;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Setup\OpenQuestion;
 use Elcreator\aFina\Setup\PackageSetup;
+use Elcreator\aFina\Setup\SetupCheck;
+use Elcreator\aFina\Setup\SetupChecks;
+use Elcreator\aFina\Setup\SetupFinding;
 use Elcreator\aFina\Setup\SetupResult;
 use Elcreator\aFina\Setup\SetupRole;
+use Elcreator\aFina\Setup\SetupScope;
+use Elcreator\aFina\Setup\SetupStatus;
+use Elcreator\aFina\Setup\SetupTarget;
 use Elcreator\aFina\Support\WordingCheck;
 use Illuminate\Support\Facades\DB;
 
@@ -26,6 +32,11 @@ beforeEach(function () {
     $this->report = fn (array $args = []): array => afinaMcpCall(SetupTool::class, $args)['data'];
     $this->advice = fn (array $args = []): array => array_column(($this->report)($args)['advice']['rows'], null, 'subject');
     $this->check = fn (string $check, array $args = []): ?array => array_values(array_filter(($this->report)($args)['checks'], static fn (array $c) => $c['check'] === $check))[0] ?? null;
+    // Swaps what the fake package says about its decisions; describe() takes one answer per package.
+    $this->questions = function (array $questions): void {
+        $checks = $this->app->make(SetupChecks::class);
+        (new ReflectionProperty($checks, 'described'))->setValue($checks, [FakeConnector::ID => static fn () => new PackageSetup(mappings: [], syncs: [], questions: $questions)]);
+    };
     $this->record = fn (array $args): array => afinaMcpCall(AdviceRecordTool::class, $args + ['subject' => AFINA_ADVICE_SUBJECT, 'confirm' => true, 'connection' => (string) DB::table('afina_connections')->orderBy('id')->value('id')]);
 });
 
@@ -59,6 +70,7 @@ it('shows a passed live check beside unanswered advice, in the manager and the a
 it('keeps a recorded confirmation through an outage and a recheck, and the confirmation lifts no block', function () {
     $connection = afinaFakeConnection();
     afinaConnections()->test($connection->id());
+    afinaSetupHealth()->run('console');
     expect(($this->record)(['answer' => 'advised', 'on' => '2026-12-10', 'adviser' => 'Jana Novak, Novak Accounting', 'evidence' => 'mail of 10 December', 'note' => 'Record the tax at the sale.'])['data']['recorded'])->toBe('confirmed');
     $this->app->make(\Elcreator\aFina\Connections\ConnectionRepository::class)->transitionStatus($connection->id(), 'needs_reauth');
 
@@ -97,8 +109,8 @@ it('keeps a confirmation listed after the question leaves the checks', function 
 it('shows a stale simulation as unknown with its basis, and advice does not move', function () {
     $test = afinaFakeConnection('trial', 'test');
     afinaConnections()->test($test->id());
-    ($this->record)(['answer' => 'asked']);
     afinaSetupHealth()->run('console');
+    ($this->record)(['answer' => 'asked']);
     $fresh = ($this->check)('connection');
 
     expect($fresh['status'])->toBe('passed')->and($fresh['basis'])->toBe('simulation')->and($fresh['stale'])->toBeNull();
@@ -114,6 +126,8 @@ it('shows a stale simulation as unknown with its basis, and advice does not move
 });
 
 it('derives the state from what is recorded, never from a label', function () {
+    afinaFakeConnection();
+    afinaSetupHealth()->run('console');
     $advised = fn (array $args) => ($this->record)($args + ['answer' => 'advised', 'on' => '2026-12-10']);
 
     // An offline note alone is the owner's report.
@@ -136,6 +150,12 @@ it('derives the state from what is recorded, never from a label', function () {
         ->and(($this->record)(['answer' => 'asked', 'confirm' => false])['data']['error'])->toBe('invalid')
         ->and(($this->record)(['answer' => 'asked', 'subject' => 'not a setting'])['data']['error'])->toBe('invalid')
         ->and(($this->record)(['answer' => 'asked', 'connection' => 'gone'])['data']['error'])->toBe('not_found');
+
+    // A decision nobody lists, or one listed for another connection, is refused and the listed ones are named.
+    $refused = ($this->record)(['answer' => 'asked', 'subject' => 'question:fakeerp.other', 'confirm' => true]);
+    $elsewhere = ($this->record)(['answer' => 'asked', 'connection' => '']);
+    expect($refused['data']['error'])->toBe('invalid')->and($refused['data']['message'])->toContain(AFINA_ADVICE_SUBJECT)->toContain('connection ')
+        ->and($elsewhere['data']['error'])->toBe('invalid')->and(DB::table('afina_advice_notes')->where('subject', 'question:fakeerp.other')->count())->toBe(0);
 });
 
 it('repeats nothing, withdraws a record and goes back to the suggestion', function () {
@@ -159,6 +179,8 @@ it('repeats nothing, withdraws a record and goes back to the suggestion', functi
 it('marks a statement due when its day passed or the setting changed, and keeps what it was', function () {
     $connection = afinaFakeConnection();
     $subject = 'connection:' . FakeConnector::ID . '.base_url';
+    ($this->questions)([new OpenQuestion($subject, 'Which value is right for invoices?', SetupRole::ACCOUNTANT)]);
+    afinaSetupHealth()->run('console');
     $record = fn (array $args) => afinaMcpCall(AdviceRecordTool::class, $args + ['subject' => $subject, 'connection' => $connection->id(), 'confirm' => true, 'answer' => 'advised', 'on' => '2026-12-10',
         'adviser' => 'Jana Novak', 'evidence' => 'mail of 10 December']);
     $row = fn () => array_values(array_filter(($this->report)()['advice']['rows'], static fn ($r) => $r['subject'] === $subject))[0];
@@ -179,6 +201,11 @@ it('marks a statement due when its day passed or the setting changed, and keeps 
     $record(['note' => 'again']);
     expect($row()['state'])->toBe('confirmed')
         ->and((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('data-advice-state="confirmed"');
+
+    // The connection is gone: the setting cannot be read, so it is not shown to be unchanged.
+    afinaConnections()->delete($connection->id(), afinaConnections()->get($connection->id())->configRevision());
+    afinaSetupHealth()->run('console');
+    expect(array_values(array_filter(($this->report)()['advice']['rows'], static fn ($r) => $r['subject'] === $subject))[0])->toMatchArray(['state' => 'due', 'due' => 'changed']);
 });
 
 it('reads a result stored before the basis was kept, and a package that sets evidence without a basis', function () {
@@ -230,18 +257,76 @@ it('counts the two dimensions apart on the overview and filters the advice by co
 
 it('lists a confirmation when the package fails or says nothing about its decisions', function () {
     // The describe() set in beforeEach is the old connector's: swap it for one that throws.
-    $checks = $this->app->make(\Elcreator\aFina\Setup\SetupChecks::class);
-    (new ReflectionProperty($checks, 'described'))->setValue($checks, [FakeConnector::ID => static fn () => throw new LogicException('boom')]);
     $connection = afinaFakeConnection();
     afinaConnections()->test($connection->id());
+    afinaSetupHealth()->run('console');
     ($this->record)(['answer' => 'advised', 'on' => '2026-12-10', 'adviser' => 'Jana Novak', 'evidence' => 'mail 10 Dec']);
+    $checks = $this->app->make(\Elcreator\aFina\Setup\SetupChecks::class);
+    (new ReflectionProperty($checks, 'described'))->setValue($checks, [FakeConnector::ID => static fn () => throw new LogicException('boom')]);
     afinaSetupHealth()->run('console');
 
     // The decisions check is unknown, the connection check is not touched, and the confirmation stands.
     expect(afinaSetupCodes('decisions'))->toBe(['unknown:package_failed'])->and(afinaSetupCodes('connection'))->toBe(['passed'])
-        ->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['state'])->toBe('confirmed')->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['open'])->toBeFalse();
+        ->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['state'])->toBe('confirmed')->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['open'])->toBeFalse()
+        ->and(($this->report)()['advice']['known'])->toBeFalse();
 
-    // Nothing recorded and nothing asked: no row, not a green one.
+    // Nothing recorded and the open decisions not known: that is not "none".
     DB::table('afina_advice_notes')->delete();
-    expect(($this->report)()['advice']['rows'])->toBe([])->and((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('No decision needs an adviser right now and none is recorded.');
+    $html = (string) afinaManagerGet(['tab' => 'setup'])->getContent();
+    expect(($this->report)()['advice']['rows'])->toBe([])->and($html)->toContain('Not known which decisions wait for an adviser')
+        ->toContain('does not mean that nothing waits')->not->toContain('No decision needs an adviser right now')
+        ->and((string) afinaManagerGet(['tab' => 'overview'])->getContent())->toContain('Not known which decisions wait for an adviser');
+
+    // Known, and none: said as such.
+    ($this->questions)([]);
+    afinaSetupHealth()->run('console');
+    expect(($this->report)()['advice']['known'])->toBeTrue()
+        ->and((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('No decision needs an adviser right now and none is recorded.');
+});
+
+it('says nothing is known before the first run', function () {
+    $report = ($this->report)();
+
+    expect($report['advice'])->toMatchArray(['known' => false, 'rows' => []])
+        ->and((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('Not known which decisions wait for an adviser')->not->toContain('No decision needs an adviser right now');
+});
+
+it('lists a question with its own link, and a decision that another check names', function () {
+    ($this->questions)([new OpenQuestion(AFINA_ADVICE_SUBJECT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER, false, '', SetupTarget::url('https://erp.example.test/help'))]);
+    $connection = afinaFakeConnection();
+    $checks = $this->app->make(SetupChecks::class);
+    $checks->add(new class ($connection) implements SetupCheck {
+        public function __construct(private $connection)
+        {
+        }
+
+        public function key(): string
+        {
+            return 'fakeerp_vat';
+        }
+
+        public function label(): string
+        {
+            return 'VAT of Fake ERP';
+        }
+
+        public function scopes(): array
+        {
+            return [SetupScope::connection($this->connection)];
+        }
+
+        public function run(SetupScope $scope): SetupResult
+        {
+            return SetupResult::of([new SetupFinding(SetupStatus::ATTENTION, 'vat_open', 'Which rate does the service use for digital goods?', '', true, SetupRole::ACCOUNTANT,
+                subject: 'question:fakeerp.digital_rate')]);
+        }
+    });
+    afinaSetupHealth()->run('console');
+    $rows = array_column(($this->report)()['advice']['rows'], null, 'subject');
+
+    expect(array_keys($rows))->toEqualCanonicalizing([AFINA_ADVICE_SUBJECT, 'question:fakeerp.digital_rate'])
+        ->and($rows[AFINA_ADVICE_SUBJECT]['state'])->toBe('suggested')->and($rows['question:fakeerp.digital_rate']['topic'])->toBe('Which rate does the service use for digital goods?')
+        ->and(($this->record)(['answer' => 'asked', 'subject' => 'question:fakeerp.digital_rate'])['data']['recorded'])->toBe('awaiting_response')
+        // A finding stored before subjects were kept has none, and is no decision.
+        ->and(SetupFinding::fromArray(['status' => 'attention', 'code' => 'x_y', 'message' => 'm', 'who' => 'accountant'])->subject)->toBe('');
 });

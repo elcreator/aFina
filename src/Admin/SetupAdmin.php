@@ -116,7 +116,16 @@ final class SetupAdmin
         }
 
         $board = new AdviceBoard($this->app);
-        $question = $board->questions()[AdviceNotes::key($subject, $connection)] ?? null;
+        $scope = AdviceNotes::key($subject, $connection);
+        $question = $board->questions()[$scope] ?? null;
+
+        // Every decision belongs to a connection: a record for a scope nobody lists would never meet its question.
+        if ($question === null && $notes->history($subject, $connection) === []) {
+            $listed = array_map(static fn (array $q) => $q['subject'] . ($q['connection'] === '' ? '' : ' (connection ' . $q['connection'] . ')'), array_slice(array_values($board->questions()), 0, 10));
+
+            throw AdminFailure::invalid('subject', 'No decision with this subject and connection is listed or recorded. Use them exactly as afina.setup.list shows them'
+                . ($listed === [] ? '; none is listed now.' : ': ' . implode(', ', $listed) . '.'));
+        }
 
         try {
             $state = $notes->record($subject, $connection, $text('answer'), $this->access->actorId(), $text('on') ?: null, $text('adviser') ?: null, $text('note') ?: null,
@@ -126,8 +135,7 @@ final class SetupAdmin
             throw AdminFailure::invalid('advice', $e->getMessage());
         }
 
-        $key = AdviceNotes::key($subject, $connection);
-        $row = array_values(array_filter($board->rows(), static fn (AdviceRow $r) => AdviceNotes::key($r->subject, $r->connectionId) === $key))[0] ?? null;
+        $row = array_values(array_filter($board->rows(), static fn (AdviceRow $r) => AdviceNotes::key($r->subject, $r->connectionId) === $scope))[0] ?? null;
 
         return ['subject' => $subject, 'connection' => $connection, 'recorded' => $state, 'advice' => $row === null ? null : $this->adviceRow($row, [], false)];
     }
@@ -141,7 +149,9 @@ final class SetupAdmin
     {
         $this->access->require(Permissions::VIEW);
 
-        return $this->summed($this->rows()) + ['advice' => AdviceBoard::counts($this->adviceRows())];
+        [$rows, $known] = $this->adviceState();
+
+        return $this->summed($this->rows()) + ['advice' => AdviceBoard::counts($rows), 'advice_known' => $known];
     }
 
     /** Runs the checks on request. It asks no service: a connection is tested on its own page. */
@@ -217,28 +227,35 @@ final class SetupAdmin
         ];
     }
 
-    /** @return list<AdviceRow> */
-    private function adviceRows(): array
+    /**
+     * @return array{0: list<AdviceRow>, 1: bool} the rows, and whether the decisions that wait for an adviser are known;
+     *         an error reads as not known, never as none
+     */
+    private function adviceState(): array
     {
         try {
-            return $this->app->bound(SetupHealth::class) ? (new AdviceBoard($this->app))->rows() : [];
+            $board = new AdviceBoard($this->app);
+
+            return $this->app->bound(SetupHealth::class) ? [$board->rows(), $board->known()] : [[], false];
         } catch (\Throwable) {
-            return [];
+            return [[], false];
         }
     }
 
     /**
      * @param array<string, Connection> $connections
-     * @return array{counts: array<string, int>, rows: list<array<string, mixed>>, can_record: bool}
+     * @return array{known: bool, counts: array<string, int>, rows: list<array<string, mixed>>, can_record: bool}
      */
     private function advice(string $environment, string $connection, array $connections, bool $agent): array
     {
-        $rows = array_values(array_filter($this->adviceRows(), static fn (AdviceRow $r) => ($connection === '' || $r->connectionId === $connection)
+        [$all, $known] = $this->adviceState();
+        $rows = array_values(array_filter($all, static fn (AdviceRow $r) => ($connection === '' || $r->connectionId === $connection)
             && ($environment === '' || $r->connectionId === '' || ($connections[$r->connectionId] ?? null)?->environment() === $environment)));
         // Names and free text are personal data: for those who manage, on the manager pages.
         $private = !$agent && $this->access->can(Permissions::MANAGE);
 
         return [
+            'known' => $known,
             'counts' => AdviceBoard::counts($rows),
             'rows' => array_map(fn (AdviceRow $r) => $this->adviceRow($r, $connections, $private), $rows),
             'can_record' => $private && (new AdviceNotes())->installed(),

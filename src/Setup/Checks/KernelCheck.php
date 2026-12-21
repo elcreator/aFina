@@ -23,9 +23,9 @@ abstract class KernelCheck implements SetupCheck
     }
 
     /** @param array<string, scalar> $params */
-    protected function finding(SetupStatus $status, string $code, ?bool $continues = null, array $params = [], ?SetupTarget $target = null, SetupRole $who = SetupRole::MANAGER): SetupFinding
+    protected function finding(SetupStatus $status, string $code, ?bool $continues = null, array $params = [], ?SetupTarget $target = null, SetupRole $who = SetupRole::MANAGER, string $subject = ''): SetupFinding
     {
-        return new SetupFinding($status, $code, "aFina::setup.{$code}", 'aFina::setup.affects_' . $this->key(), $continues, $who, "aFina::setup.{$code}_action", $target, $params);
+        return new SetupFinding($status, $code, "aFina::setup.{$code}", 'aFina::setup.affects_' . $this->key(), $continues, $who, "aFina::setup.{$code}_action", $target, $params, subject: $subject);
     }
 
     /** @param array<string, scalar> $params */

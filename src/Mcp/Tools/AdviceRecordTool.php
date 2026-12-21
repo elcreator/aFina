@@ -30,7 +30,7 @@ class AdviceRecordTool extends AfinaTool implements WritesSite
     {
         return [
             'subject' => $schema->string()->description('The setting id of the decision, exactly as afina.setup.list shows it')->required(),
-            'connection' => $schema->string()->description('The connection id of that row; omit for a decision of the whole site'),
+            'connection' => $schema->string()->description('The connection id of that row, as listed; omit only when the row has none'),
             'answer' => $schema->string()->enum(['asked', 'advised', 'withdraw'])->description('asked: the question was put to an adviser; advised: the owner was advised; withdraw: take the latest record back')->required(),
             'on' => $schema->string()->description('The day it was asked or advised, YYYY-MM-DD; required for advised, today when asked and omitted'),
             'adviser' => $schema->string()->description('Who advised, by name, as the owner gave it. Omit when the owner gave none'),

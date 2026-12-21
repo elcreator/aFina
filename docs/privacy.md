@@ -27,6 +27,10 @@ What a person wrote when they recorded an [obligation](obligations.md) as done b
 evidence, reason to reopen) is blanked for the deadlines of a document that an erasure restricts. The statements about
 other sources have no subject to follow and need none of it.
 
+What the owner recorded about professional advice on a decision (`afina_advice_notes`: the adviser's name, a note, a reference)
+is about the owner's adviser and follows no data subject; the form asks to keep customers' personal data out of it. Rows are
+never changed, so a correction is a new row.
+
 Reviewing the rows:
 
 - `afina:subject:review --local=customer:42 --location=webhook_receipts [--after=<next>] [--limit=200]` pages through

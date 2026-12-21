@@ -36,7 +36,7 @@ final class DecisionsCheck extends ConnectionKernelCheck
 
             if ($id !== null && !in_array((string) $id, $asked, true)) {
                 $findings[] = $this->finding(SetupStatus::ATTENTION, 'setting_open', true, ['setting' => Label::resolve($this->app, $field->label, $field->key)],
-                    SetupTarget::setting($id, $connection->id()), $field->guide->advice === '' ? SetupRole::MANAGER : SetupRole::ACCOUNTANT);
+                    SetupTarget::setting($id, $connection->id()), $field->guide->advice === '' ? SetupRole::MANAGER : SetupRole::ACCOUNTANT, (string) $id);
             }
         }
 
@@ -48,7 +48,7 @@ final class DecisionsCheck extends ConnectionKernelCheck
     private static function question(OpenQuestion $q, Connection $connection): SetupFinding
     {
         return new SetupFinding($q->blocks ? SetupStatus::BLOCKED : SetupStatus::ATTENTION, 'decision_open', $q->text, $q->affects === '' ? 'aFina::setup.affects_decisions' : $q->affects,
-            !$q->blocks, $q->who, 'aFina::setup.decision_open_action', $q->target ?? SetupTarget::setting($q->id, $connection->id()), [], $q->deadline, $q->deadlineSource);
+            !$q->blocks, $q->who, 'aFina::setup.decision_open_action', $q->target ?? SetupTarget::setting($q->id, $connection->id()), [], $q->deadline, $q->deadlineSource, (string) $q->id);
     }
 
     /** An unticked checkbox is an answer, and the form starts with a declared default; anything else left empty is not. */
