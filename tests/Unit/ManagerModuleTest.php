@@ -440,6 +440,7 @@ it('declares reads as GET and every change as POST but the OAuth callback, all i
         'mappingSave' => 'post', 'mappingDelete' => 'post',
         'consumerPause' => 'post', 'consumerResume' => 'post', 'paymentMethodAdd' => 'post', 'backfillStart' => 'post', 'backfillRetryFailed' => 'post', 'backfillCancel' => 'post', 'connectionSave' => 'post', 'connectionTest' => 'post',
         'refundRequestApprove' => 'post', 'paymentCancel' => 'post', 'refundRequestReject' => 'post', 'deadlineWaive' => 'post',
+        'obligationFulfil' => 'post', 'obligationReopen' => 'post',
         'reviewResolve' => 'post',
         'reviewDismiss' => 'post',
         'reviewAct' => 'post', 'reviewPersonal' => 'post',

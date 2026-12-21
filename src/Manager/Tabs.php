@@ -121,6 +121,12 @@ final class Tabs
     }
 
     /** @param array<string, string> $filters */
+    public function obligations(array $filters): array
+    {
+        return ['list' => $this->operations->obligations(array_intersect_key($filters, array_flip(['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'])))];
+    }
+
+    /** @param array<string, string> $filters */
     public function reviews(array $filters): array
     {
         $wanted = isset($filters['source'], $filters['case']);

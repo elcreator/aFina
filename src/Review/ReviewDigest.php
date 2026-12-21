@@ -3,6 +3,8 @@
 namespace Elcreator\aFina\Review;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Obligations\ObligationScope;
+use Elcreator\aFina\Obligations\Obligations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -10,6 +12,11 @@ use Illuminate\Support\Facades\Schema;
  * The daily mail to the operator: how many reviews each source has open, how many came since the last digest and
  * how many have waited longer than `reviews.overdue_days`, with a link to the Reviews tab. Sent only when something
  * is new or overdue, only to `operator_email` (empty: never), and carries counts only, no review content.
+ *
+ * With {@see Obligations} it also reminds about accounting obligations that are overdue, blocked, skipped or unknown (not
+ * those of a review, which is counted above). A reminder names an obligation once per `reviews.overdue_days`: the digest
+ * keeps a short hash of each one it mentioned (`_obligations`) and leaves those out of the next digests within that time,
+ * so a duty nobody has dealt with does not repeat daily and a new one is never held back.
  */
 final class ReviewDigest
 {
@@ -23,6 +30,7 @@ final class ReviewDigest
         private string $recipient,
         private int $overdueDays,
         private string $tabUrl = '',
+        private ?Obligations $obligations = null,
     ) {
     }
 
@@ -89,14 +97,59 @@ final class ReviewDigest
             $overdue += $late;
         }
 
-        if ($new === 0 && $overdue === 0) {
+        $reminders = $this->obligationReminders($rows, $now);
+
+        if ($new === 0 && $overdue === 0 && $reminders['hashes'] === []) {
             return ['sent' => false, 'reason' => 'nothing_new', 'counts' => $counts];
         }
 
-        $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels, $deciding));
-        DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($counts + ['_seen' => $seen] + ($failed === [] ? [] : ['_failed' => $failed]), JSON_THROW_ON_ERROR)]);
+        $this->mailer->send($to, $this->t('review_digest_subject', 'aFina: reviews need attention'), $this->body($counts, $labels, $deciding, $reminders['states']));
+        DB::table(self::TABLE)->insert(['sent_at' => $now, 'counts' => json_encode($counts + ['_seen' => $seen] + ($failed === [] ? [] : ['_failed' => $failed])
+            + ($reminders['hashes'] === [] ? [] : ['_obligations' => $reminders['hashes']]), JSON_THROW_ON_ERROR)]);
 
         return ['sent' => true, 'reason' => 'sent', 'counts' => $counts];
+    }
+
+    /**
+     * The obligations to remind about now: outstanding, not merely due, and not named by a digest of the last
+     * `overdue_days` days. A failing source never stops the digest.
+     *
+     * @param list<object> $rows the newest digests
+     * @return array{hashes: list<string>, states: array<string, int>}
+     */
+    private function obligationReminders(array $rows, Carbon $now): array
+    {
+        $none = ['hashes' => [], 'states' => []];
+
+        if ($this->obligations === null) {
+            return $none;
+        }
+
+        try {
+            $since = $now->copy()->subDays(max(1, $this->overdueDays));
+            $named = [];
+
+            foreach ($rows as $row) {
+                $data = Carbon::parse($row->sent_at)->gte($since) ? json_decode((string) $row->counts, true) : null;
+                is_array($data) && $named += array_flip((array) ($data['_obligations'] ?? []));
+            }
+
+            $hashes = [];
+            $states = [];
+
+            foreach ($this->obligations->flagged(new ObligationScope(now: $now)) as $duty) {
+                $hash = substr($duty->key(), 0, 16);
+
+                if (!isset($named[$hash]) && !isset($hashes[$hash])) {
+                    $hashes[$hash] = $hash;
+                    $states[$duty->state] = ($states[$duty->state] ?? 0) + 1;
+                }
+            }
+
+            return ['hashes' => array_values($hashes), 'states' => $states];
+        } catch (\Throwable) {
+            return $none; // the reminder is extra: a failing source never drops the reviews' digest
+        }
     }
 
     /** Open reviews that offer a decision (actions), counted over the first pages only: "N+" when more were left unscanned. */
@@ -148,8 +201,9 @@ final class ReviewDigest
      * @param array<string, array{open: int, new: int, overdue: int}> $counts
      * @param array<string, string> $labels
      * @param array<string, string> $deciding open reviews per source that wait for a decision (an action)
+     * @param array<string, int> $reminders obligations to remind about, by state
      */
-    private function body(array $counts, array $labels, array $deciding = []): string
+    private function body(array $counts, array $labels, array $deciding = [], array $reminders = []): string
     {
         $lines = [$this->t('review_digest_intro', 'These reviews wait for an operator.'), ''];
 
@@ -165,9 +219,20 @@ final class ReviewDigest
             }
         }
 
+        if ($reminders !== []) {
+            $lines[] = $this->t('review_digest_obligations', ':n accounting obligations need attention (:overdue overdue, :blocked blocked, :skipped skipped, :unknown unknown)', [
+                'n' => array_sum($reminders), 'overdue' => $reminders['overdue'] ?? 0, 'blocked' => $reminders['blocked'] ?? 0,
+                'skipped' => $reminders['skipped'] ?? 0, 'unknown' => $reminders['unknown'] ?? 0,
+            ]);
+        }
+
         if ($this->tabUrl !== '') {
             $lines[] = '';
             $lines[] = $this->t('review_digest_link', 'Open the Reviews tab:') . ' ' . $this->tabUrl;
+
+            if ($reminders !== []) {
+                $lines[] = $this->t('review_digest_obligations_link', 'Open the Obligations tab:') . ' ' . str_replace('tab=reviews', 'tab=obligations', $this->tabUrl);
+            }
         }
 
         return implode("\n", $lines) . "\n";

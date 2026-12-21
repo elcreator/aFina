@@ -49,6 +49,12 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   and the last changes; "Check an order" says who issues for it and why, and gives it to another service. The tab and
   the overview warn while new orders get no invoice because rules are missing or wrong. See
   [One invoicing service per order](document-issuers.md).
+- **Obligations**: what still has to happen on the accounting side, by source (document deadlines, reading back the
+  accounting service, connection settings that switch work off, open reviews and what packages add), with its state
+  (due, overdue, blocked, skipped, unknown, done by hand, verified), where it comes from, when its source last looked
+  and links to the document, the connection or the review; the tab shows how many duties are outstanding. With
+  `afina_manage`, *Done by hand* records that a person did a duty outside aFina, with a reason and the evidence, and
+  *Reopen* takes it back. See [Obligations](obligations.md).
 - **Reviews**: the open cases packages hand over through `Review\ReviewSource` (a possible duplicate refund, say),
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
   need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked

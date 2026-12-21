@@ -136,6 +136,17 @@ class aFinaServiceProvider extends ServiceProvider
             (string) $app['config']->get('cms.settings.' . self::NAME . '.operator_email', ''),
             (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
             ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
+            $app->make(Obligations\Obligations::class),
+        ));
+        $this->app->singleton(Obligations\ObligationSources::class);
+        $this->app->bind(Obligations\Obligations::class, static fn ($app) => new Obligations\Obligations(
+            $app->make(Obligations\ObligationSources::class),
+            $app->make(Review\ReviewSources::class),
+            new Obligations\ObligationMarks(),
+            new Obligations\DeadlineObligations(),
+            new Obligations\PollObligations((int) $app['config']->get('cms.settings.' . self::NAME . '.obligations.poll_stale_days', Obligations\PollObligations::DEFAULT_STALE_DAYS)),
+            new Obligations\ConfigurationObligations($app->make(Capabilities\CapabilityRegistry::class), static fn () => $app->make(Connections\ConnectionRepository::class)->list()),
+            self::logger($app),
         ));
         $this->registerSettings();
         $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {

@@ -657,11 +657,11 @@ it('loads the tools on an eMCP without the extension contracts, but would refuse
 it('names every tool afina.*, gates it by permission and marks writes and destructive calls', function () {
     $writes = ['ConsumerPauseTool', 'ConsumerResumeTool', 'MappingSaveTool', 'OperationRunTool', 'PaymentMethodAddTool', 'IgnoreTool', 'SubjectEraseTool', 'SubjectReviewKeepTool', 'SubjectReviewEraseTool',
         'MappingDeleteTool', 'RetryTool', 'RetryCodeTool', 'WakeTool', 'ScommerceBackfillTool', 'ConnectionSaveTool', 'ConnectionTestTool',
-        'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool', 'PaymentCancelTool'];
+        'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool', 'PaymentCancelTool', 'ObligationFulfilTool', 'ObligationReopenTool'];
     $destructive = ['IgnoreTool', 'SubjectEraseTool', 'SubjectReviewEraseTool', 'MappingDeleteTool', 'ScommerceBackfillTool', 'RefundRequestApproveTool', 'RefundRequestRejectTool', 'ReviewActTool',
         'PaymentCancelTool'];
     $refund = ['RefundRequestApproveTool', 'RefundRequestRejectTool'];
-    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'PaymentMethodAddTool', 'RetryTool', 'RetryCodeTool', 'WakeTool', 'ConnectionTestTool'];
+    $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'PaymentMethodAddTool', 'RetryTool', 'RetryCodeTool', 'WakeTool', 'ConnectionTestTool', 'ObligationFulfilTool', 'ObligationReopenTool'];
     $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool', 'SubjectReviewTool', 'SubjectReviewRowTool', 'ConnectionChoicesTool'];
     $names = [];
 
@@ -672,8 +672,8 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         $names[] = $name;
         $annotations = $tool->annotations();
 
-        expect($name)->toMatch('/^afina\.(health|([a-z_]+\.)+(list|list_choices|get|find|export|add|save|delete|erase|keep|test|run|pause|resume|retry|retry_by_code|wake|ignore|approve|reject|cancel|act))$/')
-            ->and(array_intersect(explode('.', $name), ['connections', 'consumers', 'deliveries', 'documents', 'mappings', 'operations', 'payments', 'refund_requests', 'reviews']))->toBe([], $name)
+        expect($name)->toMatch('/^afina\.(health|([a-z_]+\.)+(list|list_choices|get|find|export|add|save|delete|erase|keep|test|run|pause|resume|retry|retry_by_code|wake|ignore|approve|reject|cancel|act|fulfil|reopen))$/')
+            ->and(array_intersect(explode('.', $name), ['connections', 'consumers', 'deliveries', 'documents', 'mappings', 'operations', 'payments', 'refund_requests', 'reviews', 'obligations']))->toBe([], $name)
             ->and($tool)->toBeInstanceOf(AfinaTool::class)
             ->and($class::permission())->toBe(in_array($short, $refund, true) ? Permissions::REFUND : (in_array($short, $manage, true) ? Permissions::MANAGE : Permissions::VIEW), $short)
             ->and($tool instanceof WritesSite)->toBe(in_array($short, $writes, true), $short)
@@ -698,7 +698,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(38)
+    expect(count(array_unique($names)))->toBe(41)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

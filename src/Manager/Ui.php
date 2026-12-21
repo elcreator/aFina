@@ -49,14 +49,14 @@ final class Ui
     }
 
     /** A package's label: its translation key (`aExample::global.tab_plans`) in the manager's language, else the text as given. */
-    public function label(string $label): string
+    public function label(string $label, array $replace = []): string
     {
         if ($this->translator === null || !str_contains($label, '::')) {
-            return $label;
+            return strtr($label, array_combine(array_map(static fn ($k) => ':' . $k, array_keys($replace)), array_map('strval', $replace)) ?: []);
         }
 
         foreach ([null, 'en'] as $locale) {
-            $text = $this->translator->get($label, [], $locale);
+            $text = $this->translator->get($label, $replace, $locale);
 
             if (is_string($text) && $text !== $label) {
                 return $text;

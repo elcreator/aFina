@@ -190,6 +190,13 @@ return [
         ],
     ],
 
+    // Accounting obligations: what still has to happen on the accounting side (the Obligations tab and the digest's reminder).
+    'obligations' => [
+        // Linked entities not read back from the accounting service for this many days, or whose last read failed, show as
+        // an obligation of unknown outcome. The reconciliation poll reads an entity again after 7 days unless told otherwise.
+        'poll_stale_days' => 7,
+    ],
+
     // Where the daily review digest goes (afina:reviews:digest); empty sends none. Counts only, no review content.
     'operator_email' => '',
 
