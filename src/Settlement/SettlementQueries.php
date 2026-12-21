@@ -11,6 +11,7 @@ final class SettlementQueries
 {
     public const ENTRIES = 'afina_settlement_entries';
     public const REVISIONS = 'afina_settlement_revisions';
+    public const SIGHTINGS = 'afina_settlement_sightings';
     public const PERIODS = 'afina_settlement_periods';
     public const IMPORTS = 'afina_settlement_imports';
     public const REVIEWS = 'afina_settlement_reviews';

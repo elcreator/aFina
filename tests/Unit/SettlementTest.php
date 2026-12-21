@@ -287,6 +287,29 @@ it('opens an explained month again when a later report corrects it', function ()
         ->and($items[0]->code)->toBe(SettlementReconciler::DIFFERENCE)->and($items[0]->details['from'])->toBe('2027-01-01T00:00:00.000Z')->and($items[0]->details['also'])->toBe(SettlementReconciler::CORRECTED);
 });
 
+it('finds a movement the newest complete reading left out although a newer partial reading has it again', function () {
+    $this->source->add(afinaMovement('txn_1', 'charge', '120', '2027-01-05'), afinaMovement('txn_2', 'charge', '5', '2027-01-06'))->balance('2027-01', '0', '125');
+    ($this->read)('2027-01');
+    $gone = $this->source->entries['txn_2'];
+    unset($this->source->entries['txn_2']);
+    $this->source->balance('2027-01', '0', '120');
+    $this->source->asOf = '2027-03-11T08:00:00.000Z';
+    ($this->read)('2027-01');
+
+    $this->source->add($gone)->balance('2027-01', '0', '125');
+    $this->source->asOf = '2027-03-12T08:00:00.000Z';
+    $this->source->cutAt = 1;
+    $statement = ($this->read)('2027-01');
+    $item = $this->reviews->open(1)[0];
+
+    expect($statement->complete)->toBeTrue()->and($statement->problem)->toBe(SettlementImporter::CUT_SHORT)
+        ->and($statement->line('EUR')->findings)->toHaveKey(SettlementReconciler::NOT_LISTED)
+        ->and(array_column($item->toArray()['actions'], 'key'))->toContain(SettlementReviews::WITHDRAWN);
+
+    $this->reviews->resolveWith($item->id, SettlementReviews::WITHDRAWN, 'manager:1', 'Canceled before capture');
+    expect($this->queries->find(afinaSettleScope(), 'txn_2')->origin)->toBe(SettlementRecord::WITHDRAWN)->and(($this->codes)())->toBe([]);
+});
+
 it('calls a period partial that was cut short, read too early, or never ended', function (Closure $break, string $problem) {
     foreach (range(1, 4) as $i) {
         $this->source->add(afinaMovement("txn_{$i}", 'charge', '10', "2027-01-0{$i}"));

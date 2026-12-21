@@ -119,7 +119,7 @@ currency of a period. They close by themselves once nothing is open, or by a dec
 | `SETTLEMENT_FEE_UNKNOWN` | the fees of a movement are not known, its net is | the accountant handles it |
 | `SETTLEMENT_PAYOUT_VARIANCE` | an itemized payout is not what it carried | explain it, or the accountant handles it |
 | `SETTLEMENT_TRANSFER_OPEN` | a conversion or move lacks a side, or a move within one currency does not add up | the same |
-| `SETTLEMENT_NOT_LISTED` | a newer reading lacks a movement | the same, or the provider took it back |
+| `SETTLEMENT_NOT_LISTED` | the newest complete reading lacks a movement an older reading had | the same, or the provider took it back |
 | `SETTLEMENT_CORRECTED` | a movement was reported with other values | explain it, or the accountant handles it |
 
 A decision changes no amount: an explained difference stays a difference in the statement. It holds as long as the numbers

@@ -55,16 +55,26 @@ final class SettlementLedger
             $ids = array_values(array_unique(array_map(static fn (SettlementEntry $e) => $e->sourceId, $page->entries)));
             // One order for all, so that two readings wait for each other instead of blocking.
             sort($ids, SORT_STRING);
-            $heads = [];
+            $heads = $listed = [];
 
             foreach (array_chunk($ids, 200) as $chunk) {
                 $now = Carbon::now();
                 $db->table(SettlementQueries::ENTRIES)->insertOrIgnore(array_map(static fn (string $id) => $scope
                     + ['source_id' => $id, 'uuid' => (string) Str::uuid(), 'created_at' => $now, 'updated_at' => $now], $chunk));
+                $rows = $db->table(SettlementQueries::ENTRIES)->where($scope)->whereIn('source_id', $chunk)->orderBy('source_id')->lockForUpdate()->get();
+                $known = array_flip($db->table(SettlementQueries::SIGHTINGS)->where('import_id', $importId)->whereIn('entry_id', $rows->pluck('id')->all())->pluck('entry_id')->all());
+                $new = [];
 
-                foreach ($db->table(SettlementQueries::ENTRIES)->where($scope)->whereIn('source_id', $chunk)->orderBy('source_id')->lockForUpdate()->get() as $head) {
+                foreach ($rows as $head) {
                     $heads[(string) $head->source_id] = $head;
+
+                    if (!isset($known[$head->id])) {
+                        $listed[(string) $head->source_id] = true;
+                        $new[] = ['entry_id' => $head->id, 'import_id' => $importId, 'as_of' => $page->asOf];
+                    }
                 }
+
+                $db->table(SettlementQueries::SIGHTINGS)->insertOrIgnore($new);
             }
 
             $touched = [];
@@ -73,8 +83,14 @@ final class SettlementLedger
                 $head = $heads[$entry->sourceId];
                 $before = [$head->posted_at, $head->payout_id, $head->transfer_id];
 
-                if ($this->record($db, $head, $entry, $page->asOf, $importId)) {
+                $changed = $this->record($db, $head, $entry, $page->asOf, $importId);
+
+                if ($changed) {
                     $touched[] = $before;
+                }
+
+                // Being listed by a reading can start or end a finding of the movement's own period, whatever period this reading is of.
+                if ($changed) {
                     $touched[] = [$head->posted_at, $head->payout_id, $head->transfer_id];
                 }
             }

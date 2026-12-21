@@ -86,11 +86,23 @@ final class SettlementReconciler
         return [$whole, $lines, $import];
     }
 
-    /** The movements of a balance the newest complete reading should have had. @internal */
+    /**
+     * The movements of a balance the newest complete reading left out although an older reading had them.
+     * What was seen only later, in whatever reading, may have come after it.
+     *
+     * @internal
+     */
     public function notListed(DbConnection $db, object $period, string $balance, string $currency): Builder
     {
+        $import = $this->completeImport($db, (int) $period->id);
+        $of = $this->counted($db, $period, $balance, $currency);
+
         // Without a complete reading nothing says that a movement is gone.
-        return $this->counted($db, $period, $balance, $currency)->where('seen_as_of', '<', $this->completeImport($db, (int) $period->id)->as_of ?? '');
+        return $import === null ? $of->whereRaw('1 = 0') : $of
+            ->whereNotExists(static fn (Builder $q) => $q->from(SettlementQueries::SIGHTINGS)->whereColumn(SettlementQueries::SIGHTINGS . '.entry_id', SettlementQueries::ENTRIES . '.id')
+                ->where(SettlementQueries::SIGHTINGS . '.import_id', $import->id))
+            ->whereExists(static fn (Builder $q) => $q->from(SettlementQueries::SIGHTINGS)->whereColumn(SettlementQueries::SIGHTINGS . '.entry_id', SettlementQueries::ENTRIES . '.id')
+                ->where(SettlementQueries::SIGHTINGS . '.as_of', '<', $import->as_of));
     }
 
     /**

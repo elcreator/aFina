@@ -29,6 +29,8 @@ final class AfinaFakeSettlements implements SettlementSource
     public array $balances = [];
     public string $asOf = '2027-03-10T08:00:00.000Z';
     public int $perPage = 100;
+    /** @var list<SettlementEntry> movements every reading lists, whatever period it is of */
+    public array $stray = [];
     /** The page that comes twice, as when entries are added while a list is read. */
     public ?int $repeatPage = null;
     public ?int $failAt = null;
@@ -72,6 +74,7 @@ final class AfinaFakeSettlements implements SettlementSource
         }
 
         $all = array_values(array_filter($this->entries, static fn (SettlementEntry $e) => $e->postedAt >= $request->from && $e->postedAt < $request->to));
+        $all = [...$all, ...$this->stray];
         $balances = [];
 
         foreach ($page === 1 ? $this->balances[$request->from] ?? [] : [] as $key => [$opening, $closing]) {

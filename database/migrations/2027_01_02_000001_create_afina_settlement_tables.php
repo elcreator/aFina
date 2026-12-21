@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * Provider settlements (Settlement\SettlementLedger): the movements of an account's balance with their revisions
- * (append-only), the periods that were read, each reading of them with the balances told (append-only), and the reviews
+ * (append-only), which movements each reading listed, the periods that were read, each reading of them with the balances told (append-only), and the reviews
  * opened for them with the operator's decisions.
  *
  * Re-runnable: each table is created only when missing. No foreign keys, and a no-op down(): this is accounting evidence.
@@ -70,6 +70,18 @@ return new class extends Migration {
                 $table->dateTime('created_at', 3)->nullable();
 
                 $table->unique(['entry_id', 'revision'], 'afina_settlement_revisions_revision');
+            });
+        }
+
+        if (!Schema::hasTable('afina_settlement_sightings')) {
+            // Which movements each reading listed, whatever period they were posted in. Append-only.
+            Schema::create('afina_settlement_sightings', function (Blueprint $table) {
+                $table->unsignedBigInteger('entry_id');
+                $table->unsignedBigInteger('import_id');
+                $table->string('as_of', 24); // of the page that listed it first
+
+                $table->unique(['import_id', 'entry_id'], 'afina_settlement_sightings_import');
+                $table->index(['entry_id', 'as_of'], 'afina_settlement_sightings_entry');
             });
         }
 
