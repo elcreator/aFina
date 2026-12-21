@@ -75,6 +75,7 @@ use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Review\ShowsReviewCase;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Security\Crypt;
@@ -299,7 +300,7 @@ final class Operations
 
                 if ($only === '' || $only === $key) {
                     $items = array_slice($source->open($page, $code === '' ? [] : ['code' => $code]), 0, ReviewSource::PAGE_SIZE);
-                    $entry['items'] = array_map(static fn ($item) => self::reviewRow($source, $item), $items);
+                    $entry['items'] = array_map(fn ($item) => $this->reviewRow($source, $item), $items);
                     $entry['has_more'] = count($items) >= ReviewSource::PAGE_SIZE;
                 }
             } catch (\Throwable $e) {
@@ -322,6 +323,10 @@ final class Operations
 
         foreach ($result['sources'] as &$source) {
             foreach ($source['items'] as &$item) {
+                foreach ($item['links'] ?? [] as $i => $link) {
+                    $item['links'][$i]['label'] = $this->translated($link['label'], [], $link['label']);
+                }
+
                 foreach ($item['actions'] as &$action) {
                     $action['label'] = $this->translated($action['label'], [], $action['label']);
                     $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
@@ -344,7 +349,7 @@ final class Operations
     }
 
     /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
-    private static function reviewRow(ReviewSource $source, ReviewItem $item): array
+    private function reviewRow(ReviewSource $source, ReviewItem $item): array
     {
         $row = $item->toArray();
 
@@ -356,7 +361,70 @@ final class Operations
             $row['actions'] = array_values(array_filter($row['actions'], static fn (array $x) => !isset($x['inputs'])));
         }
 
-        return $row;
+        foreach ($row['actions'] as $i => $action) {
+            if (isset($action['permission'])) {
+                $row['actions'][$i]['allowed'] = $this->access->can($action['permission']);
+            }
+        }
+
+        if (isset($row['deadline'])) {
+            $row['overdue'] = $row['deadline'] < Carbon::now('UTC')->format('Y-m-d');
+        }
+
+        return $row + ($source instanceof ShowsReviewCase ? ['has_case' => true] : []);
+    }
+
+    /**
+     * One open review with both sides field by field and its history (Review\ShowsReviewCase), null when it is closed
+     * or its source shows none. What people wrote (reasons, evidence, inputs) needs afina_manage.
+     *
+     * @param array<string, mixed> $a source, case (the id of the review)
+     * @param bool $personal shows personal values too, read now from both sides; needs afina_documents_view. For the
+     *        manager's screen only, never for an agent
+     * @return array<string, mixed>|null
+     */
+    public function reviewCase(array $a, bool $personal = false): ?array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        if ($personal) {
+            $this->access->require(Permissions::DOCUMENTS);
+        }
+
+        $key = $this->required($a, 'source', 64);
+        $id = $this->required($a, 'case', 191);
+        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
+
+        try {
+            $case = $source instanceof ShowsReviewCase ? $source->reviewCase($id, $personal) : null;
+        } catch (\Throwable $e) {
+            $this->logger()->warning('aFina review source failed.', ['source' => $key, 'error' => $e::class]);
+
+            throw AdminFailure::refused('The review could not be read; the package reports the cause in the log.');
+        }
+
+        if ($case === null) {
+            return null;
+        }
+
+        if ($personal) {
+            $this->logger()->info('aFina showed the personal values of a review.', ['source' => $key, 'id' => $case->item->id, 'actor' => $this->access->actorId()]);
+        }
+
+        $written = $this->access->can(Permissions::MANAGE);
+        $history = array_map(static fn (array $one) => $written ? $one : array_replace($one, ['reason' => null, 'evidence' => null, 'inputs' => []]), $case->history);
+
+        return [
+            'source' => $key,
+            'label' => $this->reviewLabel($key, $source),
+            'item' => $this->reviewRow($source, $case->item),
+            'fields' => self::redactLeaves($case->fields, 300),
+            'history' => self::redactLeaves($history, 500),
+            'written' => $written,
+            'personal' => $case->personal,
+            'can_reveal' => $case->hasPersonal && $this->access->can(Permissions::DOCUMENTS),
+            'confirm_all_actions' => $this->confirmAllReviewActions(),
+        ];
     }
 
     /** A source whose label fails is shown by its key, not as a broken tab. */
@@ -1379,6 +1447,10 @@ final class Operations
                     . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
             }
 
+            if ($chosen->permission !== null) {
+                $this->access->require($chosen->permission);
+            }
+
             if (!$agent && ($this->confirmAllReviewActions() || $chosen->needsConfirm)) {
                 $this->confirmed($a);
             }
@@ -1443,10 +1515,20 @@ final class Operations
         return $out;
     }
 
+    /** By value alone: the keys are fields of a package, and one such as `tax_authority` is no credential. */
+    private static function redactLeaves(array $values, int $limit): array
+    {
+        array_walk_recursive($values, static function (mixed &$value) use ($limit): void {
+            $value = is_string($value) ? SecretMask::redact($value, $limit) : $value;
+        });
+
+        return $values;
+    }
+
     /** @throws AdminFailure when the source no longer has this review open */
     private function openReview(ResolvesWithAction $source, string $id): ReviewItem
     {
-        return $source->find($id) ?? throw AdminFailure::conflict('Review ' . SecretMask::redact($id, 64) . ' is not open.');
+        return $source->find($id) ?? throw AdminFailure::conflict('Review ' . SecretMask::redact($id, 64) . ' is not open any more, or it changed since it was shown: open it again.');
     }
 
     /**

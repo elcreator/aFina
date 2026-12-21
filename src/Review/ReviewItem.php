@@ -18,9 +18,14 @@ final readonly class ReviewItem
      * @param array<string, scalar|null> $details safe facts (amounts, ids, dates)
      * @param list<ReviewAction|array{key: string, label: string, confirm?: string}> $actions decisions shown as buttons (needs ResolvesWithAction)
      * @param string $closableBy `any`, or `actions_only`: Resolve and Dismiss are refused, only an action closes it
+     * @param list<ReviewLink> $links where to look at it or correct the cause
+     * @param string|null $deadline the last day to decide, as YYYY-MM-DD
+     * @param string $consequence what happens while nobody decides, as finished text like $pending
+     * @param string $pending what was decided already and waits
      */
     public const MAX_ID_BYTES = 1024;
     public const MAX_ACTIONS = 10;
+    public const MAX_LINKS = 6;
     public const CLOSABLE_ANY = 'any';
     public const CLOSABLE_ACTIONS_ONLY = 'actions_only';
 
@@ -37,7 +42,13 @@ final readonly class ReviewItem
         public array $details = [],
         array $actions = [],
         public string $closableBy = self::CLOSABLE_ANY,
+        public array $links = [],
+        public ?string $deadline = null,
+        public string $consequence = '',
+        public string $pending = '',
     ) {
+        self::assertExtras($links, $deadline);
+
         // the id goes back to resolve()/dismiss() as shown, so it is never cut: a source keeps it within the limit
         if ($id === '' || strlen($id) > self::MAX_ID_BYTES) {
             throw new \InvalidArgumentException('A review id is 1 to ' . self::MAX_ID_BYTES . ' bytes.');
@@ -70,6 +81,21 @@ final readonly class ReviewItem
         $this->actions = array_values($list);
     }
 
+    /**
+     * @param list<ReviewLink> $links
+     * @internal
+     */
+    public static function assertExtras(array $links, ?string $deadline): void
+    {
+        if (count($links) > self::MAX_LINKS || array_filter($links, static fn ($link) => !$link instanceof ReviewLink) !== []) {
+            throw new \InvalidArgumentException('A review has at most ' . self::MAX_LINKS . ' links, each a ReviewLink.');
+        }
+
+        if ($deadline !== null && (preg_match('/^(\d{4})-(\d\d)-(\d\d)$/D', $deadline, $m) !== 1 || !checkdate((int) $m[2], (int) $m[3], (int) $m[1]))) {
+            throw new \InvalidArgumentException('The deadline of a review is a real date as YYYY-MM-DD.');
+        }
+    }
+
     public function action(string $key): ?ReviewAction
     {
         foreach ($this->actions as $action) {
@@ -81,7 +107,7 @@ final readonly class ReviewItem
         return null;
     }
 
-    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string, needs_confirm: bool}>, closable_by: string} */
+    /** @return array{id: string, code: string, subject: string, created_at: string, title: string, remedy: string, details: array<string, string>, actions: list<array{key: string, label: string, confirm: string, needs_confirm: bool}>, closable_by: string, links?: list<array{label: string, url: string}>, deadline?: string, consequence?: string, pending?: string} the last four only when set */
     public function toArray(): array
     {
         $details = [];
@@ -102,6 +128,11 @@ final readonly class ReviewItem
             'details' => $details,
             'actions' => array_map(static fn (ReviewAction $a) => $a->toArray(), $this->actions),
             'closable_by' => $this->closableBy,
-        ];
+        ] + array_filter([
+            'links' => array_map(static fn (ReviewLink $l) => $l->toArray(), $this->links),
+            'deadline' => (string) $this->deadline,
+            'consequence' => SecretMask::redact($this->consequence, 500),
+            'pending' => SecretMask::redact($this->pending, 500),
+        ], static fn (array|string $v) => $v !== [] && $v !== '');
     }
 }

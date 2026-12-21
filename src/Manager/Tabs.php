@@ -129,7 +129,14 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function reviews(array $filters): array
     {
-        return ['list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
+        $wanted = isset($filters['source'], $filters['case']);
+        $case = $wanted ? $this->operations->reviewCase($filters) : null;
+
+        if ($case !== null) {
+            return ['case' => $case];
+        }
+
+        return ['gone' => $wanted, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
     }
 
     /** @param array<string, string> $filters */

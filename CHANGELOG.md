@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: decisions of packages on [differences to the accounting system](docs/reconciliation.md#decisions-of-a-package). A
+  reconciliation source that implements `OffersDecisions` adds its own actions, links, a deadline and what follows to each
+  review. An action is a note, an agreement, or a decision its own export may write for; taking one writes nothing. An
+  action may need one more permission, such as `afina_refund`. A page compares both sides with the agreed pair, line by
+  line, with the history; personal values are read on request for managers with `afina_documents_view`.
+  A difference is accepted only after both sides were read again and are as shown. The id of such a review changes with
+  its entity, so a page opened before, and a form sent twice, are refused. Sources without the interface need no change.
 - Added: `PaymentQueries::onItsWay()` tells a package that is about to take other money for an order (a gift card) what is
   already coming: payments the customer submitted and captures the shop's ledger does not show yet, with their ids and
   sum. It locks the order's money until the caller's transaction ends, and everything that records a submitted or

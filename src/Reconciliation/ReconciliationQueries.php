@@ -57,11 +57,49 @@ final class ReconciliationQueries
             return [];
         }
 
-        [$agreedLocal, $agreedExternal] = $this->baseline($row->baseline_id);
-        $sides = ['local' => $this->observation($row->local_observation_id), 'agreed_local' => $agreedLocal, 'agreed_external' => $agreedExternal,
-            'external' => $this->observation($row->external_observation_id)];
+        $sides = $this->sides($row);
 
         return array_map(static fn (FieldSpec $field) => array_map(static fn (?Snapshot $side) => Values::shown($side?->value($field)), $sides), $schema->fields);
+    }
+
+    /**
+     * Both sides at the last reading and the agreed pair, and the fields accepted as different.
+     *
+     * @return array{0: array{local: ?Snapshot, agreed_local: ?Snapshot, agreed_external: ?Snapshot, external: ?Snapshot}, 1: list<string>}
+     * @internal
+     */
+    public function snapshots(string $id): array
+    {
+        $row = $this->db()->table(self::RECORDS)->where('uuid', $id)->first();
+
+        return $row === null ? [['local' => null, 'agreed_local' => null, 'agreed_external' => null, 'external' => null], []]
+            : [$this->sides($row), $this->baseline($row->baseline_id)[2]];
+    }
+
+    /** @return array{local: ?Snapshot, agreed_local: ?Snapshot, agreed_external: ?Snapshot, external: ?Snapshot} */
+    private function sides(object $row): array
+    {
+        [$agreedLocal, $agreedExternal] = $this->baseline($row->baseline_id);
+
+        return ['local' => $this->observation($row->local_observation_id), 'agreed_local' => $agreedLocal, 'agreed_external' => $agreedExternal,
+            'external' => $this->observation($row->external_observation_id)];
+    }
+
+    /**
+     * The records on which this decision stands, the oldest decision first, for the connector's own export to act on.
+     * One is listed until its difference changes or closes, or another decision replaces it.
+     *
+     * @param int $after the decision['id'] of the last one seen, for the next page
+     * @return list<ReconciliationRecord>
+     */
+    public function decided(string $provider, string $action, ?string $connectionId = null, int $limit = 200, int $after = 0): array
+    {
+        $rows = $this->db()->table(self::RECORDS . ' as r')->join(self::LOG . ' as l', 'l.id', '=', 'r.decision_id')->where('r.provider', $provider)->where('l.id', '>', $after)
+            ->when($connectionId !== null, static fn ($q) => $q->where('r.connection_id', $connectionId))
+            // The action is the first key of the JSON; an underscore also matches another character, so it is checked below.
+            ->where('l.data', 'like', '{"action":"' . $action . '",%')->orderBy('l.id')->limit(max(1, $limit))->get(['r.*'])->all();
+
+        return array_values(array_filter(array_map($this->hydrate(...), $rows), static fn (ReconciliationRecord $r) => ($r->decision['action'] ?? null) === $action));
     }
 
     /**
@@ -107,6 +145,7 @@ final class ReconciliationQueries
     public function hydrate(object $row): ReconciliationRecord
     {
         $decision = $row->decision_id === null ? null : $this->db()->table(self::LOG)->where('id', $row->decision_id)->first();
+        $data = $decision === null ? [] : self::decode($decision->data);
 
         return new ReconciliationRecord(
             (string) $row->uuid,
@@ -116,7 +155,8 @@ final class ReconciliationQueries
             $row->classification,
             self::decode($row->comparison),
             $row->review_code,
-            $decision === null ? null : ['id' => (int) $decision->id, 'action' => (string) self::decode($decision->data)['action'], 'actor' => (string) $decision->actor, 'reason' => $decision->reason],
+            $decision === null ? null : ['id' => (int) $decision->id, 'action' => (string) $data['action'], 'actor' => (string) $decision->actor, 'reason' => $decision->reason,
+                'at' => Timestamp::format(Carbon::parse((string) $decision->created_at)), 'inputs' => $data['inputs'] ?? [], 'writes' => $data['writes'] ?? null],
             self::writing($row),
             $row->baseline_id === null ? null : (int) $row->baseline_id,
             $row->local_revision,
