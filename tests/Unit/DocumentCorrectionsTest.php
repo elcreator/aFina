@@ -362,6 +362,23 @@ it('checks the lines given for a cancellation against what is left, and closes a
         ->and(($this->position)()->remainingMinor)->toBe(0);
 });
 
+it('refuses lines given for a cancellation that leave part of the document open', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $lines = fn (int $base, int $vat): array => [new CorrectionLine('23', -$base, -$vat, 'S')];
+    $partial = fn (string $key, string $relation = Correction::CANCELS): Correction => new Correction($this->invoice, 'efaktura', $key, 'EUR', $lines(4000, 920), relation: $relation);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record($partial('ef-st-1'))))->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reserve($partial('ef-st-2'))))->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($partial('ef-rp-1', Correction::REPLACES))))->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-3', 'EUR', $lines(8000, 1839), relation: Correction::CANCELS))))
+        ->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-4', 'EUR', [new CorrectionLine('23', 100, 23, 'S')], relation: Correction::CANCELS))))
+        ->toBe('remaining_not_covered')
+        ->and([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([false, 9840])
+        ->and($this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-st-5', 'EUR', $lines(8000, 1840), relation: Correction::CANCELS))->netMinor)->toBe(-9840)
+        ->and(($this->position)()->remainingMinor)->toBe(0);
+});
+
 it('checks each line whose original amounts the issuer told', function () {
     $line = static fn (int $base, int $vat, ?int $original = 4000): CorrectionLine => new CorrectionLine('23', -$base, -$vat, 'S', 'line-2', $original, $original === null ? null : $original * 23 / 100);
     $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [$line(3000, 690)]));

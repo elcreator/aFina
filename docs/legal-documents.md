@@ -108,7 +108,8 @@ any order. aFina keeps what a correction changes apart from the money that settl
   optionally, per line of the original: below zero a credit, above zero a debit, both together with a net of zero a
   tax-only correction. A correction has its own status (`pending` while reserved and not issued yet, `issued`,
   `abandoned`), its legal issue date, its route (`api`, or `external` with evidence and who issued it), and is linked to
-  the original and, once recorded, to the correcting document. A cancellation or replacement takes everything left.
+  the original and, once recorded, to the correcting document. A cancellation or replacement takes everything left:
+  lines named for it that leave part of a known remaining amount open are refused (`remaining_not_covered`).
 - **Never more than was issued.** Under the original's lock, a credit must leave every known remaining amount at zero or
   above: in total, per tax treatment, and per line whose original amounts the issuer told. A debit raises what is left. So
   two workers can never credit more between them, and a correction reserved before the issuer is asked holds its amount

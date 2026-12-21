@@ -683,7 +683,9 @@ $ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid, 4
   same key are refused (`conflict`). When the correcting document is recorded by your package under that key as its
   external id, aFina finds it without `documentId`. A correcting document stands for one correction of each original; a
   credit note of several invoices needs its lines per invoice, since its totals do not tell each share.
-- **A cancellation or replacement** (`Correction::CANCELS`, `REPLACES`) without lines takes everything left.
+- **A cancellation or replacement** (`Correction::CANCELS`, `REPLACES`) without lines takes everything left. Lines named
+  for one must take exactly what is left (`remaining_not_covered`, or `exceeds_correctable` when they take more); when
+  what is left is not known, the lines named are what closes the document.
 - **Without lines**, a credit note is read from its own VAT breakdown; a correcting invoice says nothing of its direction,
   so name the lines (`lines_required`).
 - **Never a refund.** Recording or settling a correction starts no refund and asks for none. Settle a credit with

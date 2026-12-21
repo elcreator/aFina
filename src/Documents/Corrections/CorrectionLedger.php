@@ -172,9 +172,18 @@ final class CorrectionLedger
             $closes = $c->relation !== Correction::CORRECTS;
 
             if ($closes && $c->lines !== []) {
-                // Lines given for a cancellation or replacement fit what is left, before closing sets the rest to zero.
+                // Lines given for a cancellation or replacement take exactly what is left, before closing sets the rest to zero.
+                // When what is left is not known, the lines named are what closes it.
                 $open = $this->queries->state($db, $original, $records, [$lines, $net, false], $c);
-                $open['total'] === null || self::check($before, $open, $lines, $net, false);
+
+                if ($open['total'] !== null) {
+                    self::check($before, $open, $lines, $net, false);
+                    $left = array_filter($open['buckets'] ?? [], static fn (array $b) => $b['base_minor'] !== 0 || $b['vat_minor'] !== 0);
+
+                    if ($open['total'] !== 0 || $left !== []) {
+                        throw new CorrectionException('remaining_not_covered', "The lines leave {$open['total']} of document {$c->originalId} open; a cancellation or replacement takes everything left.");
+                    }
+                }
             }
 
             self::check($before, $this->queries->state($db, $original, $records, [$lines, $net, $closes], $c), $lines, $net, $closes);
