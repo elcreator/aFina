@@ -1347,7 +1347,7 @@ final class Operations
         try {
             $waived = $this->app->make(DocumentRegistry::class)->waive($document, $kind, $reason, $this->access->actorId());
         } catch (DocumentException $e) {
-            throw AdminFailure::refused($e->getMessage()); // fulfilled already
+            throw AdminFailure::refused($e->getMessage()); // closed already
         }
 
         return ['document' => $document, 'deadline' => $waived->toArray(true)];

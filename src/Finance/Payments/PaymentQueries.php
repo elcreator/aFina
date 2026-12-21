@@ -39,7 +39,7 @@ final class PaymentQueries
             ->when($orderLocalType !== null, static fn ($q) => $q->where('order_local_type', $orderLocalType))
             ->orderByDesc('id')->limit(max(1, min(self::MAX_LIMIT, $limit)))->offset(max(0, $offset))
             ->get(['uuid', 'connection_id', 'provider', 'environment', 'commerce_source', 'order_local_type', 'order_local_id', 'amount_minor', 'currency',
-                'status', 'captured_minor', 'refunded_minor', 'created_at', 'remote_payment_id'])
+                'status', 'captured_minor', 'refunded_minor', 'created_at', 'remote_payment_id', 'pending_stage'])
             ->map(static fn (object $p) => new PaymentRecord(
                 (string) $p->uuid,
                 (string) $p->connection_id,
@@ -55,6 +55,7 @@ final class PaymentQueries
                 (int) $p->refunded_minor,
                 $p->created_at === null ? null : Carbon::parse((string) $p->created_at)->utc()->toImmutable(),
                 $p->remote_payment_id === null ? null : (string) $p->remote_payment_id,
+                PaymentStatus::stage((string) $p->status, $p->pending_stage),
             ))->values()->all();
     }
 

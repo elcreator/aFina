@@ -102,11 +102,14 @@ trait AFinaPaymentMethodTrait
             : $payments->pay((bool) $this->method->active, (string) $this->method->identifier, $data);
     }
 
-    /** A form posting the order identifier to the sCommerce pay link; the amount shown is the server-side request. */
+    /**
+     * A form posting the order identifier to the sCommerce pay link; the amount shown is the server-side request. Empty
+     * when that link would refuse it, such as for another method than the order's own.
+     */
     public function payButton(int|string|array $data): string
     {
         try {
-            $button = self::payments()?->button((bool) $this->method->active, (string) $this->method->identifier, $data);
+            $button = self::payments()?->button((bool) $this->method->active, (string) $this->method->identifier, $data, $this->getIdentifier());
         } catch (\Throwable) {
             $button = null; // no button rather than a broken page
         }
