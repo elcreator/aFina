@@ -36,15 +36,15 @@ final class ExternalOrigins
      * @param string $localRef aFina's id of it, such as the payment uuid
      * @param string $remoteKind the kind it becomes in the service, as ExternalMovement names it (`payment`)
      */
-    public function exporting(string $environment, string $connectionId, string $localKind, string $localRef, string $remoteKind, ?OrderIdentity $order = null, ?Money $money = null): void
+    public function exporting(string $environment, string $connectionId, string $localKind, string $localRef, string $remoteKind, OrderIdentity $order, Money $money): void
     {
         $this->check($localKind, $localRef, $remoteKind);
         $now = Carbon::now();
         DB::table(self::TABLE)->insertOrIgnore([
             'environment' => $environment, 'connection_id' => $connectionId, 'origin' => self::AFINA, 'state' => self::ATTEMPT,
             'local_kind' => $localKind, 'local_ref' => $localRef, 'remote_kind' => $remoteKind, 'remote_id' => '',
-            'commerce_source' => $order?->source, 'order_local_type' => $order?->localType, 'order_local_id' => $order?->localId,
-            'currency' => $money?->currency, 'amount_minor' => $money?->amount_minor, 'created_at' => $now, 'updated_at' => $now,
+            'commerce_source' => $order->source, 'order_local_type' => $order->localType, 'order_local_id' => $order->localId,
+            'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'created_at' => $now, 'updated_at' => $now,
         ]);
     }
 
@@ -57,9 +57,14 @@ final class ExternalOrigins
             throw new FinanceException('An exported movement names the remote id the service gave it, 1 to 191 bytes.');
         }
 
-        $this->exporting($environment, $connectionId, $localKind, $localRef, $remoteKind);
-        DB::table(self::TABLE)->where($this->local($environment, $connectionId, self::AFINA, $localKind, $localRef))
-            ->update(['state' => self::CONFIRMED, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => Carbon::now()]);
+        $now = Carbon::now();
+        $confirmed = ['state' => self::CONFIRMED, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => $now];
+        $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
+
+        // Without an attempt recorded before (a package that did not call exporting()), the export is recorded as made.
+        if (DB::table(self::TABLE)->where($local)->update($confirmed) === 0) {
+            DB::table(self::TABLE)->insertOrIgnore($local + $confirmed + ['created_at' => $now]);
+        }
     }
 
     /** The service made nothing for this attempt (it refused, or a read showed it absent). */

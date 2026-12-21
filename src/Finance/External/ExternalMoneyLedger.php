@@ -85,17 +85,11 @@ final class ExternalMoneyLedger
 
         return DB::transaction(function () use ($movement) {
             $key = $movement->identityKey();
+            $this->lockOrders($key, array_map(static fn (AdoptionTarget $c) => $c->order, $movement->candidates));
             $row = $this->lock($key);
 
             if ($row === null) {
-                $own = $this->origins->isOwnExport($movement->environment, $movement->connectionId, $movement->kind, $movement->remoteId);
-                $row = $this->insert($movement, $own ? self::OWN_EXPORT : self::REVIEW);
-
-                if ($row !== null && $own) {
-                    $this->event($row, 'own_export', $movement->money->amount_minor, 0);
-
-                    return $this->result(AdoptionResult::OWN_EXPORT, $row);
-                }
+                $row = $this->insert($movement);
 
                 if ($row !== null) {
                     return $this->classify($row, $movement);
@@ -134,7 +128,9 @@ final class ExternalMoneyLedger
         }
 
         return DB::transaction(function () use ($environment, $connectionId, $organization, $kind, $remoteId, $allocationId, $how, $evidence) {
-            $row = $this->lock(ExternalMovement::keyOf($environment, $connectionId, $organization, $kind, $remoteId, $allocationId));
+            $key = ExternalMovement::keyOf($environment, $connectionId, $organization, $kind, $remoteId, $allocationId);
+            $this->lockOrders($key, []);
+            $row = $this->lock($key);
 
             if ($row === null) {
                 return new AdoptionResult(AdoptionResult::UNKNOWN, '', '');
@@ -183,6 +179,8 @@ final class ExternalMoneyLedger
     {
         $refused = null;
         $result = DB::transaction(function () use ($id, $revision, $action, $actor, $reason, $inputs, &$refused) {
+            $seen = DB::table(self::TABLE)->where('id', $id)->first();
+            $this->lockOrders($seen === null ? null : (string) $seen->identity_key, $seen === null ? [] : array_map(static fn (AdoptionTarget $c) => $c->order, $this->candidates($seen)));
             $row = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
 
             if ($row === null || $row->code === null || (int) $row->revision !== $revision) {
@@ -219,12 +217,18 @@ final class ExternalMoneyLedger
                 throw new ReviewException('Choose one of the orders the review lists.');
             }
 
+            if ($this->ownExport($row) !== null) {
+                $refused = 'aFina exported this payment to the service itself; it is never adopted back.';
+
+                return null;
+            }
+
             $fit = $this->fit($row, $target, false);
 
-            // The order's money moved since the person looked: show the new numbers, take nothing.
-            if (in_array($row->code, [self::PARTIAL, self::EXCESS, self::OPEN_UNKNOWN], true) && $fit !== null && $fit !== $row->code) {
+            // The chosen order owes another amount than the review said: show the new numbers once, take nothing.
+            if ($fit !== null && $fit !== $row->code) {
                 $this->update($row, $this->opened($row, $fit));
-                $refused = 'The money of the order changed since the review was shown; read it again.';
+                $refused = 'The chosen order does not owe what the review showed; read it again.';
 
                 return null;
             }
@@ -264,7 +268,7 @@ final class ExternalMoneyLedger
         $sums = ['credit' => 0, 'write_off' => 0, 'withdrawn' => 0];
 
         if (DB::connection()->getSchemaBuilder()->hasTable(self::TABLE)) {
-            // A locking read for the same reason; every writer of these rows holds the order's money lock taken above.
+            // A locking read for the same reason; every writer locks the order's money before these rows (lockOrders()).
             $rows = DB::table(self::TABLE)->where('environment', $order->environment)->where('commerce_source', $order->source)
                 ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $currency)
                 ->sharedLock()->get(['kind', 'state', 'applied_minor']);
@@ -302,6 +306,11 @@ final class ExternalMoneyLedger
 
     private function classify(object $row, ExternalMovement $movement): AdoptionResult
     {
+        // Checked on every pass: an export with an open outcome may have been confirmed since the last one.
+        if (($own = $this->ownExport($row)) !== null) {
+            return $own;
+        }
+
         $verified = [];
         $bound = [];
 
@@ -365,10 +374,23 @@ final class ExternalMoneyLedger
         };
     }
 
+    /** Closes a movement that aFina exported to the service as its own; null when it did not. */
+    private function ownExport(object $row): ?AdoptionResult
+    {
+        if (!$this->origins->isOwnExport((string) $row->environment, (string) $row->connection_id, (string) $row->kind, (string) $row->remote_id)) {
+            return null;
+        }
+
+        $this->event($row, 'own_export', (int) $row->amount_minor, 0);
+        $this->update($row, ['state' => self::OWN_EXPORT] + $this->closed());
+
+        return $this->result(AdoptionResult::OWN_EXPORT, $this->reload($row));
+    }
+
     /** Whether aFina's references bind the invoice the movement was applied to to this order. */
     private function bound(AdoptionTarget $target, ExternalMovement $movement): bool
     {
-        if ($target->binding === null || $target->binding->connectionId !== $movement->connectionId) {
+        if ($target->binding === null || $target->binding->connectionId !== $movement->connectionId || $target->binding->environment !== $movement->environment) {
             return false;
         }
 
@@ -506,7 +528,7 @@ final class ExternalMoneyLedger
     }
 
     /** The new row, locked; null when another worker inserted it first. */
-    private function insert(ExternalMovement $movement, string $state): ?object
+    private function insert(ExternalMovement $movement): ?object
     {
         $now = Carbon::now();
 
@@ -526,7 +548,7 @@ final class ExternalMoneyLedger
                 'evidence' => $movement->evidence,
                 'currency' => $movement->money->currency,
                 'amount_minor' => $movement->money->amount_minor,
-                'state' => $state,
+                'state' => self::REVIEW,
                 'method_code' => $movement->methodCode,
                 'ledger_kind' => $movement->ledgerKind,
                 'occurred_at' => $movement->occurredAt === null ? null : Timestamp::parse($movement->occurredAt)->format('Y-m-d H:i:s.v'),
@@ -547,6 +569,34 @@ final class ExternalMoneyLedger
             ? DB::table(self::TABLE)->where('identity_key', $key)->lockForUpdate()->first() : null;
     }
 
+    /**
+     * Takes the money locks of the orders a call may touch before the movement's row, in one order (OrderMoneyLock: the
+     * order's money before the rows of its payments), so two calls on one order never wait for each other crosswise.
+     *
+     * @param list<OrderIdentity> $orders
+     */
+    private function lockOrders(?string $key, array $orders): void
+    {
+        $row = $key === null ? null : DB::table(self::TABLE)->where('identity_key', $key)->first(['environment', 'commerce_source', 'order_local_type', 'order_local_id']);
+
+        if ($row !== null && $row->order_local_id !== null) {
+            $orders[] = new OrderIdentity((string) $row->environment, (string) $row->commerce_source, (string) $row->order_local_id, (string) $row->order_local_type);
+        }
+
+        $keyed = [];
+
+        foreach ($orders as $order) {
+            $keyed[OrderMoneyLock::key($order->environment, $order->source, $order->localType, $order->localId)] = $order;
+        }
+
+        ksort($keyed);
+
+        foreach ($keyed as $order) {
+            OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId);
+        }
+    }
+
+    /** The order's lock again, taken already by lockOrders() unless another worker adopted the row meanwhile. */
     private function lockOrder(object $row): void
     {
         if ($row->order_local_id !== null) {
