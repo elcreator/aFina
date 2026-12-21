@@ -1083,7 +1083,8 @@ final class DeliveryWorker
 
         // An older position than a newer claim's only wakes a delivery that need not have been woken.
         if (($lease->streamSeq !== null && Parking::publishedAfter($db, $subjects, $lease->streamSeq))
-            || ($lease->signalSeq !== null && Parking::signalledAfter($db, $subjects, $lease->consumerId, $lease->signalSeq))) {
+            || ($lease->signalSeq !== null && Parking::signalledAfter($db, $subjects, $lease->consumerId, $lease->signalSeq,
+                CurrentDelivery::ownSignals($lease->deliveryId)))) {
             $db->table('afina_deliveries')->where('id', $lease->deliveryId)->where('status', DeliveryStatus::PARKED)
                 ->update(['next_at' => $now]);
         }

@@ -229,13 +229,13 @@ final class ConnectionAdmin
 
             $result = match ($action) {
                 'create' => $this->answer($this->call(fn (ConnectionManager $m) => $m->create($this->required($a, 'provider', 64), $this->text($a, 'type', 64),
-                    $this->text($a, 'environment', 32), $this->text($a, 'account', 191), $config, $credentials, $this->access->actorId()))),
-                'update' => $this->update($a, $config, $credentials),
+                    $this->text($a, 'environment', 32), $this->text($a, 'account', 191), $config, $credentials, $this->access->actorId(), $reason))),
+                'update' => $this->update($a, $config, $credentials, $reason),
                 'credentials' => $this->answer($this->call(fn (ConnectionManager $m) => $m->setCredentials($this->required($a, 'connection', 64), $credentials,
                     $this->revision($a, 'credentials_revision'), $this->access->actorId()))),
                 'disable' => ['connection' => $this->view($this->call(fn (ConnectionManager $m) => $m->disable($this->required($a, 'connection', 64), $this->revision($a, 'expected_revision'), $reason)))],
                 'enable' => $this->answer($this->call(fn (ConnectionManager $m) => $m->enable($this->required($a, 'connection', 64), $this->revision($a, 'expected_revision'), $this->access->actorId()))),
-                'delete' => $this->delete($a),
+                'delete' => $this->delete($a, $reason),
             };
             $connectionId = (string) ($result['connection']['id'] ?? $connectionId);
             $outcome = 'ok';
@@ -326,7 +326,7 @@ final class ConnectionAdmin
     }
 
     /** @param array<string, mixed> $a */
-    private function update(array $a, array $config, array $credentials): array
+    private function update(array $a, array $config, array $credentials, string $reason): array
     {
         $id = $this->required($a, 'connection', 64);
         $current = $this->call(fn (ConnectionManager $m) => $m->get($id));
@@ -341,14 +341,14 @@ final class ConnectionAdmin
             $config = array_filter(array_replace($current->config(), $config), static fn ($v) => $v !== null);
         }
 
-        return $this->answer($this->call(fn (ConnectionManager $m) => $m->update($id, $revision, $config, $credentials, $this->access->actorId())));
+        return $this->answer($this->call(fn (ConnectionManager $m) => $m->update($id, $revision, $config, $credentials, $this->access->actorId(), $reason)));
     }
 
     /** @param array<string, mixed> $a */
-    private function delete(array $a): array
+    private function delete(array $a, string $reason): array
     {
         $id = $this->required($a, 'connection', 64);
-        $this->call(fn (ConnectionManager $m) => $m->delete($id, $this->revision($a, 'expected_revision')));
+        $this->call(fn (ConnectionManager $m) => $m->delete($id, $this->revision($a, 'expected_revision'), $this->access->actorId(), $reason));
 
         return ['connection' => ['id' => $id], 'deleted' => true];
     }

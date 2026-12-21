@@ -270,11 +270,12 @@ final class CheckoutPayments
 
     /**
      * What a pay button shows: the order identifier and the server-side request; null when
-     * the method is unavailable or nothing is due.
+     * the method is unavailable, nothing is due or the pay link would refuse the method.
      *
+     * @param string|null $key the method's checkout key; null: not compared with the order's own
      * @return array{identifier: string, kind: string, amount: string, currency: string}|null
      */
-    public function button(bool $active, string $identifier, int|string|array $data): ?array
+    public function button(bool $active, string $identifier, int|string|array $data, ?string $key = null): ?array
     {
         if (!$this->availability($active, $identifier)['available']) {
             return null;
@@ -288,6 +289,10 @@ final class CheckoutPayments
             return null;
         }
 
+        if ($order !== null && $key !== null && !self::payLinkTakes($order, $key)) {
+            return null;
+        }
+
         $request = $order === null ? null : $this->request($order, is_array($data) ? $data : []);
 
         if (!is_array($request)) {
@@ -296,6 +301,21 @@ final class CheckoutPayments
 
         return ['identifier' => (string) $order->getAttribute('identifier'), 'kind' => $request['kind'],
             'amount' => SCommerceLedger::money($request['amount'], $request['currency'])->toDecimalString(), 'currency' => $request['currency']];
+    }
+
+    /**
+     * Whether the pay link of this sCommerce accepts the method for a placed order. After 1.4.2 only the method saved in
+     * the order; any other, or an order without one, gets "nothing due" (409).
+     */
+    private static function payLinkTakes(Model $order, string $key): bool
+    {
+        if (!method_exists($order, 'allowsPaymentCollection')) {
+            return true; // 1.4.2
+        }
+
+        $info = $order->getAttribute('payment_info');
+
+        return is_array($info) && ($info['method'] ?? null) === $key;
     }
 
     /**

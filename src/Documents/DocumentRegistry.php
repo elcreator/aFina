@@ -35,7 +35,8 @@ use Illuminate\Support\Str;
  * document) goes into observe(): records beside it, which change nothing here.
  *
  * Deadlines are watched by DeadlineWatcher; a status that becomes current fulfils the deadlines that name it
- * in the same transaction, and fulfil() reports one met otherwise.
+ * in the same transaction, and fulfil() reports one met otherwise. noLongerApplies() takes one off that does not
+ * bind the document any more.
  */
 final class DocumentRegistry
 {
@@ -210,7 +211,7 @@ final class DocumentRegistry
 
     /**
      * Marks a deadline of the document met: it leaves the watch, also when it was overdue already (its
-     * `DocumentDeadlineMissed` stays published; `late()` tells). Idempotent: a fulfilled or waived deadline
+     * `DocumentDeadlineMissed` stays published; `late()` tells). Idempotent: a deadline already closed
      * stays as it is.
      *
      * @param string $kind the deadline's kind, such as DocumentDeadline::REPORT_BY
@@ -226,18 +227,38 @@ final class DocumentRegistry
             throw new \InvalidArgumentException('A fulfilment time is an RFC 3339 UTC time with milliseconds or a DateTimeInterface.');
         }
 
-        if ($evidence !== null && ($evidence === '' || mb_strlen($evidence) > 191)) {
-            throw new \InvalidArgumentException('A fulfilment evidence is 1 to 191 characters.');
-        }
+        self::assertEvidence($evidence);
 
         return $this->onDeadline($documentId, $kind, static fn (DbConnection $db, object $row) => DeadlineStore::fulfil($db, $row, $at, null, $evidence, Carbon::now()));
     }
 
     /**
+     * Says that a deadline the package set no longer applies, such as after the invoice was cancelled or handed over
+     * another way. It leaves the watch without counting as met or as waived by an operator, and the code, the time and
+     * the evidence stay with it. A `DocumentDeadlineMissed` published before stays published. Idempotent: a deadline
+     * already closed stays as it is, so a retry or a late cancellation is harmless; the returned state tells.
+     *
+     * @param string $kind the deadline's kind, such as DocumentDeadline::REPORT_BY
+     * @param string $code why, as a code of the package such as `INVOICE_CANCELLED`; never text or personal data
+     * @param string|null $evidence a reference to the proof, such as the id of the cancelling document
+     * @throws DocumentException an unknown document, a document without a deadline of that kind, or missing migrations
+     */
+    public function noLongerApplies(string $documentId, string $kind, string $code, ?string $evidence = null): WatchedDeadline
+    {
+        if (preg_match('/^[A-Z][A-Z0-9_]{2,63}$/D', $code) !== 1) {
+            throw new \InvalidArgumentException('A reason code is 3 to 64 upper-case letters, digits and underscores, such as INVOICE_CANCELLED.');
+        }
+
+        self::assertEvidence($evidence);
+
+        return $this->onDeadline($documentId, $kind, static fn (DbConnection $db, object $row) => DeadlineStore::noLongerApplies($db, $row, $code, $evidence, Carbon::now()));
+    }
+
+    /**
      * Sets a watched deadline aside with the operator's reason. Idempotent for a waived one.
      *
-     * @throws DocumentException an unknown document or deadline, or a fulfilled one
-     * @internal for the admin layer, which checks afina_manage; packages fulfil deadlines instead
+     * @throws DocumentException an unknown document or deadline, or one that is fulfilled or no longer applies
+     * @internal for the admin layer, which checks afina_manage; packages use fulfil() or noLongerApplies()
      */
     public function waive(string $documentId, string $kind, string $reason, string $actor): WatchedDeadline
     {
@@ -247,6 +268,13 @@ final class DocumentRegistry
 
         return $this->onDeadline($documentId, $kind, static fn (DbConnection $db, object $row, object $document) => DeadlineStore::waive($db, $row, trim($reason),
             trim($actor), $document->restricted_at !== null, Carbon::now()));
+    }
+
+    private static function assertEvidence(?string $evidence): void
+    {
+        if ($evidence !== null && ($evidence === '' || mb_strlen($evidence) > 191)) {
+            throw new \InvalidArgumentException('The evidence of a deadline is 1 to 191 characters.');
+        }
     }
 
     /** @param \Closure(DbConnection, object, object): bool $move */

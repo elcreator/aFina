@@ -34,6 +34,19 @@ it('derives a stable keyed hash per purpose that a bare sha256 does not reproduc
         ->and(fn () => $crypt->keyedHash('customer:42', ''))->toThrow(CryptException::class);
 });
 
+it('makes keyed marks that a rotated key still checks, and says when the key is gone', function () {
+    $old = Crypt::generateKey();
+    $new = Crypt::generateKey();
+    $mark = (new Crypt($old))->mark('S23', 'settings');
+
+    expect($mark)->toMatch('/^[0-9a-f]{8}:[0-9a-f]{64}$/')
+        ->and((new Crypt($old))->checkMark($mark, 'S23', 'settings'))->toBeTrue()
+        ->and((new Crypt($new, [$old]))->checkMark($mark, 'S23', 'settings'))->toBeTrue()
+        ->and((new Crypt($new, [$old]))->checkMark($mark, 'S24', 'settings'))->toBeFalse()
+        ->and((new Crypt($old))->checkMark($mark, 'S23', 'other'))->toBeFalse()
+        ->and((new Crypt($new))->checkMark($mark, 'S23', 'settings'))->toBeNull();
+});
+
 it('detects tampering with any part of the ciphertext', function (int $offset) {
     $crypt = new Crypt(Crypt::generateKey());
     $raw = base64_decode(substr($crypt->encrypt(AFINA_DEMO_SECRET), 5));
