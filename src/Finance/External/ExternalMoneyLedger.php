@@ -250,17 +250,24 @@ final class ExternalMoneyLedger
         $cash = 0;
 
         if (DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
-            $cash = (int) DB::table('afina_payments')->where('environment', $order->environment)->where('commerce_source', $order->source)
-                ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $currency)
-                ->sum(DB::raw('captured_minor - refunded_minor'));
+            // Current rows, not the caller's snapshot (MySQL REPEATABLE READ): the ids noted under the lock, each read with a lock.
+            $noted = OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId);
+            $ids = DB::table('afina_payments')->where('environment', $order->environment)->where('commerce_source', $order->source)
+                ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->pluck('id')->map(static fn ($id) => (int) $id)->all();
+
+            foreach (array_unique([...$ids, ...OrderMoneyLock::ids($noted?->payment_ids)]) as $id) {
+                $payment = DB::table('afina_payments')->where('id', $id)->sharedLock()->first(['currency', 'captured_minor', 'refunded_minor']);
+                $cash += $payment !== null && $payment->currency === $currency ? (int) $payment->captured_minor - (int) $payment->refunded_minor : 0;
+            }
         }
 
         $sums = ['credit' => 0, 'write_off' => 0, 'withdrawn' => 0];
 
         if (DB::connection()->getSchemaBuilder()->hasTable(self::TABLE)) {
+            // A locking read for the same reason; every writer of these rows holds the order's money lock taken above.
             $rows = DB::table(self::TABLE)->where('environment', $order->environment)->where('commerce_source', $order->source)
                 ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $currency)
-                ->get(['kind', 'state', 'applied_minor']);
+                ->sharedLock()->get(['kind', 'state', 'applied_minor']);
 
             foreach ($rows as $row) {
                 $applied = (int) $row->applied_minor;
