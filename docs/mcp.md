@@ -25,8 +25,8 @@ explicit even for it.
 | `afina.mapping.list` | read | `afina_view` | with the keys deliveries failed on |
 | `afina.payment.list` | read | `afina_view` | Finance tables; 50 per page |
 | `afina.refund_request.list` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
-| `afina.document.list` | read | `afina_view` | no recipient data, reasons or files; `deadline` filter; 50 per page |
-| `afina.review.list` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`; resolve and dismiss are manager-only |
+| `afina.document.list` | read | `afina_view` | no recipient data, reasons or files; what was seen later in the service; `deadline` and `changed` filters; 50 per page |
+| `afina.review.list` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`, and `links`, `deadline`, `overdue`, `consequence` and `pending` where it has them; an action with `allowed: false` needs the `permission` it names; personal values are never shown; resolve and dismiss are manager-only |
 | `afina.operation.list` | read | `afina_view` | |
 | `afina.scommerce.payment_method.list` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |

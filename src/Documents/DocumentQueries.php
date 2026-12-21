@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Documents;
 use Carbon\Carbon;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
@@ -119,6 +120,23 @@ final class DocumentQueries
     }
 
     /**
+     * What was seen later of a document in the service that keeps it, in the order it was recorded: never the issued
+     * content, which is the document itself. `standing` marks what differs now.
+     *
+     * @return list<RecordedObservation>
+     */
+    public function observations(string $id): array
+    {
+        if (!$this->installed()) {
+            return [];
+        }
+
+        $documentId = $this->db()->table('afina_documents')->where('uuid', $id)->value('id');
+
+        return $documentId === null ? [] : ObservationStore::forDocuments($this->db(), [(int) $documentId])[(int) $documentId] ?? [];
+    }
+
+    /**
      * The deadlines of a document with where each stands (WatchedDeadline), the earliest end first.
      *
      * @return list<WatchedDeadline>
@@ -154,6 +172,7 @@ final class DocumentQueries
             $dates = $json($r->dates);
             $totals = $json($r->totals);
             $recipient = $json($r->recipient);
+            $periods = $json($r->service_periods ?? null); // no column before its migration ran
             $statuses = [];
             $checks = [];
 
@@ -207,6 +226,7 @@ final class DocumentQueries
                 (string) self::time($r->created_at),
                 (string) self::time($r->updated_at),
                 self::time($r->restricted_at),
+                $periods === null ? null : array_map(ServicePeriod::fromArray(...), $periods),
             );
         }, $rows);
     }

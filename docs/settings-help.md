@@ -27,6 +27,7 @@ new ConnectionField(
         later: 'aExample::global.invoice_on_later',             // what goes on while the decision is open
         related: ['connection:example.prices_include_tax', 'mapping:example.tax_code'],
         examples: ['invoicing'],
+        topics: ['invoice/sale'],                               // shows the guidance for it, see guidance.md
     ),
 );
 ```
@@ -36,7 +37,7 @@ left out. The choices of a `bool` field are `1` and `0`. `help` stays the one-li
 
 In a `ConnectorManifest` or `ProviderManifest` the key `guide` of a field takes the same parts as an array. An older
 aFina refuses a `ProviderManifest` with a key it does not know, so a package that supports one asks first:
-`class_exists(SettingHelp::class)`.
+`class_exists(SettingHelp::class)`. `topics` came later: ask for `class_exists(GuidanceLibrary::class)` before using it.
 
 Help in fields of a list or object is shown below that field, one level deep.
 
@@ -80,6 +81,12 @@ The mappings tab shows the help of the chosen connection's domains. A package sh
 data of `SettingHelps::view($id)` and the view `aFina::manager.partials.setting-help` (it takes `$ui` and `$guide`). Put
 it outside a `<label>`, which would pass a click to its input, and include `aFina::manager.partials.advice-notice` once on
 the page: each help links to it.
+
+## Rules of a country
+
+`topics` names what a setting decides as an accounting area and a transaction type, such as `invoice/sale` or
+`adjustment/refund`. The help then also shows the guidance that the installed packages have for it, by country and
+registration, each with its sources. See [Guidance by country and registration](guidance.md).
 
 ## Worked examples
 

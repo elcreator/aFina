@@ -8,7 +8,9 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +31,9 @@ use Illuminate\Support\Str;
  * dimension is kept in the history only, without an event. In record(), a status without its own time
  * that its dimension already had is skipped, so retrying a record() never moves a status back; report
  * a retry with transition() or with the provider's time.
+ *
+ * What happens to an issued document later in its service (an edit, a void, a deletion, another file, a following
+ * document) goes into observe(): records beside it, which change nothing here.
  *
  * Deadlines are watched by DeadlineWatcher; a status that becomes current fulfils the deadlines that name it
  * in the same transaction, and fulfil() reports one met otherwise. noLongerApplies() takes one off that does not
@@ -76,11 +81,11 @@ final class DocumentRegistry
                 if ($row->lifecycle === DocumentStatus::DRAFT) {
                     $this->writeContent($db, $row, $change);
                     $changed = true;
-                } elseif (!$change->sameBesideTaxDetail((string) $row->content_hash, ($issued = $this->hydrate($row))->totals)) {
+                } elseif (!$change->sameBesideDetail((string) $row->content_hash, ($issued = $this->hydrate($row))->totals, $issued->servicePeriods)) {
                     throw new DocumentConflictException(self::contentDiff($issued, $change),
                         "Document {$change->provider}:{$change->externalId} is issued with other content; record a correcting document that links it instead.");
                 }
-                // Else what was issued stays as it was recorded: newly reported tax detail is not stored, the result shows the recorded totals.
+                // Else what was issued stays as it was recorded: newly reported tax detail or service periods are not stored, the result shows what is recorded.
             }
 
             $wakes = [];
@@ -167,6 +172,42 @@ final class DocumentRegistry
 
             return $this->reload($db, $row);
         });
+    }
+
+    /**
+     * Records what was seen later of a document in the service that keeps it. The issued record, its files, statuses
+     * and links stay as they are, no event is published and no delivery wakes, so nothing issues a document because of
+     * it. Idempotent: what the latest observation already says is not recorded again.
+     *
+     * It joins the caller's transaction. After a DocumentConflictException record it once the refused transaction
+     * has ended, or it is rolled back with that one.
+     *
+     * @return RecordedObservation|null null when there is nothing new, when aFina kept nothing to compare with, and for
+     *         the content, file or follower of a document that was never issued
+     * @throws DocumentException an unknown document, following document or reconciliation record, or the migrations did not run
+     */
+    public function observe(string $documentId, DocumentObservation $seen): ?RecordedObservation
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($documentId, $seen) {
+            if (!ObservationStore::installed($db)) {
+                throw new DocumentException('aFina cannot keep observations of documents yet; run the migrations.');
+            }
+
+            $row = $this->lockById($db, $documentId);
+            $follower = $seen->data['document_id'] ?? null;
+
+            if ($seen->aspect === DocumentObservation::FOLLOWER && $follower !== null) {
+                if ($follower === (string) $row->uuid || !$db->table('afina_documents')->where('uuid', $follower)->exists()) {
+                    throw new DocumentException("The following document is not another recorded one: {$follower}.");
+                }
+            }
+
+            if ($seen->by->reconciliationId !== null && (new ReconciliationQueries($this->connection))->get($seen->by->reconciliationId) === null) {
+                throw new DocumentException("No reconciliation record {$seen->by->reconciliationId}.");
+            }
+
+            return $row->issued_at === null && $seen->aspect !== DocumentObservation::STATE ? null : ObservationStore::add($db, (int) $row->id, $this->hydrate($row), $seen);
+        }, 3); // two documents without observations can deadlock on the same index gap in MySQL
     }
 
     /**
@@ -288,7 +329,8 @@ final class DocumentRegistry
 
     private function writeContent(DbConnection $db, object $row, DocumentChange $change): void
     {
-        $columns = self::contentColumns($change);
+        // Without the key a draft whose periods were withdrawn would keep them; before the migration there is no such column.
+        $columns = self::contentColumns($change) + (property_exists($row, 'service_periods') ? ['service_periods' => null] : []);
 
         if ($row->restricted_at !== null) {
             unset($columns['recipient']); // an erased copy is not refilled
@@ -316,7 +358,7 @@ final class DocumentRegistry
             'totals' => self::json($change->totals?->toArray()),
             'recipient' => self::json($change->recipient?->toArray()),
             'content_hash' => $change->contentHash(),
-        ];
+        ] + ($change->servicePeriods === null ? [] : ['service_periods' => self::json(ServicePeriod::arrays($change->servicePeriods))]);
     }
 
     /**
@@ -571,6 +613,7 @@ final class DocumentRegistry
             'kind' => $document->kind, 'direction' => $document->direction, 'issuer_id' => $document->issuerId, 'jurisdiction' => $document->jurisdiction,
             'series' => $document->series, 'number' => $document->number, 'format' => $document->format, 'dates' => $document->dates?->toArray(),
             'totals' => $document->totals?->toArray(), 'recipient' => $document->recipient?->toArray(),
+            'service_periods' => ServicePeriod::arrays($document->servicePeriods),
         ]);
         $given = $change->content();
         $fields = array_values(array_filter(array_unique([...array_keys($stored), ...array_keys($given)]), static fn ($k) => ($stored[$k] ?? null) != ($given[$k] ?? null)));

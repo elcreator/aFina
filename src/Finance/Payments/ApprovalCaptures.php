@@ -320,7 +320,7 @@ final class ApprovalCaptures
     {
         try {
             $status = DB::transaction(function () use ($payment, $connection, $facts) {
-                DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
+                $this->journal->lock($payment);
 
                 foreach ($facts as $fact) {
                     $this->journal->apply($connection, $fact, 'capture:' . $payment->uuid);

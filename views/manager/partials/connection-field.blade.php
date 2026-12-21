@@ -28,7 +28,7 @@
     $guides = array_values($guides);
 @endphp
 @if($guides !== [])<div>@endif
-<label>
+<label id="af-field-{{ $field['key'] }}">
     <span>{{ $field['label'] }}@if($mark !== null) <span class="af-small">({{ $ui->t($mark) }})</span>@endif</span>
     @if($later)
         <input type="text" disabled placeholder="{{ $ui->t('ui_after_create_hint') }}">

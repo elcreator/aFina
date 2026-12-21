@@ -1,3 +1,6 @@
+@if(isset($data['case']))
+    @include('aFina::manager.partials.review-case', ['case' => $data['case']])
+@else
 @php
     $list = $data['list'];
     $page = $list['page'];
@@ -15,6 +18,7 @@
     <a href="{{ $ui->url(['tab' => 'reviews']) }}">{{ $ui->t('ui_reset') }}</a>
 </form>
 <p class="af-note">{{ $ui->t('ui_reviews_intro') }}</p>
+@if($data['gone'] ?? false)<p class="af-note">{{ $ui->t('ui_review_gone') }}</p>@endif
 @if($list['sources'] === [])
     <p class="af-muted">{{ $ui->t('ui_reviews_none') }}</p>
 @endif
@@ -36,62 +40,12 @@
                             <div>{{ $item['title'] }} <span class="af-small af-muted">{{ $item['subject'] }}</span></div>
                             @if($item['remedy'] !== '')<div class="af-small">{{ $item['remedy'] }}</div>@endif
                             @foreach($item['details'] as $name => $value)<span class="af-small af-muted">{{ $name }}: {{ $value }} </span>@endforeach
+                            @include('aFina::manager.partials.review-extras')
+                            @if($item['has_case'] ?? false)<div><a class="af-small" href="{{ $ui->url(['case' => $item['id'], 'source' => $s['source']]) }}">{{ $ui->t('ui_review_compare') }}</a></div>@endif
                         </td>
                         <td>{{ $ui->time($item['created_at']) }}</td>
                         <td>
-                            @if($item['closable_by'] === 'actions_only')<p class="af-small af-muted">{{ $ui->t('ui_review_actions_only') }}</p>@endif
-                            @if($canManage)
-                                @foreach($item['actions'] as $act)
-                                    <details class="af-act"><summary>{{ $ui->label($act['label']) }}</summary>
-                                        <form class="af-form" method="post" action="{{ $ui->action('reviews/act') }}">
-                                            @include('aFina::manager.partials.form')
-                                            <input type="hidden" name="source" value="{{ $s['source'] }}">
-                                            <input type="hidden" name="id" value="{{ $item['id'] }}">
-                                            <input type="hidden" name="action" value="{{ $act['key'] }}">
-                                            @if($act['confirm'] !== '')<p class="af-small af-warn">{{ $ui->label($act['confirm']) }}</p>@endif
-                                            @foreach($act['inputs'] ?? [] as $in)
-                                                @if($in['type'] === 'bool')
-                                                    <label>{{ $ui->label($in['label']) }}
-                                                        <select name="inputs[{{ $in['key'] }}]" @required($in['required'])>
-                                                            <option value=""></option>
-                                                            <option value="1">{{ $ui->t('ui_yes') }}</option>
-                                                            <option value="0">{{ $ui->t('ui_no') }}</option>
-                                                        </select>
-                                                    </label>
-                                                @else
-                                                    <label>{{ $ui->label($in['label']) }}
-                                                        @if($in['type'] === 'enum')
-                                                            <select name="inputs[{{ $in['key'] }}]" @required($in['required'])>
-                                                                <option value=""></option>
-                                                                @foreach($in['options'] as $option)<option value="{{ $option }}">{{ $option }}</option>@endforeach
-                                                            </select>
-                                                        @else
-                                                            <input type="{{ $in['type'] === 'date' ? 'date' : 'text' }}" name="inputs[{{ $in['key'] }}]" maxlength="{{ $in['max_length'] }}" @required($in['required'])>
-                                                        @endif
-                                                    </label>
-                                                @endif
-                                                @if($in['help'] !== '')<p class="af-small af-muted">{{ $ui->label($in['help']) }}</p>@endif
-                                            @endforeach
-                                            <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
-                                            @if($list['confirm_all_actions'] || $act['needs_confirm'])<label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_confirm_irreversible') }}</label>@endif
-                                            <button type="submit" class="af-btn is-plain">{{ $ui->label($act['label']) }}</button>
-                                        </form>
-                                    </details>
-                                @endforeach
-                                @foreach($item['closable_by'] === 'actions_only' ? [] : ['resolve' => 'is-plain', 'dismiss' => 'is-danger'] as $action => $tone)
-                                    <details class="af-act"><summary>{{ $ui->t('ui_review_' . $action) }}</summary>
-                                        <form class="af-form" method="post" action="{{ $ui->action('reviews/' . $action) }}">
-                                            @include('aFina::manager.partials.form')
-                                            <input type="hidden" name="source" value="{{ $s['source'] }}">
-                                            <input type="hidden" name="id" value="{{ $item['id'] }}">
-                                            <p class="af-small">{{ $ui->t('ui_review_' . $action . '_note') }}</p>
-                                            <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
-                                            <label class="af-check"><input type="checkbox" name="confirm" value="1" required> {{ $ui->t('ui_confirm_irreversible') }}</label>
-                                            <button type="submit" class="af-btn {{ $tone }}">{{ $ui->t('ui_review_' . $action) }}</button>
-                                        </form>
-                                    </details>
-                                @endforeach
-                            @endif
+                            @include('aFina::manager.partials.review-actions', ['source' => $s['source'], 'item' => $item, 'confirmAll' => $list['confirm_all_actions']])
                         </td>
                     </tr>
                 @endforeach
@@ -102,3 +56,4 @@
 @endforeach
 @php($more = collect($list['sources'])->contains(fn ($s) => $s['has_more']))
 @include('aFina::manager.partials.pager', ['page' => $page, 'more' => $more])
+@endif

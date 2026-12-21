@@ -112,13 +112,45 @@ final class PaymentJournal
     }
 
     /**
-     * @internal For PendingPayments and RefundReconciliation: locks a payment as apply() does, in the same order, so what a lookup reads next
-     * includes every fact a concurrent notification committed for it.
+     * @internal For the kernel's own transactions that apply several facts to one payment: locks it as apply() does, in the
+     * same order (OrderMoneyLock), so what is read next includes every fact a concurrent notification committed for it.
      */
     public function lock(object $payment): void
     {
         $this->invoices->lockFor($payment);
         DB::table('afina_payments')->where('id', $payment->id)->lockForUpdate()->first();
+    }
+
+    /**
+     * @internal For a transaction that applies facts of several payments: locks the money of their orders first, in one
+     * order, since the first published event holds the outbox counter until the commit.
+     *
+     * @param list<ProviderFact> $facts
+     */
+    public function lockOrders(ConnectionInterface $connection, array $facts): void
+    {
+        $payments = [];
+
+        foreach ($facts as $fact) {
+            $payment = $this->peek($connection, $fact);
+
+            if ($payment !== null) {
+                $payments[OrderMoneyLock::key((string) $payment->environment, (string) $payment->commerce_source,
+                    (string) $payment->order_local_type, (string) $payment->order_local_id)] = $payment;
+            }
+        }
+
+        ksort($payments, SORT_STRING);
+        array_map(OrderMoneyLock::ofPayment(...), $payments);
+    }
+
+    /** The payment a fact names, read without a lock. */
+    private function peek(ConnectionInterface $connection, ProviderFact $fact): ?object
+    {
+        $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());
+
+        return $query()->where('remote_payment_id', $fact->remotePaymentId)->first()
+            ?? ($fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->first());
     }
 
     /**
@@ -140,8 +172,7 @@ final class PaymentJournal
 
         if ($payment === null) {
             $query = static fn () => DB::table('afina_payments')->where('connection_id', $connection->id());
-            $peek = $query()->where('remote_payment_id', $fact->remotePaymentId)->first()
-                ?? ($fact->paymentRef === null ? null : $query()->where('uuid', $fact->paymentRef)->first());
+            $peek = $this->peek($connection, $fact);
 
             if ($peek !== null) {
                 $this->invoices->lockFor($peek);
@@ -171,7 +202,8 @@ final class PaymentJournal
         return $payment;
     }
 
-    private function advance(object $payment, string $status, ProviderFact $fact, array $extra = []): string
+    /** @param list<string> $captures fact ids of the captures journaled with this change */
+    private function advance(object $payment, string $status, ProviderFact $fact, array $extra = [], array $captures = []): string
     {
         $next = PaymentStatus::advance($payment->status, $status);
         $remote = $payment->remote_payment_id ?? $fact->remotePaymentId;
@@ -186,6 +218,7 @@ final class PaymentJournal
             'version' => (int) $payment->version + 1,
             'updated_at' => Carbon::now(),
         ] + $extra);
+        OrderMoneyLock::note($payment, $captures);
 
         return self::APPLIED;
     }
@@ -352,6 +385,7 @@ final class PaymentJournal
             $captured >= (int) $payment->amount_minor ? PaymentStatus::CAPTURED : PaymentStatus::PARTIALLY_CAPTURED,
             $fact,
             $extra,
+            [$transaction->fact_id],
         );
 
         if ($fact->invoice !== null) {

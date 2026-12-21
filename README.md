@@ -43,12 +43,14 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Document register](docs/legal-documents.md): one history per invoice, receipt or fiscal document; issued evidence never changes.
 - [Document deadlines](docs/legal-documents.md#deadlines): what is due, and when.
 - [Accounting capabilities](docs/accounting-capabilities.md): what a connection does for the books as it is set up, with evidence; unknown is never supported.
+- [Guidance by country and registration](docs/guidance.md): dates of invoices and corrections for Slovak and Czech VAT payers, with sources, beside the settings. Nobody has reviewed these texts yet.
 - [An address for every order](docs/scommerce-adapter.md#the-address-every-order-needs): the checkout, payments and invoices ask for the payer's country and address, also for digital goods.
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
 - [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
 - [Provider settlements](docs/settlements.md): fees, refunds, chargebacks, reserves, conversions and payouts against the provider's balance, to the cent.
 - [Reconciliation](docs/reconciliation.md): what an accountant changed in the service is found, kept and decided by a person, never overwritten.
 - [Taxes](docs/taxes.md): several taxes per line, withheld ones and equal zero rates kept apart; unknown is never zero.
+- [Service periods](docs/service-periods.md): the time a subscription is supplied in, with upgrades, cancellations and credits; exported for the accountant, never spread over months by aFina.
 - [Accounting periods](docs/accounting-periods.md): posting dates apart from legal ones, locked periods, corrections decided by a person.
 
 ### Connections and OAuth
@@ -60,6 +62,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 
 ### Operator
 - [Manager module](docs/manager.md): overview, deliveries, mappings, payments and retries without a console.
+- [Setup checks](docs/setup-checks.md): what is missing for the accounting work, who can settle it and what goes on meanwhile.
 - [AI agents (MCP)](docs/mcp.md): the same actions as tools for an agent, with scoped tokens.
 - [Permissions](docs/permissions.md): view, manage, refund and capture are separate.
 - [Optional transport](docs/transport.md): a signed hosted transport; local direct mode needs none.
@@ -115,7 +118,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Delivery](docs/delivery.md), [Operations and background jobs](docs/operations.md)
 - [Connections and secrets](docs/connections.md), [Versions of accounting settings](docs/settings-history.md)
 - [Finance](docs/finance.md), [Legal documents](docs/legal-documents.md), [Foreign exchange](docs/foreign-exchange.md), [One invoicing service per order](docs/document-issuers.md)
-- [Taxes](docs/taxes.md), [Accounting periods](docs/accounting-periods.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
+- [Taxes](docs/taxes.md), [Accounting periods](docs/accounting-periods.md), [Service periods](docs/service-periods.md), [Accounting capabilities](docs/accounting-capabilities.md), [Legal basis](docs/legal-basis.md)
 - [Manager module](docs/manager.md), [AI agents (MCP)](docs/mcp.md), [Permissions](docs/permissions.md)
 - [Data minimisation and data subjects](docs/privacy.md)
 - [sCommerce adapter](docs/scommerce-adapter.md), [Optional transport](docs/transport.md)
@@ -123,6 +126,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Development](docs/development.md): running the tests
 - [Wording](docs/wording.md): how to write about tax, law and money without claiming what the software cannot know
 - [Help beside settings](docs/settings-help.md): explaining a setting with worked examples
+- [Guidance by country and registration](docs/guidance.md): versions, sources, reviews and how to update them
 - [About examples and settings](docs/professional-advice.md): the notice that examples are not professional advice
 
 ## Videos

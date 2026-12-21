@@ -562,6 +562,10 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   throws `DocumentConflictException` (with the differing `fields`) and changes nothing. A correction is a new
   document: `kind: LegalDocument::CREDIT_NOTE` with `DocumentLink::document($documentId, 'corrects')`; move the
   original to `cancelled` with `transition()` only when the law says the original is cancelled.
+- **Seen later.** When you read an issued document again and it was edited, voided, deleted, given another file or followed by
+  another document in your service, record that with `observe()` ([After issue](../legal-documents.md#after-issue)). It
+  never changes the issued record and may be repeated after every reading. It does not move the lifecycle either: for a
+  void call `transition()` too, in one transaction.
 - **Statuses.** `StatusReport` names the dimension, the status, when it happened (UTC; now by default) and where it
   came from (`source`, `actor`, `evidence`, `reason`; reasons are masked for secrets). A report older than the
   current one of its dimension lands in the history with `applied` false and no event; the same report twice is
@@ -585,6 +589,37 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
   the issue date. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
   differently treated taxes go into `taxComponents`, `gross` and `withheld` ([Passing on taxes](#passing-on-taxes)).
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentObservation;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\ObservedBy;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Reconciliation\DeletionEvidence;
+use Elcreator\aFina\Reconciliation\Unavailable;
+
+$registry = app(DocumentRegistry::class);
+$by = new ObservedBy('example.poll', seenAt: $readAt, occurredAt: $changedAt, actor: 'user:12', evidence: $logEntryId);
+
+// The fields you read, in the words of the issued record; leave out or pass Unavailable what you could not read.
+$new = $registry->observe($documentId, DocumentObservation::content($by, [
+    'number' => 'FA-2027-0099',
+    'total' => new Money(12300, 'EUR'),
+    'issue' => '2027-01-15',
+    'vat' => new Unavailable(Unavailable::NOT_REPORTED),
+    'recipient' => true,  // you found it different; no value is kept
+]));
+
+$registry->observe($documentId, DocumentObservation::voided($by));
+$registry->observe($documentId, DocumentObservation::followedBy($by, 'replaces', externalId: 'ef-9000', number: 'FA-2027-0100'));
+$registry->observe($documentId, DocumentObservation::deleted($by, DeletionEvidence::notFoundById('GET /organizations/1')));
+```
+
+`observe()` returns null when there is nothing new, so raise your review only for an answer. After a
+`DocumentConflictException` call it once the refused transaction has ended; inside it the observation is rolled back too.
+A file is worth reporting (`DocumentObservation::file()`) only when your service serves the same bytes each time.
 
 ```php
 <?php
@@ -835,6 +870,60 @@ $totals = new DocumentTotals(
 );
 ```
 
+## Passing on service periods
+
+`OrderLine::$servicePeriods` says for which time a line is sold ([Service periods](../service-periods.md)). `null` means
+that the shop told nothing and your present path applies; an empty list means that the line has no service period.
+The register has the same periods also for subscriptions without a shop, and everything that changed them later.
+
+Declare what your target system takes and how a person completes the rest:
+
+```php
+<?php
+
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
+use Elcreator\aFina\ServicePeriods\ServicePeriodQueries;
+use Elcreator\aFina\ServicePeriods\ServicePeriodSupport;
+
+$support = new ServicePeriodSupport(
+    manualRoute: 'aDemo::global.remedy_service_period_by_hand',
+    kinds: [ServicePeriod::SERVICE],
+    perLine: 1,
+);
+
+foreach ($order->lines as $line) {
+    $gaps = $support->gaps($line->servicePeriods ?? []);
+
+    foreach ($gaps as $gap) {
+        $notes[] = $gap->message(); // and $gap->manualRoute: tell the operator, send no date
+    }
+
+    if ($gaps === [] && ($line->servicePeriods ?? []) !== []) {
+        $period = $line->servicePeriods[0];
+        $dates = [$period->firstDay(), $period->lastDay()]; // calendar days in the zone of the source
+    }
+}
+
+// With or without a shop, as the payment allocation names the order:
+$paidPeriod = Subject::of(['source' => 'subscriptions', 'entity_type' => 'subscription_period', 'entity_id' => $periodId]);
+$records = app(ServicePeriodQueries::class)->forOrder('live', $paidPeriod);
+$history = app(ServicePeriodQueries::class)->history('live', $records[0]->period->key());
+```
+
+- Send no date of a period with a gap. Do not take the order, invoice or payment date instead, and do not leave an
+  ended or credited interval out silently.
+- Whether an invoice without its service dates may be sent is a setting of your package with a safe default, not a
+  decision of aFina. Name the missing period to the operator in either case.
+- Do not change an issued invoice when a period is ended later. The change is an entry of its own, with its own document
+  when the issuing system makes one.
+- Send the dates as facts. Leave the spreading of income to the accounting system, and create no such entry yourself.
+- On the document you record, pass in `DocumentChange::$servicePeriods` the intervals the issuing system printed, with
+  the keys the order has. The amounts of `ended` and `credit` entries are negative also where a credit note prints them
+  without a sign.
+- The register publishes no event and wakes no parked delivery. Read it when you handle the order, the document, the
+  refund or the change of the subscription; a change without any of these reaches the accountant with the export.
+
 ## Posting into open periods
 
 Check each entry you write into a ledger with `Periods\PeriodRegistry` (see [Accounting periods](../accounting-periods.md)).
@@ -1083,6 +1172,7 @@ $last = $history->lastEntered($order->source, $order->environment, $order->local
 - [Foreign exchange](../foreign-exchange.md)
 - [Taxes](../taxes.md)
 - [Accounting periods](../accounting-periods.md)
+- [Service periods](../service-periods.md)
 
 ## Video
 
