@@ -397,7 +397,8 @@ final class ModuleController
                 return $name === 'value';
             }
 
-            $key = explode(']', substr($name, 7), 2)[0];
+            // Escaped as a JSON pointer, as the places are.
+            $key = strtr(explode(']', substr($name, 7), 2)[0], ['~' => '~0', '/' => '~1']);
 
             return array_filter($hidden, static fn (string $place) => $place === '/' . $key || str_starts_with($place, '/' . $key . '/')) !== [];
         };

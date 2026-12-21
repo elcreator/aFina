@@ -128,6 +128,11 @@ it('keeps a typed secret out of the page when the value it came with is refused'
         ['form' => 'connection', 'action' => 'update', 'connection' => $this->connection->id(), 'expected_revision' => (string) $this->connection->configRevision(),
             'config' => ['base_url' => 'https://erp.example.test', 'note' => '********', 'signing_secret' => $secret]],
         ['form' => 'connection', 'action' => 'update', 'connection' => 'no-such-connection', 'config' => ['base_url' => 'https://erp.example.test', 'signing_secret' => $secret]],
+        // A name with a slash is one place, written escaped.
+        ['form' => 'connection', 'action' => 'update', 'connection' => $this->connection->id(), 'expected_revision' => (string) $this->connection->configRevision(),
+            'config' => ['base_url' => 'https://erp.example.test', 'hook/signing_secret' => $secret]],
+        // Not JSON: back to the form, which is not filled in again.
+        ($this->plainMapping)('{"api_token":"' . $secret . '"') + ['json' => '1'],
     ];
 
     foreach ($refused as $i => $fields) {
@@ -136,6 +141,11 @@ it('keeps a typed secret out of the page when the value it came with is refused'
         expect(str_contains($html, $secret) || str_contains($html, $opaque))->toBeFalse("case {$i} shows the secret")
             ->and($html)->not->toContain('Confirm and save');
     }
+
+    // Refused at the confirmation (the preview offered none), which shows the preview again.
+    $refusedAtConfirm = afinaManagerPost('settingConfirm', $refused[0] + ['token' => 'x', 'reason' => 'x', 'return' => 'connection=' . $this->connection->id()]);
+
+    expect($refusedAtConfirm->getStatusCode())->toBe(409)->and(str_contains((string) $refusedAtConfirm->getContent(), $secret))->toBeFalse();
 });
 
 it('refuses a mask re-entered as the value, and saves the whole value entered again', function () {
