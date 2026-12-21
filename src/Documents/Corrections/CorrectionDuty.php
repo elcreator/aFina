@@ -1,0 +1,36 @@
+<?php
+
+namespace Elcreator\aFina\Documents\Corrections;
+
+/**
+ * Something still owed around the corrections of a document, each tracked on its own. aFina acts on none of them:
+ * a manager or the package decides, and a refund is never started from here.
+ */
+final readonly class CorrectionDuty
+{
+    /** A reserved correction is not issued yet; with a code when the issuer's API cannot issue it (the external route). */
+    public const ISSUE = 'issue_due';
+    /** An issued credit is neither refunded, nor applied, nor kept as the customer's credit yet. */
+    public const SETTLE = 'settlement_due';
+    /** An issued debit is not paid yet. */
+    public const PAY = 'payment_due';
+    /** Money went back for this document and no correction accounts for it yet. */
+    public const CORRECT = 'correction_due';
+    /** A correcting document is recorded without a correction here: what it changed is counted from its totals, its settlement is not tracked. */
+    public const RECORD = 'record_due';
+    /** A correcting document whose effect aFina cannot tell, or remaining amounts below zero: a person looks. */
+    public const REVIEW = 'review';
+    public const KINDS = [self::ISSUE, self::SETTLE, self::PAY, self::CORRECT, self::RECORD, self::REVIEW];
+
+    /** @param int|null $amountMinor null when not known */
+    public function __construct(
+        public string $kind,
+        public ?int $amountMinor,
+        public ?string $currency,
+        public ?string $correctionId = null,
+        public ?string $documentId = null,
+        public ?string $refundId = null,
+        public ?string $code = null,
+    ) {
+    }
+}
