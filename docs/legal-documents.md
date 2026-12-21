@@ -57,6 +57,48 @@ documents of an order when several are installed: [One invoicing service per ord
 - **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
   and reasons on the manager pages and the downloads. Agents (`afina.document.list`) never get recipient data or files.
 
+## After issue
+
+Somebody can still change, void or delete a document in the service that issued it. aFina keeps what was issued and
+records beside it what a package sees later. Such an observation says what was seen, when it was read, when it happened
+if the service tells, which package read it, who did it if known, and the evidence. Observations are only ever added; a repeated reading adds one only for
+a first actor, time or proof. Even then its time is kept, so a reading delivered late, which
+was taken before the latest one, stays in the history and never becomes the current state; this holds for a first
+reading that matched what was issued as well. Content is ordered field by field: a reading orders only the fields it
+read, so an older change of a field that later readings left out still becomes current, and of a reading of several
+fields only those read before their latest reading go to the history.
+
+| Observation | Means |
+|---|---|
+| `edited`, `restored` | fields differ from the issued ones, with both values; every field is as issued again |
+| `voided`, `deleted`, `reopened` | void or cancelled, gone, in force again. A deletion needs evidence: a timeout or a missing list row is none |
+| `file_replaced`, `file_restored` | the service serves a file with another hash than the one aFina keeps; it serves the kept one again |
+| `followed` | another document there corrects, cancels or replaces this one |
+
+- **Nothing follows from it by itself.** The document, its files, statuses, links and retention stay as they are. No event
+  is published, no delivery wakes, no document is issued, and the order stays with the service it was given to. When a document
+  becomes void, the package also reports the lifecycle `cancelled`, as before.
+- **Unknown stays unknown.** A field that could not be read is not recorded as changed or as equal. The same goes for a field or file
+  aFina never had.
+- **On the Documents tab** they stand under *Seen later in the service*, a badge names what differs now, and the filter
+  *Changed after issue* finds the documents. The tab also says when aFina holds no original file, when a stored file is
+  missing on the disk, and which recorded documents follow this one.
+- **Privacy.** Of the recipient, lines and other fields aFina does not compare itself only the name is kept. The actor and the
+  reason need `afina_documents_view`, are never given to agents, and an erasure removes them.
+
+Not covered:
+
+- aFina asks no service by itself. It knows what a package reports; a package that does not report observations yet works as
+  before, and its documents show none.
+- An original the package never stored cannot be recovered, and a later download does not prove what was issued.
+- A service that builds a PDF anew for each download gives another hash each time, so its package cannot report a replaced file.
+- A stored file changed on the disk is found when it is read: the download is refused. The tab only checks that it is there.
+- The number of a deleted document stays taken. When the service gives it to a new document, aFina cannot record that one and names it
+  only as following the original.
+- An observation opens no review. A package that needs a person raises its own.
+- An order from before *One invoicing service per order* that nobody claimed yet, with only cancelled documents, is given out by
+  today's rules, not to the service that issued them.
+
 ## Deadlines
 
 A package that knows a document must be issued, reported or delivered by a certain day records that as a

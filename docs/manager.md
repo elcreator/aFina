@@ -45,7 +45,8 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   stored decision under the same refund key, so the money goes back at most once.
 - **Documents**: legal documents by order, number and approaching or overdue deadline, with the status of each
   dimension and its history, links, identifiers, deadlines with their state, the retention end and the files; the
-  tab shows how many documents have an overdue deadline. "Waive" sets a deadline aside with a reason. With
+  tab shows how many documents have an overdue deadline. Under "Seen later in the service" it lists edits, voids and
+  deletions packages saw after the issue (filter "Changed after issue"); the issued document stays as it was. "Waive" sets a deadline aside with a reason. With
   `afina_documents_view`, the recipient, the reasons and the download of each file (an attachment, checked against
   its hash).
 - **Invoicing**: which service issues the invoice of an order when several can: the services, the rules of live and

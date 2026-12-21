@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
+  documents again can record with `DocumentRegistry::observe()` that one was edited, voided, deleted, given another file or
+  followed by another document in its service, with source, time and evidence. The issued record and its files stay as issued, no
+  event is published and nothing issues a new document. The Documents tab shows the observations, filters by *Changed after
+  issue*, and says when aFina holds no original file or a stored file is missing on the disk. `afina.document.list` gives them too, without persons and reasons.
+  Optional: packages that do not call it work as before. Upgrade note: run the migrations (one new table).
 - Added: decisions of packages on [differences to the accounting system](docs/reconciliation.md#decisions-of-a-package). A
   reconciliation source that implements `OffersDecisions` adds its own actions, links, a deadline and what follows to each
   review. An action is a note, an agreement, or a decision its own export may write for; taking one writes nothing. An

@@ -41,7 +41,7 @@ final class ModuleController
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
-        'documents' => ['order', 'number', 'deadline', 'page'],
+        'documents' => ['order', 'number', 'deadline', 'changed', 'page'],
         'issuers' => ['environment', 'edit', 'order'],
         'reviews' => ['source', 'code', 'page', 'case'],
         'consumers' => [],

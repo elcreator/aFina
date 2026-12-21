@@ -8,6 +8,7 @@ use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Container\Container;
@@ -30,6 +31,9 @@ use Illuminate\Support\Str;
  * dimension is kept in the history only, without an event. In record(), a status without its own time
  * that its dimension already had is skipped, so retrying a record() never moves a status back; report
  * a retry with transition() or with the provider's time.
+ *
+ * What happens to an issued document later in its service (an edit, a void, a deletion, another file, a following
+ * document) goes into observe(): records beside it, which change nothing here.
  *
  * Deadlines are watched by DeadlineWatcher; a status that becomes current fulfils the deadlines that name it
  * in the same transaction, and fulfil() reports one met otherwise. noLongerApplies() takes one off that does not
@@ -168,6 +172,42 @@ final class DocumentRegistry
 
             return $this->reload($db, $row);
         });
+    }
+
+    /**
+     * Records what was seen later of a document in the service that keeps it. The issued record, its files, statuses
+     * and links stay as they are, no event is published and no delivery wakes, so nothing issues a document because of
+     * it. Idempotent: what the latest observation already says is not recorded again.
+     *
+     * It joins the caller's transaction. After a DocumentConflictException record it once the refused transaction
+     * has ended, or it is rolled back with that one.
+     *
+     * @return RecordedObservation|null null when there is nothing new, when aFina kept nothing to compare with, and for
+     *         the content, file or follower of a document that was never issued
+     * @throws DocumentException an unknown document, following document or reconciliation record, or the migrations did not run
+     */
+    public function observe(string $documentId, DocumentObservation $seen): ?RecordedObservation
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($documentId, $seen) {
+            if (!ObservationStore::installed($db)) {
+                throw new DocumentException('aFina cannot keep observations of documents yet; run the migrations.');
+            }
+
+            $row = $this->lockById($db, $documentId);
+            $follower = $seen->data['document_id'] ?? null;
+
+            if ($seen->aspect === DocumentObservation::FOLLOWER && $follower !== null) {
+                if ($follower === (string) $row->uuid || !$db->table('afina_documents')->where('uuid', $follower)->exists()) {
+                    throw new DocumentException("The following document is not another recorded one: {$follower}.");
+                }
+            }
+
+            if ($seen->by->reconciliationId !== null && (new ReconciliationQueries($this->connection))->get($seen->by->reconciliationId) === null) {
+                throw new DocumentException("No reconciliation record {$seen->by->reconciliationId}.");
+            }
+
+            return $row->issued_at === null && $seen->aspect !== DocumentObservation::STATE ? null : ObservationStore::add($db, (int) $row->id, $this->hydrate($row), $seen);
+        }, 3); // two documents without observations can deadlock on the same index gap in MySQL
     }
 
     /**

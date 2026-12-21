@@ -477,6 +477,9 @@ it('has an English string for every key the module uses', function () {
         ...array_map(static fn ($s) => 'ui_queue_' . $s, ['queued', 'retry', 'running', 'dead', 'history_pending']),
         ...array_map(static fn ($s) => 'ui_stage_' . $s, ['awaiting_customer', 'processing']),
         ...array_map(static fn ($d) => 'ui_document_dimension_' . $d, \Elcreator\aFina\Documents\DocumentStatus::DIMENSIONS),
+        ...array_map(static fn ($k) => 'ui_observed_' . $k, \Elcreator\aFina\Documents\RecordedObservation::KINDS),
+        ...array_map(static fn ($r) => 'ui_document_followed_' . $r, \Elcreator\aFina\Documents\DocumentLink::RELATIONS['document']),
+        ...array_map(static fn ($s) => 'ui_document_file_' . $s, ['missing', 'unknown']),
     ];
     // The OAuth parameter names the callback bounce passes on are no strings of the module.
     $missing = array_values(array_diff(array_unique([...array_diff($m[1], \Elcreator\aFina\Manager\OAuthCallback::PARAMS), ...$dynamic]), array_keys($lang)));

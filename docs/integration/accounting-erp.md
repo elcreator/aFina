@@ -562,6 +562,10 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   throws `DocumentConflictException` (with the differing `fields`) and changes nothing. A correction is a new
   document: `kind: LegalDocument::CREDIT_NOTE` with `DocumentLink::document($documentId, 'corrects')`; move the
   original to `cancelled` with `transition()` only when the law says the original is cancelled.
+- **Seen later.** When you read an issued document again and it was edited, voided, deleted, given another file or followed by
+  another document in your service, record that with `observe()` ([After issue](../legal-documents.md#after-issue)). It
+  never changes the issued record and may be repeated after every reading. It does not move the lifecycle either: for a
+  void call `transition()` too, in one transaction.
 - **Statuses.** `StatusReport` names the dimension, the status, when it happened (UTC; now by default) and where it
   came from (`source`, `actor`, `evidence`, `reason`; reasons are masked for secrets). A report older than the
   current one of its dimension lands in the history with `applied` false and no event; the same report twice is
@@ -585,6 +589,37 @@ $registry->transition($documentId, new StatusReport(DocumentStatus::RESPONSE, Do
   time; the retention end (`documents.retention`, 10 years after the year of issue in SK and CZ) is computed from
   the issue date. Totals are not negative: a credit note says what it is by its kind. Stacked, withheld or
   differently treated taxes go into `taxComponents`, `gross` and `withheld` ([Passing on taxes](#passing-on-taxes)).
+
+```php
+<?php
+
+use Elcreator\aFina\Documents\DocumentObservation;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\ObservedBy;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Reconciliation\DeletionEvidence;
+use Elcreator\aFina\Reconciliation\Unavailable;
+
+$registry = app(DocumentRegistry::class);
+$by = new ObservedBy('example.poll', seenAt: $readAt, occurredAt: $changedAt, actor: 'user:12', evidence: $logEntryId);
+
+// The fields you read, in the words of the issued record; leave out or pass Unavailable what you could not read.
+$new = $registry->observe($documentId, DocumentObservation::content($by, [
+    'number' => 'FA-2027-0099',
+    'total' => new Money(12300, 'EUR'),
+    'issue' => '2027-01-15',
+    'vat' => new Unavailable(Unavailable::NOT_REPORTED),
+    'recipient' => true,  // you found it different; no value is kept
+]));
+
+$registry->observe($documentId, DocumentObservation::voided($by));
+$registry->observe($documentId, DocumentObservation::followedBy($by, 'replaces', externalId: 'ef-9000', number: 'FA-2027-0100'));
+$registry->observe($documentId, DocumentObservation::deleted($by, DeletionEvidence::notFoundById('GET /organizations/1')));
+```
+
+`observe()` returns null when there is nothing new, so raise your review only for an answer. After a
+`DocumentConflictException` call it once the refused transaction has ended; inside it the observation is rolled back too.
+A file is worth reporting (`DocumentObservation::file()`) only when your service serves the same bytes each time.
 
 ```php
 <?php
