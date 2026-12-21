@@ -220,28 +220,66 @@ final class Obligations
         return array_filter($counts);
     }
 
-    /** @return array{0: list<Obligation>, 1: bool} */
+    /**
+     * One page of a source, in the scope's states. A duty done by hand is listed under its own state even where the
+     * source reports another; those come first, newest statement first, in pages of their own, and then the source's
+     * pages, so every page holds at most {@see ObligationSource::PAGE_SIZE} duties and says whether another follows.
+     *
+     * @return array{0: list<Obligation>, 1: bool}
+     */
     private function listed(ObligationSource $source, ObligationScope $scope, int $page): array
     {
+        $page = max(1, $page);
+        $overlaid = $this->overlaid($source, $scope);
+        $pages = intdiv(count($overlaid) + ObligationSource::PAGE_SIZE - 1, ObligationSource::PAGE_SIZE);
+
+        if ($page > $pages) {
+            return $this->fromSource($source, $scope, $page - $pages, $overlaid);
+        }
+
+        [$ahead] = $this->fromSource($source, $scope, 1, $overlaid);
+
+        return [array_slice($overlaid, ($page - 1) * ObligationSource::PAGE_SIZE, ObligationSource::PAGE_SIZE), $page < $pages || $ahead !== []];
+    }
+
+    /**
+     * The duties with a standing statement that the source still reports in a state the scope does not ask for, when
+     * it asks for the state of a duty done by hand; the statement is laid over each.
+     *
+     * @return list<Obligation>
+     */
+    private function overlaid(ObligationSource $source, ObligationScope $scope): array
+    {
         $want = $scope->states();
-        $read = $source->page($scope, max(1, $page));
-        $items = $this->laid($read->items);
 
-        // A duty done by hand is listed under its own state even where the source reports another, and only once: with
-        // the source's page when the source lists its state too, otherwise appended to the first page.
-        if ($page <= 1 && in_array(ObligationState::MANUALLY_FULFILLED, $want, true)) {
-            $have = array_flip(array_map(static fn (Obligation $o) => $o->key(), $items));
+        if (!in_array(ObligationState::MANUALLY_FULFILLED, $want, true)) {
+            return [];
+        }
 
-            foreach ($this->marks->standingOf($source->key()) as $row) {
-                $duty = $source->find((string) $row->ref, $scope);
+        $out = [];
 
-                if ($duty !== null && $duty->outstanding() && !in_array($duty->state, $want, true) && $this->matches($duty, $scope) && !isset($have[$duty->key()])) {
-                    $items[] = $this->laid([$duty])[0];
-                }
+        foreach ($this->marks->standingOf($source->key()) as $row) {
+            $duty = $source->find((string) $row->ref, $scope);
+
+            if ($duty !== null && $duty->outstanding() && !in_array($duty->state, $want, true) && $this->matches($duty, $scope)) {
+                $out[$duty->key()] = $this->laid([$duty])[0];
             }
         }
 
-        return [array_values(array_filter($items, static fn (Obligation $o) => in_array($o->state, $want, true))), $read->hasMore];
+        return array_values($out);
+    }
+
+    /**
+     * @param list<Obligation> $skip duties listed elsewhere already
+     * @return array{0: list<Obligation>, 1: bool}
+     */
+    private function fromSource(ObligationSource $source, ObligationScope $scope, int $page, array $skip): array
+    {
+        $want = $scope->states();
+        $read = $source->page($scope, $page);
+        $skipped = array_flip(array_map(static fn (Obligation $o) => $o->key(), $skip));
+
+        return [array_values(array_filter($this->laid($read->items), static fn (Obligation $o) => in_array($o->state, $want, true) && !isset($skipped[$o->key()]))), $read->hasMore];
     }
 
     /**

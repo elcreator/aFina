@@ -30,7 +30,7 @@ duties as unknown, never as zero.
 | `review_<key>` | Every open review of a [review source](integration/operator.md#operator-reviews): `overdue` once its deadline day is past (a calendar date, read in the shop's time zone), `blocked` while a decision already taken waits for something outside, `due` otherwise. The review keeps its own decisions. | code |
 
 A source that cannot apply a filter you set is left out and named under the list ("not filtered by the scope you
-chose"), so a list never shows more than was asked for. Each source is paged on its own, 50 to a page.
+chose"), so a list never shows more than was asked for. Each source is paged on its own, 50 to a page; the duties done by hand that the source still reports as outstanding come first in that source's pages, 50 to a page too.
 
 Every duty has a ref that changes when the duty does: a deadline with a new end, a review on a later revision and a
 read-back group whose oldest unread entity was read are new duties, so a statement about the old one never covers them.
@@ -40,7 +40,8 @@ read-back group whose oldest unread entity was read are new duties, so a stateme
 - `afina_view` shows the tab and the duties. Amounts and the facts of a review, which may hold amounts, need
   `afina_documents_view`. No kernel source reports customer data; the link to the document opens the Documents tab,
   where the recipient needs `afina_documents_view` too.
-- `afina_manage` on the manager pages shows who recorded a duty as done by hand, and their reason and evidence, and allows
+- The evidence a source reports with a verified duty is free text and is shown on the manager pages with `afina_manage` only,
+  as is who recorded a duty as done by hand, and their reason and evidence, and allows
   recording and reopening. The agent tools show only when. Both are free text from people: they are kept in
   `afina_obligation_marks`, are not part of any event, and a reason and evidence of a deadline are blanked when an erasure
   restricts its document. The other sources have no subject to follow: keep no personal data in them.

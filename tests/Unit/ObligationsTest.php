@@ -338,6 +338,41 @@ it('keeps delivery success apart from the outcome a connector reports and shows 
         ->and(array_column($broken['sources'], 'source'))->toContain('deadlines');
 });
 
+it('pages the duties done by hand like any other list, with a has_more for each page', function () {
+    $marks = new ObligationMarks();
+
+    for ($i = 1; $i <= 120; $i++) {
+        $this->connector->rows["r-{$i}"] = $duty = afinaObligationDuty("r-{$i}", 'skipped');
+        $marks->fulfil($duty, 'manager:7', null, null);
+    }
+
+    $read = fn (int $page) => ($this->ops)([Permissions::VIEW])->obligations(['source' => 'fakebooks', 'state' => 'manually_fulfilled', 'page' => $page]);
+    $pages = [$read(1), $read(2), $read(3), $read(4)];
+    $refs = array_merge(...array_map(static fn (array $p) => array_column($p['sources'][0]['items'], 'ref'), $pages));
+
+    expect(array_map(static fn (array $p) => count($p['sources'][0]['items']), $pages))->toBe([50, 50, 20, 0])
+        ->and(array_map(static fn (array $p) => $p['has_more'], $pages))->toBe([true, true, false, false])
+        ->and($refs)->toHaveCount(120)->and(array_unique($refs))->toHaveCount(120)
+        ->and($pages[0]['sources'][0]['counts']['manually_fulfilled'])->toBe(120);
+});
+
+it('puts the duties done by hand before the pages of the source that lists the state itself', function () {
+    $marks = new ObligationMarks();
+
+    for ($i = 1; $i <= 52; $i++) {
+        $this->connector->rows["r-{$i}"] = $duty = afinaObligationDuty("r-{$i}", 'skipped');
+        $marks->fulfil($duty, 'manager:7', null, null);
+    }
+
+    $read = fn (int $page) => ($this->ops)([Permissions::VIEW])->obligations(['source' => 'fakebooks', 'state' => 'manually_fulfilled', 'page' => $page]);
+    $this->connector->rows['waived-1'] = afinaObligationDuty('waived-1', 'manually_fulfilled');
+    [$second, $last] = [$read(2), $read(3)];
+
+    expect(array_column($last['sources'][0]['items'], 'ref'))->toBe(['waived-1'])->and($second['sources'][0]['items'])->toHaveCount(2)
+        ->and($second['has_more'])->toBeTrue()
+        ->and($last['has_more'])->toBeFalse();
+});
+
 it('refuses a source key that aFina uses itself', function () {
     $sources = new ObligationSources();
     $make = static fn (string $key) => new class($key) extends FakeObligationSource {
