@@ -16,6 +16,7 @@ use Elcreator\aFina\Commerce\ShippingMethod;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Elcreator\aFina\Tax\TaxComponent;
 use Elcreator\aFina\Tax\TaxMath;
 
@@ -26,7 +27,8 @@ use Elcreator\aFina\Tax\TaxMath;
  * Tax data comes only from what sCommerce stored (`sCommerce.ResolveOrderTaxes` listeners:
  * line `tax_*` keys and `s_orders.totals`); a missing or malformed value stays null.
  * `tax_components` are read in their own shape (TaxComponent::toArray()), never made up from the single rate; one that
- * cannot be read stays as an unknown tax.
+ * cannot be read stays as an unknown tax. `service_periods` of a line are read the same way (ServicePeriod::toArray()),
+ * never made up from other keys of the line or from a date of the order.
  * The customer comes from `user_info`; `company`, `vat_validated` and the company ids only when a site's checkout
  * added them, under the names of `commerce.customer_fields` (the first non-empty one wins).
  * The payment method is `payment_info.method`, its kind from `commerce.payment_kinds` over PAYMENT_KINDS.
@@ -270,6 +272,7 @@ final class OrderMapper
                 self::gtin($line['gtin'] ?? null) ?? self::gtin($line['ean'] ?? null),
                 $ships ? null : ElectronicReason::of($line[ElectronicDelivery::LINE_KEY] ?? null),
                 taxComponents: TaxComponent::read($line['tax_components'] ?? null, $currency),
+                servicePeriods: ServicePeriod::read($line['service_periods'] ?? null, $currency),
             );
         }
 

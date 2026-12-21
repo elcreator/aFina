@@ -5,6 +5,7 @@ namespace Elcreator\aFina\Documents;
 use Carbon\Carbon;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 
@@ -154,6 +155,7 @@ final class DocumentQueries
             $dates = $json($r->dates);
             $totals = $json($r->totals);
             $recipient = $json($r->recipient);
+            $periods = $json($r->service_periods ?? null); // no column before its migration ran
             $statuses = [];
             $checks = [];
 
@@ -207,6 +209,7 @@ final class DocumentQueries
                 (string) self::time($r->created_at),
                 (string) self::time($r->updated_at),
                 self::time($r->restricted_at),
+                $periods === null ? null : array_map(ServicePeriod::fromArray(...), $periods),
             );
         }, $rows);
     }

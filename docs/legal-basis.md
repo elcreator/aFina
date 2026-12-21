@@ -18,7 +18,11 @@ for it rather than a guessed one.
 - **Version relied on:** text in force on 2026-01-01
 - **Checked:** 2026-12-19
 - **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
-- **unverified:** § 85o(15), which the setting also names, and the accounting act's own retention periods.
+- **E-invoices:** § 85o ods. 14 in the text in force on 2027-01-01
+  (https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html): "Platiteľ je povinný uchovávať elektronickú
+  faktúru po dobu desiatich rokov od skončenia kalendárneho roka, ktorého sa elektronická faktúra týka." Documents
+  recorded before this correction keep § 85o(15) as their basis, the number this rule had before it was renumbered.
+- **unverified:** the accounting act's own retention periods.
 - **Used in:** `documents.retention` `SK` in `config/aFina.php`; `KernelCapabilities`. aFina counts from the year of the
   legal issue date. An invoice issued in the year before the one it relates to needs a year more.
 
@@ -28,12 +32,170 @@ for it rather than a guessed one.
 - **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty, § 35 odst. 2
 - **Quote:** "Daňové doklady se uchovávají po dobu 10 let od konce zdaňovacího období, ve kterém se plnění uskutečnilo."
 - **Summary:** tax documents are kept for 10 years from the end of the tax period in which the supply took place.
-- **Version relied on:** consolidated text as published on the day of the check
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
 - **Checked:** 2026-12-19
-- **Source:** https://www.zakonyprolidi.cz/cs/2004-235
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
 - **unverified:** the accounting act's own retention periods.
 - **Used in:** `documents.retention` `CZ` in `config/aFina.php`; `KernelCapabilities`. aFina counts from the end of the
   year of the legal issue date, which is later than the law's period unless the supply took place in a later year.
+
+## LB-SK-VAT-72: who makes out an invoice in Slovakia
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 72 ods. 1 písm. a)
+- **Quote:** "Platiteľ je povinný vyhotoviť faktúru podľa tohto zákona pri a) dodaní tovaru alebo služby s miestom dodania v
+  tuzemsku inej zdaniteľnej osobe alebo právnickej osobe, ktorá nie je zdaniteľnou osobou"
+- **Summary:** domestic supplies to businesses and to legal persons. The guidance uses no other letter of ods. 1.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same. The text from 2030-07-01 adds
+  that some recipients may get the invoice in another form
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-SK-VAT-73-1A: period of an invoice in Slovakia until 2030-06-30
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 73 ods. 1 písm. a)
+- **Quote:** "Faktúra podľa § 72 musí byť vyhotovená do 15 dní a) odo dňa dodania tovaru alebo služby, ak odsek 2 neustanovuje
+  inak"
+- **Summary:** 15 days from the day of supply. Ods. 2 is about sellers who still wait for their VAT number. § 85o ods. 1 keeps § 73
+  in the text in force until 2030-06-30 for 2027-01-01 to 2030-06-30.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-SK-VAT-73-1A-2030: period of an invoice in Slovakia from 2030-07-01
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 73 ods. 1 písm. a)
+- **Quote:** "Faktúra podľa § 72 musí byť vyhotovená do desiatich dní a) odo dňa dodania tovaru alebo služby, ak odsek 2
+  neustanovuje inak"
+- **Summary:** ten days from the day of supply.
+- **Version relied on:** text in force on 2030-07-01, as published on 2026-12-19
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20300701.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-SK-VAT-85O-6: period of a mandatory e-invoice, 2027-01-01 to 2030-06-30
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 85o ods. 6 písm. a) and c)
+- **Quote:** "Platiteľ podľa odseku 2 je povinný vyhotoviť elektronickú faktúru do pätnástich dní a) odo dňa dodania tovaru
+  alebo služby podľa odseku 2, … c) od konca kalendárneho mesiaca, v ktorom nastala skutočnosť rozhodná pre vykonanie
+  opravy základu dane podľa § 25 ods. 1."
+- **Summary:** 15 days from the day of supply; for a correction 15 days from the end of the month of the event that decides it.
+  Ods. 2 and 3 name the sales, ods. 1 the days of the regime.
+- **Earlier invoices:** ods. 22 lets a document that changes an invoice for a supply until 2026-12-31 follow the
+  conditions of the original. Ods. 23, read in the text from 2030-07-01, does so for supplies until 2030-06-30, with
+  exceptions. The guidance names both as limits.
+- **Version relied on:** text in force on 2027-01-01
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-SK-VAT-25-1: when the tax base is corrected in Slovakia
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 25 ods. 1
+- **Quote:** "Základ dane pri dodaní tovaru alebo služby … sa opraví a) pri úplnom alebo čiastočnom zrušení dodávky tovaru alebo
+  služby a pri úplnom alebo čiastočnom vrátení dodávky tovaru, b) pri znížení ceny tovaru alebo služby po vzniku daňovej
+  povinnosti, c) pri zvýšení ceny tovaru alebo služby."
+- **Summary:** cancelled supplies, returned goods and changed prices. Which event decides when an order is refunded is a question
+  for an adviser.
+- **Version relied on:** text in force on 2026-01-01; the texts from 2027-01-01 and 2030-07-01 read the same
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-SK-VAT-73-1E: period of a corrective invoice in Slovakia until 2030-06-30
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 73 ods. 1 písm. e)
+- **Quote:** "Faktúra podľa § 72 musí byť vyhotovená do 15 dní … e) od konca kalendárneho mesiaca, v ktorom nastala skutočnosť
+  rozhodná pre vykonanie opravy základu dane podľa § 25 ods. 1."
+- **Summary:** 15 days from the end of the month of the event that decides the correction.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-SK-VAT-73-1E-2030: period of a corrective invoice in Slovakia from 2030-07-01
+
+- **Jurisdiction:** SK, VAT payer
+- **Act:** Zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, § 73 ods. 1 písm. e)
+- **Quote:** "Faktúra podľa § 72 musí byť vyhotovená do desiatich dní … e) odo dňa, v ktorom nastala skutočnosť rozhodná pre
+  vykonanie opravy základu dane podľa § 25 ods. 1"
+- **Summary:** ten days from the day of the event itself, no longer from the end of its month.
+- **Version relied on:** text in force on 2030-07-01, as published on 2026-12-19
+- **Checked:** 2026-12-19
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20300701.print.html
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-CZ-VAT-28-1: who makes out a tax document in the Czech Republic
+
+- **Jurisdiction:** CZ, VAT payer
+- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty, § 28 odst. 1 písm. a)
+- **Quote:** "Plátce je povinen vystavit daňový doklad v případě a) dodání zboží nebo poskytnutí služby osobě povinné k dani nebo
+  právnické osobě nepovinné k dani, s výjimkou plnění osvobozených od daně bez nároku na odpočet daně"
+- **Summary:** supplies to businesses and to legal persons. The guidance uses no other letter of odst. 1.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-CZ-VAT-28-8: period of a tax document in the Czech Republic
+
+- **Jurisdiction:** CZ, VAT payer
+- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty, § 28 odst. 8
+- **Quote:** "Daňový doklad musí být vystaven do 15 dnů ode dne, kdy vznikla povinnost přiznat daň, nebo přiznat plnění."
+- **Summary:** 15 days from the day the duty to declare arose; LB-CZ-VAT-21 says which day that is.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-CZ-VAT-21: day of the taxable supply in the Czech Republic
+
+- **Jurisdiction:** CZ, VAT payer
+- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty, § 20a odst. 1, § 21 odst. 1 písm. a) and odst. 3
+- **Quote:** § 20a odst. 1: "Povinnost přiznat daň při dodání zboží nebo poskytnutí služby vzniká ke dni uskutečnění zdanitelného
+  plnění."; § 21 for goods: "dnem dodání tohoto zboží"; for a service: "dnem jejího poskytnutí nebo dnem vystavení
+  daňového dokladu s výjimkou splátkového nebo platebního kalendáře nebo dokladu na přijatou úplatu, a to tím dnem, který
+  nastane dříve."
+- **Summary:** the day of delivery, or for a service the earlier of the two days. A payment received before the supply has a day of
+  its own (§ 20a odst. 2), which the guidance leaves out.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-CZ-VAT-42: when the tax base is corrected in the Czech Republic
+
+- **Jurisdiction:** CZ, VAT payer
+- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty, § 42 odst. 1 písm. a)
+- **Quote:** "Plátce opraví základ daně, pokud a) ode dne uskutečnění zdanitelného plnění nastala skutečnost, na základě které
+  dojde ke změně základu daně"
+- **Summary:** a fact after the supply that changes the tax base. Which fact that is when an order is refunded is a question for an
+  adviser.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
+
+## LB-CZ-VAT-42-5: period of a corrective tax document in the Czech Republic
+
+- **Jurisdiction:** CZ, VAT payer
+- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty, § 42 odst. 3 písm. a), odst. 4 and odst. 5
+- **Quote:** odst. 3: "dnem, kdy nastaly skutečnosti rozhodné pro provedení opravy základu daně"; odst. 5: "Plátce je povinen
+  vystavit opravný daňový doklad a vynaložit úsilí, které po něm lze rozumně požadovat, k tomu, aby se tento daňový
+  doklad dostal do dispozice příjemce plnění do 15 dnů ode dne uvedeného v odstavci 3."
+- **Summary:** 15 days from the day of those facts, for the document and for the effort to deliver it. Odst. 4 písm. b): the
+  correction is made in the VAT records where no tax document had to be issued or the recipient is not known well enough.
+- **Version relied on:** text in force on 2026-01-01; the text from 2027-01-01 reads the same
+- **Checked:** 2026-12-19
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235/2026-01-01
+- **Used in:** `KernelRequirements`, `KernelGuidance` (see [its versions](guidance.md#what-afina-ships))
 
 ## LB-EU-TAX-CATEGORY: categories of a tax component
 

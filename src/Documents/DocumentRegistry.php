@@ -9,6 +9,7 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -76,11 +77,11 @@ final class DocumentRegistry
                 if ($row->lifecycle === DocumentStatus::DRAFT) {
                     $this->writeContent($db, $row, $change);
                     $changed = true;
-                } elseif (!$change->sameBesideTaxDetail((string) $row->content_hash, ($issued = $this->hydrate($row))->totals)) {
+                } elseif (!$change->sameBesideDetail((string) $row->content_hash, ($issued = $this->hydrate($row))->totals, $issued->servicePeriods)) {
                     throw new DocumentConflictException(self::contentDiff($issued, $change),
                         "Document {$change->provider}:{$change->externalId} is issued with other content; record a correcting document that links it instead.");
                 }
-                // Else what was issued stays as it was recorded: newly reported tax detail is not stored, the result shows the recorded totals.
+                // Else what was issued stays as it was recorded: newly reported tax detail or service periods are not stored, the result shows what is recorded.
             }
 
             $wakes = [];
@@ -288,7 +289,8 @@ final class DocumentRegistry
 
     private function writeContent(DbConnection $db, object $row, DocumentChange $change): void
     {
-        $columns = self::contentColumns($change);
+        // Without the key a draft whose periods were withdrawn would keep them; before the migration there is no such column.
+        $columns = self::contentColumns($change) + (property_exists($row, 'service_periods') ? ['service_periods' => null] : []);
 
         if ($row->restricted_at !== null) {
             unset($columns['recipient']); // an erased copy is not refilled
@@ -316,7 +318,7 @@ final class DocumentRegistry
             'totals' => self::json($change->totals?->toArray()),
             'recipient' => self::json($change->recipient?->toArray()),
             'content_hash' => $change->contentHash(),
-        ];
+        ] + ($change->servicePeriods === null ? [] : ['service_periods' => self::json(ServicePeriod::arrays($change->servicePeriods))]);
     }
 
     /**
@@ -571,6 +573,7 @@ final class DocumentRegistry
             'kind' => $document->kind, 'direction' => $document->direction, 'issuer_id' => $document->issuerId, 'jurisdiction' => $document->jurisdiction,
             'series' => $document->series, 'number' => $document->number, 'format' => $document->format, 'dates' => $document->dates?->toArray(),
             'totals' => $document->totals?->toArray(), 'recipient' => $document->recipient?->toArray(),
+            'service_periods' => ServicePeriod::arrays($document->servicePeriods),
         ]);
         $given = $change->content();
         $fields = array_values(array_filter(array_unique([...array_keys($stored), ...array_keys($given)]), static fn ($k) => ($stored[$k] ?? null) != ($given[$k] ?? null)));
