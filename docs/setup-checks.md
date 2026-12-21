@@ -132,8 +132,8 @@ accountant's own answer.
 once; answers received before stay for review. When the owner changes the questions of a shared request it goes back to a
 draft with a new revision, hidden from the accountant until shared again; an answer to the revision read before is refused,
 and answers to questions that changed are outdated. An answer is outdated, too, when the setting moved or the question
-changed since it was asked, or the connection is no longer in the same environment and business; an outdated answer cannot
-be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepted,
+changed since it was asked, when the checks no longer list the question, or when the connection is no longer in the same
+environment and business; an outdated answer cannot be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepted,
 applied, planned, rejected, revoked) are kept: answers and steps are never changed.
 
 The manager screens for these steps, and a tool for agents, are not there yet: the kernel calls are.

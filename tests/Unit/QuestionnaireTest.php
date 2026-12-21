@@ -350,6 +350,22 @@ it('outdates an answer whose setting moved before review, with a record of it', 
             ->extra['questionnaire_error'])->toBe('outdated');
 });
 
+it('outdates an answer to a setting question that was reworded or is no longer asked, while the value stayed', function (array $questions) {
+    $id = ($this->shared)([AFINA_Q_MODE]);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $checks = $this->app->make(\Elcreator\aFina\Setup\SetupChecks::class);
+    (new ReflectionProperty($checks, 'described'))->setValue($checks, [FakeConnector::ID => static fn () => new PackageSetup(mappings: [], syncs: [], questions: $questions)]);
+    afinaSetupHealth()->run('console');
+
+    expect(array_column(($this->owner)()->preview(['id' => $id])['answers'], 'status', 'id'))->toBe([$done['answer'] => 'outdated'])
+        ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'ok']))->extra['questionnaire_error'])->toBe('outdated')
+        ->and(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Still invoices.', 'value' => 'invoices']))
+            ->extra['questionnaire_error'])->toBe('outdated');
+})->with([
+    'reworded' => [[new OpenQuestion(AFINA_Q_MODE, 'Orders, invoices or both?', SetupRole::ACCOUNTANT)]],
+    'no longer asked' => [[new OpenQuestion(AFINA_Q_GIFT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER)]],
+]);
+
 it('tells advice the owner entered from offline review apart from the accountant’s answer', function () {
     $id = ($this->shared)();
     ($this->owner)()->export(['id' => $id]);

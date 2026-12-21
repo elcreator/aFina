@@ -734,20 +734,16 @@ final class Questionnaires
     }
 
     /**
-     * What shows that the question still reads as it did: the fingerprint of a connection field, otherwise the
-     * question as the setup checks list it. Null when it is no longer listed or cannot be read.
+     * What shows that the question still reads as it did: the question as the setup checks list it, with the
+     * fingerprint of a connection field's value. Null when it is no longer listed.
      */
     private function pin(string $subject, Connection $connection): ?string
     {
         $board = $this->board();
-
-        if (($fingerprint = $board->fingerprint($subject, $connection->id())) !== null) {
-            return $fingerprint;
-        }
-
         $question = $board->questions()[AdviceNotes::key($subject, $connection->id())] ?? null;
 
-        return $question === null ? null : hash('sha256', json_encode([$subject, $question['topic'], $question['params']], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        return $question === null ? null : hash('sha256', json_encode([$subject, $question['topic'], $question['params'], $board->fingerprint($subject, $connection->id())],
+            JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
     private static function masked(string $field, mixed $value): mixed
