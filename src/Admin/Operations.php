@@ -423,6 +423,12 @@ final class Operations
         return new IssuerAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
+    public function settingAdmin(): SettingAdmin
+    {
+        return new SettingAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** @param array<string, mixed> $a */
     public function deliveries(array $a): array
     {

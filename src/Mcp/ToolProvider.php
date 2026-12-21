@@ -23,6 +23,7 @@ final class ToolProvider implements Contract
         Tools\RetryTool::class, Tools\RetryCodeTool::class, Tools\WakeTool::class,
         Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class, Tools\ConnectionChoicesTool::class,
         Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\PaymentCancelTool::class,
+        Tools\SettingPreviewTool::class, Tools\SettingApplyTool::class, Tools\SettingPlanTool::class, Tools\SettingCancelTool::class, Tools\SettingRevertTool::class, Tools\SettingHistoryTool::class,
     ];
 
     public const SCOMMERCE = [Tools\PaymentMethodsTool::class, Tools\PaymentMethodAddTool::class];
