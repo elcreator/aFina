@@ -26,7 +26,7 @@ final readonly class CorrectionDuty
     public const REVIEW = 'review';
     public const KINDS = [self::ISSUE, self::SETTLE, self::PAY, self::CORRECT, self::RECORD, self::REVIEW];
 
-    /** @param int|null $amountMinor null when not known */
+    /** @param int|null $amountMinor never below zero, the correction tells the direction; null when not known */
     public function __construct(
         public string $kind,
         public ?int $amountMinor,

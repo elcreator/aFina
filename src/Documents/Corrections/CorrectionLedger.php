@@ -111,8 +111,11 @@ final class CorrectionLedger
                 $this->checkRefund($db, $original, $settlement);
             }
 
-            if ($settlement->kind === Settlement::OFFSET && ($settlement->ref === $original->uuid || !$db->table('afina_documents')->where('uuid', $settlement->ref)->exists())) {
-                throw $refuse('offset_unknown', "An offset names another recorded document: {$settlement->ref}.");
+            $target = $settlement->kind === Settlement::OFFSET ? $db->table('afina_documents')->where('uuid', $settlement->ref)->first() : null;
+
+            if ($settlement->kind === Settlement::OFFSET && ($target === null || $target->uuid === $original->uuid || $target->environment !== $original->environment
+                || ($target->currency !== null && $target->currency !== $settlement->currency))) {
+                throw $refuse('offset_unknown', "An offset names another recorded document of the environment and currency: {$settlement->ref}.");
             }
 
             $uuid = (string) Str::uuid();
@@ -139,6 +142,8 @@ final class CorrectionLedger
                 return $this->again($db, $existing, $c, $status, $document);
             }
 
+            $this->assertDocumentFree($db, $original, $document, null);
+
             if ($original->lifecycle === DocumentStatus::DRAFT) {
                 throw new CorrectionException('original_not_issued', "Document {$c->originalId} is a draft: it changes itself, it is not corrected.");
             }
@@ -163,7 +168,7 @@ final class CorrectionLedger
             }
 
             [$lines, $net] = $this->effect($c, $before, $document, $original);
-            self::assertMatches($c, $lines, $net, $document, $original);
+            $this->assertMatches($c, $lines, $net, $document, $original);
             $closes = $c->relation !== Correction::CORRECTS;
             self::check($before, $this->queries->state($db, $original, $records, [$lines, $net, $closes], $c), $lines, $net, $closes);
 
@@ -197,7 +202,8 @@ final class CorrectionLedger
         }
 
         if ($document !== null && $row->document_id === null) {
-            self::assertMatches($c, $stored->lines, $stored->netMinor, $document, $db->table('afina_documents')->where('id', $row->original_id)->first());
+            $this->assertDocumentFree($db, (object) ['id' => $row->original_id], $document, (int) $row->id);
+            $this->assertMatches($c, $stored->lines, $stored->netMinor, $document, $db->table('afina_documents')->where('id', $row->original_id)->first());
         }
 
         if ($stored->status === CorrectionRecord::ABANDONED) {
@@ -243,7 +249,7 @@ final class CorrectionLedger
             return [$lines, -$before['total']];
         }
 
-        $effect = $document === null ? null : CorrectionQueries::effectOf((object) ((array) $document + ['relation' => $c->relation]), $original);
+        $effect = $document === null ? null : $this->queries->effectOf($this->db(), (object) ((array) $document + ['relation' => $c->relation]), $original);
 
         if ($effect === null) {
             throw new CorrectionException('lines_required', 'Name the lines: the correcting document does not tell what it changed.');
@@ -252,11 +258,20 @@ final class CorrectionLedger
         return [$effect[0], $effect[1]];
     }
 
+    /** A correcting document stands for one correction of the original. */
+    private function assertDocumentFree(DbConnection $db, object $original, ?object $document, ?int $ownId): void
+    {
+        if ($document !== null && $db->table('afina_document_corrections')->where('original_id', $original->id)->where('document_id', $document->id)
+            ->when($ownId !== null, static fn ($q) => $q->where('id', '!=', $ownId))->exists()) {
+            throw new CorrectionException('conflict', "Document {$document->uuid} is recorded for another correction already.");
+        }
+    }
+
     /** The lines must be what the correcting document says it changed, where its own totals tell. */
-    private static function assertMatches(Correction $c, array $lines, int $net, ?object $document, object $original): void
+    private function assertMatches(Correction $c, array $lines, int $net, ?object $document, object $original): void
     {
         $effect = $document === null || $c->relation !== Correction::CORRECTS ? null
-            : CorrectionQueries::effectOf((object) ((array) $document + ['relation' => $c->relation]), $original);
+            : $this->queries->effectOf($this->db(), (object) ((array) $document + ['relation' => $c->relation]), $original);
 
         if ($effect === null) {
             return;

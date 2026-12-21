@@ -286,7 +286,7 @@ it('reports the same correction from two workers once', function () {
 it('reserves before issuing, and takes the external route when the issuer API cannot issue it', function () {
     $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460));
 
-    expect(($this->duties)())->toBe([[CorrectionDuty::ISSUE, -2460]])
+    expect(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]])
         ->and(($this->position)()->remainingMinor)->toBe(9840);
 
     $blocked = $this->ledger->block($reserved->id, 'second_correction_unsupported');
@@ -447,4 +447,49 @@ it('keeps two credit notes of an older package that together exceed the invoice,
     expect([$position->remainingMinor, count($position->documents)])->toBe([-2460, 2])
         ->and(($this->duties)())->toBe([[CorrectionDuty::RECORD, 9840], [CorrectionDuty::RECORD, 4920], [CorrectionDuty::REVIEW, 2460]])
         ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 1, 0))))->toBe('exceeds_correctable');
+});
+
+it('replaces an invoice: everything left of it goes, the replacement is corrected on its own', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $new = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7800', number: 'FA-2027-0100',
+        links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'replaces')]))->document->id;
+    $replaced = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-7800', 'EUR', relation: Correction::REPLACES, documentId: $new));
+
+    expect([$replaced->relation, $replaced->netMinor, $replaced->documentId])->toBe([Correction::REPLACES, -9840, $new])
+        ->and([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([true, 0])
+        ->and((new CorrectionQueries())->position($new)->remainingMinor)->toBe(12300)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 1, 0))))->toBe('exceeds_correctable');
+});
+
+it('keeps one correcting document to one correction, and environments and currencies apart', function () {
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note));
+    $live = afinaDocRegistry()->record(afinaDocInvoice(environment: 'live', externalId: 'ef-9001', number: 'FA-2027-9001'))->document->id;
+    $czk = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-9002', number: 'FA-2027-9002', totals: new DocumentTotals(new Money(10000, 'CZK')),
+        links: [DocumentLink::order('scommerce', '43')]))->document->id;
+    $liveRefund = afinaCorrectionRefund(DB::table('afina_payments')->insertGetId(['environment' => 'live', 'uuid' => (string) Str::uuid(),
+        'create_operation_key' => 'checkout:live'] + (array) DB::table('afina_payments')->where('id', $this->payment)->first(['connection_id', 'provider', 'commerce_source',
+        'order_local_type', 'order_local_id', 'context', 'amount_minor', 'currency', 'ledger_kind', 'status', 'captured_minor', 'created_at', 'updated_at'])), 2460);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'other-key', 'EUR', documentId: $note))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $live, 100, 'EUR'))))->toBe('offset_unknown')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $czk, 100, 'EUR'))))->toBe('offset_unknown')
+        // A refund of the same order number in the live environment belongs to another order.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $liveRefund, 2460, 'EUR'))))->toBe('refund_not_related')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]]);
+});
+
+it('cannot tell what a credit note of several invoices took from each', function () {
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460, links: [DocumentLink::order('scommerce', '42'),
+        DocumentLink::document($this->invoice, 'corrects'), DocumentLink::document($other, 'corrects')]);
+
+    expect(($this->position)()->remainingMinor)->toBeNull()
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note))))->toBe('lines_required');
+
+    // Each original's share, as the issuer split it.
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [new CorrectionLine('23', -1500, -345, 'S')], documentId: $note));
+    $this->ledger->record(new Correction($other, 'efaktura', 'ef-cn-1', 'EUR', [new CorrectionLine('23', -500, -115, 'S')], documentId: $note));
+
+    expect([($this->position)()->remainingMinor, (new CorrectionQueries())->position($other)->remainingMinor])->toBe([10455, 11685]);
 });

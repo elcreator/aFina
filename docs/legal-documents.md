@@ -125,7 +125,7 @@ any order. aFina keeps what a correction changes apart from the money that settl
   longer settles anything. Two refunds of the same amount stay two.
 - **A document never moves money.** No correction, credit note or settlement starts a refund or asks for one. A manager
   refunds as before (see [Refunds](finance.md#refunds)).
-- **Duties**, each on its own, from `CorrectionQueries::position($documentId)`: `issue_due` (reserved, not issued; with
+- **Duties**, each on its own with an amount never below zero (unknown: null), from `CorrectionQueries::position($documentId)`: `issue_due` (reserved, not issued; with
   the issuer's code when its API cannot issue it, so a manager issues it outside and records it with evidence),
   `settlement_due` (a credit not refunded, applied or kept yet), `payment_due` (a debit not paid), `correction_due` (money
   went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose

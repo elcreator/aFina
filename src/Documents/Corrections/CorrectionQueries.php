@@ -57,11 +57,11 @@ final class CorrectionQueries
         foreach ($records as $r) {
             if ($r->status === CorrectionRecord::ISSUED && in_array($r->documentId, $cancelled, true)) {
                 // Still counted: whether the cancelled correction is in force again is for a person to tell.
-                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $r->netMinor, $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
+                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
             }
 
             if ($r->status === CorrectionRecord::PENDING) {
-                $duties[] = new CorrectionDuty(CorrectionDuty::ISSUE, $r->netMinor, $r->currency, $r->id, $r->documentId, code: $r->blockedCode);
+                $duties[] = new CorrectionDuty(CorrectionDuty::ISSUE, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: $r->blockedCode);
             } elseif ($r->outstandingMinor() > 0) {
                 $duties[] = new CorrectionDuty($r->netMinor < 0 ? CorrectionDuty::SETTLE : CorrectionDuty::PAY, $r->outstandingMinor(), $r->currency, $r->id, $r->documentId);
             }
@@ -224,7 +224,7 @@ final class CorrectionQueries
                 continue;
             }
 
-            $found[$row->uuid] = [(string) $row->uuid, self::effectOf($row, $original)];
+            $found[$row->uuid] = [(string) $row->uuid, $this->effectOf($db, $row, $original)];
         }
 
         return array_values($found);
@@ -267,10 +267,18 @@ final class CorrectionQueries
      *
      * @internal for the ledger
      */
-    public static function effectOf(object $doc, object $original): ?array
+    public function effectOf(DbConnection $db, object $doc, object $original): ?array
     {
         if ($doc->relation !== Correction::CORRECTS) {
             return [[], null, true];
+        }
+
+        // A credit note of several documents does not tell how much it took from each.
+        $targets = $db->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')->where('d.uuid', $doc->uuid)
+            ->where('l.type', DocumentLink::DOCUMENT)->where('l.relation', Correction::CORRECTS)->distinct()->count('l.target_id');
+
+        if ($targets > 1) {
+            return null;
         }
 
         $totals = $doc->totals === null ? null : json_decode((string) $doc->totals, true);

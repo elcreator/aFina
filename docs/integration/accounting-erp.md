@@ -677,9 +677,12 @@ $ledger->block($reserved->id, 'second_correction_unsupported');
 $ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid, 4920, 'EUR', settledOn: '2027-01-19'));
 ```
 
+- **Transactions.** Each call locks the original first and is one transaction. Call it outside a transaction of your own
+  that has read already, or the database may show it rows older than the lock.
 - **Identity.** Source and key are the correction's identity: report it again and nothing changes; other lines under the
   same key are refused (`conflict`). When the correcting document is recorded by your package under that key as its
-  external id, aFina finds it without `documentId`.
+  external id, aFina finds it without `documentId`. A correcting document stands for one correction of each original; a
+  credit note of several invoices needs its lines per invoice, since its totals do not tell each share.
 - **A cancellation or replacement** (`Correction::CANCELS`, `REPLACES`) without lines takes everything left.
 - **Without lines**, a credit note is read from its own VAT breakdown; a correcting invoice says nothing of its direction,
   so name the lines (`lines_required`).
