@@ -118,12 +118,13 @@ currency of a period. They close by themselves once nothing is open, or by a dec
 | `SETTLEMENT_NET_VARIANCE` | gross less fees is not the net | the same |
 | `SETTLEMENT_FEE_UNKNOWN` | the fees of a movement are not known, its net is | the accountant handles it |
 | `SETTLEMENT_PAYOUT_VARIANCE` | an itemized payout is not what it carried | explain it, or the accountant handles it |
-| `SETTLEMENT_TRANSFER_OPEN` | a conversion or move lacks a side, or a move within one currency does not add up | the same |
+| `SETTLEMENT_TRANSFER_OPEN` | a conversion or move lacks a side, has more than two, or a move within one currency does not add up | the same |
 | `SETTLEMENT_NOT_LISTED` | the newest complete reading lacks a movement an older reading had | the same, or the provider took it back |
 | `SETTLEMENT_CORRECTED` | a movement was reported with other values | explain it, or the accountant handles it |
 
 A decision changes no amount: an explained difference stays a difference in the statement. It holds as long as the numbers
-do. Only *The provider took them back* makes movements count no more, until they are reported again. A reading that was killed
+do. Only *The provider took them back* makes movements count no more, until they are reported again; the other periods
+of the account that this changes, such as the one of a payout, are checked at once. A reading that was killed
 is reported with the next reading of the account.
 
 ## What the providers document

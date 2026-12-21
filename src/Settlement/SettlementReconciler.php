@@ -238,7 +238,9 @@ final class SettlementReconciler
 
                 $sum = (int) $sides->sum(static fn (object $side): int => (int) $side->amount_minor);
 
-                if ((int) $first->amount_minor >= 0 || (int) $sides->last()->amount_minor <= 0) {
+                if ($sides->count() > 2) {
+                    $open[] = "{$id}: {$sides->count()} sides instead of two";
+                } elseif ((int) $first->amount_minor >= 0 || (int) $sides->last()->amount_minor <= 0) {
                     $open[] = "{$id}: one side only";
                 } elseif ($sum !== 0 && $sides->pluck('currency')->unique()->count() === 1) {
                     $open[] = "{$id}: " . self::text(new Money($sum, $currency));

@@ -93,6 +93,22 @@ it('matches a payout with the movements it carried over two periods', function (
     expect($finding['which'])->toBe('po_1: -0.01 EUR')->and(($this->codes)())->toBe([SettlementReconciler::DIFFERENCE, SettlementReconciler::PAYOUT_VARIANCE]);
 });
 
+it('asks about a transfer of more than two sides, in one currency or across currencies', function () {
+    $this->source->add(
+        afinaMovement('txn_1', 'conversion', '-100', '2027-01-06', ['currency' => 'USD', 'transfer' => 'fx_1']),
+        afinaMovement('txn_2', 'conversion', '92', '2027-01-06', ['transfer' => 'fx_1']),
+        afinaMovement('txn_3', 'conversion', '5', '2027-01-07', ['transfer' => 'fx_1']),
+        afinaMovement('txn_4', 'reserve_hold', '-10', '2027-01-08', ['transfer' => 'rs_1']),
+        afinaMovement('txn_5', 'reserve_hold', '4', '2027-01-08', ['transfer' => 'rs_1', 'balance' => 'reserve']),
+        afinaMovement('txn_6', 'reserve_hold', '6', '2027-01-08', ['transfer' => 'rs_1', 'balance' => 'reserve']),
+    )->balance('2027-01', '100', '0', 'USD')->balance('2027-01', '0', '87')->balance('2027-01', '0', '10', 'EUR', 'reserve');
+    $statement = ($this->read)('2027-01');
+
+    expect($statement->line('USD')->findings[SettlementReconciler::TRANSFER_OPEN]['which'])->toBe('fx_1: 3 sides instead of two')
+        ->and($statement->line('EUR')->findings)->toHaveKey(SettlementReconciler::TRANSFER_OPEN)
+        ->and($statement->line('EUR')->findings[SettlementReconciler::TRANSFER_OPEN]['which'])->toBe('rs_1: 3 sides instead of two');
+});
+
 it('does not guess what a payout carried that the provider does not itemize', function () {
     $this->source->add(
         afinaMovement('txn_1', 'charge', '120', '2027-01-05'),
