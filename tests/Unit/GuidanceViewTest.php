@@ -156,7 +156,7 @@ it('shows guidance beside a setting that names its topic and changes nothing', f
     $before = DB::table('afina_connections')->get()->toJson();
     $html = ($this->page)(['tab' => 'connections', 'edit' => $c->id()]);
     $at = (int) strpos($html, 'id="af-help-connection-guidederp-invoice_5fon"');
-    $next = (int) strpos($html, '<label>', $at);
+    $next = (int) strpos($html, '<label', $at);
     $help = substr($html, $at, $next - $at);
 
     expect($at)->toBeGreaterThan(0)->and($next)->toBeGreaterThan($at)
