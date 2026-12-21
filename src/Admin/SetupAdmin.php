@@ -2,6 +2,9 @@
 
 namespace Elcreator\aFina\Admin;
 
+use Elcreator\aFina\Advice\AdviceBoard;
+use Elcreator\aFina\Advice\AdviceNotes;
+use Elcreator\aFina\Advice\AdviceRow;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
@@ -10,6 +13,7 @@ use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Setup\SetupChecks;
+use Elcreator\aFina\Setup\SetupException;
 use Elcreator\aFina\Setup\SetupFinding;
 use Elcreator\aFina\Setup\SetupHealth;
 use Elcreator\aFina\Setup\SetupRow;
@@ -29,10 +33,13 @@ final class SetupAdmin
     }
 
     /**
+     * Both dimensions side by side and never added up: `checks` are the technical answers, `advice` the state of
+     * professional review of the decisions. An agent gets neither the adviser's name nor the owner's free text.
+     *
      * @param array<string, mixed> $a environment, connection, status; the counts are those before the status filter
      * @return array<string, mixed>
      */
-    public function report(array $a): array
+    public function report(array $a, bool $agent = false): array
     {
         $this->access->require(Permissions::VIEW);
         [$environment, $connection, $status] = array_map(static fn (string $key) => is_scalar($a[$key] ?? null) ? trim((string) $a[$key]) : '', ['environment', 'connection', 'status']);
@@ -60,7 +67,69 @@ final class SetupAdmin
             'connections' => array_map(fn (Connection $c) => ['id' => $c->id(), 'title' => $this->title($c)], array_values($connections)),
             'checks' => array_map(fn (SetupRow $row) => $this->view($row, $connections[$row->scope->connectionId] ?? null),
                 $wanted === null ? $rows : array_values(array_filter($rows, static fn (SetupRow $row) => $row->status() === $wanted))),
+            'advice' => $this->advice($environment, $connection, $connections, $agent),
         ];
+    }
+
+    /**
+     * Records that advice was asked for, given or withdrawn, as the owner says it. The state follows from what is
+     * given: a named adviser with a day and a reference is a confirmation, anything less an owner's report. It
+     * changes no setting, no answer of a check and nothing sent to a service.
+     *
+     * @param array<string, mixed> $a subject, connection, answer, on, adviser, note, evidence, review_by, confirm
+     * @return array<string, mixed>
+     */
+    public function record(array $a): array
+    {
+        $this->gate?->check(false);
+        $this->access->require(Permissions::MANAGE);
+        $text = static fn (string $key): string => is_scalar($a[$key] ?? null) ? trim((string) $a[$key]) : '';
+
+        foreach (['subject' => 320, 'connection' => 36, 'answer' => 16, 'on' => 10, 'adviser' => 191, 'note' => 500, 'evidence' => 500, 'review_by' => 10] as $key => $max) {
+            if (strlen($text($key)) > $max) {
+                throw AdminFailure::invalid($key, "{$key} is at most {$max} bytes.");
+            }
+        }
+
+        if (!filter_var($a['confirm'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            throw AdminFailure::invalid('confirm', 'Tell the owner exactly what is recorded, and call again with confirm=true only after they agreed.');
+        }
+
+        $subject = $text('subject');
+        $connection = $text('connection');
+        $notes = $this->app->bound(AdviceNotes::class) ? $this->app->make(AdviceNotes::class) : new AdviceNotes();
+
+        if (!$notes->installed()) {
+            throw AdminFailure::refused('Run the aFina migrations first.');
+        }
+
+        if ($subject === '') {
+            throw AdminFailure::invalid('subject', 'subject is required: the setting id the question is about, as the setup list shows it.');
+        }
+
+        if ($connection !== '') {
+            try {
+                $this->app->make(ConnectionRepository::class)->get($connection);
+            } catch (\Throwable) {
+                throw AdminFailure::notFound('No connection with this id.');
+            }
+        }
+
+        $board = new AdviceBoard($this->app);
+        $question = $board->questions()[AdviceNotes::key($subject, $connection)] ?? null;
+
+        try {
+            $state = $notes->record($subject, $connection, $text('answer'), $this->access->actorId(), $text('on') ?: null, $text('adviser') ?: null, $text('note') ?: null,
+                $text('evidence') ?: null, $text('review_by') ?: null, $question === null ? '' : $question['role']->value,
+                $question === null ? null : $this->text($question['topic'], '', $question['params']), $board->fingerprint($subject, $connection));
+        } catch (SetupException $e) {
+            throw AdminFailure::invalid('advice', $e->getMessage());
+        }
+
+        $key = AdviceNotes::key($subject, $connection);
+        $row = array_values(array_filter($board->rows(), static fn (AdviceRow $r) => AdviceNotes::key($r->subject, $r->connectionId) === $key))[0] ?? null;
+
+        return ['subject' => $subject, 'connection' => $connection, 'recorded' => $state, 'advice' => $row === null ? null : $this->adviceRow($row, [], false)];
     }
 
     /**
@@ -72,7 +141,7 @@ final class SetupAdmin
     {
         $this->access->require(Permissions::VIEW);
 
-        return $this->summed($this->rows());
+        return $this->summed($this->rows()) + ['advice' => AdviceBoard::counts($this->adviceRows())];
     }
 
     /** Runs the checks on request. It asks no service: a connection is tested on its own page. */
@@ -138,6 +207,7 @@ final class SetupAdmin
             'label' => $label,
             'status' => $row->status()->value,
             'stale' => $row->stale,
+            'basis' => $row->result->status === SetupStatus::INAPPLICABLE ? null : $row->result->basis?->value,
             'scope' => $row->scope->toArray() + ['title' => $connection === null ? $row->scope->provider : $this->title($connection)],
             'note' => $row->result->note === '' ? '' : $this->text($row->result->note, '', $row->result->params),
             'evidence_at' => $row->result->evidenceAt === null ? null : Timestamp::format($row->result->evidenceAt),
@@ -145,6 +215,66 @@ final class SetupAdmin
             'since' => Timestamp::format($row->since),
             'findings' => array_map(fn (SetupFinding $f) => $this->finding($f), $row->result->findings),
         ];
+    }
+
+    /** @return list<AdviceRow> */
+    private function adviceRows(): array
+    {
+        try {
+            return $this->app->bound(SetupHealth::class) ? (new AdviceBoard($this->app))->rows() : [];
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @param array<string, Connection> $connections
+     * @return array{counts: array<string, int>, rows: list<array<string, mixed>>, can_record: bool}
+     */
+    private function advice(string $environment, string $connection, array $connections, bool $agent): array
+    {
+        $rows = array_values(array_filter($this->adviceRows(), static fn (AdviceRow $r) => ($connection === '' || $r->connectionId === $connection)
+            && ($environment === '' || $r->connectionId === '' || ($connections[$r->connectionId] ?? null)?->environment() === $environment)));
+        // Names and free text are personal data: for those who manage, on the manager pages.
+        $private = !$agent && $this->access->can(Permissions::MANAGE);
+
+        return [
+            'counts' => AdviceBoard::counts($rows),
+            'rows' => array_map(fn (AdviceRow $r) => $this->adviceRow($r, $connections, $private), $rows),
+            'can_record' => $private && (new AdviceNotes())->installed(),
+        ];
+    }
+
+    /**
+     * @param array<string, Connection> $connections
+     * @return array<string, mixed>
+     */
+    private function adviceRow(AdviceRow $r, array $connections, bool $private): array
+    {
+        $connection = $connections[$r->connectionId] ?? null;
+        $help = $this->app->bound(SettingHelps::class) ? $this->app->make(SettingHelps::class) : null;
+        $target = SetupTarget::setting($r->subject, $r->connectionId);
+
+        return [
+            'subject' => $r->subject,
+            'connection_id' => $r->connectionId,
+            'title' => $connection === null ? '' : $this->title($connection),
+            'topic' => $this->text($r->topic, $r->subject, $r->topicParams),
+            'who' => $r->role->value,
+            'state' => $r->state->value,
+            'recorded' => $r->recorded?->value,
+            'due' => $r->due,
+            'open' => $r->open,
+            'on' => $r->on,
+            'review_by' => $r->reviewBy,
+            'recorded_at' => $r->recordedAt,
+            'adviser_named' => $r->adviser !== null,
+            'has_evidence' => $r->evidence !== null,
+            'has_note' => $r->note !== null,
+            'link' => $this->link($target),
+            // The question to take to the adviser, where the setting has one.
+            'guide' => $help !== null && str_starts_with($r->subject, SettingId::QUESTION . ':') ? $help->view($r->subject) : null,
+        ] + ($private ? ['adviser' => $r->adviser, 'note' => $r->note, 'evidence' => $r->evidence, 'recorded_by' => $r->actor] : []);
     }
 
     /** @return array<string, mixed> */

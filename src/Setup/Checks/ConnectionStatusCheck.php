@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Setup\SetupBasis;
 use Elcreator\aFina\Setup\SetupResult;
 use Elcreator\aFina\Setup\SetupRole;
 use Elcreator\aFina\Setup\SetupStatus;
@@ -57,6 +58,6 @@ final class ConnectionStatusCheck extends ConnectionKernelCheck
             $code === null || $findings[] = $this->unknown($code, ['days' => $days], $edit);
         }
 
-        return SetupResult::of($findings, 'aFina::setup.ok_connection', $at);
+        return SetupResult::of($findings, 'aFina::setup.ok_connection', $at, [], $at === null ? SetupBasis::LOCAL : self::basis($connection));
     }
 }

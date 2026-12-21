@@ -7,6 +7,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Setup\PackageSetup;
 use Elcreator\aFina\Setup\SetupChecks;
 use Elcreator\aFina\Setup\SetupFinding;
+use Elcreator\aFina\Setup\SetupBasis;
 use Elcreator\aFina\Setup\SetupResult;
 use Elcreator\aFina\Setup\SetupRole;
 use Elcreator\aFina\Setup\SetupScope;
@@ -28,6 +29,12 @@ abstract class ConnectionKernelCheck extends KernelCheck
     }
 
     abstract protected function inspect(Connection $connection): SetupResult;
+
+    /** What a service's answer on this connection is: a test environment talks to a test service, a simulation of the live one. */
+    protected static function basis(Connection $connection): SetupBasis
+    {
+        return $connection->environment() === 'live' ? SetupBasis::SERVICE : SetupBasis::SIMULATION;
+    }
 
     /**
      * What the package says, or why that is not known.

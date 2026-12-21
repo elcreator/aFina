@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added: the Setup tab and the new agent tool `afina.setup.list` keep technical checks and professional review apart.
+  A check now says what it rests on (`SetupResult::$basis`: this site's data, a test service as a simulation, or the live
+  service), beside when it ran, when a service last confirmed it and whether it is out of date. Professional review is a
+  second list of the decisions that name an accountant or tax adviser: review suggested, awaiting response, reported by the
+  owner, confirmation recorded or review due. The state is read from what the owner recorded (`afina.advice.record`, a form
+  on the tab): a named adviser, a day and a reference make a confirmation, anything less is an owner report, and a role
+  alone names nobody. aFina checks no credentials. The two are counted apart, never into one score, and neither changes
+  the other: a recorded confirmation lifts no block, and a passed check or an outage changes no recorded advice. Optional
+  for connectors: `SetupResult::of()` takes a last `$basis` argument; without it a result with evidence of a service reads
+  "not stated", and results stored by earlier versions still load. Upgrade note: run the migrations (one new table).
+
 - Added: [corrections](docs/legal-documents.md#corrections) kept apart from refunds. `Documents\Corrections\CorrectionLedger`
   records what a credit note, a debit note, a tax-only correction, a cancellation or a replacement changes per tax treatment
   and line, never more than is left, reserved before issue so two workers cannot over-credit, and how each was settled (an

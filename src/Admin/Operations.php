@@ -666,6 +666,17 @@ final class Operations
         return new SettingAdmin($this->app, $this->access, $this->gate);
     }
 
+    /**
+     * Both dimensions of the setup for an agent, which cannot resolve translation keys: the texts come resolved, and
+     * the adviser's name and the owner's notes stay on the manager pages.
+     *
+     * @param array<string, mixed> $a environment, connection, status
+     */
+    public function setupForAgent(array $a): array
+    {
+        return $this->setupAdmin()->report($a, true);
+    }
+
     /** The setup checks, with this manager, channel and gate. */
     public function setupAdmin(): SetupAdmin
     {

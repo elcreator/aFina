@@ -32,6 +32,7 @@ Route::post('/payments/refund-requests/approve', [ModuleController::class, 'refu
 Route::post('/payments/cancel', [ModuleController::class, 'paymentCancel'])->name('afina.manager.payment_cancel');
 Route::post('/payments/refund-requests/reject', [ModuleController::class, 'refundRequestReject'])->name('afina.manager.refund_request_reject');
 Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');
+Route::post('/setup/advice', [ModuleController::class, 'adviceRecord'])->name('afina.manager.advice_record');
 Route::post('/obligations/fulfil', [ModuleController::class, 'obligationFulfil'])->name('afina.manager.obligation_fulfil');
 Route::post('/obligations/reopen', [ModuleController::class, 'obligationReopen'])->name('afina.manager.obligation_reopen');
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');

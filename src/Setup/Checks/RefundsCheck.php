@@ -65,9 +65,9 @@ final class RefundsCheck extends CapabilityKernelCheck
 
         return match (true) {
             $answer->reason === CapabilityReason::CONNECTION_INACTIVE => SetupResult::of([$this->unknown('refunds_inactive', [], self::edit($connection))]),
-            $answer->level === CapabilityLevel::AUTOMATED => SetupResult::of([], 'aFina::setup.ok_refunds', $answer->permissionsCheckedAt),
+            $answer->level === CapabilityLevel::AUTOMATED => SetupResult::of([], 'aFina::setup.ok_refunds', $answer->permissionsCheckedAt, [], $answer->permissionsCheckedAt === null ? null : self::basis($connection)),
             // A person has a part in every refund; that is how it works, not a gap of the setup.
-            $answer->level === CapabilityLevel::ASSISTED => SetupResult::of([], $answer->manualRoute, $answer->permissionsCheckedAt),
+            $answer->level === CapabilityLevel::ASSISTED => SetupResult::of([], $answer->manualRoute, $answer->permissionsCheckedAt, [], $answer->permissionsCheckedAt === null ? null : self::basis($connection)),
             $answer->level === CapabilityLevel::UNVERIFIED => SetupResult::of([$this->route(SetupStatus::UNKNOWN, 'refunds_unverified', $answer->manualRoute)]),
             default => SetupResult::of([$this->route(SetupStatus::ATTENTION, 'refunds_manual', $answer->manualRoute)]),
         };

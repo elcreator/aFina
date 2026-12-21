@@ -58,7 +58,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'advice_recorded', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -209,6 +209,14 @@ final class ModuleController
     {
         return $this->change($request, 'documents', static fn (Operations $o, array $in) => [
             $o->documentDeadlineWaive(self::pick($in, ['document', 'kind', 'reason'])), 'deadline_waived',
+        ]);
+    }
+
+    /** Records what the owner says about professional advice; it changes no setting and no answer of a check. */
+    public function adviceRecord(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [
+            $o->setupAdmin()->record(self::pick($in, ['subject', 'connection', 'answer', 'on', 'adviser', 'note', 'evidence', 'review_by', 'confirm'])), 'advice_recorded',
         ]);
     }
 

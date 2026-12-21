@@ -29,6 +29,9 @@
                     @include('aFina::manager.partials.setup-counts', ['summary' => $data['setup'], 'link' => false])
                     @if($data['setup']['stale'])<p class="af-small">{{ $ui->t('ui_setup_stale') }}</p>@endif
                 @endif
+                @if(isset($data['setup']['advice']))
+                    @include('aFina::manager.partials.advice-counts', ['counts' => $data['setup']['advice']])
+                @endif
                 <p class="af-small"><a href="{{ $ui->url(['tab' => 'setup']) }}">{{ $ui->t('ui_setup_link') }}</a></p>
             </div>
         @endif

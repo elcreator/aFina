@@ -15,6 +15,8 @@
     @elseif($r['ran_at'] === null)
         <div class="af-alert af-warn" role="alert">{{ $ui->t('ui_setup_never') }}</div>
     @else
+        <h2>{{ $ui->t('ui_setup_technical') }}</h2>
+        <p class="af-note">{{ $ui->t('ui_setup_technical_note') }}</p>
         @include('aFina::manager.partials.setup-counts', ['summary' => $r, 'link' => true])
         <p class="af-small af-muted">{{ $ui->t('ui_setup_ran', ['time' => $ui->time($r['ran_at']), 'by' => $r['ran_by']]) }}</p>
         @if($r['stale'])
@@ -54,6 +56,9 @@
                 <p class="af-small af-muted">
                     {{ $check['scope']['title'] !== '' ? $check['scope']['title'] . ' · ' : '' }}{{ $check['scope']['environment'] !== '' ? $check['scope']['environment'] : $ui->t('ui_setup_site') }}@if($check['scope']['shop'] !== '') · {{ $check['scope']['shop'] }}@endif @if($check['scope']['entity'] !== '') · {{ $check['scope']['entity'] }}@endif
                 </p>
+                @if($check['basis'] !== null || $check['status'] !== 'inapplicable')
+                    <p class="af-small" data-basis="{{ $check['basis'] ?? 'unstated' }}">{{ $ui->t('ui_setup_basis', ['basis' => $ui->t('ui_setup_basis_' . ($check['basis'] ?? 'unstated'))]) }}</p>
+                @endif
                 @if($check['stale'] !== null)
                     <p>{{ $ui->t('ui_setup_stale_' . $check['stale'], ['time' => $ui->time($check['ran_at'])]) }}</p>
                 @endif
@@ -92,4 +97,6 @@
             <p class="af-muted">{{ $ui->t('ui_setup_none') }}</p>
         @endforelse
     @endif
+
+    @include('aFina::manager.partials.advice', ['advice' => $r['advice']])
 @endif
