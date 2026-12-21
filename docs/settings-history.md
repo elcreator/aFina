@@ -4,8 +4,9 @@ Which tax code a rate maps to, which service issues the invoices, how a connecti
 setting affects orders that wait, orders of tomorrow and the explanation of old ones. aFina keeps a version of every
 change and lets a package preview, date, apply and take back changes.
 
-Two kinds of settings are covered by the kernel: the public settings of a **connection** (`connection`) and a
-**mapping** (`mapping`). Packages add their own, see [A setting of your own](#a-setting-of-your-own). Credentials, the
+Three kinds of settings are covered by the kernel: the public settings of a **connection** (`connection`), a
+**mapping** (`mapping`) and the rules for who issues invoices (`document_issuers`, see
+[One invoicing service per order](document-issuers.md#preview-plan-and-take-back)). Packages add their own, see [A setting of your own](#a-setting-of-your-own). Credentials, the
 status of a connection and its sync mode are not settings in this sense.
 
 ## What is recorded

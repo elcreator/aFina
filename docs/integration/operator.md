@@ -150,6 +150,17 @@ When a review is a choice between named decisions, or must not close without one
   throw `ReviewException`, which becomes a conflict. aFina logs the keys, never the values. A source without
   `ResolvesWithActionInputs` does not show or accept such actions.
 
+- `new ReviewAction(..., permission: 'afina_refund')` names a manager permission the action needs besides `afina_manage`.
+  aFina checks it before your source is called and shows who lacks it the action without its form (`allowed: false` for agents).
+- `ReviewItem` also takes `links` (up to 6 `ReviewLink`), `deadline` (the last day, `YYYY-MM-DD`), `consequence` (what
+  happens until somebody decides) and `pending` (what was decided already and waits). All are only shown.
+- Put the version of your row into the id, such as `17.4`, when a case can change while a page shows it: `find()` then
+  knows no old id, and a stale page or a form sent twice decides nothing.
+- Implement `Review\ShowsReviewCase` for a page of one review with the values of both sides and its history. aFina passes
+  `$personal` as true only for a manager with `afina_documents_view` who asked for it; never store or log those values.
+
+For differences to an accounting system use [Reconciliation](../reconciliation.md#decisions-of-a-package), which does all of this.
+
 aFina shows each action as a button in the Reviews tab and offers it to agents as `afina.review.act`; both need
 `afina_manage` and a confirmation; the manager also needs a reason (and with the setting `reviews.confirm_all_actions`
 set to `false` it asks for a confirmation only on flagged actions, refusing a flagged one posted without it; the default
@@ -162,8 +173,8 @@ Examples: a possible duplicate refund offers `duplicate` and `both_real` instead
 through the remedy text; a Peppol invoice without a reachable recipient is `actions_only`, so it closes only through
 the hold or consent decisions the package records.
 
-Reading needs `afina_view`; Resolve, Dismiss and actions need `afina_manage`, a reason and a confirmation (no new
-permission). The digest goes to `operator_email` (empty: none) once a day at `reviews.digest_at`, when something is
+Reading needs `afina_view`; Resolve, Dismiss and actions need `afina_manage`, a reason and a confirmation, and
+an action may name one more permission. The digest goes to `operator_email` (empty: none) once a day at `reviews.digest_at`, when something is
 new since the last digest or has been open longer than `reviews.overdue_days`; it has counts per source and a link,
 nothing else. Needs the CMS scheduler (`schedule:run`) like the other aFina commands.
 

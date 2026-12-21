@@ -204,6 +204,18 @@ return [
         'confirm_all_actions' => true,
     ],
 
+    // The checks of the accounting setup (the Setup tab, afina:setup:check). They read this site's data only.
+    'setup' => [
+        // The scheduler runs them after a setting changed, and at least this often.
+        'every_minutes' => 15,
+        // Older answers are shown as unknown.
+        'outdated_minutes' => 60,
+        // How long a check of a connection or of its permissions by the service is relied on.
+        'evidence_days' => 30,
+        // Deliveries due for longer than this and not tried count as late.
+        'late_minutes' => 60,
+    ],
+
     // Exchange-rate evidence that packages record with Fx\FxRegistry.
     'fx' => [
         // Minor units a converted amount may differ from its rate, or a reported difference from the calculated one,
@@ -237,6 +249,14 @@ return [
         ],
     ],
 
+    // Guidance beside settings (docs/guidance.md). It changes no setting and decides no tax treatment.
+    'guidance' => [
+        // Where your company is registered and as what, as your accountant confirms it, for example
+        // ['jurisdiction' => 'SK', 'registration' => 'vat_payer']. List every registration. Empty: the manager says
+        // that it is not stated and shows what is available. It is never taken from a language, currency or address.
+        'registrations' => [],
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
@@ -252,7 +272,7 @@ return [
         // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
-            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],
+            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(14)'],
             'CZ' => ['years' => 10, 'basis' => 'CZ 235/2004 Sb. § 35'],
         ],
         // Watching the deadlines packages record (`afina:documents:deadlines`, from the CMS scheduler). aFina

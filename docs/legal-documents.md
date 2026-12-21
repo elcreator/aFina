@@ -9,12 +9,12 @@ documents of an order when several are installed: [One invoicing service per ord
 
 - **Issued evidence is frozen.** A document is found again by provider, connection, environment and the issuing
   system's id, so recording the same report twice changes nothing. Once issued, its content (issuer, jurisdiction,
-  series and number, kind, format, legal dates, totals, recipient) is hashed and a report with other content is
+  series and number, kind, format, legal dates, totals, recipient, service periods) is hashed and a report with other content is
   refused with `DocumentConflictException`; so is a second original file or another value of a provider identifier.
   A correction or cancellation is a new document linked to the original (`corrects`, `cancels`); only a draft may
   change.
-  One exception: a repeated report that differs only by having [tax detail](taxes.md#data-recorded-before) the recorded
-  one lacks, or lacking what it has, is accepted and changes nothing. The recorded detail stays as it was.
+  One exception: a repeated report that differs only by having [tax detail](taxes.md#data-recorded-before) or
+  service periods the recorded one lacks, or lacking what it has, is accepted and changes nothing. The recorded detail stays as it was.
 - **Numbering belongs to the issuer.** The legal number is stored with the issuer id, jurisdiction and series, unique
   per environment, issuer and series, apart from the order number, the issuing system's id and the ids other systems
   give it (`ksef_number`, `peppol_message_id`, `payment_reference`), which are set once per key.
@@ -35,7 +35,8 @@ documents of an order when several are installed: [One invoicing service per ord
   and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
   method; other events and rates: [Foreign exchange](foreign-exchange.md)). What one rate per line cannot tell, such as
   stacked or withheld taxes and different treatments at 0 %, goes into the optional tax components, gross and
-  withheld amount ([Taxes](taxes.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  withheld amount ([Taxes](taxes.md)). The time a service is supplied in, with the amount for it, is in the optional
+  service periods ([Service periods](service-periods.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
   and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
   (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
   falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,
@@ -55,6 +56,48 @@ documents of an order when several are installed: [One invoicing service per ord
   reasons, and removes visual renderings.
 - **Who sees what.** `afina_view` lists documents without the recipient; `afina_documents_view` adds the recipient
   and reasons on the manager pages and the downloads. Agents (`afina.document.list`) never get recipient data or files.
+
+## After issue
+
+Somebody can still change, void or delete a document in the service that issued it. aFina keeps what was issued and
+records beside it what a package sees later. Such an observation says what was seen, when it was read, when it happened
+if the service tells, which package read it, who did it if known, and the evidence. Observations are only ever added; a repeated reading adds one only for
+a first actor, time or proof. Even then its time is kept, so a reading delivered late, which
+was taken before the latest one, stays in the history and never becomes the current state; this holds for a first
+reading that matched what was issued as well. Content is ordered field by field: a reading orders only the fields it
+read, so an older change of a field that later readings left out still becomes current, and of a reading of several
+fields only those read before their latest reading go to the history.
+
+| Observation | Means |
+|---|---|
+| `edited`, `restored` | fields differ from the issued ones, with both values; every field is as issued again |
+| `voided`, `deleted`, `reopened` | void or cancelled, gone, in force again. A deletion needs evidence: a timeout or a missing list row is none |
+| `file_replaced`, `file_restored` | the service serves a file with another hash than the one aFina keeps; it serves the kept one again |
+| `followed` | another document there corrects, cancels or replaces this one |
+
+- **Nothing follows from it by itself.** The document, its files, statuses, links and retention stay as they are. No event
+  is published, no delivery wakes, no document is issued, and the order stays with the service it was given to. When a document
+  becomes void, the package also reports the lifecycle `cancelled`, as before.
+- **Unknown stays unknown.** A field that could not be read is not recorded as changed or as equal. The same goes for a field or file
+  aFina never had.
+- **On the Documents tab** they stand under *Seen later in the service*, a badge names what differs now, and the filter
+  *Changed after issue* finds the documents. The tab also says when aFina holds no original file, when a stored file is
+  missing on the disk, and which recorded documents follow this one.
+- **Privacy.** Of the recipient, lines and other fields aFina does not compare itself only the name is kept. The actor and the
+  reason need `afina_documents_view`, are never given to agents, and an erasure removes them.
+
+Not covered:
+
+- aFina asks no service by itself. It knows what a package reports; a package that does not report observations yet works as
+  before, and its documents show none.
+- An original the package never stored cannot be recovered, and a later download does not prove what was issued.
+- A service that builds a PDF anew for each download gives another hash each time, so its package cannot report a replaced file.
+- A stored file changed on the disk is found when it is read: the download is refused. The tab only checks that it is there.
+- The number of a deleted document stays taken. When the service gives it to a new document, aFina cannot record that one and names it
+  only as following the original.
+- An observation opens no review. A package that needs a person raises its own.
+- An order from before *One invoicing service per order* that nobody claimed yet, with only cancelled documents, is given out by
+  today's rules, not to the service that issued them.
 
 ## Deadlines
 

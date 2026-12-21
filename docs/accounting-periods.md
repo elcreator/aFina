@@ -5,6 +5,8 @@ that, and neither the shop nor a connector may decide which period the correctio
 keeps the dates apart, knows which periods are locked and asks a person when a posting meets one. See [Posting into
 open periods](integration/accounting-erp.md#posting-into-open-periods) for the calls.
 
+The time a subscription is supplied in is another matter: [Service periods](service-periods.md).
+
 It is optional. A connector that does not call it works as before, and documents, their dates, events and content
 hashes do not change.
 

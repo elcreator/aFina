@@ -198,7 +198,7 @@ mapping so its deliveries run again, use `afina.mapping.save`. Never put a secre
 | `afina.payment.list` | read | `order`, `status`, `provider`, `environment`, `connection`, `page`, `limit` |
 | `afina.review.list` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
 | `afina.refund_request.list` | read | `status`, `payment`, `page`, `limit` |
-| `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
+| `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `changed` (seen changed after issue), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operation.list` | read | none |
 | `afina.scommerce.payment_method.list` | read | none (sCommerce only) |
 | `afina.scommerce.backfill.get` | read | none (sCommerce only) |

@@ -162,7 +162,7 @@ it('finds help by id, the added one before the declared one', function () {
 
 it('shows help under its field, outside the label, and nothing where there is none', function () {
     $html = ($this->page)(['tab' => 'connections', 'add' => 'helperp']);
-    preg_match_all('~<label>.*?</label>~s', $html, $labels);
+    preg_match_all('~<label[^>]*>.*?</label>~s', $html, $labels);
     preg_match('~<details class="af-act af-help" id="af-help-connection-helperp-invoice_5fon".*?</details>~s', $html, $help);
 
     expect(implode('', $labels[0]))->not->toContain('af-help')->not->toContain('<details')

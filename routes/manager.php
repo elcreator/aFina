@@ -35,10 +35,14 @@ Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWai
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
 Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
+// Changes nothing; a POST so that no link, reload or other site can have personal values read.
+Route::post('/reviews/personal', [ModuleController::class, 'reviewPersonal'])->name('afina.manager.review_personal');
+Route::post('/setup/check', [ModuleController::class, 'setupCheck'])->name('afina.manager.setup_check');
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
 Route::post('/settings/preview', [ModuleController::class, 'settingPreview'])->name('afina.manager.setting_preview');
 Route::post('/settings/confirm', [ModuleController::class, 'settingConfirm'])->name('afina.manager.setting_confirm');
 Route::post('/settings/cancel', [ModuleController::class, 'settingCancel'])->name('afina.manager.setting_cancel');
+Route::post('/issuers/plan-cancel', [ModuleController::class, 'issuerPlanCancel'])->name('afina.manager.issuer_plan_cancel');
 Route::post('/issuers/assign', [ModuleController::class, 'issuerAssign'])->name('afina.manager.issuer_assign');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
 // The one GET that changes something: the public afina/oauth/callback page (or, for a redirect URI of an earlier

@@ -18,6 +18,7 @@ final readonly class IssuerAssignment
      * @param string $reason why it is not assigned, or the duty behind the rule `required`; else ''
      * @param list<string> $providers the services that hold documents, for a conflict
      * @param Carbon|null $claimedAt the owner's last claim before a write to its service
+     * @param ?int $rulesRevision the version of the rules the decision was made by, see IssuerDecision
      */
     public function __construct(
         public string $id,
@@ -34,6 +35,7 @@ final readonly class IssuerAssignment
         public ?Carbon $assignedAt,
         public ?Carbon $claimedAt,
         public Carbon $createdAt,
+        public ?int $rulesRevision = null,
     ) {
     }
 
@@ -57,6 +59,7 @@ final readonly class IssuerAssignment
         return new self((string) $r->id, new OrderIdentity((string) $r->environment, (string) $r->source, (string) $r->local_id, (string) $r->local_type),
             (string) $r->state, (string) $r->provider, (string) $r->connection_id, (string) $r->rule, $r->country === null ? null : (string) $r->country,
             (string) $r->code, (string) $r->reason, is_array($providers) ? array_values(array_map('strval', $providers)) : [],
-            $r->assigned_by === null ? null : (string) $r->assigned_by, $time($r->assigned_at), $time($r->claimed_at), $time($r->created_at) ?? Carbon::now());
+            $r->assigned_by === null ? null : (string) $r->assigned_by, $time($r->assigned_at), $time($r->claimed_at), $time($r->created_at) ?? Carbon::now(),
+            isset($r->rules_revision) ? (int) $r->rules_revision : null);
     }
 }
