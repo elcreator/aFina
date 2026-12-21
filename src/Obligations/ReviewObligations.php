@@ -19,7 +19,7 @@ use Elcreator\aFina\Review\ShowsReviewCase;
  */
 final class ReviewObligations implements ObligationSource
 {
-    /** Pages read to count states: the rest of a longer queue is counted as `unknown`, not guessed. */
+    /** Pages read to classify states: the rest of a longer queue is counted as `unknown`, not guessed. */
     public const SCAN_PAGES = 10;
 
     public function __construct(private ReviewSource $source)
@@ -58,11 +58,15 @@ final class ReviewObligations implements ObligationSource
         $counts = [];
         $seen = 0;
 
-        for ($page = 1; $page <= self::SCAN_PAGES && $seen < $open; $page++) {
-            $items = $this->source->open($page, $this->code($scope));
+        $code = $this->code($scope);
+
+        // Past the scanned pages a longer queue is counted as `unknown` without a state: from the open count when nothing
+        // narrows it, by reading on when a code does, as only the source knows how many reviews match a code.
+        for ($page = 1; $seen < $open && ($code !== [] || $page <= self::SCAN_PAGES); $page++) {
+            $items = $this->source->open($page, $code);
 
             foreach ($items as $item) {
-                $state = $this->state($item, $scope);
+                $state = $page <= self::SCAN_PAGES ? $this->state($item, $scope) : ObligationState::UNKNOWN;
                 $counts[$state] = ($counts[$state] ?? 0) + 1;
             }
 
@@ -73,8 +77,7 @@ final class ReviewObligations implements ObligationSource
             }
         }
 
-        // With a code asked for, only the scanned pages say how many match: no remainder to add.
-        if ($this->code($scope) === [] && $open > $seen) {
+        if ($code === [] && $open > $seen) {
             $counts[ObligationState::UNKNOWN] = ($counts[ObligationState::UNKNOWN] ?? 0) + $open - $seen;
         }
 

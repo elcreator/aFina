@@ -113,7 +113,7 @@ final class FakeObligationReview implements ReviewSource
 
     public function open(int $page, array $filters = []): array
     {
-        return $page > 1 ? [] : array_values(array_filter($this->items, static fn (ReviewItem $i) => ($filters['code'] ?? $i->code) === $i->code));
+        return array_slice(array_values(array_filter($this->items, static fn (ReviewItem $i) => ($filters['code'] ?? $i->code) === $i->code)), ($page - 1) * ReviewSource::PAGE_SIZE, ReviewSource::PAGE_SIZE);
     }
 
     public function resolve(string $id, string $actor, string $reason): void
@@ -648,6 +648,20 @@ it('does not let a duty done by hand cover a later read-back gap that begins on 
     expect($next)->toHaveCount(1)
         ->and($next[0]['ref'])->not->toBe($first)
         ->and($next[0]['state'])->toBe('unknown');
+});
+
+it('counts every review of a code, also past the pages it reads to tell the states apart', function () {
+    $this->review->items = [new ReviewItem('late', 'ONE', 'order:1', Carbon::now(), 'Late', deadline: '2027-01-10')];
+
+    for ($i = 0; $i < 520; $i++) {
+        $this->review->items[] = new ReviewItem("r{$i}", 'REFUND_NO_CREDIT_NOTE', "order:{$i}", Carbon::now(), 'Refund', deadline: '2027-01-20');
+    }
+
+    $counts = fn (array $args) => ($this->ops)([Permissions::VIEW])->obligations(['source' => 'review_refunds'] + $args)['sources'][0]['counts'];
+
+    expect($counts(['code' => 'REFUND_NO_CREDIT_NOTE']))->toBe(['due' => 500, 'unknown' => 20])
+        ->and($counts(['code' => 'ONE']))->toBe(['overdue' => 1])
+        ->and($counts([]))->toBe(['overdue' => 1, 'due' => 499, 'unknown' => 21]);
 });
 
 it('asks for each declared line in its own jurisdiction, so a line for one country is not missed', function () {
