@@ -433,8 +433,9 @@ it('refuses what does not belong to the original', function () {
 
 it('leaves the issued documents and their events as they were', function () {
     $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
-    $frozen = static fn (): array => array_map(static fn (string $t) => DB::table($t)->orderBy('id')->get()->map(static fn ($r) => (array) $r)->all(),
-        ['afina_documents', 'afina_document_links', 'afina_document_statuses', 'afina_events']);
+    // afina_events is keyed by event_id; the others by id.
+    $frozen = static fn (): array => array_map(static fn (string $t, string $key) => DB::table($t)->orderBy($key)->get()->map(static fn ($r) => (array) $r)->all(),
+        ['afina_documents', 'afina_document_links', 'afina_document_statuses', 'afina_events'], ['id', 'id', 'id', 'event_id']);
     $before = $frozen();
 
     $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note));
