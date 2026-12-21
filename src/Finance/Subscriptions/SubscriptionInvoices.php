@@ -21,6 +21,7 @@ use Elcreator\aFina\Finance\Payments\PaymentJournal;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\QuarantineException;
 use Elcreator\aFina\Finance\Payments\TransactionJournal;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -298,6 +299,7 @@ final class SubscriptionInvoices
                 'plan_ref' => $empty($invoice->planRef),
                 'price_ref' => $empty($invoice->priceRef),
                 'local_ref' => $invoice->localRef,
+                'service_periods' => ServicePeriod::arrays($invoice->servicePeriods),
             ], PaymentCaptured::SOURCE, $connection->id(), $fact->occurredAt, correlationId: $context->correlationId, causationId: $context->causationId);
         } catch (InvalidEventException) {
             throw new QuarantineException('invalid_event');

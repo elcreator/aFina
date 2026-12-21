@@ -127,6 +127,9 @@ Run by hand: `php artisan afina:orders:address-rule` shows whether every order n
 newest orders lack; `--on --actor=jana --reason="checkout tested"` switches the rule on for good (see
 [The address every order needs](scommerce-adapter.md#the-address-every-order-needs)).
 
+Also by hand: `php artisan afina:service-periods:export periods.csv --from=2026-01-01 --to=2026-12-31` writes the service
+periods of subscriptions for the accountant (see [Service periods](service-periods.md#export-for-the-accountant)).
+
 `afina:deliver` is not scheduled: give it its own cron line or keep it running under a supervisor (see [Delivery](delivery.md)).
 
 While no encryption key is configured, or its file cannot be read by the cron user, `afina:finance-receipts` and

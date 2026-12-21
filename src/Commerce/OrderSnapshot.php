@@ -215,14 +215,14 @@ final readonly class OrderSnapshot
      * K51 added line `gtin`, `totals.discount_net` and `shipping_method`: every earlier fingerprint is computed
      * without them. They are offered only while the snapshot carries none of them: an order whose source fills
      * any of them gets one OrderUpdated after the upgrade (like `payment_method` in K45), so a first change to
-     * only a new field is never taken for "unchanged". The tax component keys came later and are in the snapshot
+     * only a new field is never taken for "unchanged". The tax component and service period keys came later and are in the snapshot
      * only when filled: without them the fingerprint did not change, with them the same rule applies.
      *
      * @return list<string>
      */
     public function priorFingerprints(): array
     {
-        return $this->hasK51Fields() || $this->hasTaxComponents() ? [] : $this->olderFingerprints();
+        return $this->hasK51Fields() || $this->hasComponentKeys() ? [] : $this->olderFingerprints();
     }
 
     /**
@@ -265,10 +265,10 @@ final readonly class OrderSnapshot
         return $this->storedShippingMethod() !== null || $this->totals?->discountNet !== null;
     }
 
-    private function hasTaxComponents(): bool
+    private function hasComponentKeys(): bool
     {
         foreach ($this->lines as $line) {
-            if ($line->taxComponents !== null) {
+            if ($line->taxComponents !== null || $line->servicePeriods !== null) {
                 return true;
             }
         }
