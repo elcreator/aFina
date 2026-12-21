@@ -267,8 +267,11 @@ it('lists a confirmation when the package fails or says nothing about its decisi
 
     // The decisions check is unknown, the connection check is not touched, and the confirmation stands.
     expect(afinaSetupCodes('decisions'))->toBe(['unknown:package_failed'])->and(afinaSetupCodes('connection'))->toBe(['passed'])
-        ->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['state'])->toBe('confirmed')->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['open'])->toBeFalse()
+        ->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['state'])->toBe('confirmed')->and(($this->advice)()[AFINA_ADVICE_SUBJECT]['open'])->toBeNull()
         ->and(($this->report)()['advice']['known'])->toBeFalse();
+    // The decision is not said to be closed while the checks that would list it are unknown.
+    $shown = (string) afinaManagerGet(['tab' => 'setup'])->getContent();
+    expect($shown)->toContain('Not known whether the checks still list it as open.')->not->toContain('The checks no longer list it as open.');
 
     // Nothing recorded and the open decisions not known: that is not "none".
     DB::table('afina_advice_notes')->delete();
@@ -282,6 +285,28 @@ it('lists a confirmation when the package fails or says nothing about its decisi
     afinaSetupHealth()->run('console');
     expect(($this->report)()['advice']['known'])->toBeTrue()
         ->and((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('No decision needs an adviser right now and none is recorded.');
+});
+
+it('reads a decisions result stored before findings had a subject as not known', function () {
+    afinaFakeConnection();
+    afinaSetupHealth()->run('console');
+    $row = DB::table('afina_setup_results')->where('check_key', 'decisions')->first();
+    $result = json_decode((string) $row->result, true);
+    expect($result['findings'][0]['subject'])->toBe(AFINA_ADVICE_SUBJECT);
+
+    foreach ($result['findings'] as &$finding) {
+        unset($finding['subject']);
+    }
+
+    DB::table('afina_setup_results')->where('check_key', 'decisions')->update(['result' => json_encode($result)]);
+    $advice = ($this->report)()['advice'];
+
+    // Fresh otherwise, but the open decision cannot be read: not "none" until the checks run again.
+    expect($advice)->toMatchArray(['known' => false, 'rows' => []])
+        ->and((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('Not known which decisions wait for an adviser')->not->toContain('No decision needs an adviser right now');
+
+    afinaSetupHealth()->run('console');
+    expect(($this->report)()['advice']['known'])->toBeTrue()->and(($this->advice)())->toHaveKey(AFINA_ADVICE_SUBJECT);
 });
 
 it('says nothing is known before the first run', function () {
