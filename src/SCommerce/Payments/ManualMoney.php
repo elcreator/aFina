@@ -204,6 +204,44 @@ final class ManualMoney
         return $held;
     }
 
+    /**
+     * Captures made from a paid status before it waited for a decision (or while `scommerce.paid_status` is `capture`),
+     * oldest first, read-only: what an accountant compares with the bank. Reads at most 500 captures a call.
+     *
+     * @return array{rows: list<array{payment: string, order: string, ledger_row: int, amount: string, method: string, captured_at: string}>, next: int|null}
+     *         next: the cursor of the following page, null at the end
+     */
+    public function earlier(int $limit = 50, int $after = 0): array
+    {
+        $limit = max(1, min(200, $limit));
+        $payments = DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->where('connection_id', '')->where('id', '>', $after)
+            ->where('remote_payment_id', 'like', 'ledger:%')->orderBy('id')->limit(500)->get(['id', 'uuid', 'order_local_id', 'amount_minor', 'currency', 'method_code', 'remote_payment_id', 'created_at']);
+        $decided = $this->installed() ? DB::table(self::TABLE)->whereIn('payment_uuid', $payments->pluck('uuid')->all())->pluck('payment_uuid')->all() : [];
+        $rows = DB::table('s_order_payments')->whereIn('id', $payments->map(static fn ($p) => (int) substr((string) $p->remote_payment_id, 7))->all())
+            ->get(['id', 'metadata'])->keyBy('id');
+        $found = [];
+        $last = null;
+
+        foreach ($payments as $payment) {
+            $last = (int) $payment->id;
+            $row = $rows->get((int) substr((string) $payment->remote_payment_id, 7));
+
+            if ($row !== null && !in_array($payment->uuid, $decided, true) && self::paidFlag($row)) {
+                $found[] = ['payment' => (string) $payment->uuid, 'order' => (string) $payment->order_local_id, 'ledger_row' => (int) $row->id,
+                    'amount' => (new Money((int) $payment->amount_minor, (string) $payment->currency))->toDecimalString() . ' ' . $payment->currency,
+                    'method' => (string) $payment->method_code, 'captured_at' => (string) $payment->created_at];
+            }
+
+            if (count($found) === $limit) {
+                break;
+            }
+        }
+
+        $more = $last !== null && DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->where('connection_id', '')->where('id', '>', $last)->exists();
+
+        return ['rows' => $found, 'next' => $more ? $last : null];
+    }
+
     /** The manager's actor id written by the receipt form. */
     public static function recordedBy(object $row): ?string
     {

@@ -599,7 +599,9 @@ it waits in the Reviews tab under *Orders marked paid in the shop* (`shop_manual
 Resolve and Dismiss are refused. The review id carries a revision, so a page shown before a decision is refused. When the
 shop takes the status back, the review closes by itself and nothing was counted. `scommerce.paid_status` set to
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
-made from a paid status before this change stay as they were.
+made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,
+oldest first, a page of up to 200 at a time (`--after` takes the cursor it prints), so an accountant can compare them
+with the bank. It changes nothing.
 
 **When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
 run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a

@@ -2322,3 +2322,23 @@ it('never refunds again what a person recorded in the shop as refunded outside a
         ->and(DB::table('s_order_payments')->where('order_id', $order->id)->where('kind', 'refund')->count())->toBe(2)
         ->and($refused(fn () => $refund('0.01', 'k3')))->toBe('exceeds_refundable');
 });
+
+it('lists captures counted from a paid status earlier, a bounded page at a time and without changing them', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.paid_status', 'capture');
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    afinaShopScan();
+    $first = afinaPaidFlagRow(afinaBridgeOrder());
+    $receipt = afinaManualReceipt(afinaBridgeOrder(), '49.90', 'cash');
+    $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $receipt['payment']]]);
+    $second = afinaPaidFlagRow(afinaBridgeOrder(), 'bulk');
+    $money = $this->app->make(ManualMoney::class);
+    $page = $money->earlier(1);
+    $rest = $money->earlier(50, (int) $page['next']);
+
+    expect(array_column($page['rows'], 'ledger_row'))->toBe([$first])
+        ->and($page['rows'][0])->toMatchArray(['amount' => '49.90 EUR', 'method' => 'manual'])
+        ->and($page['next'])->not->toBeNull()
+        ->and(array_column($rest['rows'], 'ledger_row'))->toBe([$second])
+        ->and($rest['next'])->toBeNull()
+        ->and(DB::table('afina_payments')->count())->toBe(3);
+});
