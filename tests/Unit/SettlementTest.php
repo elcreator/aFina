@@ -405,6 +405,30 @@ it('keeps counting a movement a newer report lacks until a person says it was ta
         ->and(($this->codes)())->toBe([SettlementReconciler::CORRECTED]);
 });
 
+it('checks the other periods a withdrawal changes as well', function () {
+    $payout = ['payout' => 'po_1'];
+    $this->source->add(
+        afinaMovement('txn_1', 'charge', '100', '2027-01-10', $payout),
+        afinaMovement('txn_2', 'charge', '20', '2027-01-11', $payout),
+        afinaMovement('txn_3', 'payout', '-120', '2027-02-03', ['itemized' => true, 'references' => ['payout' => 'po_1']] + $payout),
+    )->balance('2027-01', '0', '120')->balance('2027-02', '120', '0');
+    ($this->read)('2027-01');
+    ($this->read)('2027-02');
+    expect(($this->codes)())->toBe([]);
+
+    $gone = $this->source->entries['txn_2'];
+    unset($this->source->entries['txn_2']);
+    $this->source->balance('2027-01', '0', '100');
+    $this->source->asOf = '2027-03-11T08:00:00.000Z';
+    ($this->read)('2027-01');
+    $item = $this->reviews->open(1)[0];
+    $this->reviews->resolveWith($item->id, SettlementReviews::WITHDRAWN, 'manager:1', 'Canceled before capture');
+
+    // February was not read again: the review of its payout comes with the decision.
+    expect(DB::table('afina_settlement_reviews')->whereNull('closed_at')->pluck('findings')->implode(' '))->toContain(SettlementReconciler::PAYOUT_VARIANCE)
+        ->and(DB::table('afina_settlement_periods')->where('dirty', true)->count())->toBe(0);
+});
+
 it('compares the opening balance with what the period before ended with', function () {
     $this->source->balance('2027-01', '0', '100')->balance('2027-02', '99.99', '99.99')->add(afinaMovement('txn_1', 'charge', '100', '2027-01-05'));
     ($this->read)('2027-02');

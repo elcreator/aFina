@@ -126,6 +126,12 @@ final class SettlementLedger
             return $scope;
         });
 
+        $this->checkDirty($scope);
+    }
+
+    /** @param array<string, string> $scope */
+    private function checkDirty(array $scope): void
+    {
         foreach ($this->db()->table(SettlementQueries::PERIODS)->where($scope)->where('dirty', true)->orderBy('period_from')->orderBy('id')->pluck('id') as $id) {
             $this->db()->transaction(fn (DbConnection $db) => $this->check($db, (int) $id), self::ATTEMPTS);
         }
@@ -140,7 +146,8 @@ final class SettlementLedger
      */
     public function decide(int $reviewId, string $action, string $actor, string $reason): void
     {
-        $open = $this->db()->transaction(function (DbConnection $db) use ($reviewId, $action, $actor, $reason): bool {
+        $scope = null;
+        $open = $this->db()->transaction(function (DbConnection $db) use ($reviewId, $action, $actor, $reason, &$scope): bool {
             $periodId = $db->table(SettlementQueries::REVIEWS)->where('id', $reviewId)->value('period_id');
             // What changed since the review was shown replaces it first.
             $period = $periodId === null ? null : $this->check($db, (int) $periodId);
@@ -163,6 +170,7 @@ final class SettlementLedger
 
             $db->table(SettlementQueries::REVIEWS)->where('id', $review->id)->update(['closed_at' => Carbon::now(), 'action' => $action] + $who);
             $this->check($db, (int) $period->id);
+            $scope = SettlementScope::ofRow($period)->toArray();
 
             return true;
         }, self::ATTEMPTS);
@@ -170,6 +178,9 @@ final class SettlementLedger
         if (!$open) {
             throw new ReviewException("Settlement review {$reviewId} is unknown, closed or replaced by a newer one.");
         }
+
+        // A withdrawal may change the payouts and transfers of other periods.
+        $this->checkDirty($scope);
     }
 
     /**
@@ -284,7 +295,6 @@ final class SettlementLedger
             $touched[] = [$head->posted_at, $head->payout_id, $head->transfer_id];
         }
 
-        // Other periods it is part of are checked with the next reading.
         $this->markTouched($db, SettlementScope::ofRow($period)->toArray(), $touched);
     }
 
