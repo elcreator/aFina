@@ -48,7 +48,8 @@ it('finds a working connection without its tax mappings, and passes once they ar
 
     expect(afinaSetupCodes('connection'))->toBe(['passed'])
         ->and(afinaSetupCodes('mappings'))->toBe(['blocked:mapping_missing'])
-        ->and($finding->params)->toBe(['domain' => 'Tax codes', 'keys' => 'SK:23, SK:5'])
+        // MySQL keeps the keys of a JSON column in its own order; the names count, not their order.
+        ->and($finding->params)->toEqual(['domain' => 'Tax codes', 'keys' => 'SK:23, SK:5'])
         ->and($finding->who)->toBe(SetupRole::ACCOUNTANT)
         ->and($finding->continues)->toBeFalse()
         ->and($finding->target->value)->toBe('mapping:fakeerp.tax_code');
