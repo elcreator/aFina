@@ -26,6 +26,7 @@ final readonly class ReviewAction
      * @param bool $needsConfirm the source flags this action as one that always asks for a confirmation, also when the
      *                           site asks only for flagged ones (`reviews.confirm_all_actions` off); a warning flags it too
      * @param list<ReviewActionInput|array<string, mixed>> $inputs fields the operator fills in; needs ResolvesWithActionInputs
+     * @param string|null $permission a manager permission this action needs besides afina_manage, such as afina_refund
      */
     public function __construct(
         public string $key,
@@ -33,7 +34,12 @@ final readonly class ReviewAction
         public string $confirm = '',
         bool $needsConfirm = false,
         array $inputs = [],
+        public ?string $permission = null,
     ) {
+        if ($permission !== null && preg_match('/^[a-z][a-z0-9_]{1,63}$/D', $permission) !== 1) {
+            throw new \InvalidArgumentException('The permission of a review action is a key such as afina_refund.');
+        }
+
         $this->needsConfirm = $needsConfirm || trim($confirm) !== '';
 
         if (!self::validKey($key)) {
@@ -79,7 +85,7 @@ final readonly class ReviewAction
         return null;
     }
 
-    /** @param self|array{key: string, label: string, confirm?: string|bool, inputs?: list<ReviewActionInput|array<string, mixed>>} $action `confirm: true` flags the action without a warning text */
+    /** @param self|array{key: string, label: string, confirm?: string|bool, inputs?: list<ReviewActionInput|array<string, mixed>>, permission?: string} $action `confirm: true` flags the action without a warning text */
     public static function from(self|array $action): self
     {
         if ($action instanceof self) {
@@ -88,16 +94,21 @@ final readonly class ReviewAction
 
         $confirm = $action['confirm'] ?? '';
 
-        return new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), is_string($confirm) ? $confirm : '', $confirm === true, array_values((array) ($action['inputs'] ?? [])));
+        return new self((string) ($action['key'] ?? ''), (string) ($action['label'] ?? ''), is_string($confirm) ? $confirm : '', $confirm === true, array_values((array) ($action['inputs'] ?? [])),
+            isset($action['permission']) ? (string) $action['permission'] : null);
     }
 
-    /** @return array{key: string, label: string, confirm: string, needs_confirm: bool, inputs?: list<array<string, mixed>>} */
+    /** @return array{key: string, label: string, confirm: string, needs_confirm: bool, inputs?: list<array<string, mixed>>, permission?: string} */
     public function toArray(): array
     {
         $row = ['key' => $this->key, 'label' => Remedy::shown($this->label, 200), 'confirm' => Remedy::shown($this->confirm, 500), 'needs_confirm' => $this->needsConfirm];
 
         if ($this->inputs !== []) {
             $row['inputs'] = array_map(static fn (ReviewActionInput $i) => $i->toArray(), $this->inputs);
+        }
+
+        if ($this->permission !== null) {
+            $row['permission'] = $this->permission;
         }
 
         return $row;

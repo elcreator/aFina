@@ -11,6 +11,9 @@ final class OrderSources
     /** @var array<string, true> */
     private array $names = [];
 
+    /** @var array<string, CaptureRecordsInterface> */
+    private array $captureRecords = [];
+
     public function register(string $name): void
     {
         $name = trim($name);
@@ -18,6 +21,19 @@ final class OrderSources
         if ($name !== '') {
             $this->names[$name] = true;
         }
+    }
+
+    /** Lets the source tell which captures of an order it shows in its own payments already. */
+    public function registerCaptureRecords(string $name, CaptureRecordsInterface $records): void
+    {
+        $this->register($name);
+        $this->captureRecords[trim($name)] = $records;
+    }
+
+    /** Null: the source does not tell. */
+    public function captureRecords(string $name): ?CaptureRecordsInterface
+    {
+        return $this->captureRecords[$name] ?? null;
     }
 
     /** @return list<string> */

@@ -215,12 +215,12 @@ it('keeps an entity erased by its reference out of every organization, and out o
     }
 })->with(['digits' => '4600000777', 'letters' => 'contact-777'])->with(['an environment' => ['live', false], 'the default environment' => ['', true]]);
 
-it('keeps out an id whose erasure did not know the entity, in the whole connection', function (Closure $erase) {
+it('keeps out an id whose erasure did not know the entity, in the whole connection', function (Closure $erase, string $id) {
     putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));
-    $contact = static fn (string $connection, string $organization) => new EntityIdentity('zoho', 'live', 'contact', 'contact-777', $connection, $organization);
+    $contact = static fn (string $connection, string $organization) => new EntityIdentity('zoho', 'live', 'contact', $id, $connection, $organization);
 
     try {
-        $erase();
+        $erase($id);
 
         expect(fn () => $this->store->requestRecheck($contact('c1', 'org-1')))->toThrow(ReconciliationException::class)
             ->and(fn () => $this->store->requestRecheck($contact('c1', 'org-2')))->toThrow(ReconciliationException::class)
@@ -229,18 +229,18 @@ it('keeps out an id whose erasure did not know the entity, in the whole connecti
         putenv('AFINA_ERASURE_PEPPER');
     }
 })->with([
-    'a version without reconciliation' => [fn () => (new Erasures())->remember('e-old', ['42'], [['c1', 'contact-777']])],
+    'a version without reconciliation' => [fn (string $id) => (new Erasures())->remember('e-old', ['42', $id], [['c1', $id]])],
     // The second one knows more, which takes nothing from the first.
-    'and another erasure of one organization' => [function () {
-        (new Erasures())->remember('e-old', ['42'], [['c1', 'contact-777']]);
-        (new Erasures())->remember('e-new', [Erasures::entity('zoho', 'c1', 'contact', 'contact-777', 'live', 'org-1')], [], [['c1', 'contact-777']]);
+    'and another erasure of one organization' => [function (string $id) {
+        (new Erasures())->remember('e-old', ['42', $id], [['c1', $id]]);
+        (new Erasures())->remember('e-new', [Erasures::entity('zoho', 'c1', 'contact', $id, 'live', 'org-1')], [], [['c1', $id]]);
     }],
-    'a webhook receipt only' => [function () {
-        DB::table('afina_webhook_receipts')->insert(['id' => 'r1', 'provider' => 'zoho', 'connection_id' => 'c1', 'dedup_key' => 'contact-777', 'body' => '{}', 'body_size' => 2,
+    'a webhook receipt only' => [function (string $id) {
+        DB::table('afina_webhook_receipts')->insert(['id' => 'r1', 'provider' => 'zoho', 'connection_id' => 'c1', 'dedup_key' => $id, 'body' => '{}', 'body_size' => 2,
             'body_hash' => 'sha256:aa', 'state' => 'processed', 'received_at' => now()]);
-        (new SubjectData())->erase(new SubjectSelector([], ['contact-777']), 'dpo', 'request');
+        (new SubjectData())->erase(new SubjectSelector([], [$id]), 'dpo', 'request');
     }],
-]);
+])->with(['letters' => 'contact-777', 'digits only' => '4600000777', 'short' => 'c-77']);
 
 it('forgets an erased entity that waited for its link, and does not let it wait again', function (bool $referenced) {
     putenv('AFINA_ERASURE_PEPPER=' . bin2hex(random_bytes(32)));

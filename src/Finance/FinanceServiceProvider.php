@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Addresses\PaymentAddresses;
+use Elcreator\aFina\Commerce\OrderSources;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
@@ -67,7 +68,9 @@ class FinanceServiceProvider extends ServiceProvider
             $app->bound(AddressRule::class) ? $app->make(AddressRule::class) : null,
         ));
         $this->app->singleton(PaymentJournal::class);
-        $this->app->singleton(PaymentQueries::class);
+        $this->app->singleton(PaymentQueries::class, static fn ($app) => new PaymentQueries(
+            sources: $app->bound(OrderSources::class) ? $app->make(OrderSources::class) : null,
+        ));
         $this->app->singleton(RefundQueries::class);
         $this->app->when([ReceiptProcessor::class, WebhookReceiver::class])->needs(LoggerInterface::class)
             ->give(static fn ($app) => aFinaServiceProvider::logger($app));

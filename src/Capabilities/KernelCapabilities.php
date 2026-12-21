@@ -26,7 +26,7 @@ final class KernelCapabilities
             manualRoute: 'Check the period with your accountant and set documents.retention. Keep the documents of other systems there.');
         $end = 'aFina records the last day and deletes no document. It counts from the year of the legal issue date, so check it for a document issued in another year than its supply.';
 
-        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 1, [
+        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 2, [
             new Capability(CapabilityArea::INVOICE, TransactionType::SALE, CapabilityLevel::EXTERNAL_ONLY,
                 evidence: $test('tests/Unit/DocumentRegistryTest.php::refuses other content for an issued document and changes nothing'), effectiveFrom: self::TESTED_ON,
                 limits: ['aFina keeps what the issuing service reported. It builds, numbers and validates no invoice.'],
@@ -53,7 +53,12 @@ final class KernelCapabilities
                 manualRoute: 'Void the document in the service that issued it, and check there what became of it.'),
             $unverified(CapabilityArea::ADJUSTMENT, TransactionType::REFUND, 'A refund by itself corrects no document in aFina.', 'Check in the accounting service that the refund has its credit note.'),
             $unverified(CapabilityArea::FX, TransactionType::ANY, 'A document keeps the exchange rate its issuer supplied. aFina values nothing.', 'Let your accountant post exchange differences.'),
-            $unverified(CapabilityArea::SERVICE_PERIOD, TransactionType::SUBSCRIPTION, 'No test shows a service period arriving in an accounting service.', 'Enter the service period on the invoice or in the books.'),
+            new Capability(CapabilityArea::SERVICE_PERIOD, TransactionType::SUBSCRIPTION, CapabilityLevel::ASSISTED,
+                evidence: $test('tests/Unit/ServicePeriodsTest.php::exports an annual plan across the year end with its upgrade, cancellation and credit, and spreads nothing', 'docs/service-periods.md#export-for-the-accountant'),
+                effectiveFrom: self::TESTED_ON,
+                limits: ['aFina keeps and exports the service periods a package records. It spreads no amount over accounting periods, and no test shows a service period arriving in an accounting service.',
+                    'An empty export means that no package recorded anything.'],
+                manualRoute: 'Export the service periods and let your accountant enter them in the books. Enter those that no package recorded on the invoice or in the books.'),
             $unverified(CapabilityArea::VOUCHER, TransactionType::ANY, 'aFina does not classify vouchers.', 'Let your accountant decide how each kind of voucher is treated.'),
             $retention('', 'computes the end of retention from the legal issue date in the issuer zone, never from UTC',
                 ['Without a setting for the country a document has no end date. aFina deletes no document.']),
@@ -65,15 +70,6 @@ final class KernelCapabilities
                 limits: ['aFina watches the deadlines packages record. It computes none and does not say that a date is legally right.'],
                 manualRoute: 'Act on the warning, and keep a calendar for every duty no package records.'),
             $unverified(CapabilityArea::READ_BACK, TransactionType::ANY, 'Reading back and comparing is up to each connector.', 'Compare the accounting service with the shop regularly.'),
-        ], [
-            new StatutoryRequirement('LB-SK-VAT-76', CapabilityArea::RETENTION, 'SK',
-                'A VAT payer keeps copies of issued invoices for ten years following the year they relate to.',
-                '222/2004 Z. z. § 76 ods. 1 písm. a)', 'text in force on 2026-01-01',
-                'https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html', '2026-12-19', entity: 'vat_payer'),
-            new StatutoryRequirement('LB-CZ-VAT-35', CapabilityArea::RETENTION, 'CZ',
-                'Tax documents are kept for 10 years from the end of the tax period in which the supply took place.',
-                '235/2004 Sb. § 35 odst. 2', 'consolidated text read on 2026-12-19',
-                'https://www.zakonyprolidi.cz/cs/2004-235', '2026-12-19'),
-        ]);
+        ], KernelRequirements::all());
     }
 }

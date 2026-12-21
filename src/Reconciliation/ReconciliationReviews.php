@@ -3,21 +3,26 @@
 namespace Elcreator\aFina\Reconciliation;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewActionInput;
+use Elcreator\aFina\Review\ReviewCase;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
+use Elcreator\aFina\Review\ShowsReviewCase;
 use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Psr\Log\LoggerInterface;
 
 /**
  * Review source `reconciliation`: the differences a person has to look at. A case closes by itself once a reading
- * finds both sides as agreed, or by accepting the pair as it is; neither writes anything to the service. The id is the
- * review's own row: when the difference changes, the case is replaced and a late decision closes nothing.
+ * finds both sides as agreed, or by a decision that agrees on the pair as it is; neither writes anything to the service.
+ * The id names the review's own row and the revision of its entity: a decision on anything else than what was shown,
+ * also the same one sent again, is refused. A connector adds its own decisions with {@see OffersDecisions}.
  */
-final class ReconciliationReviews implements ResolvesWithActionInputs
+final class ReconciliationReviews implements ResolvesWithActionInputs, ShowsReviewCase
 {
     public const KEY = 'reconciliation';
 
@@ -25,6 +30,7 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
     public const RECHECK = 'recheck';
 
     private const MAX_FIELDS = 12;
+    private const MAX_HISTORY = 50;
 
     public function __construct(
         private Reconciliation $reconciliation,
@@ -32,6 +38,7 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
         private ReconciliationPoller $poller,
         private ReconciliationSources $sources,
         private ?Translator $translator = null,
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -62,11 +69,42 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
             ->orderBy('v.opened_at')->orderBy('v.id')->forPage(max(1, $page), self::PAGE_SIZE)->get()->all()));
     }
 
+    /** Only under the id of its present revision, so a page opened before a change, or sent again, decides nothing. */
     public function find(string $id): ?ReviewItem
     {
         $row = $this->row($id);
 
         return $row === null ? null : $this->item($row);
+    }
+
+    public function reviewCase(string $id, bool $personal = false): ?ReviewCase
+    {
+        $row = $this->row($id, false);
+
+        if ($row === null) {
+            return null;
+        }
+
+        $record = $this->queries->get((string) $row->uuid);
+        $source = $this->sources->get($record->identity->provider);
+        $history = array_map(static fn (array $one) => ['event' => $one['event'], 'action' => $one['data']['action'] ?? null, 'actor' => $one['actor'], 'at' => $one['at'], 'revision' => $one['revision'],
+            'reason' => $one['reason'], 'evidence' => ($one['data']['evidence'] ?? '') ?: null, 'inputs' => $one['data']['inputs'] ?? []],
+            array_slice(array_reverse($this->queries->history($record->id)), 0, self::MAX_HISTORY));
+
+        if ($source === null) {
+            return new ReviewCase($this->item($row), history: $history);
+        }
+
+        $schema = $source->schema($record->identity->entityType);
+        [$sides, $accepted] = $this->queries->snapshots($record->id);
+        $hasPersonal = $record->local !== null && array_filter($schema->fields, static fn (FieldSpec $f) => self::hidden($f)) !== [];
+        $state = null;
+
+        if ($personal && $hasPersonal) {
+            [$sides, $state] = $this->reveal($source, $record, $schema, $sides);
+        }
+
+        return new ReviewCase($this->item($row), self::fields($schema, $sides, $accepted), $history, $hasPersonal, $state);
     }
 
     public function resolve(string $id, string $actor, string $reason): void
@@ -90,44 +128,85 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
         $record = $this->queries->get((string) $row->uuid);
         $source = $this->sources->get($record->identity->provider) ?? throw new ReviewException('The package that compares this is not installed.');
 
-        if (!in_array($action, $this->actions((string) $row->code, true), true)) {
+        $offer = $this->offer($source, $record, $row);
+        $chosen = $offer?->action($action);
+
+        if (!in_array($action, array_column($this->actions((string) $row->code, $offer), 'key'), true)) {
             throw new ReviewException('This decision does not fit the difference.');
         }
 
         if ($action === self::RECHECK) {
-            try {
-                $outcome = $this->poller->recheck($record->identity)->outcome;
-            } catch (ReconciliationException $e) {
-                throw new ReviewException($e->getMessage(), 0, $e);
-            }
-
-            if ($outcome === ObserveResult::UNREADABLE) {
-                throw new ReviewException('It could not be read now; it is tried again later.');
-            }
-
-            if (in_array($outcome, [ObserveResult::BUSY, ObserveResult::STALE], true)) {
-                throw new ReviewException('It is being exported right now; it is read again after that.');
-            }
+            $this->reread($record->identity);
 
             return;
         }
 
+        $revision = (int) $row->revision;
+
+        // What was read some time ago is neither agreed on nor written over.
+        if ($chosen?->effect !== CaseAction::NOTE && $this->reread($record->identity)->revision !== $revision) {
+            throw new ReviewException('Nothing was decided: it was read again and is not any more as it was shown. Open it again.');
+        }
+
+        $evidence = (string) ($inputs['evidence'] ?? '');
+        unset($inputs['evidence']);
+
         try {
-            // The revision belongs to the case just found: what changed in between refuses the decision.
-            $this->reconciliation->decide($record->id, (int) $row->revision, $source->schema($record->identity->entityType), Reconciliation::ACCEPT, $actor, $reason, true, (string) ($inputs['evidence'] ?? ''));
+            $this->reconciliation->decide($record->id, $revision, $source->schema($record->identity->entityType), $action, $actor, $reason,
+                $chosen === null || $chosen->effect === CaseAction::SETTLE, $evidence, $inputs, $chosen === null ? null : $chosen->effect === CaseAction::WRITE);
         } catch (ReconciliationException $e) {
             throw new ReviewException($e->getMessage(), 0, $e);
         }
     }
 
-    /** @return list<string> */
-    private function actions(string $code, bool $installed): array
+    /** @throws ReviewException unless both sides were read */
+    private function reread(EntityIdentity $identity): ReconciliationRecord
     {
-        return match (true) {
-            !$installed => [],
-            in_array($code, [Reconciliation::UNREADABLE, Reconciliation::FIELDS_UNKNOWN], true) => [self::RECHECK],
-            default => [self::RECHECK, Reconciliation::ACCEPT],
+        try {
+            $result = $this->poller->recheck($identity);
+        } catch (ReconciliationException $e) {
+            throw new ReviewException($e->getMessage(), 0, $e);
+        }
+
+        return match ($result->outcome) {
+            ObserveResult::UNREADABLE => throw new ReviewException('It could not be read now, so nothing was decided; it is tried again later.'),
+            ObserveResult::BUSY, ObserveResult::STALE => throw new ReviewException('It is being exported right now; it is read again after that.'),
+            default => $result->record,
         };
+    }
+
+    /** What the connector adds, only what fits the case; null when it failed to say. */
+    private function offer(?ReconciliationSource $source, ReconciliationRecord $record, object $row): ?CaseOffer
+    {
+        if (!$source instanceof OffersDecisions) {
+            return new CaseOffer();
+        }
+
+        $findings = ReconciliationQueries::decode($row->findings);
+
+        try {
+            return $source->caseOffer(new ReconciliationCase($record, (string) $row->code, array_values($findings['fields'] ?? []), array_values($findings['missing'] ?? []),
+                Carbon::parse((string) $row->opened_at)->toDateTimeImmutable()));
+        } catch (\Throwable $e) {
+            $this->logger?->error('aFina: a package could not say what can be decided about a difference', ['provider' => $record->identity->provider, 'error' => $e::class]);
+
+            return null;
+        }
+    }
+
+    /** @return list<ReviewAction> */
+    private function actions(string $code, ?CaseOffer $offer): array
+    {
+        $unreadable = $code === Reconciliation::UNREADABLE;
+        $unknown = $unreadable || $code === Reconciliation::FIELDS_UNKNOWN;
+        $own = array_filter($offer->actions ?? [], static fn (CaseAction $one) => match ($one->effect) {
+            CaseAction::SETTLE => !$unknown, // what nobody can compare cannot be agreed on
+            CaseAction::WRITE => !$unreadable,
+            default => true,
+        });
+
+        return [$this->action(self::RECHECK), ...array_map(static fn (CaseAction $one) => $one->action, array_values($own)),
+            ...($offer?->accept === true && !$unknown ? [$this->action(Reconciliation::ACCEPT)] : [])];
     }
 
     private function item(object $row): ReviewItem
@@ -148,18 +227,23 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
             }
         }
 
-        $actions = $this->actions($code, $source !== null);
+        $offer = $this->offer($source, $record, $row);
+        $actions = $source === null ? [] : $this->actions($code, $offer);
 
         return new ReviewItem(
-            (string) $row->id,
+            "{$row->id}.{$row->revision}",
             $code,
             $subject,
             Carbon::parse((string) $row->opened_at),
             $this->text('review_' . strtolower($code), ['entity' => $entity, 'fields' => implode(', ', $findings['fields'] ?? [])]),
             $this->text('review_' . strtolower($code) . '_remedy'),
             array_filter($details, static fn ($v) => $v !== null && $v !== ''),
-            array_map($this->action(...), $actions),
+            $actions,
             $actions === [] ? ReviewItem::CLOSABLE_ANY : ReviewItem::CLOSABLE_ACTIONS_ONLY,
+            $offer->links ?? [],
+            $offer?->deadline,
+            $offer === null ? $this->text('review_reconciliation_offer_failed') : Remedy::text($offer->consequence),
+            $this->pending($record, $offer),
         );
     }
 
@@ -172,9 +256,87 @@ final class ReconciliationReviews implements ResolvesWithActionInputs
         ]);
     }
 
-    private function row(string $id): ?object
+    /** What was decided and waits, and what the connector says about it. */
+    private function pending(ReconciliationRecord $record, ?CaseOffer $offer): string
     {
-        return ctype_digit($id) && strlen($id) < 19 && $this->installed() ? $this->query()->where('v.id', (int) $id)->first() : null;
+        $decision = $record->decision;
+        $label = $decision === null ? '' : Remedy::text($offer?->action($decision['action'])?->action->label ?? $decision['action']);
+
+        return implode(' ', array_filter([
+            $record->writing ? $this->text('review_reconciliation_writing') : '',
+            $decision === null ? '' : $this->text('review_reconciliation_' . ($decision['writes'] === false ? 'noted' : 'decided'), ['decision' => $label, 'actor' => $decision['actor'], 'at' => substr($decision['at'], 0, 10)]),
+            Remedy::text($offer->pending ?? ''),
+        ]));
+    }
+
+    /**
+     * Reads both sides now for the texts that are stored as fingerprints only. Nothing of it is recorded.
+     *
+     * @param array<string, Snapshot|null> $sides
+     * @return array{0: array<string, Snapshot|null>, 1: string}
+     */
+    private function reveal(ReconciliationSource $source, ReconciliationRecord $record, EntitySchema $schema, array $sides): array
+    {
+        try {
+            $read = ['local' => $source->readLocal($record->local, $record->identity), 'external' => $source->readExternal($record->identity)];
+
+            if (array_filter($read, static fn (Observation $side) => $side->state === Observation::UNAVAILABLE) !== []) {
+                return [$sides, ReviewCase::FAILED];
+            }
+
+            $live = array_map(fn (Observation $side) => $this->reconciliation->reveal($schema, $side), $read);
+        } catch (\Throwable) {
+            return [$sides, ReviewCase::FAILED];
+        }
+
+        $changed = false;
+
+        foreach ($live as $side => $now) {
+            $changed = $changed || $sides[$side]?->state !== $now->state
+                || array_filter($schema->fields, static fn (FieldSpec $f) => Values::equal($f, $now->value($f), $sides[$side]->value($f))[0] === false) !== [];
+        }
+
+        return [$live + $sides, $changed ? ReviewCase::CHANGED : ReviewCase::SHOWN];
+    }
+
+    private static function hidden(FieldSpec $field): bool
+    {
+        return ($field->type === FieldSpec::TEXT && !$field->clear) || array_filter($field->columns, self::hidden(...)) !== [];
+    }
+
+    /**
+     * @param array<string, Snapshot|null> $sides
+     * @param list<string> $accepted
+     * @return list<array<string, mixed>> those that differ first
+     */
+    private static function fields(EntitySchema $schema, array $sides, array $accepted): array
+    {
+        $never = new Snapshot(Observation::UNAVAILABLE);
+        $comparison = Comparator::compare($schema, $sides['local'] ?? $never, $sides['external'] ?? $never, $sides['agreed_local'], $sides['agreed_external'], $accepted);
+        $out = [];
+
+        foreach ($schema->fields as $key => $field) {
+            $values = array_map(static fn (?Snapshot $side) => $side?->value($field), $sides);
+            $class = $comparison->fields[$key]->classification ?? $comparison->classification;
+            $equal = $comparison->fields[$key]->equal ?? null;
+            // An optional value nobody could read is no difference, and not proven to be none.
+            $out[] = ['field' => $key, 'status' => $equal === null && $class === Classification::UNCHANGED ? Classification::UNKNOWN : $class, 'differs' => $equal !== true]
+                + ($field->type === FieldSpec::ROWS ? RowDiff::of($field, $values) : ['values' => array_map(Values::shown(...), $values)]);
+        }
+
+        usort($out, static fn (array $a, array $b) => $b['differs'] <=> $a['differs']);
+
+        return $out;
+    }
+
+    /** @param bool $exact false finds the review also when its entity changed since, such as to show it */
+    private function row(string $id, bool $exact = true): ?object
+    {
+        if (preg_match('/^(\d{1,18})(?:\.(\d{1,10}))?$/D', $id, $m) !== 1 || ($exact && !isset($m[2])) || !$this->installed()) {
+            return null;
+        }
+
+        return $this->query()->where('v.id', (int) $m[1])->when($exact, static fn ($q) => $q->where('r.revision', (int) $m[2]))->first();
     }
 
     private function query(): Builder

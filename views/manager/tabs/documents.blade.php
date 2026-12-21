@@ -87,6 +87,23 @@
                     </tbody>
                 </table>
             @endif
+            @if(($d['service_periods'] ?? []) !== [])
+                <table class="af-table">
+                    <thead><tr><th>{{ $ui->t('ui_service_period') }}</th><th>{{ $ui->t('ui_service_start') }}</th><th>{{ $ui->t('ui_service_end') }}</th><th>{{ $ui->t('ui_service_amount') }}</th><th>{{ $ui->t('ui_service_changes') }}</th></tr></thead>
+                    <tbody>
+                    @foreach($d['service_periods'] as $period)
+                        <tr>
+                            <td>{{ $ui->t('ui_service_kind_' . $period['kind']) }}@if($period['reason'] !== null) ({{ $ui->t('ui_service_reason_' . $period['reason']) }})@endif <code>{{ $period['source'] }}:{{ $period['id'] }}</code></td>
+                            <td>{{ $period['start'] ?? $ui->t('ui_service_unknown') }}</td>
+                            <td>@if($period['end'] === 'open'){{ $ui->t('ui_service_open') }}@else{{ $period['end'] ?? $ui->t('ui_service_unknown') }}@if($period['end'] !== null) ({{ $ui->t($period['end_included'] === null ? 'ui_service_end_unclear' : ($period['end_included'] ? 'ui_service_end_included' : 'ui_service_end_excluded')) }})@endif @endif
+                                <span class="af-muted">{{ $period['time_zone'] ?? $ui->t('ui_service_zone_unknown') }}</span></td>
+                            <td>{{ $period['amount'] === null ? $ui->t('ui_service_unknown') : $ui->money($period['amount']['amount_minor'], $period['amount']['currency']) }}</td>
+                            <td>@if($period['original'] !== null)<code>{{ $period['original'] }}</code>@elseif(in_array($period['kind'], ['ended', 'credit'], true)){{ $ui->t('ui_service_unknown') }}@endif</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            @endif
             <p class="af-small">{{ $ui->t('ui_document_links') }}:
                 @foreach($d['orders'] as $o) {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $o['id']]) }}">{{ $o['id'] }}</a>@endforeach
                 @foreach($d['payments'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach

@@ -64,6 +64,16 @@ it('attaches the same binding idempotently and revises changed metadata', functi
         ->and(DB::table('afina_external_refs')->count())->toBe(1);
 });
 
+it('keeps the revision when the same metadata comes with its keys in another order', function () {
+    $metadata = ['via' => 'import', 'no' => '7', 'at' => ['line' => 1, 'doc' => 2]];
+    $this->refs->attach(new ReferenceBinding(afinaRef(), 'INV-1', $metadata));
+    // MySQL gives the keys back in its own order.
+    $same = $this->refs->attach(new ReferenceBinding(afinaRef(), 'INV-1', $metadata));
+    $reordered = $this->refs->attach(new ReferenceBinding(afinaRef(), 'INV-1', ['at' => ['doc' => 2, 'line' => 1], 'no' => '7', 'via' => 'import']));
+
+    expect([$same->revision, $reordered->revision])->toBe([1, 1]);
+});
+
 it('allows verified aliases and returns all of them on reverse lookup', function () {
     $this->refs->attach(new ReferenceBinding(afinaRef('user-5', 'live', '', 'user'), 'CUST-9'));
     $this->refs->attach(new ReferenceBinding(afinaRef('guest-7', 'live', '', 'guest'), 'CUST-9'));

@@ -181,6 +181,7 @@ final class ShopPayments
                 orderLocalId: (string) $order->getKey(),
                 methodCode: self::chosen($row) ?? $this->methodCode($order, strtolower(trim((string) $row->provider))),
                 occurredAt: Timestamp::format($capturedAt),
+                shopRecorded: true,
             );
         } catch (FinanceException|MoneyException $e) {
             // The row itself is wrong, so repeating would not help. What capture() refuses may be the setup: that is retried.

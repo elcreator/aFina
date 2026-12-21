@@ -45,8 +45,12 @@ final class Reconciliation
     /** The action that agrees on the pair as it is. */
     public const ACCEPT = 'accept';
 
+    /** The form of a decision's action. @internal */
+    public const ACTION = '/^[a-z][a-z0-9_.]{1,63}$/D';
+
     public const WRITE_SECONDS = 900;
 
+    private const MAX_INPUT = 2000;
     private const BACKOFF_SECONDS = 300;
     private const BACKOFF_MAX_SECONDS = 86400;
 
@@ -154,10 +158,14 @@ final class Reconciliation
             }
 
             self::assertRevision($row, $revision);
-            $standing = $this->queries->hydrate($row)->decision['action'] ?? null;
+            $standing = $this->queries->hydrate($row)->decision;
 
-            if ($row->review_code !== null && ($decision === null || $decision !== $standing)) {
+            if ($row->review_code !== null && ($decision === null || $decision !== ($standing['action'] ?? null))) {
                 throw new ReconciliationException(ReconciliationException::BLOCKED, "The entity waits for a decision ({$row->review_code}).");
+            }
+
+            if ($row->review_code !== null && $standing['writes'] === false) {
+                throw new ReconciliationException(ReconciliationException::BLOCKED, "The decision {$decision} was recorded as one that writes nothing.");
             }
 
             $this->change($db, $row, 'writing', ['key' => $key, 'decision' => $row->decision_id], ['write_key' => $key, 'write_until' => $until]);
@@ -205,17 +213,22 @@ final class Reconciliation
      *
      * @param string $action ACCEPT, or a code of the connector such as `restore_local` or `escalate`
      * @param string $evidence what the decision is based on; no personal data
+     * @param array<string, string|bool> $inputs what the person entered for the connector, such as the id to link; no personal data
+     * @param bool|null $writes whether beginWrite() may rely on it; null, as before, leaves that to the connector
      * @throws ReconciliationException UNKNOWN, STALE, BUSY, or STATE when there is nothing that could be decided so
      */
-    public function decide(string $recordId, int $revision, EntitySchema $schema, string $action, string $actor, string $reason, bool $settles, string $evidence = ''): ReconciliationRecord
+    public function decide(string $recordId, int $revision, EntitySchema $schema, string $action, string $actor, string $reason, bool $settles, string $evidence = '', array $inputs = [], ?bool $writes = null): ReconciliationRecord
     {
         $actor = mb_substr(trim($actor), 0, 191);
 
-        if (preg_match('/^[a-z][a-z0-9_.]{1,63}$/D', $action) !== 1 || $actor === '') {
+        if (preg_match(self::ACTION, $action) !== 1 || $actor === '') {
             throw new \InvalidArgumentException('A decision has a lowercase action and an actor.');
         }
 
-        return $this->on('uuid', $recordId, function (DbConnection $db, object $row) use ($revision, $schema, $action, $actor, $reason, $settles, $evidence): ReconciliationRecord {
+        self::assertInputs($inputs);
+        $entered = ($inputs === [] ? [] : ['inputs' => $inputs]) + ($writes === null ? [] : ['writes' => $writes]);
+
+        return $this->on('uuid', $recordId, function (DbConnection $db, object $row) use ($revision, $schema, $action, $actor, $reason, $settles, $evidence, $entered): ReconciliationRecord {
             self::assertRevision($row, $revision);
 
             if (ReconciliationQueries::writing($row)) {
@@ -248,7 +261,7 @@ final class Reconciliation
             }
 
             $row = $this->change($db, $row, 'decided', ['action' => $action, 'settles' => $settles, 'code' => $row->review_code, 'classification' => $row->classification,
-                'evidence' => trim(SecretMask::redact($evidence, 500)), 'baseline_before' => $row->baseline_id] + self::ids($row, $columns), $columns, $actor, $reason);
+                'evidence' => trim(SecretMask::redact($evidence, 500)), 'baseline_before' => $row->baseline_id] + $entered + self::ids($row, $columns), $columns, $actor, $reason);
 
             if (!$settles) {
                 return $this->queries->hydrate($this->update($db, $row, ['decision_id' => $row->log_id]));
@@ -299,8 +312,22 @@ final class Reconciliation
             return false; // the full reading records what is wrong
         }
 
+        $same = static fn () => $query()->where('local_observation_id', $known);
+
+        // MySQL counts changed rows only, and none changes when the last check was in the same millisecond.
         return $this->db()->table(ReconciliationQueries::OBSERVATIONS)->where('id', $known)->value('content_hash') === $hash
-            && $query()->where('local_observation_id', $known)->update(['checked_at' => self::now()]) === 1;
+            && ($same()->update(['checked_at' => self::now()]) === 1 || $same()->exists());
+    }
+
+    /**
+     * A side as snapshot() writes it, with the hidden texts beside their fingerprints. Only to show to a person who
+     * may see them; it is never stored.
+     *
+     * @internal
+     */
+    public function reveal(EntitySchema $schema, Observation $side): Snapshot
+    {
+        return $this->values->snapshot($schema, $side, true);
     }
 
     private function dropped(DbConnection $db, object $row, string $outcome): ObserveResult
@@ -613,6 +640,20 @@ final class Reconciliation
     {
         if ((int) $row->revision !== $revision) {
             throw new ReconciliationException(ReconciliationException::STALE, "The entity is at revision {$row->revision}, not {$revision}: read it again.");
+        }
+    }
+
+    /** A masked id would be acted on as another one, so what looks like a credential is refused and not masked. */
+    private static function assertInputs(array $inputs): void
+    {
+        foreach ($inputs as $key => $value) {
+            if (!is_string($key) || (!is_string($value) && !is_bool($value)) || (is_string($value) && strlen($value) > self::MAX_INPUT)) {
+                throw new \InvalidArgumentException('The inputs of a decision are texts of at most ' . self::MAX_INPUT . ' bytes or flags, by key.');
+            }
+
+            if (is_string($value) && substr_count(SecretMask::redact($value, 2 * self::MAX_INPUT), SecretMask::MASK) > substr_count($value, SecretMask::MASK)) {
+                throw new ReconciliationException(ReconciliationException::STATE, "The value of {$key} looks like a credential and is not recorded.");
+            }
         }
     }
 

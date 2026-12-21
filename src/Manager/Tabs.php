@@ -21,7 +21,13 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function overview(array $filters): array
     {
-        return ['health' => $this->operations->health([])];
+        return ['health' => $this->operations->health([]), 'setup' => $this->operations->setupAdmin()->summary()];
+    }
+
+    /** @param array<string, string> $filters */
+    public function setup(array $filters): array
+    {
+        return ['report' => $this->operations->setupAdmin()->report($filters)];
     }
 
     /** @param array<string, string> $filters */
@@ -123,7 +129,14 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function reviews(array $filters): array
     {
-        return ['list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
+        $wanted = isset($filters['source'], $filters['case']);
+        $case = $wanted ? $this->operations->reviewCase($filters) : null;
+
+        if ($case !== null) {
+            return ['case' => $case];
+        }
+
+        return ['gone' => $wanted, 'list' => $this->operations->reviews(array_intersect_key($filters, array_flip(['source', 'code', 'page'])))];
     }
 
     /** @param array<string, string> $filters */

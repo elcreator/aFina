@@ -187,7 +187,8 @@ final readonly class IssuerRules
             }
         }
 
-        return ['match' => $normalized, 'provider' => $provider];
+        // One order of the fields: MySQL returns the keys of a stored rule in its own.
+        return ['match' => array_intersect_key(array_replace(array_flip(self::FIELDS), $normalized), $normalized), 'provider' => $provider];
     }
 
     private static function value(string $field, mixed $value): string

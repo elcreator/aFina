@@ -19,6 +19,8 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\MissingMappings;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\aFinaServiceProvider;
@@ -76,6 +78,7 @@ use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Review\ShowsReviewCase;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Security\Crypt;
@@ -117,7 +120,7 @@ final class Operations
     public const REFUND_REQUEST_OLD_DAYS = 'cms.settings.aFina.finance.refund_request_old_days';
 
     /** A worker whose last heartbeat is older than this is reported stale. */
-    public const WORKER_STALE_SECONDS = 600;
+    public const WORKER_STALE_SECONDS = Heartbeat::STALE_SECONDS;
 
     /** Bytes of one string a review row shows over the admin surfaces; longer ones are cut. */
     private const REVIEW_LEAF = 20000;
@@ -126,9 +129,6 @@ final class Operations
     private const MONEY_ARGUMENTS_SHOWN = 1000;
 
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
-
-    /** `[domain:key]` that subscribers append when a mapping is missing. */
-    private const MAPPING_KEY = '/\[([a-z][a-z0-9_]{0,63}):([^\]\s]{1,191})\]/';
 
     public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
     {
@@ -181,7 +181,7 @@ final class Operations
         $consumers = [];
 
         foreach ($dead as $row) {
-            $code = self::rowCode($row) ?? 'unspecified';
+            $code = MissingMappings::code($row) ?? 'unspecified';
             $codes[$code] = ($codes[$code] ?? 0) + 1;
             $consumers[(string) $row->consumer_id] = ($consumers[(string) $row->consumer_id] ?? 0) + 1;
         }
@@ -305,7 +305,7 @@ final class Operations
 
                 if ($only === '' || $only === $key) {
                     $items = array_slice($source->open($page, $code === '' ? [] : ['code' => $code]), 0, ReviewSource::PAGE_SIZE);
-                    $entry['items'] = array_map(static fn ($item) => self::reviewRow($source, $item), $items);
+                    $entry['items'] = array_map(fn ($item) => $this->reviewRow($source, $item), $items);
                     $entry['has_more'] = count($items) >= ReviewSource::PAGE_SIZE;
                 }
             } catch (\Throwable $e) {
@@ -328,6 +328,10 @@ final class Operations
 
         foreach ($result['sources'] as &$source) {
             foreach ($source['items'] as &$item) {
+                foreach ($item['links'] ?? [] as $i => $link) {
+                    $item['links'][$i]['label'] = $this->translated($link['label'], [], $link['label']);
+                }
+
                 foreach ($item['actions'] as &$action) {
                     $action['label'] = $this->translated($action['label'], [], $action['label']);
                     $action['confirm'] = $this->translated($action['confirm'], [], $action['confirm']);
@@ -350,7 +354,7 @@ final class Operations
     }
 
     /** Actions and actions_only count only for a source that can run them; for any other the item closes as before. */
-    private static function reviewRow(ReviewSource $source, ReviewItem $item): array
+    private function reviewRow(ReviewSource $source, ReviewItem $item): array
     {
         $row = $item->toArray();
 
@@ -362,7 +366,70 @@ final class Operations
             $row['actions'] = array_values(array_filter($row['actions'], static fn (array $x) => !isset($x['inputs'])));
         }
 
-        return $row;
+        foreach ($row['actions'] as $i => $action) {
+            if (isset($action['permission'])) {
+                $row['actions'][$i]['allowed'] = $this->access->can($action['permission']);
+            }
+        }
+
+        if (isset($row['deadline'])) {
+            $row['overdue'] = $row['deadline'] < Carbon::now('UTC')->format('Y-m-d');
+        }
+
+        return $row + ($source instanceof ShowsReviewCase ? ['has_case' => true] : []);
+    }
+
+    /**
+     * One open review with both sides field by field and its history (Review\ShowsReviewCase), null when it is closed
+     * or its source shows none. What people wrote (reasons, evidence, inputs) needs afina_manage.
+     *
+     * @param array<string, mixed> $a source, case (the id of the review)
+     * @param bool $personal shows personal values too, read now from both sides; needs afina_documents_view. For the
+     *        manager's screen only, never for an agent
+     * @return array<string, mixed>|null
+     */
+    public function reviewCase(array $a, bool $personal = false): ?array
+    {
+        $this->access->require(Permissions::VIEW);
+
+        if ($personal) {
+            $this->access->require(Permissions::DOCUMENTS);
+        }
+
+        $key = $this->required($a, 'source', 64);
+        $id = $this->required($a, 'case', 191);
+        $source = $this->reviewSources()->get($key) ?? throw AdminFailure::notFound('No review source "' . SecretMask::redact($key, 64) . '".');
+
+        try {
+            $case = $source instanceof ShowsReviewCase ? $source->reviewCase($id, $personal) : null;
+        } catch (\Throwable $e) {
+            $this->logger()->warning('aFina review source failed.', ['source' => $key, 'error' => $e::class]);
+
+            throw AdminFailure::refused('The review could not be read; the package reports the cause in the log.');
+        }
+
+        if ($case === null) {
+            return null;
+        }
+
+        if ($personal) {
+            $this->logger()->info('aFina showed the personal values of a review.', ['source' => $key, 'id' => $case->item->id, 'actor' => $this->access->actorId()]);
+        }
+
+        $written = $this->access->can(Permissions::MANAGE);
+        $history = array_map(static fn (array $one) => $written ? $one : array_replace($one, ['reason' => null, 'evidence' => null, 'inputs' => []]), $case->history);
+
+        return [
+            'source' => $key,
+            'label' => $this->reviewLabel($key, $source),
+            'item' => $this->reviewRow($source, $case->item),
+            'fields' => self::redactLeaves($case->fields, 300),
+            'history' => self::redactLeaves($history, 500),
+            'written' => $written,
+            'personal' => $case->personal,
+            'can_reveal' => $case->hasPersonal && $this->access->can(Permissions::DOCUMENTS),
+            'confirm_all_actions' => $this->confirmAllReviewActions(),
+        ];
     }
 
     /** A source whose label fails is shown by its key, not as a broken tab. */
@@ -426,6 +493,12 @@ final class Operations
     public function issuerAdmin(): IssuerAdmin
     {
         return new IssuerAdmin($this->app, $this->access, $this->gate);
+    }
+
+    /** The setup checks, with this manager, channel and gate. */
+    public function setupAdmin(): SetupAdmin
+    {
+        return new SetupAdmin($this->app, $this->access, $this->gate);
     }
 
     /** @param array<string, mixed> $a */
@@ -507,7 +580,7 @@ final class Operations
                 'type' => (string) $row->event_type,
                 'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
             ],
-            'error_code' => self::rowCode($row),
+            'error_code' => MissingMappings::code($row),
             'error' => $failure['error'] === '' ? null : ErrorCode::redact($failure['error'], (string) ($row->error_code ?? '')),
             'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
             'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
@@ -677,7 +750,7 @@ final class Operations
 
         $missing = [];
 
-        foreach ($this->failedOnMapping($connection) as [$deliveryId, $domain, $key, $code]) {
+        foreach ($this->missingMappings()->of($connection) as [$deliveryId, $domain, $key, $code]) {
             $slot = $domain . ':' . $key;
             $missing[$slot] ??= ['domain' => $domain, 'key' => $key, 'error_code' => $code, 'deliveries' => 0, 'sample' => [],
                 'mapped_now' => $repository->resolve(new MappingQuery($domain, $key, $connection->id(), $connection->environment())) !== null];
@@ -1438,6 +1511,10 @@ final class Operations
                     . (implode(', ', array_map(static fn ($x) => $x->key, $item->actions)) ?: 'none') . '.');
             }
 
+            if ($chosen->permission !== null) {
+                $this->access->require($chosen->permission);
+            }
+
             if (!$agent && ($this->confirmAllReviewActions() || $chosen->needsConfirm)) {
                 $this->confirmed($a);
             }
@@ -1502,10 +1579,20 @@ final class Operations
         return $out;
     }
 
+    /** By value alone: the keys are fields of a package, and one such as `tax_authority` is no credential. */
+    private static function redactLeaves(array $values, int $limit): array
+    {
+        array_walk_recursive($values, static function (mixed &$value) use ($limit): void {
+            $value = is_string($value) ? SecretMask::redact($value, $limit) : $value;
+        });
+
+        return $values;
+    }
+
     /** @throws AdminFailure when the source no longer has this review open */
     private function openReview(ResolvesWithAction $source, string $id): ReviewItem
     {
-        return $source->find($id) ?? throw AdminFailure::conflict('Review ' . SecretMask::redact($id, 64) . ' is not open.');
+        return $source->find($id) ?? throw AdminFailure::conflict('Review ' . SecretMask::redact($id, 64) . ' is not open any more, or it changed since it was shown: open it again.');
     }
 
     /**
@@ -2532,14 +2619,6 @@ final class Operations
         };
     }
 
-    /** The stored error code of a delivery row; rows from before that column are parsed. */
-    private static function rowCode(object $row): ?string
-    {
-        $code = (string) ($row->error_code ?? '');
-
-        return $code !== '' ? $code : ErrorCode::of(Remedy::fromRow($row->last_error, null)['error']);
-    }
-
     private static function time(mixed $value): ?string
     {
         if ($value === null || $value === '') {
@@ -2639,49 +2718,17 @@ final class Operations
         }
     }
 
-    /**
-     * Dead and retrying deliveries of the connection's consumers whose error names a missing mapping.
-     *
-     * @return list<array{0: string, 1: string, 2: string, 3: ?string}> delivery id, domain, key, error code
-     */
-    private function failedOnMapping(Connection $connection): array
-    {
-        $consumers = $this->consumersOf($connection);
-
-        if ($consumers === []) {
-            return [];
-        }
-
-        $out = [];
-
-        foreach ($this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)->whereIn('status', [DeliveryStatus::DEAD, DeliveryStatus::RETRY])
-            ->where('last_error', 'like', '%[%:%]%')->orderByDesc('updated_at')->limit(500)->get(['id', 'last_error', 'error_code']) as $row) {
-            $error = Remedy::fromRow($row->last_error, null)['error'];
-
-            if (preg_match_all(self::MAPPING_KEY, $error, $m, PREG_SET_ORDER) > 0) {
-                foreach ($m as $match) {
-                    $out[] = [(string) $row->id, $match[1], $match[2], self::rowCode($row)];
-                }
-            }
-        }
-
-        return $out;
-    }
-
     private function deadOn(Connection $connection, string $domain, string $key): int
     {
-        $consumers = $this->consumersOf($connection);
+        $consumers = $this->missingMappings()->consumersOf($connection);
 
         return $consumers === [] ? 0 : $this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)
             ->where('status', DeliveryStatus::DEAD)->whereRaw("last_error like ? escape '!'", ['%[' . preg_replace('/[!%_]/', '!$0', $domain . ':' . $key) . ']%'])->count();
     }
 
-    /** @return list<string> */
-    private function consumersOf(Connection $connection): array
+    private function missingMappings(): MissingMappings
     {
-        $registry = $this->app->make(SubscriptionRegistry::class);
-
-        return array_values(array_filter($registry->consumers(), static fn (string $id) => ($registry->get($id)['connection_id'] ?? '') === $connection->id()));
+        return $this->app->make(MissingMappings::class);
     }
 
     private function historyDecision(): ?array

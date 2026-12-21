@@ -120,6 +120,12 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Guidance\SettingHelps::class);
+        $this->app->singleton(Guidance\GuidanceLibrary::class, static function () {
+            $library = new Guidance\GuidanceLibrary();
+            $library->register(Guidance\KernelGuidance::PACKAGE, Guidance\KernelGuidance::records(...));
+
+            return $library;
+        });
         $this->app->singleton(Review\ReviewSources::class);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
             ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
@@ -315,7 +321,8 @@ class aFinaServiceProvider extends ServiceProvider
         ));
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Reconciliation\ReconciliationReviews::KEY) === null
             && $sources->add(new Reconciliation\ReconciliationReviews($app->make(Reconciliation\Reconciliation::class), $app->make(Reconciliation\ReconciliationQueries::class),
-                $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null)));
+                $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null,
+                self::logger($app))));
         $this->app->singleton(DocumentQueries::class);
         $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
             $app->make(EventPublisher::class),
@@ -331,6 +338,9 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
             $app->make(Fx\FxQueries::class),
         ));
+        $this->app->singleton(ServicePeriods\ServicePeriodQueries::class);
+        $this->app->singleton(ServicePeriods\ServicePeriodRegistry::class, static fn ($app) => new ServicePeriods\ServicePeriodRegistry(
+            $app->make(ServicePeriods\ServicePeriodQueries::class)));
         $this->app->singleton(IssuerRegistry::class);
         $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
             static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
@@ -346,6 +356,7 @@ class aFinaServiceProvider extends ServiceProvider
             addressRequests: $app->make(Addresses\AddressRequests::class),
         ));
         $this->registerAddresses();
+        Setup\SetupServices::register($this->app);
         $this->app->afterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(IssuerReviews::KEY) === null
             && $sources->add(new IssuerReviews($app->make(DocumentIssuers::class), $app->make(IssuerRegistry::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => DeadlineWatcher::fromSettings(
@@ -460,14 +471,15 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
-            DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class,
-            Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
+            DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
+            Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
             Console\SettingsActivateCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::everyMinute($this->app, 'afina:settings:activate');
         Schedules::every($this->app, 'afina:documents:deadlines',
             (int) $this->app['config']->get('cms.settings.' . self::NAME . '.documents.deadlines.every_minutes', 5));
         Schedules::everyMinute($this->app, 'afina:documents:issuers');
+        Schedules::everyMinute($this->app, 'afina:setup:check --due');
         Schedules::every($this->app, 'afina:webhooks:purge-bodies', 60);
         Schedules::daily($this->app, 'afina:reviews:digest', (string) $this->app['config']->get('cms.settings.' . self::NAME . '.reviews.digest_at', '08:00'));
 

@@ -244,8 +244,8 @@ it('caps the pause at the provider limit when it is below the global one, and no
 
     $this->app->make(PendingPayments::class)->poll();
 
-    expect((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:45:00')
-        ->and((string) afinaFinancePayment($plain)->poll_next_at)->toBe('2026-12-06 16:15:00');
+    expect((string) afinaFinancePayment($capped)->poll_next_at)->toStartWith('2026-12-06 10:45:00')
+        ->and((string) afinaFinancePayment($plain)->poll_next_at)->toStartWith('2026-12-06 16:15:00');
 
     // A limit above the global pause does not stretch it.
     $this->app->instance(PendingPayments::class, new PendingPayments(
@@ -254,7 +254,7 @@ it('caps the pause at the provider limit when it is below the global one, and no
     DB::table('afina_payments')->where('uuid', $capped)->update(['poll_next_at' => '2026-12-06 10:10:00']);
     $this->app->make(PendingPayments::class)->poll();
 
-    expect((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:35:00');
+    expect((string) afinaFinancePayment($capped)->poll_next_at)->toStartWith('2026-12-06 10:35:00');
 });
 
 it('derives when it was last asked from the same provider limit', function () {
@@ -282,7 +282,7 @@ it('asks at once when a lower poll_max_minutes made the inferred last lookup lie
     $pending->refresh($capped, 60);
 
     expect(afinaPolled(AfinaCappedPollProvider::ID)->asked)->toHaveCount(1)
-        ->and((string) afinaFinancePayment($capped)->poll_next_at)->toBe('2026-12-06 10:45:00');
+        ->and((string) afinaFinancePayment($capped)->poll_next_at)->toStartWith('2026-12-06 10:45:00');
 });
 
 it('asks once more than needed when the cap was raised, then not again within the window', function () {

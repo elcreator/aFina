@@ -63,7 +63,8 @@ final class Erasures
 
     /**
      * Whether any of the entities was erased: by its own mark, by one that does not know its organization or
-     * environment, or by an id of its connection of which nobody knows the entity, as before entities had marks.
+     * environment, or by an id of its connection of which nobody knows the entity, as before entities had marks (any
+     * entity with that id in the connection, since such a mark has no type).
      */
     public function isEntityErased(EntityIdentity ...$entities): bool
     {
@@ -79,7 +80,8 @@ final class Erasures
                 array_push($identifiers, $mark, self::normalize($mark));
             }
 
-            array_push($identifiers, ...self::naming([$one->stableId], $one->connectionId, [self::SCOPED]));
+            // A stable id is no string guessed in a body, so it matches a mark of its connection also when short or digits only.
+            $identifiers[] = self::SCOPED . "\0{$one->connectionId}\0{$one->stableId}";
         }
 
         return $this->exists($identifiers);

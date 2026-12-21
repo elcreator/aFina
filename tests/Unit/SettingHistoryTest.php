@@ -297,6 +297,10 @@ dataset('mapping scopes', [
 ]);
 
 it('saves, records and deletes a mapping whose scope fills its columns', function (Closure $text, bool $migrated) {
+    if (afinaOnServer() && !mb_check_encoding($text(1), 'UTF-8')) {
+        $this->markTestSkipped('a server text column refuses bytes that are not UTF-8');
+    }
+
     foreach ($migrated ? [] : ['afina_setting_uses', 'afina_setting_revisions', 'afina_setting_changes', 'afina_settings'] as $table) {
         Schema::drop($table);
     }
@@ -344,15 +348,17 @@ it('replaces settings whose stored JSON is broken', function () {
 
     expect($this->history->latest(MappingSettingKind::key('tax', 'SK'))->value)->toBe('S23')
         ->and($this->history->latest(ConnectionSettingKind::key($c))->value)->toBe(['base_url' => 'https://new.example.test']);
-});
+})->skip(afinaOnServer(), 'a server json column refuses the malformed text this test stores');
 
 it('saves and records settings nested as deep as JSON allows', function () {
-    $deep = static fn (string $leaf) => array_reduce(range(1, 500), static fn (mixed $inner) => ['x' => $inner], $leaf);
+    // A JSON column of MySQL takes 100 levels.
+    $levels = DB::connection()->getDriverName() === 'mysql' ? 100 : 500;
+    $deep = static fn (string $leaf) => array_reduce(range(1, $levels), static fn (mixed $inner) => ['x' => $inner], $leaf);
     $this->mappings->put(new MappingChange('rules', 'all', $deep('a')));
     $this->mappings->put(new MappingChange('rules', 'all', $deep('b'), expectedRevision: 1));
     $last = $this->history->latest(MappingSettingKind::key('rules', 'all'));
 
-    expect($last->value)->toBe($deep('b'))->and($last->diff)->toBe([['path' => str_repeat('/x', 500), 'change' => 'changed', 'old' => 'a', 'new' => 'b']]);
+    expect($last->value)->toBe($deep('b'))->and($last->diff)->toBe([['path' => str_repeat('/x', $levels), 'change' => 'changed', 'old' => 'a', 'new' => 'b']]);
 });
 
 it('leaves out a difference much longer than the setting', function () {
@@ -370,7 +376,7 @@ it('records a write again when a version it did not see took its number', functi
     $this->mappings->put(new MappingChange('tax', 'SK', 'S20'));
     $hits = 0;
     DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$hits): void {
-        if (str_starts_with($sql, 'insert into "afina_setting_revisions"') && $hits++ === 0) {
+        if (str_starts_with(afinaPlainSql($sql), 'insert into afina_setting_revisions ') && $hits++ === 0) {
             throw new UniqueConstraintViolationException('default', $sql, $bindings, new Exception('duplicate'));
         }
     });
@@ -424,7 +430,7 @@ it('reads no credentials for the history before its migration, and saves with un
 
     $reads = 0;
     DB::listen(static function ($query) use (&$reads): void {
-        $reads += (int) str_contains($query->sql, 'select "credentials"');
+        $reads += (int) str_contains(afinaPlainSql($query->sql), 'select credentials');
     });
     ($this->write)($c->id(), ['base_url' => 'https://new.example.test']);
 
