@@ -30,7 +30,9 @@ final class ObservationStore
     {
         // Locked, so a transaction that read before another one committed still sees its row.
         $latest = self::of($db, $documentId, $seen)->where('applied', true)->orderByDesc('id')->lockForUpdate()->first();
-        $late = $latest !== null && self::column($seen->by->seenAt) < self::column((string) self::time($latest->seen_at));
+        // A repeated reading moves `confirmed_at` only, so it still orders the ones that come after it.
+        $watermark = $latest === null ? null : self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at));
+        $late = $watermark !== null && self::column($seen->by->seenAt) < $watermark;
         [$kind, $data] = match ($seen->aspect) {
             DocumentObservation::CONTENT => self::content($document, $seen, $late ? null : $latest),
             DocumentObservation::STATE => self::state($document, $seen, $latest, $late),
@@ -51,6 +53,10 @@ final class ObservationStore
         ];
 
         if ($kind === null || ($same($latest) && ($late || !self::tellsMore($db, $documentId, $seen, $same, $told)))) {
+            if ($kind !== null && !$late && $latest !== null && self::column($seen->by->seenAt) > $watermark) {
+                $db->table(self::TABLE)->where('id', $latest->id)->update(['confirmed_at' => self::column($seen->by->seenAt)]);
+            }
+
             return null;
         }
 

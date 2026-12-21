@@ -175,6 +175,15 @@ it('keeps a reading older than the recorded one in the history only', function (
         ->and(($this->kinds)(true))->toBe(['edited', 'voided']);
 });
 
+it('keeps the time of a repeated reading, so an older one delivered afterwards does not undo it', function () {
+    ($this->observe)(Seen::content(($this->by)(0), ['number' => 'B']));
+
+    expect(($this->observe)(Seen::content(($this->by)(10), ['number' => 'B'])))->toBeNull()
+        ->and(($this->observe)(Seen::content(($this->by)(5), ['number' => 'FA-2027-0001'])))->toBeNull()
+        ->and(($this->kinds)())->toBe(['edited'])
+        ->and(($this->observe)(Seen::content(($this->by)(11), ['number' => 'FA-2027-0001'])))->toMatchObject(['kind' => 'restored', 'applied' => true]);
+});
+
 it('records a document in force again only after something ended it, also when only its lifecycle says so', function () {
     expect(($this->observe)(Seen::inForce(($this->by)(1))))->toBeNull();
 

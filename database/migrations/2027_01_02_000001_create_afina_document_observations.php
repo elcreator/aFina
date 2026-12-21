@@ -13,6 +13,10 @@ return new class extends Migration {
     public function up(): void
     {
         if (Schema::hasTable('afina_document_observations')) {
+            if (!Schema::hasColumn('afina_document_observations', 'confirmed_at')) {
+                Schema::table('afina_document_observations', fn (Blueprint $table) => $table->dateTime('confirmed_at', 3)->nullable()->after('seen_at'));
+            }
+
             return;
         }
 
@@ -33,6 +37,7 @@ return new class extends Migration {
             $table->string('evidence', 191)->nullable();
             $table->char('reconciliation_id', 36)->nullable(); // uuid of an afina_reconciliations row
             $table->dateTime('seen_at', 3); // UTC, when the package read it
+            $table->dateTime('confirmed_at', 3)->nullable(); // UTC, the latest repeat of the same reading that added no row
             $table->dateTime('occurred_at', 3)->nullable(); // UTC, as the service says; NULL: not told
             $table->boolean('applied')->default(true); // false: read before a later one that is recorded already
             $table->dateTime('created_at', 3);
