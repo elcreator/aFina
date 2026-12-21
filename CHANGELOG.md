@@ -13,7 +13,8 @@
 - Added: a payment an accounting service shows that [was recorded in the shop first](docs/external-money.md#recorded-in-the-shop-first)
   counts once. With the same reference (`ExternalMovement::$reference`, recognised through
   `ExternalMoneyLedger::recognise()`) it is linked to the recorded payment, adds no money and is not exported back; with
-  the same amount only it waits as `EXTERNAL_MONEY_RECORDED` with the decision *Same as the recorded payment*.
+  the same amount only, or when two payments of that amount were recorded, it waits as `EXTERNAL_MONEY_RECORDED` with
+  the decision *Same as the recorded payment*.
 
 - Fixed: a refund recorded in sCommerce on an aFina payment without aFina ("record external refund") counts against
   what aFina lets refund until the provider reports it, so a manager or a tool cannot refund the same money again.

@@ -50,15 +50,16 @@ same movement is nothing; with another amount it is a correction (see [Later cha
 ## Recorded in the shop first
 
 A cashier can record a transfer or cash in the shop, and the accountant can book the same money in the service later.
-Before anything else is decided for a payment, also a part of what the order owes, aFina looks for exactly one payment of
-the order of that very amount that a package recognises as recorded by a person (a receipt of the shop), which no
+Before anything else is decided for a payment, also a part of what the order owes, aFina looks for the payments of the
+order of that very amount that a package recognises as recorded by a person (a receipt of the shop), which no
 movement of the connection stands for yet and which never crossed to or from it:
 
-- with the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no
+- when exactly one of them has the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no
   money is added (`AdoptionResult::MATCHED`), and the payment is recorded as coming from the connection, so an exporter
   does not send it there again;
-- otherwise it waits as `EXTERNAL_MONEY_RECORDED`, where a person can say *Same as the recorded payment*, count it as
-  another payment, or decline it.
+- otherwise, also when two such payments were recorded, it waits as `EXTERNAL_MONEY_RECORDED`, where a person can say
+  *Same as the recorded payment* (with two of them, the earliest not linked yet stands for it), count it as another
+  payment, or decline it. It is never counted as new money by itself while such a payment exists.
 
 A package recognises such payments with `ExternalMoneyLedger::recognise()`, which answers the reference a person entered
 (`''` for none, `null` for a payment that is not one); the sCommerce adapter does so for the receipts of its form and

@@ -537,5 +537,27 @@ it('never links to a payment that crossed to the service already or when two of 
         'giftcard', 'gc-814b', new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '814')));
 
     expect(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'money' => new Money(5000, 'EUR'), 'reference' => 'VS-1',
-        'candidates' => [afinaExtTarget('814', 10000)]]))->code)->toBe(ExternalMoneyLedger::EXCESS);
+        'candidates' => [afinaExtTarget('814', 10000)]]))->code)->toBe(ExternalMoneyLedger::RECORDED);
+});
+
+it('holds a copy of one of two equal recorded payments while the order still owes more, and links it on a person\'s word', function () {
+    $capture = static fn (string $id) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(
+        new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $id, new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '815')));
+    $capture('gc-815a');
+    $capture('gc-815b');
+    $first = DB::table('afina_payments')->orderBy('id')->value('uuid');
+    afinaExtLedger()->recognise(static fn () => 'VS-1');
+    $copy = static fn (string $remoteId, string $reference) => afinaExtLedger()->observe(afinaExtMovement(['remoteId' => $remoteId,
+        'money' => new Money(5000, 'EUR'), 'reference' => $reference, 'candidates' => [afinaExtTarget('815', 20000)]]));
+    $held = $copy('pay-815', 'VS-9');
+
+    expect($held->code)->toBe(ExternalMoneyLedger::RECORDED)
+        // Two recorded payments carry the reference: it names neither of them.
+        ->and($copy('pay-815r', 'VS-1')->code)->toBe(ExternalMoneyLedger::RECORDED)
+        ->and(DB::table('afina_payments')->count())->toBe(2);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($held->movementId)->id, 'same', 'manager:1', '');
+
+    expect(DB::table('afina_payments')->count())->toBe(2)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-815')->value('payment_uuid'))->toBe($first);
 });

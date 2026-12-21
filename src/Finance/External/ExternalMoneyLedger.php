@@ -223,12 +223,13 @@ final class ExternalMoneyLedger
                 $target = $this->candidates($row)[0] ?? null;
                 $recorded = $target === null ? [] : $this->recorded($row, $target);
 
-                if (count($recorded) !== 1) {
-                    $refused = 'The order has no single payment of this amount to link any more; read the review again.';
+                if ($recorded === []) {
+                    $refused = 'The order has no payment of this amount to link any more; read the review again.';
 
                     return null;
                 }
 
+                // Equal recorded payments count the same, so the earliest stands for this movement.
                 return $this->link($row, $target, $recorded[0], $actor, $reason);
             }
 
@@ -394,10 +395,11 @@ final class ExternalMoneyLedger
         }
 
         // Recorded by a person before the accountant, whatever the order still owes: the same reference is the same
-        // payment, an equal amount only may be.
-        if ($row->kind === ExternalMovement::PAYMENT && count($recorded = $this->recorded($row, $target)) === 1) {
-            return $this->sameReference($recorded[0], $movement->reference)
-                ? $this->link($row, $target, $recorded[0], null, null) : $this->hold($row, self::RECORDED);
+        // payment, an equal amount only may be; with two of that amount, either may be this copy.
+        if ($row->kind === ExternalMovement::PAYMENT && ($recorded = $this->recorded($row, $target)) !== []) {
+            $same = array_values(array_filter($recorded, fn (string $uuid) => $this->sameReference($uuid, $movement->reference)));
+
+            return count($same) === 1 ? $this->link($row, $target, $same[0], null, null) : $this->hold($row, self::RECORDED);
         }
 
         $fit = $this->fit($row, $target, $movement->partialAllowed);
