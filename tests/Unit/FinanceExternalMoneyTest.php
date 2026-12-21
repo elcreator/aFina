@@ -367,3 +367,17 @@ it('registers its review source with Finance', function () {
     expect($app->make(ReviewSources::class)->get(ExternalMoneyReviews::KEY))->toBeInstanceOf(ExternalMoneyReviews::class)
         ->and($app->make(ExternalMoneyLedger::class))->toBe($app->make(ExternalMoneyLedger::class));
 });
+
+it('has an English title, remedy and labels for every review code and decision', function () {
+    $lang = require afinaPath('lang/en/global.php');
+
+    foreach ([...ExternalMoneyLedger::SELECTION, ...ExternalMoneyLedger::CASH] as $code) {
+        expect($lang)->toHaveKeys(['review_' . strtolower($code), 'review_' . strtolower($code) . '_remedy']);
+    }
+
+    foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED] as $action) {
+        expect($lang)->toHaveKeys(['review_external_money_' . $action, 'review_external_money_' . $action . '_confirm']);
+    }
+
+    expect($lang)->toHaveKeys(['review_external_money', 'review_external_money_target', 'review_external_money_waits', 'review_external_money_cash_waits']);
+});

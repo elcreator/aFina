@@ -49,6 +49,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Obligations](docs/obligations.md): what still has to happen on the accounting side, apart from what was delivered.
 - [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
 - [Provider settlements](docs/settlements.md): fees, refunds, chargebacks, reserves, conversions and payouts against the provider's balance, to the cent.
+- [Money recorded in an accounting service](docs/external-money.md): a payment, credit or write-off the accountant booked first is adopted once, never sent back.
 - [Reconciliation](docs/reconciliation.md): what an accountant changed in the service is found, kept and decided by a person, never overwritten.
 - [Taxes](docs/taxes.md): several taxes per line, withheld ones and equal zero rates kept apart; unknown is never zero.
 - [Service periods](docs/service-periods.md): the time a subscription is supplied in, with upgrades, cancellations and credits; exported for the accountant, never spread over months by aFina.
