@@ -410,11 +410,16 @@ it('shows a duty as verified once its source reports the outcome, and drops it f
     $before = ($this->ops)([Permissions::VIEW])->obligations([])['outstanding'];
     ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'deadlines', 'ref' => $ref, 'reason' => 'r', 'evidence' => 'e', 'confirm' => true]);
     afinaDocRegistry()->fulfil($this->late->id, 'report_by', '2027-01-14T10:00:00.000Z', 'upo-1');
-    $verified = ($this->items)(['source' => 'deadlines', 'state' => 'verified']);
+    $verified = ($this->items)(['source' => 'deadlines', 'state' => 'verified'], [Permissions::VIEW, Permissions::MANAGE]);
+    $viewer = ($this->items)(['source' => 'deadlines', 'state' => 'verified']);
+    $agent = array_merge(...array_column(($this->ops)([Permissions::VIEW, Permissions::MANAGE], Access::MCP)->obligations(['source' => 'deadlines', 'state' => 'verified'])['sources'], 'items'));
 
     expect(($this->ops)([Permissions::VIEW])->obligations([])['outstanding'])->toBe($before - 1)
         ->and($verified)->toHaveCount(1)
         ->and($verified[0])->toMatchArray(['state' => 'verified', 'outstanding' => false, 'evidence' => 'upo-1'])
+        // the free text of a source stays on the manager pages: neither a viewer nor an agent gets it
+        ->and($viewer[0])->toMatchArray(['state' => 'verified', 'evidence' => null])
+        ->and($agent[0]['evidence'])->toBeNull()
         ->and($verified[0])->not->toHaveKey('manual');
 });
 

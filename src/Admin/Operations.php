@@ -477,6 +477,8 @@ final class Operations
         foreach ($read['sources'] as &$source) {
             foreach ($source['items'] as &$item) {
                 isset($item['manual']) && !$text && $item['manual'] = ['at' => $item['manual']['at']];
+                // The evidence a source reports is free text, as restricted as the reasons of document statuses.
+                !$text && $item['evidence'] = null;
             }
         }
 
