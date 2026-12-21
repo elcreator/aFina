@@ -17,8 +17,9 @@ return new class extends Migration {
     {
         $driver = Schema::getConnection()->getDriverName();
         $scope = static function (Blueprint $table) use ($driver): void {
+            // Provider and environment are lowercase by contract; connection ids differing by case are different scopes.
             $table->string('provider', 64);
-            $table->string('connection_id', 64)->default('');
+            IdentityCollation::apply($table->string('connection_id', 64)->default(''), $driver);
             $table->string('environment', 16);
             IdentityCollation::apply($table->string('account', 64)->default(''), $driver);
         };

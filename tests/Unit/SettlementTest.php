@@ -23,6 +23,7 @@ use Elcreator\aFina\Settlement\SettlementScope;
 use Elcreator\aFina\Settlement\SettlementSource;
 use Elcreator\aFina\Settlement\SettlementSources;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     $this->app = afinaManagerBoot();
@@ -426,6 +427,21 @@ it('keeps accounts, connections and environments apart', function () {
     expect($this->queries->statement(afinaMonth('2027-01'))->line('EUR')->movements->toDecimalString())->toBe('120.00')->and(($this->codes)())->toBe([])
         ->and($this->queries->statements(afinaSettleScope()))->toHaveCount(1);
 });
+
+it('creates the scope columns of a connection with a binary collation on mysql and mariadb', function (string $class, string $driver, bool $binary) {
+    $connection = new $class(fn () => null, '', '', ['driver' => $driver]);
+    $connection->useDefaultSchemaGrammar();
+    Schema::swap(new Illuminate\Database\Schema\Builder($connection));
+    $sql = implode(' | ', array_column($connection->pretend(fn () => (require afinaPath('database/migrations/2027_01_02_000001_create_afina_settlement_tables.php'))->up()), 'query'));
+
+    expect($sql)->toContain('connection_id')
+        ->and(substr_count($sql, "`connection_id` varchar(64) collate 'utf8mb4_bin' not null default ''"))->toBe($binary ? 2 : 0)
+        ->and(substr_count($sql, "`account` varchar(64) collate 'utf8mb4_bin'"))->toBe($binary ? 2 : 0);
+})->with([
+    'mysql' => [Illuminate\Database\MySqlConnection::class, 'mysql', true],
+    'mariadb' => [Illuminate\Database\MariaDbConnection::class, 'mariadb', true],
+    'sqlite' => [Illuminate\Database\SQLiteConnection::class, 'sqlite', false],
+]);
 
 it('makes no sale, payment or event of a payout', function () {
     // The booted fixtures have events of their own.
