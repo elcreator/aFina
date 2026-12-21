@@ -561,3 +561,27 @@ it('holds a copy of one of two equal recorded payments while the order still owe
     expect(DB::table('afina_payments')->count())->toBe(2)
         ->and(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-815')->value('payment_uuid'))->toBe($first);
 });
+
+it('links the one of two equal recorded payments that has the reference, the other on a person\'s word, then checks new money as usual', function () {
+    $capture = static fn (string $id) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(
+        new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $id, new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '816')));
+    $capture('gc-816a');
+    $capture('gc-816b');
+    [$first, $second] = DB::table('afina_payments')->orderBy('id')->pluck('uuid')->all();
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $first ? 'VS-A' : ($payment === $second ? 'VS-B' : null));
+    $copy = static fn (string $remoteId, string $reference) => afinaExtLedger()->observe(afinaExtMovement(['remoteId' => $remoteId,
+        'money' => new Money(5000, 'EUR'), 'reference' => $reference, 'candidates' => [afinaExtTarget('816', 20000)]]));
+    $matched = $copy('pay-816b', 'VS-B');
+    $held = $copy('pay-816x', 'VS-9');
+
+    expect([$matched->status, $matched->paymentId])->toBe([AdoptionResult::MATCHED, $second])
+        ->and($held->code)->toBe(ExternalMoneyLedger::RECORDED);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($held->movementId)->id, 'same', 'manager:1', '');
+    $new = $copy('pay-816c', 'VS-C');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-816x')->value('payment_uuid'))->toBe($first)
+        // Both recorded payments stand for a movement now: a third one goes to the usual check of what the order owes.
+        ->and($new->code)->toBe(ExternalMoneyLedger::PARTIAL)
+        ->and(DB::table('afina_payments')->count())->toBe(2);
+});
