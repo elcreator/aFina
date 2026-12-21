@@ -469,6 +469,37 @@ it('keeps counting a correction whose credit note was cancelled later, for a per
         ->toBe([[CorrectionDuty::REVIEW, 'correcting_document_cancelled', $credit->id], [CorrectionDuty::SETTLE, null, $credit->id]]);
 });
 
+it('issues a correction only with its correcting document issued, never a draft or a cancelled one', function () {
+    $draft = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460, number: null, lifecycle: DocumentStatus::DRAFT);
+    $cancelled = afinaCreditNote($this->invoice, 'ef-cn-2', 2000, 460);
+    afinaDocRegistry()->transition($cancelled, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $draft))))->toBe('document_not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))))->toBe('document_not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', documentId: $cancelled))))->toBe('document_not_issued')
+        ->and(DB::table('afina_document_corrections')->count())->toBe(0)
+        ->and(($this->position)()->remainingMinor)->toBe(12300);
+
+    // Reserved with the draft: held, but issued only once the draft is.
+    $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460, documentId: $draft));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))))->toBe('document_not_issued')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
+
+    afinaDocRegistry()->transition($draft, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::ISSUED, '2027-01-22T08:00:00.000Z'));
+
+    expect($this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))->status)->toBe(CorrectionRecord::ISSUED)
+        ->and($this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))->id)->toBe($reserved->id)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]]);
+
+    // An issued correction is given a document later only when that one is issued.
+    $credit = $this->ledger->record(($this->credit)('ef-cn-3', 100, 23));
+    $late = afinaCreditNote($this->invoice, 'ef-cn-3', 100, 23, number: null, lifecycle: DocumentStatus::DRAFT);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 100, 23, documentId: $late))))->toBe('document_not_issued')
+        ->and((new CorrectionQueries())->find($credit->id)->documentId)->toBeNull();
+});
+
 it('keeps two credit notes of an older package that together exceed the invoice, and asks a person', function () {
     afinaCreditNote($this->invoice, 'ef-cn-1', 8000, 1840);
     afinaCreditNote($this->invoice, 'ef-cn-2', 4000, 920);

@@ -142,6 +142,10 @@ final class CorrectionLedger
                 return $this->again($db, $existing, $c, $status, $document);
             }
 
+            if ($status === CorrectionRecord::ISSUED) {
+                self::assertIssued($document);
+            }
+
             $this->assertDocumentFree($db, $original, $document, null);
 
             if ($original->lifecycle === DocumentStatus::DRAFT) {
@@ -230,7 +234,14 @@ final class CorrectionLedger
         $update = array_filter(['document_id' => $row->document_id === null ? $document?->id : null, 'issued_on' => $row->issued_on === null ? $c->issuedOn : null,
             'evidence' => $row->evidence === null ? $c->evidence : null, 'actor' => $row->actor === null ? $c->actor : null], static fn ($v) => $v !== null);
 
-        if ($status === CorrectionRecord::ISSUED && $stored->status === CorrectionRecord::PENDING) {
+        $issuing = $status === CorrectionRecord::ISSUED && $stored->status === CorrectionRecord::PENDING;
+
+        if ($issuing || ($stored->status === CorrectionRecord::ISSUED && $document !== null && $row->document_id === null)) {
+            // A reservation may name a draft; it is issued, or gets a document after issue, only with an issued one.
+            self::assertIssued($document ?? ($row->document_id === null ? null : $db->table('afina_documents')->where('id', $row->document_id)->first()));
+        }
+
+        if ($issuing) {
             $update += ['status' => CorrectionRecord::ISSUED, 'route' => $c->route, 'blocked_code' => null, 'status_at' => self::now()];
         }
 
@@ -373,6 +384,14 @@ final class CorrectionLedger
         }
 
         return $document;
+    }
+
+    /** A correction counts as issued only with its correcting document issued, never a draft or a cancelled one. */
+    private static function assertIssued(?object $document): void
+    {
+        if ($document !== null && $document->lifecycle !== DocumentStatus::ISSUED) {
+            throw new CorrectionException('document_not_issued', "Document {$document->uuid} is {$document->lifecycle}, not issued.");
+        }
     }
 
     private function checkRefund(DbConnection $db, object $original, Settlement $settlement): void
