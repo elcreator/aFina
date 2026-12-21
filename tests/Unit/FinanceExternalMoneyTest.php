@@ -365,6 +365,19 @@ it('records a reversal as a linked event: a credit stops counting, a payment sta
         ->toBe(AdoptionResult::UNCHANGED);
 });
 
+it('counts a withdrawn payment refunded in Finance once: the refund takes it out of cash, not out of the open amount again', function () {
+    $cash = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+
+    DB::table('afina_payments')->where('uuid', $cash->paymentId)->update(['refunded_minor' => 3000]);
+    $partial = afinaExtPosition();
+    DB::table('afina_payments')->where('uuid', $cash->paymentId)->update(['refunded_minor' => 10000]);
+    $full = afinaExtPosition();
+
+    expect([$partial->cashMinor, $partial->cashWithdrawnMinor, $partial->openMinor])->toBe([7000, 7000, 10000])
+        ->and([$full->cashMinor, $full->cashWithdrawnMinor, $full->openMinor])->toBe([0, 0, 10000]);
+});
+
 it('records a later change of an adopted payment as a correction without rewriting Finance', function () {
     $first = afinaExtLedger()->observe(afinaExtMovement());
     $changed = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
