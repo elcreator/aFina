@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: provider settlements. A payment package can report with `Settlement\SettlementSource` what moved its account at the
+  provider: charges, refunds, fees, chargebacks, reserves, conversions and payouts. aFina records each movement once, keeps
+  every correction, and checks per balance and currency that the opening balance and the movements make the closing one, to
+  the cent. Unknown fees are never zero. What does not fit, is missing or was read in part waits in the Reviews tab
+  (*Settlements of payment providers*). Nothing becomes a payment or an event. No package reports settlements yet. See
+  [Provider settlements](docs/settlements.md).
+  Upgrade note: run the migrations (five new tables).
 - Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
   documents again can record with `DocumentRegistry::observe()` that one was edited, voided, deleted, given another file or
   followed by another document in its service, with source, time and evidence. The issued record and its files stay as issued, no

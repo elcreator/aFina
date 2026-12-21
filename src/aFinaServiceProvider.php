@@ -132,6 +132,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
             ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
                 $app->bound('translator') ? $app->make('translator') : null)) : null);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Settlement\SettlementReviews::KEY) === null
+            ? $sources->add(new Settlement\SettlementReviews($app->make(Settlement\SettlementLedger::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
         // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
         $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
@@ -338,6 +340,9 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
             $app->make(Fx\FxQueries::class),
         ));
+        $this->app->singleton(Settlement\SettlementSources::class);
+        $this->app->singleton(Settlement\SettlementQueries::class, static fn () => new Settlement\SettlementQueries());
+        $this->app->singleton(Settlement\SettlementLedger::class, static fn () => new Settlement\SettlementLedger());
         $this->app->singleton(ServicePeriods\ServicePeriodQueries::class);
         $this->app->singleton(ServicePeriods\ServicePeriodRegistry::class, static fn ($app) => new ServicePeriods\ServicePeriodRegistry(
             $app->make(ServicePeriods\ServicePeriodQueries::class)));
