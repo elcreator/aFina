@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\References;
 
+use Elcreator\aFina\Connections\ConfigEquality;
 use Elcreator\aFina\Privacy\Erasures;
 use Carbon\Carbon;
 use Illuminate\Database\Connection as DbConnection;
@@ -84,7 +85,7 @@ final class ExternalReferenceRepository
             );
         }
 
-        if ($binding->metadata !== null && $binding->metadata !== $existing->metadata) {
+        if ($binding->metadata !== null && !ConfigEquality::same($binding->metadata, $existing->metadata)) {
             $this->db()->table(self::TABLE)->where('id', $existing->id)->update([
                 'metadata' => $this->encode($binding->metadata),
                 'revision' => $existing->revision + 1,

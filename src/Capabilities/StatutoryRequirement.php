@@ -17,7 +17,8 @@ final readonly class StatutoryRequirement
      * @param string $source https address of the text
      * @param string $entity kind of legal entity it is for, as Capability::$entity; '' when it names none
      * @param string|null $checkedOn day it was compared with that text; null: not verified
-     * @param string|null $effectiveFrom first day it applies, when known
+     * @param string|null $effectiveFrom first day it applies, when known, or of the oldest text that was read
+     * @param string $language language of the official text, such as `sk`; '' when not said
      */
     public function __construct(
         public string $id,
@@ -32,6 +33,7 @@ final readonly class StatutoryRequirement
         public string $entity = '',
         public ?string $effectiveFrom = null,
         public ?string $effectiveUntil = null,
+        public string $language = '',
     ) {
         if (preg_match('/^LB-[A-Z0-9]+(?:-[A-Z0-9]+)*$/D', $id) !== 1) {
             throw new InvalidCapabilityException('A statutory requirement names its entry of docs/legal-basis.md, such as LB-SK-VAT-76.');
@@ -39,6 +41,10 @@ final readonly class StatutoryRequirement
 
         if ($jurisdiction === '' || !Capability::jurisdiction($jurisdiction) || !Capability::entity($entity) || trim($summary) === '') {
             throw new InvalidCapabilityException("{$id}: a jurisdiction and a summary are required.");
+        }
+
+        if ($language !== '' && preg_match('/^[a-z]{2,3}$/D', $language) !== 1) {
+            throw new InvalidCapabilityException("{$id}: a language is a lowercase ISO 639 code such as sk.");
         }
 
         foreach ([$checkedOn, $effectiveFrom, $effectiveUntil] as $date) {
