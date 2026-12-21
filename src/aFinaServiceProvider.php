@@ -338,6 +338,8 @@ class aFinaServiceProvider extends ServiceProvider
                 $app->make(Reconciliation\ReconciliationPoller::class), $app->make(Reconciliation\ReconciliationSources::class), $app->bound('translator') ? $app->make('translator') : null,
                 self::logger($app))));
         $this->app->singleton(DocumentQueries::class);
+        $this->app->singleton(Documents\Corrections\CorrectionQueries::class);
+        $this->app->singleton(Documents\Corrections\CorrectionLedger::class, static fn ($app) => new Documents\Corrections\CorrectionLedger($app->make(Documents\Corrections\CorrectionQueries::class)));
         $this->app->singleton(DocumentRegistry::class, static fn ($app) => new DocumentRegistry(
             $app->make(EventPublisher::class),
             DocumentRetention::fromSettings((array) $app['config']->get('cms.settings.' . self::NAME . '.documents', [])),

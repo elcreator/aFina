@@ -15,8 +15,9 @@ return new class extends Migration {
         $driver = Schema::getConnection()->getDriverName();
 
         if (!Schema::hasTable('afina_document_observation_marks')) {
-            // Content: the time of the latest reading of each field, its name as the subject. A state or a file: of the latest
-            // reading that matched what was issued, where no observation row says so.
+            // Content: the time of the latest reading of each field, its name as the subject, and under '' the latest time of
+            // content stored before fields had their own. A state or a file: of the latest reading that matched what was issued,
+            // where no observation row says so.
             Schema::create('afina_document_observation_marks', function (Blueprint $table) use ($driver) {
                 $table->unsignedBigInteger('document_id');
                 $table->string('aspect', 16);

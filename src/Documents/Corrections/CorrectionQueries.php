@@ -1,0 +1,461 @@
+<?php
+
+namespace Elcreator\aFina\Documents\Corrections;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\ObservationStore;
+use Elcreator\aFina\Documents\RecordedObservation;
+use Elcreator\aFina\Events\Timestamp;
+use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Reads the corrections of issued documents and where each document stands after them. What is left to correct counts
+ * reserved and issued corrections, and correcting documents recorded without one (an older package's credit note
+ * linked by `corrects`), from their own totals. What cannot be told stays unknown.
+ */
+final class CorrectionQueries
+{
+    private const RELATIONS = [Correction::CORRECTS, Correction::CANCELS, Correction::REPLACES];
+
+    public function __construct(private ?string $connection = null)
+    {
+    }
+
+    /** Where the document stands after its corrections; null when no such document is recorded. */
+    public function position(string $originalId): ?CorrectionPosition
+    {
+        $db = $this->db();
+        $original = $db->table('afina_documents')->where('uuid', $originalId)->first();
+
+        return $original === null ? null : $this->positionOf($db, $original);
+    }
+
+    public function find(string $correctionId): ?CorrectionRecord
+    {
+        $db = $this->db();
+        $row = $db->table('afina_document_corrections')->where('uuid', $correctionId)->first();
+
+        return $row === null ? null : $this->records($db, [$row])[0];
+    }
+
+    /** @internal for the ledger, under the original's lock */
+    public function positionOf(DbConnection $db, object $original): CorrectionPosition
+    {
+        $rows = $db->table('afina_document_corrections')->where('original_id', $original->id)->orderBy('id')->get()->all();
+        $records = $this->records($db, $rows);
+        $state = $this->state($db, $original, $records);
+        $currency = $original->currency === null ? null : (string) $original->currency;
+        $duties = [];
+
+        $cancelled = $db->table('afina_documents')->whereIn('uuid', array_filter(array_map(static fn (CorrectionRecord $r) => $r->documentId, $records)))
+            ->where('lifecycle', DocumentStatus::CANCELLED)->pluck('uuid')->all();
+
+        foreach ($records as $r) {
+            if ($r->status === CorrectionRecord::ISSUED && in_array($r->documentId, $cancelled, true)) {
+                // Still counted: whether the cancelled correction is in force again is for a person to tell.
+                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
+            }
+
+            if ($r->status === CorrectionRecord::PENDING) {
+                $duties[] = new CorrectionDuty(CorrectionDuty::ISSUE, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: $r->blockedCode);
+            } elseif ($r->outstandingMinor() > 0) {
+                $duties[] = new CorrectionDuty($r->netMinor < 0 ? CorrectionDuty::SETTLE : CorrectionDuty::PAY, $r->outstandingMinor(), $r->currency, $r->id, $r->documentId);
+            }
+        }
+
+        foreach ($state['unrecorded'] as [$documentId, $net]) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::RECORD, $net === null ? null : abs($net), $currency, documentId: $documentId);
+        }
+
+        foreach ($state['unknown'] as $documentId) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, documentId: $documentId, code: 'effect_unknown');
+        }
+
+        foreach ($state['followers'] as $externalId) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, code: 'followed_unrecorded', externalId: $externalId);
+        }
+
+        if (self::below($state)) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $state['total'] === null ? null : max(0, -$state['total']), $currency, code: 'over_corrected');
+        }
+
+        foreach ($this->unallocatedRefunds($db, $original) as $refund) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid']);
+        }
+
+        return new CorrectionPosition((string) $original->uuid, $currency, $state['original'], $state['total'], $state['buckets'], $state['lines'], $state['closed'],
+            $records, array_column($state['unrecorded'], 0), $duties);
+    }
+
+    /**
+     * What is left to correct, with a candidate correction counted when given.
+     *
+     * @internal for the ledger
+     * @param list<CorrectionRecord> $records
+     * @param array{0: list<CorrectionLine>, 1: ?int, 2: bool}|null $candidate lines, net and whether it cancels or replaces
+     * @param Correction|null $for the correction being recorded: its own document is not counted apart from it
+     * @return array{original: ?int, total: ?int, buckets: ?array, lines: array, closed: bool, unknown: list<string>, unrecorded: list<array{0: string, 1: ?int}>, followers: list<string>, originals: array<string, array{0: int, 1: int}>}
+     */
+    public function state(DbConnection $db, object $original, array $records, ?array $candidate = null, ?Correction $for = null): array
+    {
+        $totals = $original->totals === null ? null : json_decode((string) $original->totals, true);
+        $buckets = null;
+        $total = null;
+
+        if (is_array($totals)) {
+            $breakdown = $totals['vat_breakdown'] ?? [];
+            $buckets = $breakdown === [] ? null : self::buckets($breakdown, 1);
+            $total = $buckets !== null ? array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $buckets)) : self::amountOf($totals);
+        }
+
+        $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'unrecorded' => [],
+            'followers' => [], 'originals' => []];
+        $counted = array_values(array_filter($records, static fn (CorrectionRecord $r) => $r->status !== CorrectionRecord::ABANDONED));
+        $effects = array_map(static fn (CorrectionRecord $r) => [$r->lines, $r->netMinor, $r->relation !== Correction::CORRECTS], $counted);
+
+        if ($candidate !== null) {
+            $effects[] = $candidate;
+        }
+
+        // A line is checked from the first time its original amounts were told.
+        foreach (array_merge([], ...array_map(static fn (array $e) => $e[0], $effects)) as $line) {
+            if ($line->lineKey !== null && $line->originalBaseMinor !== null) {
+                $state['originals'][$line->lineKey . '|' . $line->treatment()] ??= [$line->originalBaseMinor, $line->originalVatMinor];
+                $state['lines'][$line->lineKey . '|' . $line->treatment()] ??= ['line_key' => $line->lineKey, 'rate' => $line->rate, 'category' => $line->category,
+                    'base_minor' => $line->originalBaseMinor, 'vat_minor' => $line->originalVatMinor];
+            }
+        }
+
+        foreach ($this->unrecordedDocuments($db, $original, $counted, $for) as [$documentId, $effect]) {
+            if ($effect === null) {
+                $state['unknown'][] = $documentId;
+                $state['total'] = null;
+                $state['buckets'] = null;
+                continue;
+            }
+
+            $state['unrecorded'][] = [$documentId, $effect[1]];
+            $effects[] = $effect;
+        }
+
+        foreach ($effects as [$lines, $net, $closes]) {
+            self::apply($state, $lines, $net, $closes);
+        }
+
+        // A document the service shows as following the original, that aFina holds neither as a document nor as a correction.
+        $state['followers'] = $this->unrecordedFollowers($db, $original, $counted, $for);
+
+        // Applied in any order, an effect that cannot be told stays unknown: a cancellation or replacement does not settle it.
+        if ($state['unknown'] !== [] || $state['followers'] !== []) {
+            $state['total'] = null;
+            $state['buckets'] = null;
+        }
+
+        return $state;
+    }
+
+    /** Whether a known remaining amount is below zero. */
+    public static function below(array $state): bool
+    {
+        $negative = static fn (array $b) => $b['base_minor'] < 0 || $b['vat_minor'] < 0;
+
+        return ($state['total'] !== null && $state['total'] < 0) || array_filter($state['buckets'] ?? [], $negative) !== []
+            || array_filter($state['lines'], $negative) !== [];
+    }
+
+    /**
+     * @param list<CorrectionLine> $lines
+     */
+    private static function apply(array &$state, array $lines, ?int $net, bool $closes): void
+    {
+        if ($lines === [] && $net !== 0 && !$closes) {
+            // Only a total: what it did per tax treatment is not known.
+            $state['buckets'] = null;
+        }
+
+        foreach ($lines as $line) {
+            $key = $line->treatment();
+
+            if ($state['buckets'] !== null) {
+                $state['buckets'][$key] ??= ['rate' => $line->rate, 'category' => $line->category, 'base_minor' => 0, 'vat_minor' => 0];
+                $state['buckets'][$key]['base_minor'] += $line->baseDeltaMinor;
+                $state['buckets'][$key]['vat_minor'] += $line->vatDeltaMinor;
+            }
+
+            if ($line->lineKey !== null && isset($state['lines'][$line->lineKey . '|' . $key])) {
+                $state['lines'][$line->lineKey . '|' . $key]['base_minor'] += $line->baseDeltaMinor;
+                $state['lines'][$line->lineKey . '|' . $key]['vat_minor'] += $line->vatDeltaMinor;
+            }
+        }
+
+        $state['total'] = $state['total'] === null || $net === null ? null : $state['total'] + $net;
+
+        if ($closes) {
+            // Cancelled or replaced: nothing is left, whatever was known.
+            $state['closed'] = true;
+            $state['total'] = 0;
+            $state['buckets'] = array_map(static fn (array $b) => ['base_minor' => 0, 'vat_minor' => 0] + $b, $state['buckets'] ?? []);
+            $state['lines'] = array_map(static fn (array $b) => ['base_minor' => 0, 'vat_minor' => 0] + $b, $state['lines']);
+        }
+    }
+
+    /**
+     * Issued documents that correct, cancel or replace the original and have no correction here, with what they did:
+     * [lines, net, closes], or null when that cannot be told.
+     *
+     * @param list<CorrectionRecord> $records
+     * @return list<array{0: string, 1: ?array}>
+     */
+    private function unrecordedDocuments(DbConnection $db, object $original, array $records, ?Correction $for = null): array
+    {
+        $rows = $db->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')
+            ->where('l.type', DocumentLink::DOCUMENT)->whereIn('l.relation', self::RELATIONS)->where('l.target_id', $original->uuid)
+            ->where('d.lifecycle', DocumentStatus::ISSUED)->orderBy('d.id')
+            ->get(['d.uuid', 'd.provider', 'd.external_id', 'd.kind', 'd.currency', 'd.totals', 'l.relation'])->all();
+        $held = array_filter([...array_map(static fn (CorrectionRecord $r) => $r->documentId, $records), $for?->documentId]);
+        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->source . "\n" . $r->key, $records), ...($for === null ? [] : [$for->source . "\n" . $for->key])];
+        $found = [];
+
+        foreach ($rows as $row) {
+            if (isset($found[$row->uuid]) || in_array($row->uuid, $held, true) || in_array($row->provider . "\n" . $row->external_id, $keys, true)) {
+                continue;
+            }
+
+            $found[$row->uuid] = [(string) $row->uuid, $this->effectOf($db, $row, $original)];
+        }
+
+        return array_values($found);
+    }
+
+    /**
+     * External ids of documents seen following the original in its service (DocumentRegistry::observe()) that are neither
+     * recorded as linked to it nor reported as a correction under that key.
+     *
+     * @param list<CorrectionRecord> $records
+     * @return list<string>
+     */
+    private function unrecordedFollowers(DbConnection $db, object $original, array $records, ?Correction $for): array
+    {
+        if (!$db->getSchemaBuilder()->hasTable('afina_document_observations')) {
+            return [];
+        }
+
+        $followers = array_filter(ObservationStore::forDocuments($db, [(int) $original->id])[(int) $original->id] ?? [],
+            static fn (RecordedObservation $o) => $o->kind === RecordedObservation::FOLLOWED);
+        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->key, $records), ...($for === null ? [] : [$for->key])];
+        $linked = $db->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')
+            ->where('l.type', DocumentLink::DOCUMENT)->where('l.target_id', $original->uuid)->get(['d.uuid', 'd.external_id'])->all();
+        $open = [];
+
+        foreach ($followers as $o) {
+            $externalId = (string) $o->data['external_id'];
+
+            if (!in_array($externalId, $keys, true) && !in_array($externalId, array_column($linked, 'external_id'), true)
+                && !in_array($o->data['document_id'] ?? null, array_column($linked, 'uuid'), true)) {
+                $open[$externalId] = $externalId;
+            }
+        }
+
+        return array_values($open);
+    }
+
+    /**
+     * What a correcting document did, from its own totals: [lines, net, closes], or null when that cannot be told.
+     *
+     * @internal for the ledger
+     */
+    public function effectOf(DbConnection $db, object $doc, object $original): ?array
+    {
+        if ($doc->relation !== Correction::CORRECTS) {
+            return [[], null, true];
+        }
+
+        // A credit note of several documents does not tell how much it took from each.
+        $targets = $db->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')->where('d.uuid', $doc->uuid)
+            ->where('l.type', DocumentLink::DOCUMENT)->where('l.relation', Correction::CORRECTS)->distinct()->count('l.target_id');
+
+        if ($targets > 1) {
+            return null;
+        }
+
+        $totals = $doc->totals === null ? null : json_decode((string) $doc->totals, true);
+
+        if ($doc->kind !== LegalDocument::CREDIT_NOTE || !is_array($totals) || $doc->currency !== $original->currency) {
+            return null;
+        }
+
+        $breakdown = $totals['vat_breakdown'] ?? [];
+
+        if ($breakdown !== []) {
+            $lines = array_map(static fn (array $b) => new CorrectionLine($b['rate'], -$b['base_minor'], -$b['vat_minor'], $b['category']), self::buckets($breakdown, 1));
+
+            return [array_values($lines), -array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $breakdown)), false];
+        }
+
+        return [[], -self::amountOf($totals), false];
+    }
+
+    /** Tax base and VAT together, else the gross, else the amount payable: one measure for originals and credit notes. */
+    private static function amountOf(array $totals): int
+    {
+        return match (true) {
+            isset($totals['tax_base'], $totals['vat']) => $totals['tax_base']['amount_minor'] + $totals['vat']['amount_minor'],
+            isset($totals['gross']) => $totals['gross']['amount_minor'],
+            default => $totals['total']['amount_minor'],
+        };
+    }
+
+    /** @return array<string, array{rate: string, category: ?string, base_minor: int, vat_minor: int}> */
+    private static function buckets(array $breakdown, int $sign): array
+    {
+        $buckets = [];
+
+        foreach ($breakdown as $b) {
+            $key = CorrectionLine::treatmentOf($b['rate'], $b['category'] ?? null);
+            $buckets[$key] ??= ['rate' => $b['rate'], 'category' => $b['category'] ?? null, 'base_minor' => 0, 'vat_minor' => 0];
+            $buckets[$key]['base_minor'] += $sign * $b['base_minor'];
+            $buckets[$key]['vat_minor'] += $sign * $b['vat_minor'];
+        }
+
+        return $buckets;
+    }
+
+    /**
+     * Confirmed refunds of the original's payments (linked to it, or of its orders) that no correction accounts for.
+     *
+     * @return list<array{uuid: string, open: int, currency: string}>
+     */
+    private function unallocatedRefunds(DbConnection $db, object $original): array
+    {
+        if (!$db->getSchemaBuilder()->hasTable('afina_refunds')) {
+            return [];
+        }
+
+        $refunds = $db->table('afina_refunds')->whereIn('payment_id', $this->relatedPayments($db, $original))->where('status', 'confirmed')->orderBy('id')
+            ->get(['uuid', 'amount_minor', 'currency'])->all();
+        $allocated = $refunds === [] ? [] : $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)
+            ->whereIn('ref', array_column($refunds, 'uuid'))->groupBy('ref')->selectRaw('ref, sum(amount_minor) as total')->pluck('total', 'ref')->all();
+        $open = [];
+
+        foreach ($refunds as $r) {
+            $left = (int) $r->amount_minor - (int) ($allocated[$r->uuid] ?? 0);
+
+            if ($left > 0) {
+                $open[] = ['uuid' => (string) $r->uuid, 'open' => $left, 'currency' => (string) $r->currency];
+            }
+        }
+
+        return $open;
+    }
+
+    /**
+     * Ids of aFina payments linked to the original or made for one of its orders.
+     *
+     * @internal for the ledger
+     * @return list<int>
+     */
+    public function relatedPayments(DbConnection $db, object $original): array
+    {
+        if (!$db->getSchemaBuilder()->hasTable('afina_payments')) {
+            return [];
+        }
+
+        $links = $db->table('afina_document_links')->where('document_id', $original->id)->whereIn('type', [DocumentLink::ORDER, DocumentLink::PAYMENT])->get()->all();
+        $uuids = array_map(static fn (object $l) => $l->target_id, array_filter($links, static fn (object $l) => $l->type === DocumentLink::PAYMENT && $l->relation !== 'refund'));
+        $orders = array_filter($links, static fn (object $l) => $l->type === DocumentLink::ORDER);
+
+        if ($uuids === [] && $orders === []) {
+            return [];
+        }
+
+        return $db->table('afina_payments')->where('environment', $original->environment)
+            ->where(static function ($q) use ($uuids, $orders) {
+                $q->whereIn('uuid', array_values($uuids));
+
+                foreach ($orders as $o) {
+                    $q->orWhere(static fn ($w) => $w->where('commerce_source', $o->source)->where('order_local_type', $o->local_type)->where('order_local_id', $o->target_id));
+                }
+            })->pluck('id')->map(static fn ($id) => (int) $id)->all();
+    }
+
+    /**
+     * @internal for the ledger
+     * @param list<object> $rows
+     * @return list<CorrectionRecord>
+     */
+    public function records(DbConnection $db, array $rows): array
+    {
+        if ($rows === []) {
+            return [];
+        }
+
+        $ids = array_map(static fn (object $r) => (int) $r->id, $rows);
+        $docs = $db->table('afina_documents')->whereIn('id', array_filter([...array_column($rows, 'original_id'), ...array_column($rows, 'document_id')]))
+            ->pluck('uuid', 'id')->all();
+        $lines = [];
+
+        foreach ($db->table('afina_document_correction_lines')->whereIn('correction_id', $ids)->orderBy('id')->get() as $l) {
+            $lines[(int) $l->correction_id][] = CorrectionLine::fromRow($l);
+        }
+
+        $settlements = [];
+        $hasRefunds = $db->getSchemaBuilder()->hasTable('afina_refunds');
+
+        foreach ($db->table('afina_document_correction_settlements')->whereIn('correction_id', $ids)->orderBy('id')->get() as $s) {
+            $status = SettlementRecord::SETTLED;
+
+            if ($s->kind === Settlement::REFUND) {
+                $refund = $hasRefunds ? $db->table('afina_refunds')->where('uuid', $s->ref)->value('status') : null;
+                $status = match ($refund) {
+                    'confirmed' => SettlementRecord::SETTLED,
+                    'failed' => SettlementRecord::VOID,
+                    default => SettlementRecord::PENDING,
+                };
+            }
+
+            $settlements[(int) $s->correction_id][] = new SettlementRecord((string) $s->uuid, (string) $s->kind, (string) $s->ref, (int) $s->amount_minor,
+                (string) $s->currency, $status, self::day($s->settled_on), $s->evidence, $s->actor, (string) self::time($s->created_at));
+        }
+
+        return array_map(static fn (object $r) => new CorrectionRecord(
+            (string) $r->uuid,
+            (string) $docs[$r->original_id],
+            $r->document_id === null ? null : (string) $docs[$r->document_id],
+            (string) $r->source,
+            (string) $r->correction_key,
+            (string) $r->relation,
+            (string) $r->direction,
+            (string) $r->currency,
+            (int) $r->net_minor,
+            (string) $r->status,
+            (string) $r->route,
+            $r->blocked_code,
+            self::day($r->issued_on),
+            $r->evidence,
+            $r->actor,
+            $r->reason_code,
+            (string) self::time($r->status_at),
+            $lines[(int) $r->id] ?? [],
+            $settlements[(int) $r->id] ?? [],
+        ), $rows);
+    }
+
+    private static function day(mixed $value): ?string
+    {
+        return $value === null ? null : substr((string) $value, 0, 10);
+    }
+
+    private static function time(mixed $value): ?string
+    {
+        return $value === null ? null : Timestamp::format(Carbon::parse((string) $value, 'UTC'));
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection($this->connection);
+    }
+}

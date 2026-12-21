@@ -1,0 +1,590 @@
+<?php
+
+require_once __DIR__ . '/../documents.php';
+
+use Carbon\Carbon;
+use Elcreator\aFina\Documents\Corrections\Correction;
+use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
+use Elcreator\aFina\Documents\Corrections\CorrectionException;
+use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
+use Elcreator\aFina\Documents\Corrections\CorrectionLine;
+use Elcreator\aFina\Documents\Corrections\CorrectionPosition;
+use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
+use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFina\Documents\Corrections\Settlement;
+use Elcreator\aFina\Documents\Corrections\SettlementRecord;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentObservation;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\ObservedBy;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Events\Money;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+beforeEach(function () {
+    afinaDocumentsBoot();
+    $this->invoice = afinaDocRegistry()->record(afinaDocInvoice())->document->id;
+    $this->ledger = new CorrectionLedger();
+    $this->position = fn (): CorrectionPosition => (new CorrectionQueries())->position($this->invoice);
+    $this->duties = fn (): array => array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor], ($this->position)()->duties);
+    $this->credit = fn (string $key, int $base, int $vat, mixed ...$more): Correction => new Correction($this->invoice, 'efaktura', $key, 'EUR',
+        [new CorrectionLine('23', -$base, -$vat, 'S')], ...$more);
+    $this->payment = afinaCorrectionPayment();
+    // Money only moves through Finance: the ledger never writes there.
+    $this->money = static fn (): array => array_map(static fn (string $t) => DB::table($t)->count(), ['afina_refunds', 'afina_refund_requests', 'afina_operations']);
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+/** A captured payment of order 42 (the invoice's order), recorded the way Finance keeps it. */
+function afinaCorrectionPayment(string $order = '42'): int
+{
+    $uuid = (string) Str::uuid();
+
+    return DB::table('afina_payments')->insertGetId([
+        'uuid' => $uuid, 'connection_id' => (string) Str::uuid(), 'provider' => 'mock', 'environment' => 'test',
+        'commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => $order, 'context' => '{}',
+        'amount_minor' => 12300, 'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured', 'captured_minor' => 12300,
+        'create_operation_key' => 'checkout:' . $uuid, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+    ]);
+}
+
+/** A refund of the payment as Finance records it; returns its uuid. */
+function afinaCorrectionRefund(int $paymentId, int $amount, string $status = 'confirmed'): string
+{
+    $uuid = (string) Str::uuid();
+    DB::table('afina_refunds')->insert([
+        'uuid' => $uuid, 'payment_id' => $paymentId, 'parent_fact_id' => (string) Str::uuid(), 'amount_minor' => $amount, 'currency' => 'EUR',
+        'status' => $status, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
+    ]);
+
+    return $uuid;
+}
+
+/** A credit note of the invoice as the issuing package records it. */
+function afinaCreditNote(string $invoiceId, string $externalId, int $base, int $vat, string $relation = 'corrects', mixed ...$override): string
+{
+    return afinaDocRegistry()->record(afinaDocInvoice(...$override + [
+        'kind' => LegalDocument::CREDIT_NOTE, 'externalId' => $externalId, 'series' => 'DB', 'number' => 'DB-' . $externalId,
+        'totals' => new DocumentTotals(new Money($base + $vat, 'EUR'), new Money($base, 'EUR'), new Money($vat, 'EUR'),
+            [['rate' => '23', 'base_minor' => $base, 'vat_minor' => $vat, 'category' => 'S']]),
+        'links' => [DocumentLink::order('scommerce', '42'), DocumentLink::document($invoiceId, $relation)],
+    ]))->document->id;
+}
+
+function afinaCorrectionRefused(Closure $call): string
+{
+    try {
+        $call();
+    } catch (CorrectionException $e) {
+        return $e->reason;
+    }
+
+    return 'accepted';
+}
+
+it('takes money returned first, then the credit note that accounts for it', function () {
+    $money = ($this->money)();
+    $refund = afinaCorrectionRefund($this->payment, 4920);
+    $money[0]++;
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::CORRECT, 4920]])
+        ->and(($this->position)()->duties[0]->refundId)->toBe($refund);
+
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 4000, 920);
+    // Its lines come from the credit note's own VAT breakdown.
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note, issuedOn: '2027-01-20'));
+
+    expect([$credit->direction, $credit->netMinor, $credit->status, $credit->documentId])->toBe([CorrectionRecord::CREDIT, -4920, CorrectionRecord::ISSUED, $note])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 4920], [CorrectionDuty::CORRECT, 4920]]);
+
+    $settled = $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 4920, 'EUR', '2027-01-19'));
+    $position = ($this->position)();
+
+    expect($settled->status)->toBe(SettlementRecord::SETTLED)
+        ->and($position->duties)->toBe([])
+        ->and([$position->originalMinor, $position->remainingMinor, $position->remaining['23|S']['base_minor'], $position->remaining['23|S']['vat_minor']])
+        ->toBe([12300, 7380, 6000, 1380])
+        ->and($position->documents)->toBe([])
+        ->and(($this->money)())->toBe($money);
+});
+
+it('never returns money for a credit note, and tracks the refund made for it later', function () {
+    $money = ($this->money)();
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]])
+        ->and(($this->money)())->toBe($money)
+        ->and(DB::table('afina_events')->where('event_type', 'like', 'Refund%')->count())->toBe(0);
+
+    // The manager refunds through Finance; the refund is pending at the provider.
+    $refund = afinaCorrectionRefund($this->payment, 2460, 'pending');
+    $settled = $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 2460, 'EUR'));
+
+    expect($settled->status)->toBe(SettlementRecord::PENDING)
+        ->and(($this->duties)())->toBe([]);
+
+    // It failed: nothing went back, the credit is owed again, and the refund cannot settle anything else.
+    DB::table('afina_refunds')->where('uuid', $refund)->update(['status' => 'failed']);
+
+    expect(($this->position)()->corrections[0]->settlements[0]->status)->toBe(SettlementRecord::VOID)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 2460, 'failed'), 2460, 'EUR'))))
+        ->toBe('refund_failed');
+
+    $again = afinaCorrectionRefund($this->payment, 2460);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $again, 2460, 'EUR'));
+
+    expect(($this->duties)())->toBe([]);
+});
+
+it('settles a credit without money: kept for the customer or applied to another invoice', function () {
+    $money = ($this->money)();
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+
+    // Not the credited invoice itself.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $this->invoice, 1, 'EUR'))))->toBe('offset_unknown');
+
+    $this->ledger->settle($credit->id, new Settlement(Settlement::RETAINED, 'balance-42', 1000, 'EUR', actor: 'manager:7'));
+    $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $other, 1460, 'EUR'));
+
+    expect(($this->duties)())->toBe([])
+        ->and(array_map(static fn (SettlementRecord $s) => [$s->kind, $s->status], ($this->position)()->corrections[0]->settlements))
+        ->toBe([[Settlement::RETAINED, SettlementRecord::SETTLED], [Settlement::OFFSET, SettlementRecord::SETTLED]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::RETAINED, 'balance-43', 1, 'EUR'))))->toBe('exceeds_settleable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::PAYMENT, 'p-1', 1, 'EUR'))))->toBe('wrong_settlement')
+        ->and(($this->money)())->toBe($money);
+});
+
+it('keeps two equal partial refunds and two equal credit notes apart, and never credits more than was issued', function () {
+    [$a, $b] = [afinaCorrectionRefund($this->payment, 2460), afinaCorrectionRefund($this->payment, 2460)];
+    $first = $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 2000, 460));
+
+    $one = $this->ledger->settle($first->id, new Settlement(Settlement::REFUND, $a, 2460, 'EUR'));
+
+    expect($this->ledger->settle($first->id, new Settlement(Settlement::REFUND, $a, 2460, 'EUR'))->id)->toBe($one->id)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($first->id, new Settlement(Settlement::REFUND, $a, 2000, 'EUR'))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $a, 2460, 'EUR'))))->toBe('refund_exhausted')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($first->id, new Settlement(Settlement::REFUND, $b, 2460, 'EUR'))))->toBe('exceeds_settleable');
+
+    $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $b, 2460, 'EUR'));
+
+    // Reporting a credit note again changes nothing; other content under its key is refused.
+    expect($this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))->id)->toBe($first->id)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 400))))->toBe('conflict');
+
+    foreach (['ef-cn-3', 'ef-cn-4', 'ef-cn-5'] as $key) {
+        $this->ledger->record(($this->credit)($key, 2000, 460));
+    }
+
+    $position = ($this->position)();
+
+    expect([$position->remainingMinor, $position->remaining['23|S']['base_minor'], $position->remaining['23|S']['vat_minor']])->toBe([0, 0, 0])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-6', 1, 0))))->toBe('exceeds_correctable')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460], [CorrectionDuty::SETTLE, 2460], [CorrectionDuty::SETTLE, 2460]]);
+});
+
+it('checks a tax-only correction per tax treatment and settles nothing for it', function () {
+    // Half the invoice moves from 23 % to an exempt treatment; what is owed stays the same.
+    $moved = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR',
+        [new CorrectionLine('23', -5000, -1150, 'S'), new CorrectionLine('0', 6150, 0, 'E')], reasonCode: 'tax_treatment'));
+    $position = ($this->position)();
+
+    expect([$moved->direction, $moved->netMinor])->toBe([CorrectionRecord::RECLASSIFICATION, 0])
+        ->and($position->remainingMinor)->toBe(12300)
+        ->and([$position->remaining['23|S']['base_minor'], $position->remaining['0|E']['base_minor']])->toBe([5000, 6150])
+        ->and(($this->duties)())->toBe([])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($moved->id, new Settlement(Settlement::RETAINED, 'x', 1, 'EUR'))))->toBe('nothing_to_settle')
+        // Less is left at 23 % than the total suggests.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 6000, 1380))))->toBe('exceeds_correctable')
+        // A reclassification cannot move more than a treatment has.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-3', 'EUR',
+            [new CorrectionLine('23', -5001, 0, 'S'), new CorrectionLine('0', 5001, 0, 'E')]))))->toBe('exceeds_correctable');
+
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-4', 'EUR', [new CorrectionLine('0', -6150, 0, 'E')]));
+
+    expect(($this->position)()->remainingMinor)->toBe(6150);
+});
+
+it('refuses a tax-only correction it cannot check, and takes one on a document with only a total', function () {
+    $bare = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7790', number: 'FA-2027-0090',
+        totals: new DocumentTotals(new Money(12300, 'EUR'))))->document->id;
+    $move = new Correction($bare, 'efaktura', 'ef-cn-1', 'EUR', [new CorrectionLine('23', -5000, -1150, 'S'), new CorrectionLine('0', 6150, 0, 'E')]);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record($move)))->toBe('remaining_unknown');
+
+    $this->ledger->record(new Correction($bare, 'efaktura', 'ef-cn-2', 'EUR', [new CorrectionLine('23', -10000, -2300, 'S')]));
+
+    expect((new CorrectionQueries())->position($bare)->remainingMinor)->toBe(0)
+        ->and((new CorrectionQueries())->position($bare)->remaining)->toBeNull()
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($bare, 'efaktura', 'ef-cn-3', 'EUR', [new CorrectionLine('23', -1, 0, 'S')]))))
+        ->toBe('exceeds_correctable');
+});
+
+it('raises what is owed with a debit adjustment, settled by a payment', function () {
+    $debit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-dn-1', 'EUR', [new CorrectionLine('23', 1000, 230, 'S')], reasonCode: 'price'));
+
+    expect([$debit->direction, $debit->netMinor])->toBe([CorrectionRecord::DEBIT, 1230])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::PAY, 1230]])
+        ->and(($this->position)()->remainingMinor)->toBe(13530)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($debit->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 1230), 1230, 'EUR'))))
+        ->toBe('wrong_settlement');
+
+    $this->ledger->settle($debit->id, new Settlement(Settlement::PAYMENT, 'bank-2027-0007', 1230, 'EUR', '2027-01-25'));
+    $this->ledger->record(($this->credit)('ef-cn-1', 11000, 2530));
+
+    expect(($this->position)()->remainingMinor)->toBe(0)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 1, 0))))->toBe('exceeds_correctable');
+});
+
+it('lets only one of two workers credit what is left', function () {
+    $first = ($this->credit)('ef-cn-1', 8000, 1840);
+    $second = ($this->credit)('ef-cn-2', 8000, 1840);
+    $raced = false;
+    $results = [];
+
+    // The second worker runs completely between the first one's start and its lock of the original.
+    // On SQLite it runs inside the first one's transaction, which the refusal rolls back: what it saw is counted in the listener.
+    DB::listen(function ($query) use (&$raced, &$results, $second) {
+        if (!$raced && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select * from afina_documents where uuid')) {
+            $raced = true;
+            $results['second'] = $this->ledger->reserve($second);
+            $results['rows'] = DB::table('afina_document_corrections')->count();
+        }
+    });
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->reserve($first)))->toBe('exceeds_correctable')
+        ->and($raced)->toBeTrue()
+        ->and($results['second']->status)->toBe(CorrectionRecord::PENDING)
+        ->and($results['rows'])->toBe(1);
+});
+
+it('reports the same correction from two workers once', function () {
+    $credit = ($this->credit)('ef-cn-1', 2000, 460);
+    $raced = false;
+    $results = [];
+
+    DB::listen(function ($query) use (&$raced, &$results, $credit) {
+        if (!$raced && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select * from afina_documents where uuid')) {
+            $raced = true;
+            $results['second'] = $this->ledger->record($credit);
+        }
+    });
+
+    expect($this->ledger->record($credit)->id)->toBe($results['second']->id)
+        ->and(DB::table('afina_document_corrections')->count())->toBe(1)
+        ->and(DB::table('afina_document_correction_lines')->count())->toBe(1);
+});
+
+it('reserves before issuing, and takes the external route when the issuer API cannot issue it', function () {
+    $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460));
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]])
+        ->and(($this->position)()->remainingMinor)->toBe(9840);
+
+    $blocked = $this->ledger->block($reserved->id, 'second_correction_unsupported');
+
+    expect([$blocked->status, ($this->position)()->duties[0]->code])->toBe([CorrectionRecord::PENDING, 'second_correction_unsupported'])
+        // The outside route needs its proof and who took it.
+        ->and(fn () => ($this->credit)('ef-cn-1', 2000, 460, route: Correction::EXTERNAL))->toThrow(InvalidArgumentException::class);
+
+    $issued = $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460, route: Correction::EXTERNAL, evidence: 'DB-2027-0007', actor: 'manager:7', issuedOn: '2027-01-21'));
+
+    expect([$issued->id, $issued->status, $issued->route, $issued->blockedCode, $issued->evidence, $issued->actor, $issued->issuedOn])
+        ->toBe([$reserved->id, CorrectionRecord::ISSUED, Correction::EXTERNAL, null, 'DB-2027-0007', 'manager:7', '2027-01-21'])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->abandon($issued->id, 'withdrawn')))->toBe('not_pending')
+        // Issued stays issued when a late reservation of the same key comes in.
+        ->and($this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460))->status)->toBe(CorrectionRecord::ISSUED);
+
+    $dropped = $this->ledger->reserve(($this->credit)('ef-cn-2', 8000, 1840));
+    $this->ledger->abandon($dropped->id, 'issuer_refused');
+
+    expect(($this->position)()->remainingMinor)->toBe(9840)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 8000, 1840))))->toBe('not_pending');
+});
+
+it('counts a credit note an older package recorded without a correction, and looks at one it cannot read', function () {
+    afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
+    $position = ($this->position)();
+
+    expect([$position->remainingMinor, $position->remaining['23|S']['base_minor']])->toBe([9840, 8000])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::RECORD, 2460]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 8001, 0))))->toBe('exceeds_correctable');
+
+    // Recorded later under the document's own id: counted once.
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR'));
+
+    expect(($this->position)()->remainingMinor)->toBe(9840)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]]);
+
+    // A correcting invoice says nothing of its direction.
+    afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7799', number: 'FA-2027-0099',
+        links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'corrects')]));
+    $position = ($this->position)();
+
+    expect([$position->remainingMinor, $position->remaining])->toBe([null, null])
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->code], $position->duties(CorrectionDuty::REVIEW)))->toBe([[CorrectionDuty::REVIEW, 'effect_unknown']])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 1, 0))))->toBe('remaining_unknown')
+        ->and($this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-dn-1', 'EUR', [new CorrectionLine('23', 100, 23, 'S')]))->direction)
+        ->toBe(CorrectionRecord::DEBIT);
+});
+
+it('cancels everything left, and nothing more', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $storno = afinaCreditNote($this->invoice, 'ef-st-1', 8000, 1840, 'cancels');
+    $cancel = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-1', 'EUR', relation: Correction::CANCELS, documentId: $storno));
+    $position = ($this->position)();
+
+    expect([$cancel->netMinor, count($cancel->lines), $cancel->lines[0]->baseDeltaMinor])->toBe([-9840, 1, -8000])
+        ->and([$position->closed, $position->remainingMinor])->toBe([true, 0])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-2', 'EUR', relation: Correction::CANCELS))))
+        ->toBe('exceeds_correctable');
+});
+
+it('keeps what is left unknown when a document of unknown effect stands beside a cancellation', function () {
+    // A correcting invoice says nothing of its direction.
+    $unknown = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7799', number: 'FA-2027-0099',
+        links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'corrects')]))->document->id;
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-1', 'EUR', [new CorrectionLine('23', -10000, -2300, 'S')], relation: Correction::CANCELS));
+    $position = ($this->position)();
+
+    expect([$position->closed, $position->remainingMinor, $position->remaining])->toBe([true, null, null])
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->code, $d->documentId], $position->duties(CorrectionDuty::REVIEW)))->toBe([['effect_unknown', $unknown]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 1, 0))))->toBe('remaining_unknown')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-2', 'EUR', relation: Correction::CANCELS))))
+        ->toBe('exceeds_correctable');
+
+    // Once the unknown document is out of force, nothing is left.
+    afinaDocRegistry()->transition($unknown, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $position = ($this->position)();
+
+    expect([$position->closed, $position->remainingMinor, $position->duties(CorrectionDuty::REVIEW)])->toBe([true, 0, []]);
+});
+
+it('checks the lines given for a cancellation against what is left, and closes a document once', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $cancel = fn (string $key, int $base, int $vat, string $relation = Correction::CANCELS): Correction => new Correction($this->invoice, 'efaktura', $key, 'EUR', [new CorrectionLine('23', -$base, -$vat, 'S')], relation: $relation);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-st-1', 8001, 1840))))->toBe('exceeds_correctable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-rp-1', 8000, 1841, Correction::REPLACES))))->toBe('exceeds_correctable')
+        ->and($this->ledger->record($cancel('ef-st-2', 8000, 1840))->netMinor)->toBe(-9840)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-st-3', 1, 0))))->toBe('exceeds_correctable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-rp-2', 1, 0, Correction::REPLACES))))->toBe('exceeds_correctable')
+        ->and($this->ledger->record($cancel('ef-st-2', 8000, 1840))->netMinor)->toBe(-9840)
+        ->and(($this->position)()->remainingMinor)->toBe(0);
+});
+
+it('refuses lines given for a cancellation that leave part of the document open', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $lines = fn (int $base, int $vat): array => [new CorrectionLine('23', -$base, -$vat, 'S')];
+    $partial = fn (string $key, string $relation = Correction::CANCELS): Correction => new Correction($this->invoice, 'efaktura', $key, 'EUR', $lines(4000, 920), relation: $relation);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record($partial('ef-st-1'))))->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reserve($partial('ef-st-2'))))->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($partial('ef-rp-1', Correction::REPLACES))))->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-3', 'EUR', $lines(8000, 1839), relation: Correction::CANCELS))))
+        ->toBe('remaining_not_covered')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-4', 'EUR', [new CorrectionLine('23', 100, 23, 'S')], relation: Correction::CANCELS))))
+        ->toBe('remaining_not_covered')
+        ->and([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([false, 9840])
+        ->and($this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-st-5', 'EUR', $lines(8000, 1840), relation: Correction::CANCELS))->netMinor)->toBe(-9840)
+        ->and(($this->position)()->remainingMinor)->toBe(0);
+});
+
+it('checks each line whose original amounts the issuer told', function () {
+    $line = static fn (int $base, int $vat, ?int $original = 4000): CorrectionLine => new CorrectionLine('23', -$base, -$vat, 'S', 'line-2', $original, $original === null ? null : $original * 23 / 100);
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [$line(3000, 690)]));
+
+    expect(($this->position)()->lines['line-2|23|S'])->toMatchArray(['base_minor' => 1000, 'vat_minor' => 230])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', [$line(1001, 0)]))))->toBe('exceeds_correctable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-3', 'EUR', [$line(10, 2, 5000)]))))->toBe('line_mismatch');
+
+    // A line named without its original amounts is checked once they are known.
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-4', 'EUR', [$line(1000, 230, null)]));
+
+    expect(($this->position)()->lines['line-2|23|S'])->toMatchArray(['base_minor' => 0, 'vat_minor' => 0]);
+});
+
+it('refuses what does not belong to the original', function () {
+    $draft = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7791', number: null, lifecycle: DocumentStatus::DRAFT))->document->id;
+    $unlinked = afinaDocRegistry()->record(afinaDocInvoice(kind: LegalDocument::CREDIT_NOTE, externalId: 'ef-cn-9', number: 'DB-9', series: 'DB'))->document->id;
+    $foreign = afinaCreditNote($this->invoice, 'ef-cn-8', 100, 23, issuerId: '2020999999');
+    $other = afinaCorrectionRefund(afinaCorrectionPayment('77'), 100);
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 100, 23));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($draft, 'efaktura', 'x', 'EUR', [new CorrectionLine('23', -1, 0)]))))->toBe('original_not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction('nope', 'efaktura', 'x', 'EUR'))))->toBe('original_unknown')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'x', 'CZK', [new CorrectionLine('21', -1, 0)]))))->toBe('currency_mismatch')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-9', 'EUR', documentId: $unlinked))))->toBe('not_linked')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-8', 'EUR', documentId: $foreign))))->toBe('issuer_mismatch')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'y', 'EUR'))))->toBe('lines_required')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $other, 100, 'EUR'))))->toBe('refund_not_related')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, (string) Str::uuid(), 100, 'EUR'))))->toBe('refund_unknown')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle((string) Str::uuid(), new Settlement(Settlement::RETAINED, 'x', 1, 'EUR'))))->toBe('correction_unknown');
+});
+
+it('leaves the issued documents and their events as they were', function () {
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
+    // afina_events is keyed by event_id; the others by id.
+    $frozen = static fn (): array => array_map(static fn (string $t, string $key) => DB::table($t)->orderBy($key)->get()->map(static fn ($r) => (array) $r)->all(),
+        ['afina_documents', 'afina_document_links', 'afina_document_statuses', 'afina_events'], ['id', 'id', 'id', 'event_id']);
+    $before = $frozen();
+
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note));
+    $this->ledger->settle($credit->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-2027-0001', 2460, 'EUR', evidence: 'statement 2027-01'));
+    ($this->position)();
+
+    expect($frozen())->toBe($before);
+});
+
+it('gives packages one ledger from the service provider', function () {
+    $app = Illuminate\Container\Container::getInstance();
+    (new Elcreator\aFina\aFinaServiceProvider($app))->register();
+
+    expect($app->make(CorrectionLedger::class))->toBe($app->make(CorrectionLedger::class))
+        ->and($app->make(CorrectionQueries::class)->position($this->invoice)->remainingMinor)->toBe(12300);
+});
+
+it('refuses lines that differ from what the credit note says', function () {
+    $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460));
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 4000, 920);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460, documentId: $note))))->toBe('document_mismatch')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 2000, 460, documentId: $note))))->toBe('document_mismatch')
+        ->and($this->ledger->record(($this->credit)('ef-cn-2', 4000, 920, documentId: $note))->netMinor)->toBe(-4920)
+        ->and((new CorrectionQueries())->find($reserved->id)->status)->toBe(CorrectionRecord::PENDING);
+});
+
+it('cannot tell what is left while the service shows a correction aFina does not hold', function () {
+    afinaDocRegistry()->observe($this->invoice, DocumentObservation::followedBy(new ObservedBy('efaktura.poll', '2027-01-20T10:00:00.000Z'), 'corrects', 'ef-cn-77', 'DB-77'));
+    $position = ($this->position)();
+
+    expect($position->remainingMinor)->toBeNull()
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->code, $d->externalId], $position->duties))->toBe([['followed_unrecorded', 'ef-cn-77']])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 1, 0))))->toBe('remaining_unknown');
+
+    // A manager records it from the service, by the external route.
+    $this->ledger->record(new Correction($this->invoice, 'manager', 'ef-cn-77', 'EUR', [new CorrectionLine('23', -1000, -230, 'S')],
+        route: Correction::EXTERNAL, evidence: 'DB-77', actor: 'manager:7'));
+
+    expect(($this->position)()->remainingMinor)->toBe(11070)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1230]]);
+});
+
+it('keeps counting a correction whose credit note was cancelled later, for a person to look at', function () {
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $position = ($this->position)();
+
+    expect($position->remainingMinor)->toBe(9840)
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->code, $d->correctionId], $position->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 'correcting_document_cancelled', $credit->id], [CorrectionDuty::SETTLE, null, $credit->id]]);
+});
+
+it('issues a correction only with its correcting document issued, never a draft or a cancelled one', function () {
+    $draft = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460, number: null, lifecycle: DocumentStatus::DRAFT);
+    $cancelled = afinaCreditNote($this->invoice, 'ef-cn-2', 2000, 460);
+    afinaDocRegistry()->transition($cancelled, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $draft))))->toBe('document_not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))))->toBe('document_not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', documentId: $cancelled))))->toBe('document_not_issued')
+        ->and(DB::table('afina_document_corrections')->count())->toBe(0)
+        ->and(($this->position)()->remainingMinor)->toBe(12300);
+
+    // Reserved with the draft: held, but issued only once the draft is.
+    $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460, documentId: $draft));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))))->toBe('document_not_issued')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
+
+    afinaDocRegistry()->transition($draft, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::ISSUED, '2027-01-22T08:00:00.000Z'));
+
+    expect($this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))->status)->toBe(CorrectionRecord::ISSUED)
+        ->and($this->ledger->record(($this->credit)('ef-cn-1', 2000, 460))->id)->toBe($reserved->id)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]]);
+
+    // An issued correction is given a document later only when that one is issued.
+    $credit = $this->ledger->record(($this->credit)('ef-cn-3', 100, 23));
+    $late = afinaCreditNote($this->invoice, 'ef-cn-3', 100, 23, number: null, lifecycle: DocumentStatus::DRAFT);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 100, 23, documentId: $late))))->toBe('document_not_issued')
+        // Found by its key too: a person tells whether the draft is this correction.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 100, 23))))->toBe('document_not_issued')
+        ->and((new CorrectionQueries())->find($credit->id)->documentId)->toBeNull();
+});
+
+it('issues a correction reserved with a draft only at what the issued document says', function () {
+    $draft = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460, number: null, lifecycle: DocumentStatus::DRAFT);
+    $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $draft));
+    // The draft changes before it is issued.
+    afinaCreditNote($this->invoice, 'ef-cn-1', 3000, 690, number: null, lifecycle: DocumentStatus::DRAFT);
+    afinaDocRegistry()->transition($draft, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::ISSUED, '2027-01-22T08:00:00.000Z'));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR'))))->toBe('document_mismatch')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
+});
+
+it('keeps two credit notes of an older package that together exceed the invoice, and asks a person', function () {
+    afinaCreditNote($this->invoice, 'ef-cn-1', 8000, 1840);
+    afinaCreditNote($this->invoice, 'ef-cn-2', 4000, 920);
+    $position = ($this->position)();
+
+    expect([$position->remainingMinor, count($position->documents)])->toBe([-2460, 2])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::RECORD, 9840], [CorrectionDuty::RECORD, 4920], [CorrectionDuty::REVIEW, 2460]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 1, 0))))->toBe('exceeds_correctable');
+});
+
+it('replaces an invoice: everything left of it goes, the replacement is corrected on its own', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $new = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7800', number: 'FA-2027-0100',
+        links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'replaces')]))->document->id;
+    $replaced = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-7800', 'EUR', relation: Correction::REPLACES, documentId: $new));
+
+    expect([$replaced->relation, $replaced->netMinor, $replaced->documentId])->toBe([Correction::REPLACES, -9840, $new])
+        ->and([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([true, 0])
+        ->and((new CorrectionQueries())->position($new)->remainingMinor)->toBe(12300)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 1, 0))))->toBe('exceeds_correctable');
+});
+
+it('keeps one correcting document to one correction, and environments and currencies apart', function () {
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note));
+    $live = afinaDocRegistry()->record(afinaDocInvoice(environment: 'live', externalId: 'ef-9001', number: 'FA-2027-9001'))->document->id;
+    $czk = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-9002', number: 'FA-2027-9002', totals: new DocumentTotals(new Money(10000, 'CZK')),
+        links: [DocumentLink::order('scommerce', '43')]))->document->id;
+    $liveRefund = afinaCorrectionRefund(DB::table('afina_payments')->insertGetId(['environment' => 'live', 'uuid' => (string) Str::uuid(),
+        'create_operation_key' => 'checkout:live'] + (array) DB::table('afina_payments')->where('id', $this->payment)->first(['connection_id', 'provider', 'commerce_source',
+        'order_local_type', 'order_local_id', 'context', 'amount_minor', 'currency', 'ledger_kind', 'status', 'captured_minor', 'created_at', 'updated_at'])), 2460);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'other-key', 'EUR', documentId: $note))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $live, 100, 'EUR'))))->toBe('offset_unknown')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $czk, 100, 'EUR'))))->toBe('offset_unknown')
+        // A refund of the same order number in the live environment belongs to another order.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $liveRefund, 2460, 'EUR'))))->toBe('refund_not_related')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2460]]);
+});
+
+it('cannot tell what a credit note of several invoices took from each', function () {
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460, links: [DocumentLink::order('scommerce', '42'),
+        DocumentLink::document($this->invoice, 'corrects'), DocumentLink::document($other, 'corrects')]);
+
+    expect(($this->position)()->remainingMinor)->toBeNull()
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note))))->toBe('lines_required');
+
+    // Each original's share, as the issuer split it.
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [new CorrectionLine('23', -1500, -345, 'S')], documentId: $note));
+    $this->ledger->record(new Correction($other, 'efaktura', 'ef-cn-1', 'EUR', [new CorrectionLine('23', -500, -115, 'S')], documentId: $note));
+
+    expect([($this->position)()->remainingMinor, (new CorrectionQueries())->position($other)->remainingMinor])->toBe([10455, 11685]);
+});

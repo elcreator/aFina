@@ -1,0 +1,478 @@
+<?php
+
+namespace Elcreator\aFina\Documents\Corrections;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Where packages and managers record what corrections do to issued documents and how they were settled. Optional: a
+ * package that never calls it keeps working, and its correcting documents are still counted from their totals.
+ *
+ * A correction is checked under the original's row lock against what is left per tax treatment, per line whose
+ * original amounts are known, and in total, so two workers can never credit more than was issued between them. A
+ * package reserves a correction before asking the issuer (reserve()) and confirms it once issued (record()); one that
+ * cannot issue it says so (block()), and a manager then issues it outside and records it with the external route and
+ * its evidence. Nothing here moves money or asks for a refund: a refund is made, and a payment received, elsewhere and
+ * only named by a settlement.
+ *
+ * Each call is one transaction that starts by locking the original, so what it reads next is what other workers
+ * committed. Call it outside a transaction of your own that has read already: there, the database may show it older rows.
+ */
+final class CorrectionLedger
+{
+    private CorrectionQueries $queries;
+
+    public function __construct(?CorrectionQueries $queries = null, private ?string $connection = null)
+    {
+        $this->queries = $queries ?? new CorrectionQueries($connection);
+    }
+
+    /**
+     * Reserves a correction before the issuer is asked: `pending`, counted against what is left until issued or abandoned.
+     *
+     * @throws CorrectionException
+     */
+    public function reserve(Correction $correction): CorrectionRecord
+    {
+        return $this->write($correction, CorrectionRecord::PENDING);
+    }
+
+    /**
+     * Records an issued correction, or issues the reserved one of the same source and key.
+     *
+     * @throws CorrectionException
+     */
+    public function record(Correction $correction): CorrectionRecord
+    {
+        return $this->write($correction, CorrectionRecord::ISSUED);
+    }
+
+    /**
+     * The issuer cannot issue a reserved correction through its API (`second_correction_unsupported`, ...): it stays
+     * reserved, and its issue duty carries the code until someone issues it by the external route.
+     */
+    public function block(string $correctionId, string $code): CorrectionRecord
+    {
+        return $this->move($correctionId, $code, ['blocked_code' => $code]);
+    }
+
+    /** Takes back a reservation that will not be issued; what it held is free again. */
+    public function abandon(string $correctionId, string $reasonCode): CorrectionRecord
+    {
+        return $this->move($correctionId, $reasonCode, ['status' => CorrectionRecord::ABANDONED, 'reason_code' => $reasonCode]);
+    }
+
+    /**
+     * Names what settled part of an issued correction. The same kind and ref again with the same amount returns the
+     * stored settlement.
+     *
+     * @throws CorrectionException
+     */
+    public function settle(string $correctionId, Settlement $settlement): SettlementRecord
+    {
+        $originalId = $this->originalOf($correctionId);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $settlement, $originalId) {
+            [$original, $row] = $this->lockCorrection($db, $originalId, $correctionId);
+            $record = $this->queries->records($db, [$row])[0];
+            $refuse = static fn (string $reason, string $message) => new CorrectionException($reason, $message);
+            $stored = $db->table('afina_document_correction_settlements')->where('correction_id', $row->id)->where('kind', $settlement->kind)->where('ref', $settlement->ref)->first();
+
+            if ($stored !== null) {
+                if ((int) $stored->amount_minor !== $settlement->amountMinor || $stored->currency !== $settlement->currency) {
+                    throw $refuse('conflict', "Correction {$correctionId} already holds {$settlement->kind} {$settlement->ref} with another amount.");
+                }
+
+                return self::settlementOf($this->queries->records($db, [$row])[0], (string) $stored->uuid);
+            }
+
+            $allowed = match ($record->direction) {
+                CorrectionRecord::CREDIT => [Settlement::REFUND, Settlement::EXTERNAL_REFUND, Settlement::OFFSET, Settlement::RETAINED],
+                CorrectionRecord::DEBIT => [Settlement::PAYMENT, Settlement::OFFSET],
+                default => [],
+            };
+
+            match (true) {
+                $record->status !== CorrectionRecord::ISSUED => throw $refuse('not_issued', "Correction {$correctionId} is not issued."),
+                $allowed === [] => throw $refuse('nothing_to_settle', "Correction {$correctionId} changes no amount owed."),
+                !in_array($settlement->kind, $allowed, true) => throw $refuse('wrong_settlement', "A {$record->direction} is settled by " . implode(', ', $allowed) . '.'),
+                $settlement->currency !== $record->currency => throw $refuse('currency_mismatch', "Correction {$correctionId} is in {$record->currency}."),
+                $record->settledMinor() + $settlement->amountMinor > abs($record->netMinor) => throw $refuse('exceeds_settleable',
+                    "Correction {$correctionId} has " . (abs($record->netMinor) - $record->settledMinor()) . ' left to settle.'),
+                default => null,
+            };
+
+            if ($settlement->kind === Settlement::REFUND) {
+                $this->checkRefund($db, $original, $settlement);
+            }
+
+            $target = $settlement->kind === Settlement::OFFSET ? $db->table('afina_documents')->where('uuid', $settlement->ref)->first() : null;
+
+            if ($settlement->kind === Settlement::OFFSET && ($target === null || $target->uuid === $original->uuid || $target->environment !== $original->environment
+                || ($target->currency !== null && $target->currency !== $settlement->currency))) {
+                throw $refuse('offset_unknown', "An offset names another recorded document of the environment and currency: {$settlement->ref}.");
+            }
+
+            $uuid = (string) Str::uuid();
+            $db->table('afina_document_correction_settlements')->insert([
+                'uuid' => $uuid, 'correction_id' => $row->id, 'kind' => $settlement->kind, 'ref' => $settlement->ref, 'amount_minor' => $settlement->amountMinor,
+                'currency' => $settlement->currency, 'settled_on' => $settlement->settledOn, 'evidence' => $settlement->evidence, 'actor' => $settlement->actor,
+                'created_at' => self::now(),
+            ]);
+
+            return self::settlementOf($this->queries->records($db, [$row])[0], $uuid);
+        });
+    }
+
+    private function write(Correction $c, string $status): CorrectionRecord
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($c, $status) {
+            $original = $db->table('afina_documents')->where('uuid', $c->originalId)->lockForUpdate()->first()
+                ?? throw new CorrectionException('original_unknown', "No document {$c->originalId}.");
+            $document = $this->correctingDocument($db, $original, $c);
+            $existing = $db->table('afina_document_corrections')->where('original_id', $original->id)->where('source', $c->source)
+                ->where('correction_key', $c->key)->first();
+
+            if ($existing !== null) {
+                return $this->again($db, $existing, $c, $status, $document);
+            }
+
+            if ($status === CorrectionRecord::ISSUED) {
+                self::assertIssued($document);
+            }
+
+            $this->assertDocumentFree($db, $original, $document, null);
+
+            if ($original->lifecycle === DocumentStatus::DRAFT) {
+                throw new CorrectionException('original_not_issued', "Document {$c->originalId} is a draft: it changes itself, it is not corrected.");
+            }
+
+            if ($original->lifecycle === DocumentStatus::CANCELLED && $c->relation === Correction::CORRECTS) {
+                throw new CorrectionException('original_cancelled', "Document {$c->originalId} is cancelled.");
+            }
+
+            if ($original->currency !== null && $original->currency !== $c->currency) {
+                throw new CorrectionException('currency_mismatch', "Document {$c->originalId} is in {$original->currency}; a correction is in the same currency.");
+            }
+
+            $records = $this->queries->records($db, $db->table('afina_document_corrections')->where('original_id', $original->id)->orderBy('id')->get()->all());
+            $before = $this->queries->state($db, $original, $records, null, $c);
+
+            foreach ($c->lines as $line) {
+                $told = $before['originals'][$line->lineKey . '|' . $line->treatment()] ?? null;
+
+                if ($told !== null && $line->originalBaseMinor !== null && $told !== [$line->originalBaseMinor, $line->originalVatMinor]) {
+                    throw new CorrectionException('line_mismatch', "Line {$line->lineKey} was told with other original amounts before.");
+                }
+            }
+
+            [$lines, $net] = $this->effect($c, $before, $document, $original);
+            $this->assertMatches($c, $lines, $net, $document, $original);
+            $closes = $c->relation !== Correction::CORRECTS;
+
+            if ($closes && $c->lines !== []) {
+                // Lines given for a cancellation or replacement take exactly what is left, before closing sets the rest to zero.
+                // When what is left is not known, the lines named are what closes it.
+                $open = $this->queries->state($db, $original, $records, [$lines, $net, false], $c);
+
+                if ($open['total'] !== null) {
+                    self::check($before, $open, $lines, $net, false);
+                    $left = array_filter($open['buckets'] ?? [], static fn (array $b) => $b['base_minor'] !== 0 || $b['vat_minor'] !== 0);
+
+                    if ($open['total'] !== 0 || $left !== []) {
+                        throw new CorrectionException('remaining_not_covered', "The lines leave {$open['total']} of document {$c->originalId} open; a cancellation or replacement takes everything left.");
+                    }
+                }
+            }
+
+            self::check($before, $this->queries->state($db, $original, $records, [$lines, $net, $closes], $c), $lines, $net, $closes);
+
+            $now = self::now();
+            $uuid = (string) Str::uuid();
+            $id = $db->table('afina_document_corrections')->insertGetId([
+                'uuid' => $uuid, 'original_id' => $original->id, 'document_id' => $document?->id, 'source' => $c->source, 'correction_key' => $c->key,
+                'relation' => $c->relation, 'direction' => CorrectionRecord::directionOf($net), 'currency' => $c->currency, 'net_minor' => $net,
+                'status' => $status, 'route' => $c->route, 'issued_on' => $c->issuedOn, 'evidence' => $c->evidence, 'actor' => $c->actor,
+                'reason_code' => $c->reasonCode, 'status_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+
+            if ($lines !== []) {
+                $db->table('afina_document_correction_lines')->insert(array_map(static fn (CorrectionLine $l) => ['correction_id' => $id] + $l->toRow(), $lines));
+            }
+
+            return $this->queries->records($db, [$db->table('afina_document_corrections')->where('id', $id)->first()])[0];
+        });
+    }
+
+    /** The same source and key again: nothing new, or the reserved correction issued. */
+    private function again(DbConnection $db, object $row, Correction $c, string $status, ?object $document): CorrectionRecord
+    {
+        $stored = $this->queries->records($db, [$row])[0];
+        $same = $stored->relation === $c->relation && $stored->currency === $c->currency
+            && ($c->lines === [] || array_map(static fn (CorrectionLine $l) => $l->toRow(), $stored->lines) == array_map(static fn (CorrectionLine $l) => $l->toRow(), $c->lines))
+            && ($document === null || $row->document_id === null || (int) $row->document_id === (int) $document->id);
+
+        if (!$same) {
+            throw new CorrectionException('conflict', "Correction {$c->source}:{$c->key} is recorded with other content.");
+        }
+
+        if ($document !== null && $row->document_id === null) {
+            $this->assertDocumentFree($db, (object) ['id' => $row->original_id], $document, (int) $row->id);
+            $this->assertMatches($c, $stored->lines, $stored->netMinor, $document, $db->table('afina_documents')->where('id', $row->original_id)->first());
+        }
+
+        if ($stored->status === CorrectionRecord::ABANDONED) {
+            throw new CorrectionException('not_pending', "Correction {$c->source}:{$c->key} was abandoned; report another key.");
+        }
+
+        // Fills in what was not known when it was reserved; never moves an issued one back.
+        $update = array_filter(['document_id' => $row->document_id === null ? $document?->id : null, 'issued_on' => $row->issued_on === null ? $c->issuedOn : null,
+            'evidence' => $row->evidence === null ? $c->evidence : null, 'actor' => $row->actor === null ? $c->actor : null], static fn ($v) => $v !== null);
+
+        $issuing = $status === CorrectionRecord::ISSUED && $stored->status === CorrectionRecord::PENDING;
+
+        if ($issuing || ($stored->status === CorrectionRecord::ISSUED && $document !== null && $row->document_id === null)) {
+            // A reservation may name a draft; it is issued, or gets a document after issue, only with an issued one.
+            $effective = $document ?? ($row->document_id === null ? null : $db->table('afina_documents')->where('id', $row->document_id)->first());
+            self::assertIssued($effective);
+
+            if ($issuing && $effective !== null) {
+                // A draft named at reservation may have changed before it was issued.
+                $this->assertMatches($c, $stored->lines, $stored->netMinor, $effective, $db->table('afina_documents')->where('id', $row->original_id)->first());
+            }
+        }
+
+        if ($issuing) {
+            $update += ['status' => CorrectionRecord::ISSUED, 'route' => $c->route, 'blocked_code' => null, 'status_at' => self::now()];
+        }
+
+        if ($update !== []) {
+            $db->table('afina_document_corrections')->where('id', $row->id)->update($update + ['updated_at' => self::now()]);
+        }
+
+        return $this->queries->records($db, [$db->table('afina_document_corrections')->where('id', $row->id)->first()])[0];
+    }
+
+    /**
+     * The lines and net amount the correction stands for: as given, everything left for a cancellation or replacement,
+     * or from the correcting document's own VAT breakdown.
+     *
+     * @return array{0: list<CorrectionLine>, 1: int}
+     */
+    private function effect(Correction $c, array $before, ?object $document, object $original): array
+    {
+        if ($c->relation !== Correction::CORRECTS && $before['closed']) {
+            throw new CorrectionException('exceeds_correctable', "Document {$c->originalId} is already cancelled or replaced.");
+        }
+
+        if ($c->lines !== []) {
+            return [$c->lines, $c->netMinor()];
+        }
+
+        if ($c->relation !== Correction::CORRECTS) {
+            if ($before['total'] === null) {
+                throw new CorrectionException('remaining_unknown', "What is left of document {$c->originalId} is not known; name the lines.");
+            }
+
+            $lines = array_values(array_map(static fn (array $b) => new CorrectionLine($b['rate'], -$b['base_minor'], -$b['vat_minor'], $b['category']),
+                array_filter($before['buckets'] ?? [], static fn (array $b) => $b['base_minor'] !== 0 || $b['vat_minor'] !== 0)));
+
+            return [$lines, -$before['total']];
+        }
+
+        $effect = $document === null ? null : $this->queries->effectOf($this->db(), (object) ((array) $document + ['relation' => $c->relation]), $original);
+
+        if ($effect === null) {
+            throw new CorrectionException('lines_required', 'Name the lines: the correcting document does not tell what it changed.');
+        }
+
+        return [$effect[0], $effect[1]];
+    }
+
+    /** A correcting document stands for one correction of the original. */
+    private function assertDocumentFree(DbConnection $db, object $original, ?object $document, ?int $ownId): void
+    {
+        if ($document !== null && $db->table('afina_document_corrections')->where('original_id', $original->id)->where('document_id', $document->id)
+            ->when($ownId !== null, static fn ($q) => $q->where('id', '!=', $ownId))->exists()) {
+            throw new CorrectionException('conflict', "Document {$document->uuid} is recorded for another correction already.");
+        }
+    }
+
+    /** The lines must be what the correcting document says it changed, where its own totals tell. */
+    private function assertMatches(Correction $c, array $lines, int $net, ?object $document, object $original): void
+    {
+        $effect = $document === null || $c->relation !== Correction::CORRECTS ? null
+            : $this->queries->effectOf($this->db(), (object) ((array) $document + ['relation' => $c->relation]), $original);
+
+        if ($effect === null) {
+            return;
+        }
+
+        $sum = static function (array $lines): array {
+            $sums = [];
+
+            foreach ($lines as $l) {
+                $sums[$l->treatment()] = [($sums[$l->treatment()][0] ?? 0) + $l->baseDeltaMinor, ($sums[$l->treatment()][1] ?? 0) + $l->vatDeltaMinor];
+            }
+
+            ksort($sums);
+
+            return array_filter($sums, static fn (array $s) => $s !== [0, 0]);
+        };
+
+        if ($effect[0] !== [] ? $sum($effect[0]) !== $sum($lines) : $effect[1] !== $net) {
+            throw new CorrectionException('document_mismatch', "Document {$document->uuid} changes other amounts than correction {$c->source}:{$c->key}.");
+        }
+    }
+
+    /**
+     * Refuses a correction that would leave a known remaining amount below zero, or lower than it was, and a credit
+     * whose remaining amounts cannot be told. Upward changes are always taken.
+     */
+    private static function check(array $before, array $after, array $lines, int $net, bool $closes): void
+    {
+        $credits = $net < 0 || array_filter($lines, static fn (CorrectionLine $l) => $l->baseDeltaMinor < 0 || $l->vatDeltaMinor < 0) !== [];
+
+        if (!$credits || $closes) {
+            return;
+        }
+
+        if ($after['total'] === null || ($net >= 0 && $after['buckets'] === null)) {
+            // A tax-only change can only be checked per tax treatment.
+            throw new CorrectionException('remaining_unknown', 'What is left of the document is not known, so a credit cannot be checked against it.');
+        }
+
+        $worse = static fn (int $now, int $was) => $now < 0 && $now < $was;
+
+        if ($worse($after['total'], (int) $before['total'])) {
+            throw new CorrectionException('exceeds_correctable', 'The correction credits more than is left: ' . $before['total'] . ' in total.');
+        }
+
+        foreach (['buckets', 'lines'] as $level) {
+            foreach ($after[$level] ?? [] as $key => $b) {
+                $was = $before[$level][$key] ?? ['base_minor' => 0, 'vat_minor' => 0];
+
+                if ($worse($b['base_minor'], $was['base_minor']) || $worse($b['vat_minor'], $was['vat_minor'])) {
+                    throw new CorrectionException('exceeds_correctable', "The correction credits more than is left of {$key}.");
+                }
+            }
+        }
+    }
+
+    /**
+     * The correcting document: the one named, which must be recorded in the same environment, by the same issuer, and
+     * link the original; else the source's own document of that key when it links the original.
+     */
+    private function correctingDocument(DbConnection $db, object $original, Correction $c): ?object
+    {
+        $document = $c->documentId !== null ? $db->table('afina_documents')->where('uuid', $c->documentId)->first()
+            : $db->table('afina_documents')->where('provider', $c->source)->where('environment', $original->environment)->where('external_id', $c->key)->first();
+        $linked = $document !== null && $db->table('afina_document_links')->where('document_id', $document->id)->where('type', DocumentLink::DOCUMENT)
+            ->where('relation', $c->relation)->where('target_id', $original->uuid)->exists();
+
+        if (!$linked && $c->documentId === null) {
+            return null;
+        }
+
+        if (!$linked) {
+            throw new CorrectionException('not_linked', "Document {$c->documentId} is not recorded as {$c->relation} {$c->originalId}.");
+        }
+
+        $differs = static fn (?string $a, ?string $b) => $a !== null && $b !== null && $a !== $b;
+
+        if ($document->environment !== $original->environment || $differs($document->issuer_id, $original->issuer_id) || $differs($document->jurisdiction, $original->jurisdiction)) {
+            throw new CorrectionException('issuer_mismatch', "Document {$document->uuid} is not of the issuer of {$c->originalId}.");
+        }
+
+        return $document;
+    }
+
+    /** A correction counts as issued only with its correcting document issued, never a draft or a cancelled one. */
+    private static function assertIssued(?object $document): void
+    {
+        if ($document !== null && $document->lifecycle !== DocumentStatus::ISSUED) {
+            throw new CorrectionException('document_not_issued', "Document {$document->uuid} is {$document->lifecycle}, not issued.");
+        }
+    }
+
+    private function checkRefund(DbConnection $db, object $original, Settlement $settlement): void
+    {
+        $refund = $db->getSchemaBuilder()->hasTable('afina_refunds') ? $db->table('afina_refunds')->where('uuid', $settlement->ref)->lockForUpdate()->first() : null;
+
+        match (true) {
+            $refund === null => throw new CorrectionException('refund_unknown', "No refund {$settlement->ref}."),
+            $refund->status === 'failed' => throw new CorrectionException('refund_failed', "Refund {$settlement->ref} failed: no money went back."),
+            $refund->currency !== $settlement->currency => throw new CorrectionException('currency_mismatch', "Refund {$settlement->ref} is in {$refund->currency}."),
+            !in_array((int) $refund->payment_id, $this->queries->relatedPayments($db, $original), true) => throw new CorrectionException('refund_not_related',
+                "Refund {$settlement->ref} returns a payment that is neither linked to the document nor made for its order."),
+            default => null,
+        };
+
+        $allocated = array_sum(array_map('intval', $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)->where('ref', $settlement->ref)
+            ->lockForUpdate()->pluck('amount_minor')->all()));
+
+        if ($allocated + $settlement->amountMinor > (int) $refund->amount_minor) {
+            throw new CorrectionException('refund_exhausted', "Refund {$settlement->ref} has " . ((int) $refund->amount_minor - $allocated) . ' left to allocate.');
+        }
+    }
+
+    private function move(string $correctionId, string $code, array $update): CorrectionRecord
+    {
+        if (preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $code) !== 1) {
+            throw new \InvalidArgumentException('A code is a lowercase id of up to 64 characters.');
+        }
+
+        $originalId = $this->originalOf($correctionId);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $update, $originalId) {
+            [, $row] = $this->lockCorrection($db, $originalId, $correctionId);
+
+            if ($row->status !== CorrectionRecord::PENDING) {
+                throw new CorrectionException('not_pending', "Correction {$correctionId} is {$row->status}.");
+            }
+
+            $db->table('afina_document_corrections')->where('id', $row->id)->update($update + ['status_at' => self::now(), 'updated_at' => self::now()]);
+
+            return $this->queries->records($db, [$db->table('afina_document_corrections')->where('id', $row->id)->first()])[0];
+        });
+    }
+
+    /** Read before the transaction: it never changes, and a read inside would fix what the transaction sees before the lock. */
+    private function originalOf(string $correctionId): int
+    {
+        return (int) ($this->db()->table('afina_document_corrections')->where('uuid', $correctionId)->value('original_id')
+            ?? throw new CorrectionException('correction_unknown', "No correction {$correctionId}."));
+    }
+
+    /**
+     * Locks the original first, as every call does, then the correction.
+     *
+     * @return array{0: object, 1: object}
+     */
+    private function lockCorrection(DbConnection $db, int $originalId, string $correctionId): array
+    {
+        $original = $db->table('afina_documents')->where('id', $originalId)->lockForUpdate()->first();
+
+        return [$original, $db->table('afina_document_corrections')->where('uuid', $correctionId)->lockForUpdate()->first()];
+    }
+
+    private static function settlementOf(CorrectionRecord $record, string $uuid): SettlementRecord
+    {
+        return array_values(array_filter($record->settlements, static fn (SettlementRecord $s) => $s->id === $uuid))[0];
+    }
+
+    private static function now(): string
+    {
+        return Carbon::now('UTC')->format('Y-m-d H:i:s.v');
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection($this->connection);
+    }
+}
