@@ -219,6 +219,54 @@ it('does not order by a reading that said nothing about what was issued', functi
         ->and($observe(Seen::content(($this->by)(5), ['total' => new Money(100, 'CZK')]))->applied)->toBeTrue();
 });
 
+it('orders content field by field, so a reading of one field never makes an older change of another late', function () {
+    $total = new Money(99900, 'EUR');
+
+    expect(($this->observe)(Seen::content(($this->by)(10), ['number' => 'FA-2027-0001'])))->toBeNull()
+        ->and(($this->observe)(Seen::content(($this->by)(9), ['total' => $total])))->toMatchObject(['kind' => 'edited', 'applied' => true, 'standing' => true])
+        ->and(($this->observe)(Seen::content(($this->by)(8), ['number' => 'B'])))->toMatchObject(['applied' => false, 'standing' => false]) // the number itself was read later
+        ->and(($this->kinds)(true))->toBe(['edited']);
+});
+
+it('lets neither a partial nor an empty reading move the time of the fields it did not read', function () {
+    ($this->observe)(Seen::content(($this->by)(0), ['number' => 'X']));
+
+    expect(($this->observe)(Seen::content(($this->by)(5), ['recipient' => false])))->toBeNull()
+        ->and(($this->observe)(Seen::content(($this->by)(6), [])))->toBeNull()
+        ->and(($this->observe)(Seen::content(($this->by)(7, actor: 'user:3'), ['total' => new Unavailable()])))->toBeNull() // names an actor of nothing read
+        ->and(($this->observe)(Seen::content(($this->by)(3), ['number' => 'FA-2027-0001'])))->toMatchObject(['kind' => 'restored', 'applied' => true])
+        ->and(($this->observe)(Seen::content(($this->by)(3), ['vat' => null]))->data['vat']['seen_at'])->toBe('2027-01-20T10:03:00.000Z')
+        ->and(($this->observe)(Seen::content(($this->by)(4), ['recipient' => true])))->toMatchObject(['applied' => false, 'standing' => false]) // read as matching at :05
+        ->and(($this->observe)(Seen::content(($this->by)(2), ['total' => new Money(1, 'EUR')]))->applied)->toBeTrue(); // the unreadable total set no time
+});
+
+it('splits a reading of several fields: what is newest stands, an older field goes to the history once', function () {
+    ($this->observe)(Seen::content(($this->by)(10), ['number' => 'B']));
+    $count = fn () => DB::table('afina_document_observations')->count();
+    $total = new Money(99900, 'EUR');
+
+    $fresh = ($this->observe)(Seen::content(($this->by)(5), ['number' => 'A', 'total' => $total]));
+    $seen = afinaDocQueries()->observations($this->id);
+
+    expect($fresh)->toMatchObject(['kind' => 'edited', 'applied' => true, 'standing' => true])
+        ->and($fresh->data)->toEqual([
+            'number' => ['issued' => 'FA-2027-0001', 'observed' => 'B', 'seen_at' => '2027-01-20T10:10:00.000Z'],
+            'total' => ['issued' => ['amount_minor' => 12300, 'currency' => 'EUR'], 'observed' => ['amount_minor' => 99900, 'currency' => 'EUR'], 'seen_at' => '2027-01-20T10:05:00.000Z'],
+        ])
+        ->and($seen)->toHaveCount(3)
+        ->and($seen[1])->toMatchObject(['kind' => 'edited', 'applied' => false, 'standing' => false, 'seenAt' => '2027-01-20T10:05:00.000Z'])
+        ->and($seen[1]->data)->toEqual(['number' => ['issued' => 'FA-2027-0001', 'observed' => 'A', 'seen_at' => '2027-01-20T10:05:00.000Z']]);
+
+    $before = $count();
+
+    expect(($this->observe)(Seen::content(($this->by)(5), ['number' => 'A', 'total' => $total])))->toBeNull() // a retry
+        ->and(($this->observe)(Seen::content(($this->by)(6), ['number' => 'B', 'vat' => null]))->data)->toHaveKeys(['number', 'total', 'vat']) // a late repeat of what stands goes nowhere
+        ->and($count())->toBe($before + 1)
+        ->and(($this->observe)(Seen::content(($this->by)(7), ['number' => 'FA-2027-0001', 'payment_reference' => '0020270001'])))->toBeNull()
+        ->and($count())->toBe($before + 1)
+        ->and(($this->kinds)(true))->toBe(['edited']);
+});
+
 it('records a document in force again only after something ended it, also when only its lifecycle says so', function () {
     expect(($this->observe)(Seen::inForce(($this->by)(1))))->toBeNull();
 

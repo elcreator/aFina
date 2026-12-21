@@ -31,13 +31,36 @@ final class ObservationStore
     {
         // Locked, so a transaction that read before another one committed still sees its row.
         $latest = self::of($db, $documentId, $seen)->where('applied', true)->orderByDesc('id')->lockForUpdate()->first();
-        // A repeated reading moves `confirmed_at` only, and a first one that matched what was issued moves its mark, so each still orders the ones that come after it.
-        $mark = self::marks($db, $documentId, $seen)->lockForUpdate()->value('seen_at');
-        $watermark = max([$latest === null ? null : self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at)),
-            $mark === null ? null : self::column((string) self::time($mark))]);
-        $late = $watermark !== null && self::column($seen->by->seenAt) < $watermark;
+        $at = self::column($seen->by->seenAt);
+        $stale = [];
+        $mark = $watermark = null;
+
+        if ($seen->aspect === DocumentObservation::CONTENT) {
+            // Ordered field by field, so a field a reading left out keeps its latest value: each field has its own mark, its name as the subject.
+            if (($read = self::read($document, $seen)) === []) {
+                return null; // nothing was set against what was issued
+            }
+
+            $marks = $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect])->whereIn('subject', $read)->lockForUpdate()->pluck('seen_at', 'subject')->all();
+            $stale = array_values(array_filter($read, static fn (string $field) => isset($marks[$field]) && $at < self::column((string) self::time($marks[$field]))));
+
+            foreach (array_diff($read, $stale) as $field) {
+                $fieldMark = $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $field]);
+                isset($marks[$field]) ? $fieldMark->update(['seen_at' => $at]) : $fieldMark->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $field, 'seen_at' => $at]);
+            }
+
+            $late = count($stale) === count($read);
+            $stale = $late ? [] : $stale;
+        } else {
+            // A repeated reading moves `confirmed_at` only, and a first one that matched what was issued moves its mark, so each still orders the ones that come after it.
+            $mark = self::marks($db, $documentId, $seen)->lockForUpdate()->value('seen_at');
+            $watermark = max([$latest === null ? null : self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at)),
+                $mark === null ? null : self::column((string) self::time($mark))]);
+            $late = $watermark !== null && $at < $watermark;
+        }
+
         [$kind, $data] = match ($seen->aspect) {
-            DocumentObservation::CONTENT => self::content($document, $seen, $late ? null : $latest),
+            DocumentObservation::CONTENT => self::content($document, $seen, $late ? null : $latest, $stale),
             DocumentObservation::STATE => self::state($document, $seen, $latest, $late),
             DocumentObservation::FILE => self::file($document, $seen, $latest, $late),
             default => [$seen->kind, $seen->data],
@@ -54,21 +77,40 @@ final class ObservationStore
             'reconciliation_id' => $seen->by->reconciliationId,
             'occurred_at' => $seen->by->occurredAt === null ? null : self::column($seen->by->occurredAt),
         ];
+        // The fields read before their latest reading go to the history only, unless that is what stands for them.
+        $history = $stale === [] ? null : self::history($document, $seen, $stale, $latest);
+        $history = $history === null ? null : self::insert($db, $documentId, $seen, $history, false, $told);
 
         if ($kind === null || ($same($latest) && ($late || !self::tellsMore($db, $documentId, $seen, $same, $told)))) {
-            if ($kind !== null && !$late && $latest !== null && self::column($seen->by->seenAt) > $watermark) {
-                $db->table(self::TABLE)->where('id', $latest->id)->update(['confirmed_at' => self::column($seen->by->seenAt)]);
+            if ($seen->aspect === DocumentObservation::CONTENT) {
+                return $history;
+            } elseif ($kind !== null && !$late && $latest !== null && $at > $watermark) {
+                $db->table(self::TABLE)->where('id', $latest->id)->update(['confirmed_at' => $at]);
             } elseif ($kind === null && !$late && $latest === null && self::compared($document, $seen)) {
                 $marks = self::marks($db, $documentId, $seen);
-                $mark === null ? $marks->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $seen->subject, 'seen_at' => self::column($seen->by->seenAt)])
-                    : $marks->where('seen_at', '<', self::column($seen->by->seenAt))->update(['seen_at' => self::column($seen->by->seenAt)]);
+                $mark === null ? $marks->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $seen->subject, 'seen_at' => $at])
+                    : $marks->where('seen_at', '<', $at)->update(['seen_at' => $at]);
             }
 
             return null;
         }
 
-        if ($late && self::of($db, $documentId, $seen)->where('seen_at', self::column($seen->by->seenAt))->lockForUpdate()->get()->contains($same)) {
-            return null; // a retry of a reading that is recorded already
+        return self::insert($db, $documentId, $seen, [$kind, $data], !$late, $told);
+    }
+
+    /**
+     * @param array{0: string, 1: array<string, mixed>} $row kind and data
+     * @param array<string, ?string> $told by column
+     * @return RecordedObservation|null null for a retry of a late reading that is recorded already
+     */
+    private static function insert(DbConnection $db, int $documentId, DocumentObservation $seen, array $row, bool $applied, array $told): ?RecordedObservation
+    {
+        [$kind, $data] = $row;
+        $at = self::column($seen->by->seenAt);
+        $same = static fn (object $r): bool => $r->kind === $kind && self::equal(self::plain(self::decode($r->data)), self::plain($data));
+
+        if (!$applied && self::of($db, $documentId, $seen)->where('seen_at', $at)->lockForUpdate()->get()->contains($same)) {
+            return null;
         }
 
         $id = $db->table(self::TABLE)->insertGetId([
@@ -80,12 +122,12 @@ final class ObservationStore
             'data' => json_encode((object) $data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             'source' => $seen->by->source,
             'evidence_kind' => $seen->evidenceKind,
-            'seen_at' => self::column($seen->by->seenAt),
-            'applied' => !$late,
+            'seen_at' => $at,
+            'applied' => $applied,
             'created_at' => Carbon::now(),
         ] + $told);
 
-        return self::hydrate($db->table(self::TABLE)->where('id', $id)->first(), !$late && !in_array($kind, RecordedObservation::ENDS, true));
+        return self::hydrate($db->table(self::TABLE)->where('id', $id)->first(), $applied && !in_array($kind, RecordedObservation::ENDS, true));
     }
 
     /**
@@ -133,14 +175,17 @@ final class ObservationStore
     /**
      * The fields that differ from what was issued, as last read: a field this reading left out stays as the one before told it.
      *
+     * @param list<string> $skip fields to take as left out
      * @return array{0: string, 1: array<string, mixed>}|null null when nothing differs and nothing did
      */
-    private static function content(LegalDocument $document, DocumentObservation $seen, ?object $latest): ?array
+    private static function content(LegalDocument $document, DocumentObservation $seen, ?object $latest, array $skip = []): ?array
     {
         $fields = $before = $latest === null ? [] : self::decode($latest->data);
 
         foreach ($seen->data as $name => $value) {
-            if (is_bool($value)) {
+            if (in_array($name, $skip, true)) {
+                continue;
+            } elseif (is_bool($value)) {
                 $differs = $value ? [] : null;
             } else {
                 $issued = self::issued($document, $name);
@@ -188,11 +233,35 @@ final class ObservationStore
         };
     }
 
+    /**
+     * Of the fields read before their latest reading, those that differ from what was issued and from what stands for them.
+     *
+     * @param list<string> $stale
+     * @return array{0: string, 1: array<string, mixed>}|null
+     */
+    private static function history(LegalDocument $document, DocumentObservation $seen, array $stale, ?object $latest): ?array
+    {
+        $standing = $latest === null ? [] : self::plain(self::decode($latest->data));
+        $fields = array_filter(self::content($document, $seen, null, array_values(array_diff(array_keys($seen->data), $stale)))[1] ?? [],
+            static fn (array $differs, string $name) => !array_key_exists($name, $standing) || !self::equal(self::plain([$differs])[0], $standing[$name]), ARRAY_FILTER_USE_BOTH);
+
+        return $fields === [] ? null : [RecordedObservation::EDITED, $fields];
+    }
+
+    /**
+     * The content fields set against what aFina keeps as issued.
+     *
+     * @return list<string>
+     */
+    private static function read(LegalDocument $document, DocumentObservation $seen): array
+    {
+        return array_keys(array_filter($seen->data, static fn (mixed $v, string $name) => is_bool($v) || self::issued($document, $name) !== null, ARRAY_FILTER_USE_BOTH));
+    }
+
     /** Whether the reading was set against something aFina keeps as issued, so that matching it says something. */
     private static function compared(LegalDocument $document, DocumentObservation $seen): bool
     {
         return match ($seen->aspect) {
-            DocumentObservation::CONTENT => array_filter($seen->data, static fn (mixed $v, string $name) => is_bool($v) || self::issued($document, $name) !== null, ARRAY_FILTER_USE_BOTH) !== [],
             DocumentObservation::STATE => true,
             DocumentObservation::FILE => $document->filesOf($seen->subject) !== [],
             default => false,
