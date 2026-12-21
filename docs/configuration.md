@@ -162,6 +162,14 @@ See [Foreign exchange](foreign-exchange.md).
 | `fx.tolerance_minor` | config file | `1` | Minor units a value may differ from its rate, or a reported difference from the calculated one, without a review. It shows as rounding. |
 | `fx.max_drift_percent` | config file | `15` | A settlement valued further than this from the entry it settles opens a review. 0: off. |
 
+## Guidance
+
+See [Guidance by country and registration](guidance.md).
+
+| Option | Where | Default | Meaning |
+| --- | --- | --- | --- |
+| `guidance.registrations` | config file | empty | Where your company is registered and as what, for example `['jurisdiction' => 'SK', 'registration' => 'vat_payer']`. One entry per registration. Selects which guidance is shown and nothing else. |
+
 ## Accounting periods
 
 See [Accounting periods](accounting-periods.md).

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [guidance by country and registration](docs/guidance.md) beside settings. A package can put a provision,
+  what the software does and a made-up example beside a setting, in versions with first and last day, sources, limits, a question for
+  the accountant and the day to read the sources again. aFina ships the dates of invoices and corrections for VAT payers
+  in Slovakia (with the changes of 1 January 2027 and 1 July 2030) and in the Czech Republic. No accountant or tax
+  adviser has reviewed these texts, and the manager says so next to them. The owner states the registrations in
+  `guidance.registrations`; nothing is concluded from a language, a currency or a country alone. A case that is not
+  covered, overlaps, is out of its days or overdue is explained and goes to the accountant. Old versions stay available by
+  `id@version`. Reading guidance changes no setting and calls no service. The declaration `afina` (revision 2) lists the
+  provisions as requirements. For packages: `SettingHelp` takes `topics`, and `Guidance\GuidanceLibrary` their records.
 - Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
   (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
   incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the

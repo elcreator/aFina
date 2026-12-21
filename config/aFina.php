@@ -237,6 +237,14 @@ return [
         ],
     ],
 
+    // Guidance beside settings (docs/guidance.md). It changes no setting and decides no tax treatment.
+    'guidance' => [
+        // Where your company is registered and as what, as your accountant confirms it, for example
+        // ['jurisdiction' => 'SK', 'registration' => 'vat_payer']. List every registration. Empty: the manager says
+        // that it is not stated and shows what is available. It is never taken from a language, currency or address.
+        'registrations' => [],
+    ],
+
     // Legal documents (invoices, credit notes, receipts) that packages record with Documents\DocumentRegistry.
     'documents' => [
         // Filesystem disk of their files (XML, PDF). Never a public disk: files leave only through the manager's
@@ -252,7 +260,7 @@ return [
         // LB-SK-VAT-76 and LB-CZ-VAT-35 in docs/legal-basis.md.
         'retention' => [
             'default' => ['years' => null, 'basis' => 'legal_obligation'],
-            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(15)'],
+            'SK' => ['years' => 10, 'basis' => 'SK 222/2004 Z. z. § 76 and § 85o(14)'],
             'CZ' => ['years' => 10, 'basis' => 'CZ 235/2004 Sb. § 35'],
         ],
         // Watching the deadlines packages record (`afina:documents:deadlines`, from the CMS scheduler). aFina
