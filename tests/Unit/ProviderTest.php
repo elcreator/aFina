@@ -107,7 +107,7 @@ it('records versions of settings written through the bound repositories and know
 
     expect($history->latest(\Elcreator\aFina\Settings\Kinds\MappingSettingKind::key('tax', 'SK-23'))->value)->toBe('S23')
         ->and($history->latest(\Elcreator\aFina\Settings\Kinds\ConnectionSettingKind::key($connection))->value)->toBe(['a' => 1])
-        ->and(array_map(static fn ($kind) => $kind->kind(), $this->app->make(\Elcreator\aFina\Settings\SettingKinds::class)->all()))->toBe(['connection', 'mapping'])
+        ->and(array_map(static fn ($kind) => $kind->kind(), $this->app->make(\Elcreator\aFina\Settings\SettingKinds::class)->all()))->toBe(['connection', 'mapping', 'document_issuers'])
         ->and($this->app->make(\Elcreator\aFina\Settings\SettingUses::class))->toBeInstanceOf(\Elcreator\aFina\Settings\SettingUses::class)
         ->and($this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('settings'))->not->toBeNull();
 });

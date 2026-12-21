@@ -187,10 +187,79 @@
     @endif
 @endif
 
-<h2>{{ $ui->t('ui_issuer_history') }}</h2>
-@if($data['changes'] === [])
+@if($data['plans'] !== [])
+    <h2 id="issuer-plans">{{ $ui->t('ui_issuer_plans') }}</h2>
+    @foreach($data['plans'] as $plan)
+        <section class="af-panel">
+            <h3>{{ $ui->t('ui_issuer_plan_title', ['id' => $plan['id'], 'date' => $plan['effective_on'], 'zone' => $plan['time_zone']]) }}
+                <span class="af-badge {{ $plan['status'] === 'needs_review' ? 'is-warn' : '' }}">{{ $ui->t('ui_issuer_plan_' . $plan['status']) }}</span></h3>
+            @if($plan['message'] !== null)<p class="af-alert af-warn">{{ $plan['message'] }}</p>@endif
+            <p class="af-small">{{ $ui->t('ui_issuer_plan_by', ['actor' => $plan['actor'] ?? '?']) }}@if($plan['reason']) · {{ $plan['reason'] }}@endif</p>
+            @if($plan['to_config'])
+                <p>{{ $ui->t('ui_issuer_plan_to_config') }}</p>
+            @else
+                @include('aFina::manager.partials.issuer-rule-list', ['rules' => $plan['rules']])
+            @endif
+            @if($canManage)
+                <details class="af-act"><summary>{{ $ui->t('ui_issuer_plan_cancel') }}</summary>
+                    <form class="af-form" method="post" action="{{ $ui->action('issuers/plan-cancel') }}">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="environment" value="{{ $environment }}">
+                        <input type="hidden" name="change" value="{{ $plan['id'] }}">
+                        <label>{{ $ui->t('ui_reason') }}<input type="text" name="reason" required maxlength="500"></label>
+                        <button type="submit" class="af-btn is-danger">{{ $ui->t('ui_issuer_plan_cancel') }}</button>
+                    </form>
+                </details>
+            @endif
+        </section>
+    @endforeach
+@endif
+
+<h2 id="issuer-history">{{ $ui->t('ui_issuer_history') }}</h2>
+<p class="af-note">{{ $ui->t('ui_issuer_versions_note') }}</p>
+@if($data['versions'] === [])
     <p class="af-muted">{{ $ui->t('ui_issuer_history_none') }}</p>
 @else
+    <div class="af-wrap"><table class="af-table">
+        <thead><tr><th>{{ $ui->t('ui_issuer_version') }}</th><th>{{ $ui->t('ui_issuer_in_force') }}</th><th>{{ $ui->t('ui_issuer_who') }}</th><th>{{ $ui->t('ui_reason') }}</th><th>{{ $ui->t('ui_issuer_what') }}</th>@if($editable)<th></th>@endif</tr></thead>
+        <tbody>
+        @foreach($data['versions'] as $version)
+            <tr>
+                <td class="num">{{ $version['revision'] }}@if($version['latest']) <span class="af-badge is-ok">{{ $ui->t('ui_issuer_version_latest') }}</span>@endif</td>
+                <td>{{ $ui->time($version['in_force_at']) }}@if(!$version['time_known'])<br><span class="af-small af-muted">{{ $ui->t('ui_issuer_version_found') }}</span>@endif</td>
+                <td>{{ $version['actor'] ?? '' }}<br><span class="af-small af-muted">{{ $ui->t('ui_issuer_origin_' . $version['origin']) }}</span></td>
+                <td>{{ $version['reason'] ?? '' }}</td>
+                <td>
+                    @if($version['action'] !== null)<p class="af-small">{{ $ui->t('ui_issuer_action_' . $version['action']) }}</p>@endif
+                    @if(!$version['exists'])
+                        {{ $ui->t('ui_issuer_rules_none') }}
+                    @else
+                        <details class="af-act"><summary>{{ $version['file'] ? $ui->t('ui_issuer_from_config') . ': ' : '' }}{{ $ui->t('ui_issuer_env_rules', ['n' => count($version['rules'])]) }}</summary>
+                            @include('aFina::manager.partials.issuer-rule-list', ['rules' => $version['rules']])
+                        </details>
+                    @endif
+                </td>
+                @if($editable)
+                    <td>
+                        @if($version['restorable'])
+                            @php($mine = $again === 'restore' && ($old['revision'] ?? '') === (string) $version['revision'])
+                            <details class="af-act" @if($mine) open @endif><summary>{{ $ui->t('ui_issuer_restore') }}</summary>
+                                <form class="af-form" method="post" action="{{ $ui->action('issuers/rules') }}">
+                                    <input type="hidden" name="revision" value="{{ $version['revision'] }}">
+                                    @include('aFina::manager.partials.issuer-change', ['action' => 'restore', 'refused' => $mine, 'confirm' => null, 'button' => 'ui_issuer_restore', 'tone' => 'is-plain'])
+                                </form>
+                            </details>
+                        @endif
+                    </td>
+                @endif
+            </tr>
+        @endforeach
+        </tbody>
+    </table></div>
+@endif
+
+@if($data['changes'] !== [])
+    <details class="af-act"><summary>{{ $ui->t('ui_issuer_history_earlier') }}</summary>
     <div class="af-wrap"><table class="af-table">
         <thead><tr><th>{{ $ui->t('ui_issuer_when') }}</th><th>{{ $ui->t('ui_issuer_who') }}</th><th>{{ $ui->t('ui_issuer_what') }}</th><th>{{ $ui->t('ui_reason') }}</th><th>{{ $ui->t('ui_issuer_before') }}</th></tr></thead>
         <tbody>
@@ -203,18 +272,9 @@
                 <td>
                     @if($change['before'] === null)
                         {{ $ui->t('ui_issuer_from_config') }}
-                    @elseif($change['before'] === [])
-                        {{ $ui->t('ui_issuer_rules_none') }}
                     @else
                         <details class="af-act"><summary>{{ $ui->t('ui_issuer_env_rules', ['n' => count($change['before'])]) }}</summary>
-                            <ol>
-                                @foreach($change['before'] as $rule)
-                                    <li>
-                                        @include('aFina::manager.partials.issuer-match', ['rule' => $rule])
-                                        @if($rule['provider'] !== null)<strong>{{ $name($rule['provider']) }}</strong>@endif
-                                    </li>
-                                @endforeach
-                            </ol>
+                            @include('aFina::manager.partials.issuer-rule-list', ['rules' => $change['before']])
                         </details>
                     @endif
                 </td>
@@ -222,5 +282,6 @@
         @endforeach
         </tbody>
     </table></div>
+    </details>
 @endif
 @endif

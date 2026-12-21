@@ -112,10 +112,42 @@ waiting orders with the old rules.
 
 A change never touches an order that already has its service.
 
+**Which rules decide an order.** Every version of the rules is kept (see below). An order is decided by the rules in
+force when it was placed, also when its invoice is due only later. An order that was asked about once and waits for a
+decision is decided by the rules of now: a change of the rules is one of the answers it waits for. The version stays with
+the decision of the order.
+
+| Order | Rules |
+| --- | --- |
+| Has its service | Keeps it, and the version that decided it. Issued documents are never changed or moved. |
+| Waits for a decision | The rules of now, when it is asked again. Saving or planning a change wakes it. |
+| Placed before a change, not asked about yet | The rules in force when it was placed. When those rules decide nothing for it, it waits, and at its next check (a minute or so) it is decided by the rules of now. |
+| Placed on or after the date of a planned change that could not be applied | Waits in Reviews (`ISSUER_RULES_PLAN_OPEN`) until you withdraw the plan or apply the rules you want. |
+| Placed before the versions began | The first recorded version, marked as assumed. |
+
+### Preview, plan and take back
+
+A change made at once while a change of the same rules is planned is asked about first: the planned one could then not
+be applied on its date. Each change form of the Invoicing tab has **Preview**: it shows the rules before and after, when it applies and what it
+affects (orders waiting, orders placed but not asked about yet, orders with a service), and saves nothing. Confirm it
+there. If the rules changed since the preview, it is refused and nothing is saved.
+
+**Apply on a later date** plans the change: it applies from the first moment of that date in the time zone you name, such
+as `Europe/Bratislava`. It is previewed first. Planned changes are listed with their date, who planned them and why, and
+can be withdrawn. A plan that cannot be applied on its date, for example because the rules were changed at once
+meanwhile, is not applied and appears under *Reviews*; orders placed on or after its date wait until you decide.
+
+**Changes of the rules** lists every version: when it applied, who made it and why, and how (saved at once, previewed, from
+the config file, found changed past aFina). *Take this version back* restores an earlier list of the tab as a new version,
+through a preview. Copying the config file and going back to it are done at once, as before, and are versions too.
+
+The versions are those of [Versions of accounting settings](settings-history.md) (kind `document_issuers`, one setting per
+environment). Changes from before this version are kept below the list as *Changes before versions were kept*.
+
 ### Check an order
 
 *Check an order* in the Invoicing tab takes the order id and says which service issues for it and why: the only one, a
-rule with its number and conditions, a legal duty with its reason, a document it already has, or an operator's choice. For
+rule with its number and conditions as they were in the version that decided it, a legal duty with its reason, a document it already has, or an operator's choice. For
 an order nobody asked about yet it says who would get it now. It also shows the six facts the rules see. It changes
 nothing.
 
@@ -147,6 +179,8 @@ and offers the services that can issue:
 | `ISSUER_NOT_CONNECTED` | The service of the rule has no connection that issues documents. |
 | `ISSUER_CHECK_FAILED` | A package could not answer. It is asked again by itself. |
 | `ISSUER_CONFLICT` | Two services have documents of the order. |
+| `ISSUER_RULES_PLAN_OPEN` | A planned change of the rules was due by the time of the order and could not be applied. Withdraw the plan in the Invoicing tab, after applying the rules you want. |
+| `ISSUER_RULES_GONE` | The version of the rules for the order cannot be read back. Choose the service. |
 
 Choose a service, or **No service issues** when the order needs no invoice or has one from elsewhere. You do not have to
 decide order by order: once the rules are right, the waiting orders leave the list by themselves.

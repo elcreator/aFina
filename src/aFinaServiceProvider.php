@@ -44,6 +44,7 @@ use Elcreator\aFina\Documents\Issuers\AddressDuty;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerReviews;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleSetting;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -348,10 +349,12 @@ class aFinaServiceProvider extends ServiceProvider
             $app->make(ServicePeriods\ServicePeriodQueries::class)));
         $this->app->singleton(IssuerRegistry::class);
         $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
-            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app), recorder: $app->make(Settings\SettingRecorder::class)));
+        $this->app->singleton(IssuerRuleSetting::class, static fn ($app) => new IssuerRuleSetting($app->make(IssuerRuleStore::class), $app->make(Settings\SettingHistory::class),
+            $app->make(Settings\SettingRecorder::class), static fn () => $app->make(Settings\SettingChanges::class)));
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
             $app->make(IssuerRegistry::class),
-            static fn (string $environment) => $app->make(IssuerRuleStore::class)->setting($environment),
+            static fn (string $environment, ?\DateTimeInterface $at = null, bool $record = false) => $app->make(IssuerRuleSetting::class)->inForce($environment, $at, $record),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryOperations::class),
             $app->make(CheckpointRepository::class),
@@ -409,10 +412,16 @@ class aFinaServiceProvider extends ServiceProvider
             $kinds = new Settings\SettingKinds();
             $kinds->add(new Settings\Kinds\ConnectionSettingKind($app));
             $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
+            $kinds->add($app->make(IssuerRuleSetting::class));
 
             return $kinds;
         });
-        $this->app->singleton(Settings\SettingImpacts::class, static fn ($app) => new Settings\SettingImpacts($app->make(SubscriptionRegistry::class), self::logger($app)));
+        $this->app->singleton(Settings\SettingImpacts::class, static function ($app) {
+            $impacts = new Settings\SettingImpacts($app->make(SubscriptionRegistry::class), self::logger($app));
+            $impacts->add($app->make(IssuerRuleSetting::class));
+
+            return $impacts;
+        });
         $this->app->singleton(Settings\SettingChanges::class, static fn ($app) => new Settings\SettingChanges(
             $app->make(Settings\SettingKinds::class),
             $app->make(Settings\SettingHistory::class),

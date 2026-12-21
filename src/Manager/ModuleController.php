@@ -55,7 +55,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'setup_checked', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -250,9 +250,21 @@ final class ModuleController
     {
         return $this->change($request, 'issuers', static function (Operations $o, array $in) {
             $saved = $o->issuerAdmin()->save(self::pick($in, ['environment', 'action', 'rule', 'position', 'provider', ...IssuerRules::FIELDS,
-                'expected_revision', 'reason', 'confirm', 'accept_warnings']));
+                'expected_revision', 'reason', 'confirm', 'accept_warnings', 'effective_on', 'time_zone', 'token', 'preview', 'revision']));
 
-            return [$saved, 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
+            return $saved['planned'] !== null
+                ? [$saved, 'issuer_rules_planned', null, ['environment' => $saved['environment'], 'edit' => null]]
+                : [$saved, $saved['woken'] === null ? 'issuer_rules_applied' : 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
+        });
+    }
+
+    /** Withdraws a planned change of the rules for who issues invoices. */
+    public function issuerPlanCancel(Request $request): HttpResponse
+    {
+        return $this->change($request, 'issuers', static function (Operations $o, array $in) {
+            $done = $o->issuerAdmin()->cancelPlan(self::pick($in, ['environment', 'change', 'reason']));
+
+            return [$done, 'issuer_plan_cancelled', null, ['environment' => $done['environment']]];
         });
     }
 
