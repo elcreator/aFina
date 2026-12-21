@@ -52,9 +52,11 @@ final class ObservationStore
 
             $content = static fn () => $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect]);
 
-            if ($latest !== null && !$content()->exists()) {
+            if ($latest !== null && !$content()->where('subject', '!=', '')->exists()) {
                 // Stored before each field had its own time, when content was ordered as a whole: that time, under no field's name, orders each field not read since.
-                $content()->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => '', 'seen_at' => self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at))]);
+                $whole = self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at));
+                $content()->where('subject', '')->exists() ? $content()->where('subject', '')->where('seen_at', '<', $whole)->update(['seen_at' => $whole])
+                    : $content()->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => '', 'seen_at' => $whole]);
             }
 
             $marks = $content()->whereIn('subject', [...$read, ''])->lockForUpdate()->pluck('seen_at', 'subject')->all();

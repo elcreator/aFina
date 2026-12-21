@@ -271,8 +271,9 @@ it('orders content stored before fields had their own times by the latest readin
     $marks = fn () => DB::table('afina_document_observation_marks')->where(['document_id' => DB::table('afina_documents')->where('uuid', $this->id)->value('id'), 'aspect' => 'content']);
     ($this->observe)(Seen::content(($this->by)(10), ['number' => 'B', 'recipient' => false]));
     $fresh = $marks()->orderBy('subject')->pluck('subject')->all();
-    // As an earlier build left it: no time per field, a repeated reading confirmed at :12.
+    // As an earlier build left it: no time per field, a first matching reading at :09, a repeated one confirmed at :12.
     $marks()->delete();
+    $marks()->insert(['document_id' => DB::table('afina_documents')->where('uuid', $this->id)->value('id'), 'aspect' => 'content', 'subject' => '', 'seen_at' => '2027-01-20 10:09:00.000']);
     DB::table('afina_document_observations')->update(['confirmed_at' => '2027-01-20 10:12:00.000']);
 
     expect($fresh)->toBe(['number', 'recipient'])
