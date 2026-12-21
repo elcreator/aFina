@@ -103,7 +103,10 @@ final class SubscriptionInvoices
 
         return DB::transaction(function () use ($connectionId, $invoiceRef, $commerceSource, $orderLocalType, $orderLocalId) {
             $row = $this->row($connectionId, $invoiceRef);
-            $environment = $this->paymentQuery($row, $connectionId, $invoiceRef)->value('environment');
+            // A connection's environment never changes and is that of its payments. A plain read of the payment could
+            // miss it in a caller's REPEATABLE READ snapshot and so lock it ahead of its order's money (OrderMoneyLock).
+            $environment = DB::table('afina_connections')->where('id', $connectionId)->value('environment')
+                ?? $this->paymentQuery($row, $connectionId, $invoiceRef)->value('environment');
 
             if ($environment !== null) {
                 OrderMoneyLock::take((string) $environment, $commerceSource, $orderLocalType, $orderLocalId);

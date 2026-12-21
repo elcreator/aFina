@@ -633,6 +633,52 @@ it('locks the invoice, the money of its order and then its payment, and shows th
         ->and($order('502')->known())->toBeFalse();
 });
 
+it('locks the money of the order before a payment a stale snapshot of the caller does not show', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    $seen = afinaLockedStatements();
+    $db = DB::connection();
+    $stale = (object) ['on' => true];
+    // As on MySQL (REPEATABLE READ) in a transaction that read before the payment existed: a plain read misses it
+    // until the transaction locks the money of the order or writes the payment itself.
+    $db->setQueryGrammar(new class($db, $stale) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+        public function __construct($connection, private object $stale)
+        {
+            parent::__construct($connection);
+        }
+
+        public function compileSelect(Illuminate\Database\Query\Builder $query)
+        {
+            $sql = parent::compileSelect($query);
+
+            if ($query->from === 'afina_order_money' && $query->lock === true) {
+                $this->stale->on = false;
+            }
+
+            return $this->stale->on && $query->from === 'afina_payments' && $query->lock === null ? 'select * from (' . $sql . ') where 0' : $sql;
+        }
+
+        public function compileUpdate(Illuminate\Database\Query\Builder $query, array $values)
+        {
+            $this->stale->on = $this->stale->on && $query->from !== 'afina_payments';
+
+            return parent::compileUpdate($query, $values);
+        }
+
+        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+        {
+            return $value === true ? '/* for update */' : '';
+        }
+    });
+
+    $allocation = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $locks = array_values(array_filter($seen->getArrayCopy(), static fn (string $q) => str_contains($q, 'for update')
+        && preg_match('/from afina_(subscription_invoices|order_money|payments) /', $q) === 1));
+    $tables = array_map(static fn (string $q) => preg_replace('/^.* from afina_(\\w+) .*$/s', '$1', $q), $locks);
+
+    expect($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and(array_slice($tables, 0, 3))->toBe(['subscription_invoices', 'order_money', 'payments']);
+});
+
 it('serializes captures of two new invoices with one remote id on a lock row, opening one payment', function () {
     $sql = [];
     $seen = null;
