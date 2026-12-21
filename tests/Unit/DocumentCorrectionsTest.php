@@ -517,7 +517,20 @@ it('issues a correction only with its correcting document issued, never a draft 
     $late = afinaCreditNote($this->invoice, 'ef-cn-3', 100, 23, number: null, lifecycle: DocumentStatus::DRAFT);
 
     expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 100, 23, documentId: $late))))->toBe('document_not_issued')
+        // Found by its key too: a person tells whether the draft is this correction.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 100, 23))))->toBe('document_not_issued')
         ->and((new CorrectionQueries())->find($credit->id)->documentId)->toBeNull();
+});
+
+it('issues a correction reserved with a draft only at what the issued document says', function () {
+    $draft = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460, number: null, lifecycle: DocumentStatus::DRAFT);
+    $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $draft));
+    // The draft changes before it is issued.
+    afinaCreditNote($this->invoice, 'ef-cn-1', 3000, 690, number: null, lifecycle: DocumentStatus::DRAFT);
+    afinaDocRegistry()->transition($draft, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::ISSUED, '2027-01-22T08:00:00.000Z'));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR'))))->toBe('document_mismatch')
+        ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 2460]]);
 });
 
 it('keeps two credit notes of an older package that together exceed the invoice, and asks a person', function () {

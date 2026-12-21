@@ -238,7 +238,13 @@ final class CorrectionLedger
 
         if ($issuing || ($stored->status === CorrectionRecord::ISSUED && $document !== null && $row->document_id === null)) {
             // A reservation may name a draft; it is issued, or gets a document after issue, only with an issued one.
-            self::assertIssued($document ?? ($row->document_id === null ? null : $db->table('afina_documents')->where('id', $row->document_id)->first()));
+            $effective = $document ?? ($row->document_id === null ? null : $db->table('afina_documents')->where('id', $row->document_id)->first());
+            self::assertIssued($effective);
+
+            if ($issuing && $effective !== null) {
+                // A draft named at reservation may have changed before it was issued.
+                $this->assertMatches($c, $stored->lines, $stored->netMinor, $effective, $db->table('afina_documents')->where('id', $row->original_id)->first());
+            }
         }
 
         if ($issuing) {

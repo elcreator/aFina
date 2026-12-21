@@ -6,7 +6,8 @@
   records what a credit note, a debit note, a tax-only correction, a cancellation or a replacement changes per tax treatment
   and line, never more than is left, reserved before issue so two workers cannot over-credit, and how each was settled (an
   aFina refund, a refund outside aFina, an offset, a credit kept, a payment). `CorrectionQueries::position()` gives what is
-  left and the open duties. Nothing here starts a refund. Optional: credit notes of packages that do not call it are
+  left and the open duties. A correction is issued only with its correcting document issued (`document_not_issued`).
+  Nothing here starts a refund. Optional: credit notes of packages that do not call it are
   counted from their VAT breakdown, and no payload or content hash changes. Upgrade note: run the migrations (three new tables).
 
 - Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
