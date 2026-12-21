@@ -27,6 +27,14 @@
 - Fixed: a delivery that waits for who issues the documents of an order runs as soon as the first claim stores it, for
   example a refund that came before any service claimed the order. Until now only a later change woke it, so it waited
   for its safety recheck. The delivery that made the claim is not woken by it.
+- Added: versions of accounting settings. Every change of a connection's public settings or of a mapping is kept with its
+  actor, reason, time and difference, without secrets. Changes from configuration files and writes past aFina are recorded
+  as such. Packages can preview a set of changes with what it affects, apply it all or not at all, plan it for a business
+  date in a named time zone, take it back as a new version, and keep the version each transaction started with
+  (`SettingChanges`, `SettingUses`). Packages add settings of their own with `SettingKinds`. A previewed change wakes and
+  retries nothing; the connection and mapping forms work as before. New command `afina:settings:activate`, run every
+  minute by the CMS scheduler; a plan that could not be applied appears under *Reviews*. While a fault keeps a due plan
+  from being applied, `afina:deliver` hands out nothing, for 15 minutes at most. Run the migrations after updating. See [Versions of accounting settings](docs/settings-history.md).
 - Added: [help beside settings](docs/settings-help.md). A connection field, a mapping domain or a question of a package may
   explain what it decides, what each choice does, what to ask an adviser and what a later change does, with worked
   examples for prices with and without tax, invoice dates, refunds and payment accounts. The manager shows it closed
@@ -122,6 +130,16 @@
   when two services have to issue, the order waits for a person, also in a shop with one service and no rules. The
   reason is kept with the decision and shown in the review, the preview and `afina:documents:issuer`. aFina itself knows
   no duty of any country. `DocumentIssuer::accepts()` is now asked of every connected service while an order is undecided.
+- Added: reconciliation for connectors. A package that exports to a service can register a read-only
+  `Reconciliation\ReconciliationSource`; aFina then compares both sides of each linked entity with the pair they last
+  agreed on and tells unchanged, converged, changed here, changed there, conflicting, missing and unknown apart, with
+  status and balance kept apart from the content. What could not be read is unknown, and only evidence makes something
+  deleted. Differences wait in the new review source *Differences to the accounting system*; accepting one holds for
+  exactly that pair, and a later change asks again. Polling resumes after a crash, one entity can be read again on
+  request, and a reading that an export overtook is dropped. aFina only reads and records here, it never writes to a
+  service. Personal texts are stored as keyed fingerprints, and erasing a subject deletes its own records. Optional:
+  connectors that do not use it work as before, and no event, payload or hash changes. See
+  [Reconciliation](docs/reconciliation.md). Upgrade note: run the migrations (six new, empty tables).
 - Added: the **Invoicing** tab in the manager. It shows the services that issue invoices and the rules of live and test
   orders, and lets a manager with `afina_manage` add, change, move and delete them. Rules saved there replace those of
   the config file for that environment; until then the config file counts, and one button copies its rules. A wrong rule

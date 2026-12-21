@@ -47,7 +47,8 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   hands it to the provider as `SubscriptionCheckoutRequest::$billingAddress`. Once the address rule is on, an incomplete one
   is refused with the same `AddressRequiredException` before anything is stored or sent. Without the argument nothing is
   checked, so ask for the address before you call it. Like the payer's contact it is not part of the operation, the
-  metadata, `toArray()` or any event, and dumps hide it: the same key with another address returns the first checkout.
+  metadata, `toArray()` or any event, and dumps hide it: the same key with another address, also an
+  incomplete one, returns the first checkout.
 
 ## Webhook receipts
 
