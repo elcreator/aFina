@@ -175,11 +175,30 @@ it('previews and saves the settings of a connection, not its credentials', funct
     expect(str_contains($html, AFINA_MCP_MARKER))->toBeFalse();
 });
 
+it('plans the settings of a connection for a day, and the change waits until then', function () {
+    $fields = ['form' => 'connection', 'action' => 'update', 'connection' => $this->connection->id(), 'expected_revision' => (string) $this->connection->configRevision(),
+        'config' => ['base_url' => 'https://erp.example.test', 'timeout' => '30'], 'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'];
+    $html = (string) ($this->preview)($fields)->getContent();
+    $planned = afinaManagerPost('settingConfirm', $fields + ['token' => ($this->token)($html), 'reason' => 'New limit from January']);
+
+    expect(afinaNotice($planned))->toBe('setting_planned')->and($this->repo->get($this->connection->id())->config())->not->toHaveKey('timeout');
+
+    Carbon::setTestNow('2026-12-31 23:00:30');
+    afinaSettings()->activateDue();
+
+    expect($this->repo->get($this->connection->id())->config()['timeout'])->toBe(30);
+});
+
 it('previews the removal of a mapping and takes a change back from the history', function () {
     $fields = ['form' => 'mapping_delete', 'connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'expected_revision' => (string) ($this->mapping)()->revision];
     $html = (string) ($this->preview)($fields)->getContent();
 
     expect($html)->toContain('removed')->not->toContain(AFINA_MCP_MARKER)->toContain('Confirm and save');
+
+    $deleted = afinaManagerPost('settingConfirm', $fields + ['token' => ($this->token)($html), 'reason' => 'Not used any more', 'confirm' => '1']);
+
+    expect(afinaNotice($deleted))->toBe('mapping_deleted')->and(($this->mapping)()?->tombstone)->toBeTrue();
+    $this->mappings->put(new MappingChange('tax', 'SK', ['code' => 'S20', 'api_token' => AFINA_MCP_MARKER], $this->connection->id(), 'live', expectedRevision: ($this->mapping)()->revision));
 
     $this->mappings->put(new MappingChange('product_sku', 'A-1', '17', $this->connection->id(), 'live'));
     $this->mappings->put(new MappingChange('product_sku', 'A-1', '18', $this->connection->id(), 'live', expectedRevision: 1));
