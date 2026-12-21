@@ -93,6 +93,47 @@ it('matches a payout with the movements it carried over two periods', function (
     expect($finding['which'])->toBe('po_1: -0.01 EUR')->and(($this->codes)())->toBe([SettlementReconciler::DIFFERENCE, SettlementReconciler::PAYOUT_VARIANCE]);
 });
 
+it('keeps the kind and the itemized payout known when a later report cannot classify the movement', function () {
+    $this->source->add(
+        afinaMovement('txn_1', 'charge', '120', '2027-01-05', ['fee' => '3.78', 'payout' => 'po_1']),
+        afinaMovement('txn_2', 'payout', '-116.22', '2027-01-06', ['payout' => 'po_1', 'itemized' => true]),
+    )->balance('2027-01', '0', '0');
+    ($this->read)('2027-01');
+    $revisions = ($this->revisions)();
+
+    $this->source->asOf = '2027-03-11T08:00:00.000Z';
+    $this->source->add(
+        afinaMovement('txn_1', 'other', '120', '2027-01-05', ['fee' => '3.78']),
+        afinaMovement('txn_2', 'other', '-116.22', '2027-01-06'),
+    );
+    ($this->read)('2027-01');
+    $charge = $this->queries->find(afinaSettleScope(), 'txn_1');
+    $payout = $this->queries->find(afinaSettleScope(), 'txn_2');
+
+    expect($charge->entry->kind)->toBe('charge')->and($payout->entry->kind)->toBe('payout')->and($payout->entry->itemized)->toBeTrue()->and($payout->entry->payout)->toBe('po_1')
+        ->and($payout->origin)->toBe(SettlementRecord::REPORTED)->and(($this->revisions)())->toBe($revisions)->and(($this->codes)())->toBe([]);
+
+    // A sign the known kind cannot have is a correction, and so is another known kind.
+    $this->source->asOf = '2027-03-12T08:00:00.000Z';
+    $this->source->add(afinaMovement('txn_1', 'other', '-120', '2027-01-05', ['fee' => '3.78']), afinaMovement('txn_2', 'fee', '-116.22', '2027-01-06'));
+    ($this->read)('2027-01');
+
+    expect($this->queries->find(afinaSettleScope(), 'txn_1')->entry->kind)->toBe('other')->and($this->queries->find(afinaSettleScope(), 'txn_1')->origin)->toBe(SettlementRecord::CORRECTED)
+        ->and($this->queries->find(afinaSettleScope(), 'txn_2')->entry->kind)->toBe('fee')->and($this->queries->find(afinaSettleScope(), 'txn_2')->entry->itemized)->toBeNull()
+        ->and($this->queries->find(afinaSettleScope(), 'txn_2')->origin)->toBe(SettlementRecord::CORRECTED);
+});
+
+it('takes the kind of a movement first reported as other, without a correction', function () {
+    $this->source->add(afinaMovement('txn_1', 'other', '50', '2027-01-05'))->balance('2027-01', '0', '50');
+    ($this->read)('2027-01');
+    $this->source->asOf = '2027-03-11T08:00:00.000Z';
+    $this->source->add(afinaMovement('txn_1', 'charge', '50', '2027-01-05'));
+    ($this->read)('2027-01');
+    $found = $this->queries->find(afinaSettleScope(), 'txn_1');
+
+    expect($found->entry->kind)->toBe('charge')->and($found->origin)->toBe(SettlementRecord::REPORTED);
+});
+
 it('asks about a transfer of more than two sides, in one currency or across currencies', function () {
     $this->source->add(
         afinaMovement('txn_1', 'conversion', '-100', '2027-01-06', ['currency' => 'USD', 'transfer' => 'fx_1']),

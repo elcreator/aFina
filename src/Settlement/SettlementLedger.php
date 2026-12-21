@@ -232,6 +232,29 @@ final class SettlementLedger
      */
     private function merge(array $known, array $new): array
     {
+        // A report that cannot classify a movement says OTHER: that is no evidence against the kind known before.
+        if ($new['kind'] === SettlementEntry::OTHER && $known['kind'] !== SettlementEntry::OTHER) {
+            $kept = $this->mergeContent($known, ['kind' => $known['kind']] + $new);
+
+            try {
+                SettlementEntry::fromContent('x', $kept[0]);
+
+                return $kept;
+            } catch (\InvalidArgumentException) {
+                // The known kind does not fit what is reported now (a sign): the report is a correction.
+            }
+        }
+
+        return $this->mergeContent($known, $new);
+    }
+
+    /**
+     * @param array<string, mixed> $known
+     * @param array<string, mixed> $new
+     * @return array{0: array<string, mixed>, 1: bool}
+     */
+    private function mergeContent(array $known, array $new): array
+    {
         $contradicted = [];
 
         foreach (self::EVIDENCE as $key) {
