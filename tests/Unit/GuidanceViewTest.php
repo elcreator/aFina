@@ -167,3 +167,36 @@ it('shows guidance beside a setting that names its topic and changes nothing', f
         ->and($html)->toMatch('~<option value="paid"\s+selected\s*>~')
         ->and(DB::table('afina_connections')->get()->toJson())->toBe($before);
 });
+
+it('names the authority beside each source and shows no example from a text that is overdue', function () {
+    $current = ($this->page)();
+    $today = ($this->view)('invoice/sale')['contexts'][1]['cases'][0];
+    Carbon::setTestNow('2028-06-01 10:00:00');
+    $overdue = ($this->page)();
+    $case = ($this->view)('invoice/sale')['contexts'][1]['cases'][0];
+
+    expect($current)->toContain('published by Slov-Lex, legal portal of the Ministry of Justice of the Slovak Republic')
+        ->toContain('published by e-Sbírka, legal portal of the Ministry of the Interior of the Czech Republic')
+        ->toContain('<strong>Made-up example:</strong>')
+        // The text of today is fine; the one for days to come is not shown with an example.
+        ->and($today['records'][0]['stale'])->toBeFalse()->and($today['others'][0]['stale'])->toBeTrue()
+        ->and($overdue)->toContain('The sources should have been read again by now. The law may or may not have changed.')
+        ->toContain('No example or suggestion is drawn from this text. It changes no setting. Take the question below to your accountant or tax lawyer.')
+        ->toContain('Ask your accountant:')->not->toContain('<strong>Made-up example:</strong>')
+        ->and(WordingCheck::text($overdue, WordingCheck::HTML))->toBe([])
+        ->and($case['records'][0]['stale'])->toBeTrue()->and($case['records'][0]['warnings'])->toHaveCount(1);
+});
+
+it('shows why a withdrawn text was withdrawn and a source without an authority as such', function () {
+    ($this->other)('Rule (§ 1).', ['authority' => '']);
+    $this->app->make(GuidanceLibrary::class)->register('gone', static fn () => [
+        new GuidanceRecord('gone.hu_vat_payer.invoice', 1, GuidanceTopic::parse('invoice/sale'), 'HU', 'vat_payer', 'Invoices', 'Which day counts?', [
+            GuidanceStatement::law(new StatutoryRequirement('LB-XX-2', Area::INVOICE, 'HU', 'x', 'Act § 2', 'text in force on 2026-01-01', 'https://law.example/2', '2026-12-01'), 'Rule (§ 2).'),
+        ], ['Advances.'], '2026-01-01', '2027-06-30', withdrawnOn: '2026-12-01', withdrawnReason: 'The act was repealed.'),
+    ]);
+    ($this->state)(['jurisdiction' => 'HU', 'registration' => 'vat_payer']);
+    $html = ($this->page)();
+
+    expect($html)->toContain('Withdrawn on 2026-12-01: The act was repealed.')->toContain('publisher not stated')
+        ->toContain('The package withdrew this text.');
+});

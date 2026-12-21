@@ -7,6 +7,10 @@ the issuing system or an accountant.
 **unverified** marks an entry, or a part of one, that was not checked against the official text. No article is given
 for it rather than a guessed one.
 
+The guidance names who publishes each source. The Slovak acts are read in Slov-Lex, the legal portal of the Ministry of
+Justice of the Slovak Republic, and the Czech acts in e-Sbírka, the legal portal of the Ministry of the Interior of the
+Czech Republic (`authority` in `KernelRequirements`). The authority publishes the text; it is not the legislator.
+
 ## LB-SK-VAT-76: retention of invoices in Slovakia
 
 - **Jurisdiction:** SK

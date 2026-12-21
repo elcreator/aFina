@@ -36,6 +36,9 @@ final readonly class GuidanceRecord
      * @param string|null $effectiveUntil last day it covers
      * @param string $reviewer the professional who answers for the content, as they agreed to be named; '' while nobody
      *        has reviewed it. Whoever read the sources for the package is not a reviewer
+     * @param string|null $withdrawnOn day the package withdrew this version: it stays for history and is never relied on
+     *        from that day. Adding it to a released version is allowed, as the review is
+     * @param string $withdrawnReason why, as a translation key or plain text; required with the day
      */
     public function __construct(
         public string $id,
@@ -52,6 +55,8 @@ final readonly class GuidanceRecord
         public ?string $effectiveUntil = null,
         string $reviewer = '',
         public ?string $reviewedOn = null,
+        public ?string $withdrawnOn = null,
+        public string $withdrawnReason = '',
     ) {
         if (preg_match('/^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/D', $id) !== 1 || strlen($id) > 120 || $version < 1) {
             throw new GuidanceException('Guidance has an id such as afina.sk_vat_payer.invoice_date and a version from 1.');
@@ -77,7 +82,7 @@ final readonly class GuidanceRecord
             throw new GuidanceException("{$name}: statements are a list of " . GuidanceStatement::class . '.');
         }
 
-        foreach ([$effectiveFrom, $effectiveUntil, $reviewBy, $reviewedOn] as $date) {
+        foreach ([$effectiveFrom, $effectiveUntil, $reviewBy, $reviewedOn, $withdrawnOn] as $date) {
             if ($date !== null && !DocumentDates::date($date)) {
                 throw new GuidanceException("{$name}: dates are calendar dates Y-m-d.");
             }
@@ -89,6 +94,14 @@ final readonly class GuidanceRecord
 
         if (($this->reviewer === '') !== ($reviewedOn === null)) {
             throw new GuidanceException("{$name}: a review has a reviewer and a day.");
+        }
+
+        if ($withdrawnOn !== null && trim($withdrawnReason) === '') {
+            throw new GuidanceException("{$name}: a withdrawal says why.");
+        }
+
+        if ($withdrawnOn === null && $withdrawnReason !== '') {
+            throw new GuidanceException("{$name}: a withdrawal reason needs the day of the withdrawal.");
         }
 
         $laws = 0;
@@ -131,6 +144,18 @@ final readonly class GuidanceRecord
         return $this->topic->area === $topic->area && in_array($this->topic->transaction, [TransactionType::ANY, $topic->transaction], true);
     }
 
+    /** @return list<string> every text of it, as a translation key or plain text */
+    public function texts(): array
+    {
+        return [$this->title, $this->question, ...$this->limits, ...array_map(static fn (GuidanceStatement $s) => $s->text, $this->statements)];
+    }
+
+    /** Whether it was withdrawn on or before the day. */
+    public function withdrawn(string $day): bool
+    {
+        return $this->withdrawnOn !== null && $this->withdrawnOn <= $day;
+    }
+
     public function covers(string $day): bool
     {
         return $this->effectiveFrom <= $day && ($this->effectiveUntil === null || $day <= $this->effectiveUntil);
@@ -157,10 +182,11 @@ final readonly class GuidanceRecord
 
         foreach ($this->statements as $s) {
             if ($s->source !== null) {
-                $sources[] = ['id' => $s->source->id, 'provision' => $s->source->provision, 'version' => $s->source->version, 'source' => $s->source->source, 'checked_on' => $s->source->checkedOn];
+                $sources[] = ['id' => $s->source->id, 'provision' => $s->source->provision, 'version' => $s->source->version, 'source' => $s->source->source, 'checked_on' => $s->source->checkedOn] + ($s->source->authority === '' ? [] : ['authority' => $s->source->authority]);
             }
         }
 
+        // Only what exists is listed, so the data of a version without it stays as it was.
         return [
             'ref' => $this->ref(),
             'topic' => (string) $this->topic,
@@ -172,6 +198,6 @@ final readonly class GuidanceRecord
             'review_by' => $this->reviewBy,
             'reviewer' => $this->reviewer,
             'reviewed_on' => $this->reviewedOn,
-        ];
+        ] + ($this->withdrawnOn === null ? [] : ['withdrawn_on' => $this->withdrawnOn, 'withdrawn_reason' => $this->withdrawnReason]);
     }
 }

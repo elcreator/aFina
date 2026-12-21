@@ -116,18 +116,26 @@ final class GuidanceView
             'topic' => $this->t('topic_' . $topic->area->value . '_' . $topic->transaction->value) ?: (string) $topic,
             'gaps' => array_map(fn (GuidanceGap $g) => $this->t('gap_' . $g->value), $answer->gaps),
             // The gaps say already that the only text was not reviewed; of several texts each says it.
-            'records' => array_map(fn (GuidanceRecord $r) => (count($answer->records) === 1 && $r->reviewer === '' ? ['review' => ''] : []) + $this->record($r), $answer->records),
-            'others' => array_map(fn (GuidanceRecord $r) => ['name' => $this->period($r, 'other')] + $this->record($r), $answer->others),
+            'records' => array_map(fn (GuidanceRecord $r) => (count($answer->records) === 1 && $r->reviewer === '' ? ['review' => ''] : []) + $this->record($r, $answer->freshness[$r->ref()] ?? []), $answer->records),
+            'others' => array_map(fn (GuidanceRecord $r) => ['name' => $this->period($r, 'other')] + $this->record($r, $this->library->freshness($r)), $answer->others),
         ];
     }
 
-    /** @return array<string, mixed> */
-    private function record(GuidanceRecord $r): array
+    /**
+     * @param list<GuidanceFreshness> $fresh what speaks against relying on it today. Then no made-up example is shown: it
+     *        would look as current as the text it illustrates, and the accountant's question stays
+     * @return array<string, mixed>
+     */
+    private function record(GuidanceRecord $r, array $fresh): array
     {
         $checked = $r->sourcesCheckedOn();
+        $statements = $fresh === [] ? $r->statements : array_values(array_filter($r->statements, static fn (GuidanceStatement $s) => $s->kind !== GuidanceKind::EXAMPLE));
 
         return [
             'ref' => $r->ref(),
+            'stale' => $fresh !== [],
+            'warnings' => array_map(fn (GuidanceFreshness $f) => $f === GuidanceFreshness::WITHDRAWN
+                ? $this->t('gap_withdrawn_on', ['day' => (string) $r->withdrawnOn, 'reason' => $this->text($r->withdrawnReason)]) : $this->t('gap_' . $f->gap()->value), $fresh),
             'title' => $this->text($r->title),
             'english' => $this->untranslated($r),
             'period' => $this->period($r, 'period'),
@@ -138,11 +146,12 @@ final class GuidanceView
                 'source' => $s->source === null ? null : [
                     'name' => trim($s->source->jurisdiction . ' ' . $s->source->provision),
                     'id' => $s->source->id,
+                    'authority' => $s->source->authority === '' ? $this->t('authority_unknown') : $this->t('authority', ['name' => $s->source->authority]),
                     'url' => CapabilityEvidence::address($s->source->source) ? $s->source->source : '',
                     'language' => $s->source->language,
                     'state' => $s->source->verified() ? $this->t('source_checked', ['version' => $s->source->version, 'day' => (string) $s->source->checkedOn]) : $this->t('source_unchecked'),
                 ],
-            ], $r->statements),
+            ], $statements),
             'limits' => array_map($this->text(...), $r->limits),
             'question' => $this->text($r->question),
             'sources' => $checked === null ? '' : $this->t('sources_read', ['day' => $checked, 'by' => $r->reviewBy]),
@@ -165,7 +174,7 @@ final class GuidanceView
             return false;
         }
 
-        foreach ([$r->title, $r->question, ...$r->limits, ...array_map(static fn (GuidanceStatement $s) => $s->text, $r->statements)] as $key) {
+        foreach ($r->texts() as $key) {
             if ($translator->has($key, 'en', false) && !$translator->has($key, $locale, false)) {
                 return true;
             }

@@ -19,6 +19,7 @@ final readonly class StatutoryRequirement
      * @param string|null $checkedOn day it was compared with that text; null: not verified
      * @param string|null $effectiveFrom first day it applies, when known, or of the oldest text that was read
      * @param string $language language of the official text, such as `sk`; '' when not said
+     * @param string $authority who publishes the text at that address, such as a ministry's legal portal; '' when not said
      */
     public function __construct(
         public string $id,
@@ -34,6 +35,7 @@ final readonly class StatutoryRequirement
         public ?string $effectiveFrom = null,
         public ?string $effectiveUntil = null,
         public string $language = '',
+        public string $authority = '',
     ) {
         if (preg_match('/^LB-[A-Z0-9]+(?:-[A-Z0-9]+)*$/D', $id) !== 1) {
             throw new InvalidCapabilityException('A statutory requirement names its entry of docs/legal-basis.md, such as LB-SK-VAT-76.');
