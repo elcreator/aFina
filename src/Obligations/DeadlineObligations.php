@@ -152,8 +152,8 @@ final class DeadlineObligations implements ObligationSource
 
             // When the issuing package last reported on the document: the last time anyone looked at its duties.
             foreach ($this->db()->table('afina_document_statuses')->where('applied', true)->whereIn('document_id', $ids)->groupBy('document_id')
-                ->selectRaw('document_id, max(status_at) as at')->get() as $seen) {
-                $checked[(int) $seen->document_id] = DeadlineStore::time($seen->at);
+                ->selectRaw('document_id, max(status_at) as last_at')->get() as $seen) {
+                $checked[(int) $seen->document_id] = DeadlineStore::time($seen->last_at);
             }
         }
 
