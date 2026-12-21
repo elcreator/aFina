@@ -315,3 +315,26 @@ it('prints the report of the shipped guidance from packaged data and fails on re
         ->and($bad)->toBe(1)->and($error)->toContain('calendar day')
         ->and($links)->toContain('link  ok  LB-SK-VAT-72')->and($probe->asked)->toBeGreaterThan(0);
 });
+
+it('fingerprints the plain-text wording of guidance, so a changed English text makes a translation lag', function () {
+    $key = 'aFina::guidance_records.title';
+    $record = static fn (string $rule) => afinaFresh(1, ['title' => $key, 'question' => 'Which day counts', 'limits' => ['Advances'], 'statements' => [Says::law(afinaFreshLaw(), $rule)]]);
+    $english = static fn (string $k): string => $k === $key ? 'Invoices' : $k;
+    $report = function (string $rule, string $revisionOf) use ($key, $record, $english) {
+        $library = afinaFreshLibrary($record($rule));
+        $loader = new ArrayLoader();
+        $loader->addMessages('en', 'guidance_records', ['title' => 'Invoices'], 'aFina');
+        $loader->addMessages('sk', 'guidance_records', ['title' => 'Faktury', '_revisions' => ['books.sk_vat_payer.invoice@1' => GuidanceCheck::fingerprint($record($revisionOf), $english)]], 'aFina');
+        $loader->addMessages('sk', '*', ['Which day counts' => 'Ktory den', 'Advances' => 'Zalohy', $revisionOf => 'Pravidlo', $rule => 'Pravidlo']);
+
+        return afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk']], $library, new Translator($loader, 'en'), new class () implements LinkProbe {
+            public function reachable(string $url): bool
+            {
+                return true;
+            }
+        })[1];
+    };
+
+    expect($report('Rule one', 'Rule one'))->not->toContain('translation_')
+        ->and($report('Rule two', 'Rule one'))->toContain('translation_lagging  sk: translated from an older revision');
+});

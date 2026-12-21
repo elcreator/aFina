@@ -7,6 +7,7 @@ use Elcreator\aFina\Guidance\GuidanceLibrary;
 use Elcreator\aFina\Guidance\GuidanceRecord;
 use Elcreator\aFina\Guidance\GuidanceReport;
 use Elcreator\aFina\Guidance\LinkProbe;
+use Elcreator\aFina\Support\Label;
 use Illuminate\Console\Command;
 use Illuminate\Translation\Translator;
 
@@ -38,7 +39,10 @@ class GuidanceReportCommand extends Command
 
         $probe = $this->option('links') ? $links : null;
         $locales = array_values(array_filter(array_map('strval', (array) $this->option('locale')))) ?: $this->locales();
-        $english = static fn (string $key): string => $translator->has($key, 'en', false) ? (string) $translator->get($key, [], 'en', false) : '';
+        // Plain text is its own English text; only a key without a translation is missing.
+        $english = static fn (string $key): string => $translator->has($key, 'en', false)
+            ? (string) $translator->get($key, [], 'en', false)
+            : (Label::keyShaped($key) ? '' : $key);
         $translations = [];
 
         foreach ($locales as $locale) {
