@@ -135,22 +135,29 @@ final class Obligations
         return $out;
     }
 
-    /** What still waits across every source, for a badge: no filters. */
-    public function outstanding(?ObligationScope $scope = null): int
+    /**
+     * What still waits across every source, for a badge: no filters. A source that fails is named, never counted as
+     * having nothing: the total is then only what the others report.
+     *
+     * @return array{count: int, failed: list<string>}
+     */
+    public function outstanding(?ObligationScope $scope = null): array
     {
         $scope ??= new ObligationScope();
         $total = 0;
+        $failed = [];
 
         foreach ($this->sources() as $key => $source) {
             try {
                 // reviews may not be marked as done by hand, so their count is the count of what is open
                 $total += $source instanceof ReviewObligations ? $source->openCount() : array_sum(array_intersect_key($this->counted($source, $scope), array_flip(ObligationState::OUTSTANDING)));
             } catch (\Throwable $e) {
+                $failed[] = $key;
                 $this->logger?->warning('aFina obligation source failed.', ['source' => $key, 'error' => $e::class]);
             }
         }
 
-        return $total;
+        return ['count' => $total, 'failed' => $failed];
     }
 
     /**

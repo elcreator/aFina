@@ -964,6 +964,7 @@ return [
     // Obligations: what still has to happen on the accounting side (Obligations tab, digest reminder).
     'tab_obligations' => 'Obligations',
     'ui_tab_badge_obligations' => 'Outstanding obligations: :n',
+    'ui_tab_badge_unknown' => 'Some of the sources could not be read, so the count is unknown.',
     'ui_obligations_intro' => 'What still has to happen on the accounting side, apart from whether an event was delivered: deadlines, reads of the accounting service, settings that switch work off and open reviews. A duty counts as done only when its source reports the outcome or a person says it was done and gives the evidence.',
     'ui_obligations_amounts' => 'Amounts need the "View documents" permission.',
     'ui_obligations_outstanding' => 'Outstanding: :n',

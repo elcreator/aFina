@@ -373,6 +373,22 @@ it('puts the duties done by hand before the pages of the source that lists the s
         ->and($last['has_more'])->toBeFalse();
 });
 
+it('does not present the total of the sources that answered as the whole when one fails', function () {
+    $service = $this->app->make(Obligations::class);
+    $whole = $service->outstanding();
+    $this->connector->rows = ['refund-9' => afinaObligationDuty('refund-9', 'skipped')];
+    $with = $service->outstanding();
+    $this->connector->broken = true;
+    $partial = $service->outstanding();
+    afinaMcpAs(7, [Permissions::VIEW]);
+    $page = (string) afinaManagerGet(['tab' => 'obligations'])->getContent();
+
+    expect($whole['failed'])->toBe([])->and($with['count'])->toBe($whole['count'] + 1)
+        ->and($partial['failed'])->toBe(['fakebooks'])->and($partial['count'])->toBe($whole['count'])
+        ->and(($this->ops)([Permissions::VIEW])->obligationCount())->toBe(['count' => $whole['count'], 'failed' => true])
+        ->and($page)->toContain('title="Some of the sources could not be read, so the count is unknown."')->not->toContain('title="Outstanding obligations');
+});
+
 it('refuses a source key that aFina uses itself', function () {
     $sources = new ObligationSources();
     $make = static fn (string $key) => new class($key) extends FakeObligationSource {

@@ -18,7 +18,7 @@ packages and settings report. It does not say that a shop meets any law; that is
 | `verified` | The source of the duty reports the outcome. | no |
 
 Only outstanding duties count in the badge, the totals and the reminder. A failing source is shown as failed and its
-duties as unknown, never as zero.
+duties as unknown, never as zero; the badge of the tab then shows `?` instead of a number that may be short.
 
 ## What the kernel reports
 

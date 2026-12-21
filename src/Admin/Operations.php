@@ -511,12 +511,18 @@ final class Operations
         return $result;
     }
 
-    /** Duties that still wait, for a badge: every source, no filters. */
-    public function obligationCount(): int
+    /**
+     * Duties that still wait, for a badge: every source, no filters. `failed` is true when a source could not be read,
+     * so the count is not the whole.
+     *
+     * @return array{count: int, failed: bool}
+     */
+    public function obligationCount(): array
     {
         $this->access->require(Permissions::VIEW);
+        $read = $this->obligationService()->outstanding();
 
-        return $this->obligationService()->outstanding();
+        return ['count' => $read['count'], 'failed' => $read['failed'] !== []];
     }
 
     /**

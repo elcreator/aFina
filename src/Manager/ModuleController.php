@@ -462,9 +462,10 @@ final class ModuleController
         }
 
         try {
-            $badges['obligations'] = $operations->obligationCount();
+            $read = $operations->obligationCount();
+            $badges['obligations'] = $read['failed'] ? '?' : $read['count']; // a count that may be short is not shown as whole
         } catch (\Throwable) {
-            // nor does the count of obligations, which reads every source
+            $badges['obligations'] = '?'; // nor does the count of obligations, which reads every source, break the page
         }
 
         try {
