@@ -77,7 +77,9 @@ a `subject`), and every decision for which the owner recorded something. Open de
 settings that explain a choice and have no value are listed; a missing mapping or the country of the seller, which other
 checks raise for an accountant, are not. A decision belongs to one connection. When the checks have not run, or the
 decisions check is unknown (a package that does not say, a failed check, an answer out of date), the tab says that it is not
-known which decisions wait for an adviser; it never reads that as none. A state is read from what was recorded:
+known which decisions wait for an adviser; it never reads that as none. The same holds for a decisions result stored before
+findings had a subject, until the checks run again. A recorded decision that is not listed shows "not known whether the checks
+still list it as open" while the checks are not known, and "no longer listed" only when they are. A state is read from what was recorded:
 
 | State | What supports it |
 | --- | --- |

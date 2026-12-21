@@ -727,6 +727,7 @@ return [
     'ui_advice_none_known' => 'Nothing is listed, but that does not mean that nothing waits for an adviser.',
     'ui_advice_unverified' => 'Nothing is recorded yet, so it is not verified that anyone reviewed it.',
     'ui_advice_open' => 'Still open in the checks.',
+    'ui_advice_open_unknown' => 'Not known whether the checks still list it as open.',
     'ui_advice_not_open' => 'The checks no longer list it as open.',
     'ui_advice_ask' => 'Ask: :who',
     'ui_advice_asked_on' => 'Asked on :date.',
