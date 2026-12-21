@@ -310,6 +310,26 @@ it('finds a movement the newest complete reading left out although a newer parti
     expect($this->queries->find(afinaSettleScope(), 'txn_2')->origin)->toBe(SettlementRecord::WITHDRAWN)->and(($this->codes)())->toBe([]);
 });
 
+it('opens the review of a period when a reading of another period lists its movement as of an earlier time', function () {
+    $this->source->add(afinaMovement('txn_1', 'charge', '120', '2027-01-05'))->balance('2027-01', '0', '120');
+    $this->source->asOf = '2027-03-10T08:00:00.000Z';
+    ($this->read)('2027-01');
+
+    // Seen first by a reading of February, later than the complete one of January: nothing says that January left it out.
+    $this->source->stray = [afinaMovement('txn_2', 'charge', '5', '2027-01-06')];
+    $this->source->asOf = '2027-03-11T08:00:00.000Z';
+    ($this->read)('2027-02');
+    expect(($this->codes)())->not->toContain(SettlementReconciler::NOT_LISTED);
+
+    // A reading at an earlier time says that it was there before January was read.
+    $this->source->asOf = '2027-03-09T08:00:00.000Z';
+    ($this->read)('2027-03');
+    $open = DB::table('afina_settlement_reviews')->whereNull('closed_at')->pluck('findings')->implode(' ');
+
+    expect($open)->toContain(SettlementReconciler::NOT_LISTED)
+        ->and($this->queries->statement(afinaMonth('2027-01'))->line('EUR')->findings)->toHaveKey(SettlementReconciler::NOT_LISTED);
+});
+
 it('calls a period partial that was cut short, read too early, or never ended', function (Closure $break, string $problem) {
     foreach (range(1, 4) as $i) {
         $this->source->add(afinaMovement("txn_{$i}", 'charge', '10', "2027-01-0{$i}"));

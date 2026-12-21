@@ -90,7 +90,7 @@ final class SettlementLedger
                 }
 
                 // Being listed by a reading can start or end a finding of the movement's own period, whatever period this reading is of.
-                if ($changed) {
+                if ($changed || isset($listed[$entry->sourceId])) {
                     $touched[] = [$head->posted_at, $head->payout_id, $head->transfer_id];
                 }
             }
