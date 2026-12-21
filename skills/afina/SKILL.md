@@ -176,6 +176,15 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    `reason` and `confirm=true`. It runs in the background; check progress with
    `afina.scommerce.backfill.get`, stop it with `cancel=true` and a `reason`.
 
+## Changing settings with a preview
+
+A change of connection settings, a mapping or a package's setting can be previewed, dated and taken back. Preview it
+with `afina.setting.preview` and tell the owner the old and the new value, who is affected (`unknown` is not none) and
+from when. Only after the owner agrees, or says to skip asking: `afina.setting.apply` (at once) or `afina.setting.plan`
+(a business day and the owner's time zone, never guessed) with the same settings and the token, `confirm=true`, and the
+owner's reason when they gave one; omit `reason` otherwise, never invent one. These wake no stopped work: to save one
+mapping so its deliveries run again, use `afina.mapping.save`. Never put a secret in `settings`.
+
 ## Tools
 
 | Tool | Kind | Key arguments |
@@ -190,7 +199,7 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.review.list` | read | `source`, `code`, `page` (cases packages hand over for a person to look at; `open_total`; each review's `actions` and `closable_by`; resolve and dismiss are manager-only) |
 | `afina.obligation.list` | read | `source`, `state` (outstanding by default, `all` or one state), `entity`, `connection`, `environment`, `order`, `period` (YYYY-MM), `code`, `page` (what still has to happen on the accounting side; delivery success is not an outcome; `unscoped` names the sources a filter left out; a `failed` source is unknown, not zero) |
 | `afina.refund_request.list` | read | `status`, `payment`, `page`, `limit` |
-| `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
+| `afina.document.list` | read | `order`, `number`, `provider`, `environment`, `kind`, `deadline` (`approaching`, `overdue`), `changed` (seen changed after issue), `page`, `limit` (legal documents, their statuses and deadlines; no recipient data or files) |
 | `afina.operation.list` | read | none |
 | `afina.scommerce.payment_method.list` | read | none (sCommerce only) |
 | `afina.scommerce.backfill.get` | read | none (sCommerce only) |
@@ -200,6 +209,12 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.delivery.retry_by_code` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
 | `afina.delivery.wake` | write | `subject` (`source:entity_type:entity_id`) with optional `consumer`, or `consumer` with optional `connection`; `reason`* |
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
+| `afina.setting.preview` | read | `settings` (or `revert`), `effective_on`, `time_zone` |
+| `afina.setting.history` | read | `change`, `connection` (+ `domain`, `key`), `status`, `before`, `limit` |
+| `afina.setting.apply` | write | `settings`*, `token`*, `reason`, `confirm`* |
+| `afina.setting.plan` | write | `settings`*, `effective_on`*, `time_zone`*, `token`*, `reason`, `confirm`* |
+| `afina.setting.cancel` | write | `change`*, `reason`, `confirm`* |
+| `afina.setting.revert` | write | `change`*, `token`*, `effective_on`, `time_zone`, `reason`, `confirm`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
 | `afina.connection.save` | write (delete, secrets: destructive) | `action`* (create, update, credentials, disable, enable, delete), `connection`, `provider`, `environment`, `account`, `config`, `expected_revision`, `reason`*, `confirm` |

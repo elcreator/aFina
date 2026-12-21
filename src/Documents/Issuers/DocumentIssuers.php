@@ -28,7 +28,8 @@ use Psr\Log\NullLogger;
  *
  * The first claim fixes the owner, whichever service asks: the service that already has a document of the order, else
  * the one that has to issue by law (IssuerAnswer::required()), else the first matching rule (IssuerRuleStore),
- * else the only service there is. From then on rules, addresses, disabled connections and time change nothing; only
+ * else the only service there is. The rules are those in force at the order's time, or the rules of now for an order
+ * that waited for a decision (IssuerRuleSetting); the version is kept with the decision. From then on rules, addresses, disabled connections and time change nothing; only
  * assign() does, while no document exists. An order nobody can be chosen for stays unresolved, one item in the
  * reviews, and is decided again at every later claim.
  *
@@ -46,10 +47,14 @@ final class DocumentIssuers
     public const MIN_CLAIM_SECONDS = 900;
 
     private int $claimSeconds;
+    /** @var array<string, bool> whether the columns of the version of the rules exist, by name */
+    private array $columns = [];
     private LoggerInterface $logger;
 
     /**
-     * @param \Closure(string): mixed $rules the rules by environment as an environment uses them now (IssuerRuleStore::setting())
+     * @param \Closure(string, ?\DateTimeInterface=, bool=): mixed $rules the rules of an environment at a time (null: now),
+     *        recording (true) or only reading: an IssuerRuleVersion (IssuerRuleSetting::inForce()), or the rules by
+     *        environment without a version
      * @param int $leaseSeconds the longer of the delivery and operation leases; a claim counts as running for twice as
      *                          long, at least MIN_CLAIM_SECONDS
      */
@@ -111,7 +116,7 @@ final class DocumentIssuers
 
         if ($row === null || $row->state !== IssuerAssignment::ASSIGNED) {
             $actor = mb_strcut(trim($actor) === '' ? $provider : trim($actor), 0, 64);
-            $row = $this->store($identity, $this->resolve($order, $identity), $provider, $connectionId, $actor, $row === null);
+            $row = $this->store($identity, $this->resolve($order, $identity, $row, true), $provider, $connectionId, $actor, $row === null);
         }
 
         if (is_object($row) && $row->state === IssuerAssignment::ASSIGNED) {
@@ -137,7 +142,7 @@ final class DocumentIssuers
         $row = $this->row($identity);
 
         return $this->decision($identity, $provider, $this->withoutAddress($order, $identity, $provider, $row)
-            ?? ($row !== null && $row->state === IssuerAssignment::ASSIGNED ? (array) $row : $this->resolve($order, $identity)));
+            ?? ($row !== null && $row->state === IssuerAssignment::ASSIGNED ? (array) $row : $this->resolve($order, $identity, $row, false)));
     }
 
     /** The stored decision; null when no service asked yet. */
@@ -218,10 +223,10 @@ final class DocumentIssuers
 
             // Choosing the same service again does not end its duty.
             $kept = $duty !== '' && $provider === $row->provider ? ['rule' => IssuerDecision::REQUIRED, 'reason' => $duty] : [];
-            $db->table(self::TABLE)->where('id', $row->id)->update($kept + [
+            $db->table(self::TABLE)->where('id', $row->id)->update($this->stored($kept + [
                 'rule' => 'operator', 'assigned_by' => $actor, 'assigned_at' => $now, 'claimed_at' => null, 'updated_at' => $now,
-            ] + self::assigned($provider, 'operator', $connectionId));
-            $db->table(self::ACTIONS)->insert([
+            ] + self::assigned($provider, 'operator', $connectionId)));
+            $db->table(self::ACTIONS)->insert($this->stored([
                 'id' => (string) Str::uuid(),
                 'issuer_id' => $row->id,
                 'from_state' => $row->state,
@@ -232,7 +237,8 @@ final class DocumentIssuers
                 'actor_id' => $actor,
                 'reason' => $reason === '' ? null : SecretMask::redact($reason, 500),
                 'created_at' => $now,
-            ]);
+                'from_rules_revision' => $row->rules_revision ?? null,
+            ]));
             // In the transaction: an ended delivery has no recheck that would find the new owner later.
             $this->deliveries->requeueSkipped($skipped, $actor, $why);
             $db->table(self::SKIPS)->where('issuer_id', $row->id)->delete();
@@ -277,6 +283,7 @@ final class DocumentIssuers
         return $this->rules($environment)->errors;
     }
 
+
     /**
      * The services that issue documents in the environment now.
      *
@@ -295,7 +302,9 @@ final class DocumentIssuers
      */
     public function refresh(string $environment): bool
     {
-        $state = hash('sha256', json_encode([($this->rules)($environment), array_keys($this->issuing($environment)), array_keys($this->registry->all())],
+        $rules = $this->rulesAt($environment, null, false);
+        // The review too: orders held by a plan that was not applied are decided again once it is closed.
+        $state = hash('sha256', json_encode([$rules->setting, $rules->review, array_keys($this->issuing($environment)), array_keys($this->registry->all())],
             JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '');
         $scope = new CheckpointScope('afina.document_issuers', 'rules', environment: $environment);
 
@@ -355,8 +364,10 @@ final class DocumentIssuers
      *
      * @return array<string, mixed> column values of the decision; state '' when no service issues in the environment
      */
-    private function resolve(OrderSnapshot $order, OrderIdentity $identity): array
+    private function resolve(OrderSnapshot $order, OrderIdentity $identity, ?object $row, bool $record): array
     {
+        // Asked before and undecided: it waits for a person, and a change of the rules is one of the answers.
+        $at = $row !== null && $row->state !== IssuerAssignment::ASSIGNED ? null : self::orderTime($order);
         $facts = IssuerRules::facts($order);
         $country = ['country' => $facts['country']];
 
@@ -380,7 +391,7 @@ final class DocumentIssuers
                 $issuing[$provider] = $this->ask($provider, static fn () => $issuer->issuesIn($identity->environment));
             }
 
-            return $country + $this->choose($order, $identity->environment, $facts, $issuing);
+            return $country + $this->choose($order, $identity->environment, $facts, $issuing, $at, $record);
         } catch (IssuerException $e) {
             return $country + self::unresolved(IssuerDecision::CHECK_FAILED, $e->getMessage());
         }
@@ -393,7 +404,7 @@ final class DocumentIssuers
      * @param array<string, bool> $issuing by registered provider
      * @return array<string, mixed>
      */
-    private function choose(OrderSnapshot $order, string $environment, array $facts, array $issuing): array
+    private function choose(OrderSnapshot $order, string $environment, array $facts, array $issuing, ?\DateTimeInterface $at, bool $record): array
     {
         $active = array_keys(array_filter($issuing));
 
@@ -412,8 +423,29 @@ final class DocumentIssuers
             return $duty;
         }
 
-        $rules = $this->rules($environment);
+        $version = $this->rulesAt($environment, $at, $record);
 
+        if ($version->review !== null) {
+            return self::unresolved($version->review, $version->review === IssuerDecision::RULES_PLAN_OPEN
+                ? 'A planned change of the rules for who issues invoices was due by the time of this order and is not applied; it waits in Reviews.'
+                : 'The version of the rules for who issues invoices that counts for this order cannot be read back.');
+        }
+
+        return ['rules_revision' => $version->revision]
+            + $this->byRules(IssuerRules::fromConfig($version->setting, $environment, array_keys($this->registry->all())), $environment, $facts, $issuing, $active, $answers);
+    }
+
+    /**
+     * The owner by the rules, after no duty decided.
+     *
+     * @param array<string, string|null> $facts
+     * @param array<string, bool> $issuing
+     * @param list<string> $active
+     * @param array<string, IssuerAnswer> $answers
+     * @return array<string, mixed>
+     */
+    private function byRules(IssuerRules $rules, string $environment, array $facts, array $issuing, array $active, array $answers): array
+    {
         if ($rules->errors !== []) {
             return self::unresolved(IssuerDecision::RULES_INVALID, 'The rules for who issues invoices have a mistake: ' . implode('; ', $rules->errors) . '.');
         }
@@ -576,7 +608,7 @@ final class DocumentIssuers
             return $this->row($order) ?? $decision;
         }
 
-        $values = self::values($decision) + ['updated_at' => $now];
+        $values = $this->stored(self::values($decision) + ['updated_at' => $now]);
 
         if ($decision['state'] === IssuerAssignment::ASSIGNED) {
             $mine = $decision['provider'] === $provider;
@@ -655,21 +687,22 @@ final class DocumentIssuers
         };
 
         return new IssuerDecision($status, $order, $provider, $owner, (string) $row['connection_id'], (string) $row['rule'],
-            $row['country'] === null ? null : (string) $row['country'], (string) $row['code'], $message);
+            $row['country'] === null ? null : (string) $row['country'], (string) $row['code'], $message,
+            isset($row['rules_revision']) ? (int) $row['rules_revision'] : null);
     }
 
     /** @return array<string, mixed> */
     private static function assigned(string $provider, string $rule, string $connectionId = ''): array
     {
         return ['state' => IssuerAssignment::ASSIGNED, 'provider' => $provider, 'connection_id' => $connectionId, 'rule' => $rule,
-            'code' => null, 'reason' => null, 'providers' => null];
+            'code' => null, 'reason' => null, 'providers' => null, 'rules_revision' => null];
     }
 
     /** @return array<string, mixed> */
     private static function unresolved(string $code, string $reason): array
     {
         return ['state' => IssuerAssignment::UNRESOLVED, 'provider' => '', 'connection_id' => '', 'rule' => '',
-            'code' => $code, 'reason' => SecretMask::redact($reason, 500), 'providers' => null];
+            'code' => $code, 'reason' => SecretMask::redact($reason, 500), 'providers' => null, 'rules_revision' => null];
     }
 
     /** @return array<string, mixed> */
@@ -689,7 +722,41 @@ final class DocumentIssuers
 
     private function rules(string $environment): IssuerRules
     {
-        return IssuerRules::fromConfig(($this->rules)($environment), $environment, array_keys($this->registry->all()));
+        return IssuerRules::fromConfig($this->rulesAt($environment, null, false)->setting, $environment, array_keys($this->registry->all()));
+    }
+
+    private function rulesAt(string $environment, ?\DateTimeInterface $at, bool $record): IssuerRuleVersion
+    {
+        $rules = ($this->rules)($environment, $at, $record);
+
+        return $rules instanceof IssuerRuleVersion ? $rules : new IssuerRuleVersion(null, $rules);
+    }
+
+    /** When the order took place, for the rules in force then; null when it cannot be read. */
+    private static function orderTime(OrderSnapshot $order): ?\DateTimeInterface
+    {
+        try {
+            return $order->createdAt === '' ? null : new \DateTimeImmutable($order->createdAt);
+        } catch (\Exception) {
+            return null;
+        }
+    }
+
+    /**
+     * The values without the columns of the version of the rules while their migration has not run.
+     *
+     * @param array<string, mixed> $values
+     * @return array<string, mixed>
+     */
+    private function stored(array $values): array
+    {
+        foreach (['rules_revision' => self::TABLE, 'from_rules_revision' => self::ACTIONS] as $column => $table) {
+            if (array_key_exists($column, $values) && !($this->columns[$column] ??= $this->db()->getSchemaBuilder()->hasColumn($table, $column))) {
+                unset($values[$column]);
+            }
+        }
+
+        return $values;
     }
 
     private function registered(string $provider): void

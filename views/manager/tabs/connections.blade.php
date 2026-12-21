@@ -73,8 +73,10 @@
             @if($ec['managed_by'] === 'config')
                 <p class="af-note">{{ $ui->t('ui_connection_managed_config', ['key' => (string) $ec['config_key']]) }}</p>
             @else
-                <form method="post" action="{{ $ui->action('connections/save') }}">
+                {{-- The settings are previewed before they are saved; secrets are no settings and have a form of their own. --}}
+                <form method="post" action="{{ $ui->action('settings/preview') }}">
                     @include('aFina::manager.partials.form')
+                    <input type="hidden" name="form" value="connection">
                     <input type="hidden" name="action" value="update">
                     <input type="hidden" name="connection" value="{{ $ec['id'] }}">
                     <input type="hidden" name="expected_revision" value="{{ $ec['config_revision'] }}">
@@ -90,7 +92,17 @@
                             @endunless
                         @endforeach
                     </div>
-                    @if($editSecrets !== [])
+                    <div class="af-form">
+                        @include('aFina::manager.partials.setting-date')
+                        <button type="submit" class="af-btn">{{ $ui->t('ui_set_review_button') }}</button>
+                    </div>
+                </form>
+                @if($editSecrets !== [])
+                    <form method="post" action="{{ $ui->action('connections/save') }}">
+                        @include('aFina::manager.partials.form')
+                        <input type="hidden" name="action" value="credentials">
+                        <input type="hidden" name="connection" value="{{ $ec['id'] }}">
+                        <input type="hidden" name="credentials_revision" value="{{ $ec['credentials_revision'] }}">
                         <h3>{{ $ui->t('ui_secrets') }}</h3>
                         <p class="af-note">{{ $ui->t('ui_connection_secrets_note') }}</p>
                         <div class="af-fields">
@@ -100,12 +112,12 @@
                                 @endif
                             @endforeach
                         </div>
-                    @endif
-                    <div class="af-form">
-                        <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
-                        <button type="submit" class="af-btn">{{ $ui->t('ui_connection_save') }}</button>
-                    </div>
-                </form>
+                        <div class="af-form">
+                            <label>{{ $ui->t('ui_reason') }} ({{ $ui->t('ui_optional') }})<input type="text" name="reason" maxlength="500"></label>
+                            <button type="submit" class="af-btn">{{ $ui->t('ui_connection_save') }}</button>
+                        </div>
+                    </form>
+                @endif
             @endif
             @if(($edit['oauth'] ?? null) !== null)
                 <h3>{{ $ui->t('ui_oauth_title') }}</h3>

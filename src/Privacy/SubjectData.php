@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\DeadlineStore;
 use Elcreator\aFina\Documents\DocumentContract;
 use Elcreator\aFina\Documents\DocumentFile;
 use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\ObservationStore;
 use Elcreator\aFina\Events\EventValidator;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Jcs;
@@ -45,7 +46,7 @@ use Illuminate\Support\Str;
  * Legal documents are kept for the period the law sets (GDPR Art. 6(1)(c), 17(3)(b)): an erasure never
  * touches an original, a receipt or other evidence, and keeps the document row. It restricts the
  * document (only afina_manage then downloads its files), blanks the copies of personal data aFina made
- * (recipient, recipient checks, status reasons and actors, deadline waiver reasons) and removes
+ * (recipient, recipient checks, reasons and actors of statuses and later observations, deadline waiver reasons) and removes
  * the bytes of visual renderings.
  */
 final class SubjectData
@@ -193,7 +194,7 @@ final class SubjectData
 
     /**
      * Hash of everything an erase decision on the row changes: the whole stored row and the dependent rows eraseRow
-     * clears (an event's deliveries; a document's statuses, deadlines and visual files). Values as strings, so drivers
+     * clears (an event's deliveries; a document's statuses, deadlines, visual files and later observations). Values as strings, so drivers
      * that return numbers differently agree; dependents are locked when the row is.
      *
      * @param array<string, mixed> $row as stored()
@@ -212,9 +213,15 @@ final class SubjectData
             $dependents[] = $rows($db->table('afina_document_statuses')->where('document_id', $row['id']));
             $dependents[] = DeadlineStore::installed($db) ? $rows($db->table(DeadlineStore::TABLE)->where('document_id', $row['id'])) : [];
             $dependents[] = $rows($db->table('afina_document_files')->where('document_id', $row['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'));
+            $observations = ObservationStore::installed($db) ? $rows($db->table(ObservationStore::TABLE)->where('document_id', $row['id'])) : [];
+
+            // Only when there are any, so the version of every other document stays what it was.
+            if ($observations !== []) {
+                $dependents[] = $observations;
+            }
         }
 
-        $tables = $location === 'events' ? ['deliveries'] : ['statuses', 'deadlines', 'files'];
+        $tables = $location === 'events' ? ['deliveries'] : ['statuses', 'deadlines', 'files', 'observations'];
         $scope = array_combine(array_slice($tables, 0, count($dependents)), array_map(static fn (array $set) => array_column($set, 'id'), $dependents));
 
         $normal = static function (array $r): array {
@@ -700,7 +707,7 @@ final class SubjectData
      * except visual renderings.
      *
      * @param array<string, mixed> $document
-     * @param array<string, list<mixed>>|null $scope only these dependent rows, by table (statuses, deadlines, files); null for all
+     * @param array<string, list<mixed>>|null $scope only these dependent rows, by table (statuses, deadlines, files, observations); null for all
      * @return list<DocumentFile> renderings whose bytes no other file row still needs
      */
     private function restrict(DbConnection $db, array $document, Carbon $now, ?array $scope = null): array
@@ -714,6 +721,7 @@ final class SubjectData
         // What a person wrote about its duties (ref = document id, kind and end) is personal data like a waiver's reason.
         ($scope === null || ($scope['deadlines'] ?? []) !== []) && $db->getSchemaBuilder()->hasTable('afina_obligation_marks')
             && $db->table('afina_obligation_marks')->where('source', 'deadlines')->where('ref', 'like', $document['uuid'] . ':%')->update(['reason' => null, 'evidence' => null, 'reopen_reason' => null]);
+        ObservationStore::installed($db) && $only($db->table(ObservationStore::TABLE)->where('document_id', $document['id']), 'observations')->update(['reason' => null, 'actor' => null]);
         $visuals = $only($db->table('afina_document_files')->where('document_id', $document['id'])->where('role', DocumentFile::VISUAL)->whereNull('erased_at'), 'files')->get();
         $removed = [];
 

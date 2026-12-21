@@ -21,7 +21,13 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function overview(array $filters): array
     {
-        return ['health' => $this->operations->health([])];
+        return ['health' => $this->operations->health([]), 'setup' => $this->operations->setupAdmin()->summary()];
+    }
+
+    /** @param array<string, string> $filters */
+    public function setup(array $filters): array
+    {
+        return ['report' => $this->operations->setupAdmin()->report($filters)];
     }
 
     /** @param array<string, string> $filters */
@@ -101,7 +107,7 @@ final class Tabs
     /** @param array<string, string> $filters */
     public function documents(array $filters): array
     {
-        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'deadline', 'page'])) + ['limit' => Operations::PAGE_LIMIT]));
+        [$list, $failure] = self::attempt(fn () => $this->operations->documents(array_intersect_key($filters, array_flip(['order', 'number', 'deadline', 'changed', 'page'])) + ['limit' => Operations::PAGE_LIMIT]));
 
         // The only refusal of documents(): no documents table yet.
         if ($failure !== null && $failure->error !== 'refused') {
@@ -118,6 +124,21 @@ final class Tabs
         [$check, $failure] = isset($filters['order']) ? self::attempt(static fn () => $admin->check(['order' => $filters['order']])) : [null, null];
 
         return $admin->rules(array_intersect_key($filters, ['environment' => true])) + ['check' => $check, 'check_failure' => $failure];
+    }
+
+    /**
+     * The planned and recent changes of settings. Only for afina_manage: a viewer sees a note instead.
+     *
+     * @param array<string, string> $filters
+     */
+    public function settings(array $filters): array
+    {
+        $admin = $this->operations->settingAdmin();
+        [$overview, $failure] = self::attempt(fn () => $admin->overview(array_intersect_key($filters, ['before' => true])));
+        [$detail, $detailFailure] = isset($filters['change']) && $failure === null ? self::attempt(fn () => $admin->history(['change' => $filters['change']])) : [null, null];
+        $failure ??= $detailFailure;
+
+        return ['overview' => $overview, 'detail' => $detail, 'forbidden' => $failure?->error === 'forbidden', 'failure' => $failure?->error === 'forbidden' ? null : $failure];
     }
 
     /** @param array<string, string> $filters */

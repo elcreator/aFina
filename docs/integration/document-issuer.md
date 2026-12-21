@@ -199,6 +199,11 @@ between your connections: keep your own pin of the connection, and go on using i
 | `IssuerDecision::OTHER` | `$decision->owner` issues, or `nobody` by an operator's decision. | `succeeded(['skipped' => 'other_issuer', 'issuer' => ...])` |
 | `IssuerDecision::UNRESOLVED` | Nobody is chosen; `$decision->code` and `$decision->message` say why. | `park($decision->code, ...)` with a remedy text |
 
+`$decision->rulesRevision` is the version of the rules (settings history, kind `document_issuers`) the decision was made
+by: `0` when the environment had no rules, `null` when the rules did not decide it (a document, a duty, an operator) or it
+was decided before versions were kept. A package does not need it to issue; keep it beside the document if you explain
+the decision later.
+
 Return `outcome()` as it is. The park wakes when the order changes, when the rules or services change and when an
 operator decides. aFina keeps the review for an undecided order: do not create one in your package.
 

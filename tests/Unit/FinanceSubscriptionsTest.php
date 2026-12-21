@@ -1,5 +1,6 @@
 <?php
 
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 require_once __DIR__ . '/../finance.php';
 
 use Carbon\Carbon;
@@ -34,6 +35,8 @@ use Elcreator\aFina\Finance\Data\WebhookRequest;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\FinanceServiceProvider;
 use Elcreator\aFina\Finance\Payments\AddressRequiredException;
+use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -49,6 +52,8 @@ use Elcreator\aFina\Finance\Subscriptions\SubscriptionStates;
 use Elcreator\aFina\Finance\Testing\MockPaymentProvider;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\ServicePeriods\Proration;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
@@ -602,6 +607,80 @@ it('never opens a second payment for a remote id an order, another invoice or th
         ->and(afinaFinancePayment($shop)->captured_minor)->toBe(0);
 });
 
+it('locks the invoice, the money of its order and then its payment, and shows the allocated money on its way', function () {
+    $id = $this->connection->id();
+    $order = static fn (string $id) => DB::transaction(static fn () => (new PaymentQueries())->onItsWay(new OrderIdentity('test', 'scommerce', $id)));
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    $seen = afinaLockedStatements();
+    afinaSubsInvoices()->allocate($id, 'in_1', 'scommerce', 'order', '501');
+    $locks = array_values(array_filter($seen->getArrayCopy(), static fn (string $q) => str_contains($q, 'for update')
+        && preg_match('/from afina_(subscription_invoices|order_money|payments) /', $q) === 1));
+    $tables = array_map(static fn (string $q) => preg_replace('/^.* from afina_(\\w+) .*$/s', '$1', $q), $locks);
+
+    expect(array_slice($tables, 0, 3))->toBe(['subscription_invoices', 'order_money', 'payments'])
+        ->and(json_decode((string) DB::table('afina_order_money')->where('order_key', OrderMoneyLock::key('test', 'scommerce', 'order', '501'))->value('capture_ids'), true))
+            ->toBe([DB::table('afina_transactions')->value('fact_id')])
+        // No order source tells what it recorded in this test.
+        ->and($order('501')->unrecorded)->toBeNull();
+
+    // An invoice allocated before it is paid.
+    afinaSubsInvoices()->allocate($id, 'in_2', 'scommerce', 'order', '502');
+    $seen->exchangeArray([]);
+    afinaSubsDeliver('evt_inv_2', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2'));
+    $locks = array_values(array_filter($seen->getArrayCopy(), static fn (string $q) => str_contains($q, 'for update')
+        && preg_match('/from afina_(subscription_invoices|order_money|payments) /', $q) === 1));
+    $tables = array_map(static fn (string $q) => preg_replace('/^.* from afina_(\\w+) .*$/s', '$1', $q), $locks);
+
+    expect(array_slice($tables, 0, 3))->toBe(['subscription_invoices', 'order_money', 'payments'])
+        ->and($order('502')->known())->toBeFalse();
+});
+
+it('locks the money of the order before a payment a stale snapshot of the caller does not show', function () {
+    afinaSubsDeliver('evt_inv_1', 'invoice.paid', afinaSubsInvoice());
+    $seen = afinaLockedStatements();
+    $db = DB::connection();
+    $stale = (object) ['on' => true];
+    // As on MySQL (REPEATABLE READ) in a transaction that read before the payment existed: a plain read misses it
+    // until the transaction locks the money of the order or writes the payment itself.
+    $db->setQueryGrammar(new class($db, $stale) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+        public function __construct($connection, private object $stale)
+        {
+            parent::__construct($connection);
+        }
+
+        public function compileSelect(Illuminate\Database\Query\Builder $query)
+        {
+            $sql = parent::compileSelect($query);
+
+            if ($query->from === 'afina_order_money' && $query->lock === true) {
+                $this->stale->on = false;
+            }
+
+            return $this->stale->on && $query->from === 'afina_payments' && $query->lock === null ? 'select * from (' . $sql . ') where 0' : $sql;
+        }
+
+        public function compileUpdate(Illuminate\Database\Query\Builder $query, array $values)
+        {
+            $this->stale->on = $this->stale->on && $query->from !== 'afina_payments';
+
+            return parent::compileUpdate($query, $values);
+        }
+
+        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+        {
+            return $value === true ? '/* for update */' : '';
+        }
+    });
+
+    $allocation = afinaSubsInvoices()->allocate($this->connection->id(), 'in_1', 'scommerce', 'order', '501');
+    $locks = array_values(array_filter($seen->getArrayCopy(), static fn (string $q) => str_contains($q, 'for update')
+        && preg_match('/from afina_(subscription_invoices|order_money|payments) /', $q) === 1));
+    $tables = array_map(static fn (string $q) => preg_replace('/^.* from afina_(\\w+) .*$/s', '$1', $q), $locks);
+
+    expect($allocation->status)->toBe(InvoiceAllocation::APPLIED)
+        ->and(array_slice($tables, 0, 3))->toBe(['subscription_invoices', 'order_money', 'payments']);
+});
+
 it('serializes captures of two new invoices with one remote id on a lock row, opening one payment', function () {
     $sql = [];
     $seen = null;
@@ -822,6 +901,34 @@ it('refuses a subscription event that breaks the contract and keeps the observe 
         ->and($view['status'])->toBe('active');
 });
 
+it('carries the service periods of an invoice in its paid event once, apart from the billing period and the payment', function () {
+    $sold = new ServicePeriod('mock', 'line-2', start: '2026-12-06T00:00:00.000Z', end: '2027-01-01T00:00:00.000Z', endIncluded: false, timeZone: 'UTC',
+        subscriptionId: 'sub_1', reason: 'upgrade', amount: new Money(2490, 'EUR'));
+    $ended = new ServicePeriod('mock', 'line-1', ServicePeriod::ENDED, $sold->start, $sold->end, false, 'UTC', original: 'mock:line-0', amount: new Money(-1000, 'EUR'));
+    $data = afinaSubsInvoice(extra: ['billing_reason' => 'update', 'service_periods' => ServicePeriod::arrays([$ended, $sold])]);
+
+    afinaSubsDeliver('evt_1', 'invoice.paid', $data);
+    afinaSubsDeliver('evt_1', 'invoice.paid', $data);
+    afinaSubsDeliver('evt_2', 'invoice.paid', $data);
+    afinaSubsDeliver('evt_3', 'invoice.paid', afinaSubsInvoice('in_2', 'ch_2'));
+    [$paid, $silent] = afinaSubsEvents(SubscriptionContract::INVOICE_PAID);
+    $payload = json_decode((string) json_encode($paid->payload), true);
+
+    expect(afinaSubsEvents(SubscriptionContract::INVOICE_PAID))->toHaveCount(2)
+        ->and(array_map(ServicePeriod::fromArray(...), $payload['service_periods']))->toEqual([$ended, $sold])
+        ->and([$payload['period_start'], $payload['period_end'], $payload['paid_at']])->toBe([$data['period_start'], $data['period_end'], $data['occurred_at']])
+        ->and($silent->payload)->not->toHaveKey('service_periods');
+
+    $errors = static fn (mixed $periods) => SubscriptionContract::errors(SubscriptionContract::INVOICE_PAID, ['service_periods' => $periods])['/service_periods'] ?? null;
+    expect($errors([]))->toBeNull()->and($errors([$sold->toArray()]))->toBeNull()
+        ->and($errors('x'))->not->toBeNull()
+        ->and($errors([$sold->toArray(), $sold->toArray()]))->toContain('twice')
+        ->and($errors([['email' => 'x'] + $sold->toArray()]))->toContain('members')
+        ->and($errors([array_diff_key($sold->toArray(), ['end' => 1])]))->toContain('members')
+        ->and($errors([['start' => 'soon'] + $sold->toArray()]))->toContain('start and end')
+        ->and(fn () => new SubscriptionInvoice('in', 'sub', servicePeriods: [$sold, $sold]))->toThrow(FinanceException::class);
+});
+
 it('keeps the subscription JSON Schema and the PHP contract in step', function () {
     $schema = json_decode((string) file_get_contents(afinaPath('resources/schemas/subscription-events.v1.json')), true, 512, JSON_THROW_ON_ERROR);
     $defs = $schema['$defs'];
@@ -835,6 +942,15 @@ it('keeps the subscription JSON Schema and the PHP contract in step', function (
         ->and('/' . $defs['provider']['pattern'] . '/D')->toBe(SubscriptionContract::PROVIDER)
         ->and(array_keys($defs[SubscriptionContract::CHANGED]['properties']['pending_change']['properties']))->toBe(SubscriptionContract::PENDING_CHANGE_MEMBERS)
         ->and(array_keys($defs[SubscriptionContract::CHANGED]['properties']['pending_update']['properties']))->toBe(SubscriptionContract::PENDING_UPDATE_MEMBERS);
+
+    $period = $defs['service_period']['properties'];
+    expect(array_keys($period))->toBe(ServicePeriod::MEMBERS)
+        ->and($defs['service_period']['required'])->toBe(ServicePeriod::MEMBERS)
+        ->and($period['kind']['enum'])->toBe(ServicePeriod::KINDS)
+        ->and($period['reason']['enum'])->toBe([...ServicePeriod::REASONS, null])
+        ->and('/' . $period['source']['pattern'] . '/D')->toBe(ServicePeriod::SOURCE)
+        ->and($period['proration']['properties']['method']['enum'])->toBe(Proration::METHODS)
+        ->and(array_keys($period['proration']['properties']))->toBe(array_keys((new Proration(Proration::NONE))->toArray()));
 
     foreach (SubscriptionContract::TYPES as $type) {
         expect($defs[$type]['required'])->toBe(SubscriptionContract::REQUIRED[$type])
@@ -1217,7 +1333,7 @@ it('returns the checkout a key has opened whatever address a retry gives, and as
     DB::table('afina_operations')->update(['state' => 'unknown']);
     $done = false;
     DB::listen(function ($query) use (&$done): void {
-        if (!$done && str_contains($query->sql, 'select "idempotency_key", "state"')) {
+        if (!$done && str_contains(afinaPlainSql($query->sql), 'select idempotency_key, state')) {
             $done = true;
             DB::table('afina_operations')->update(['state' => 'pending']);
         }

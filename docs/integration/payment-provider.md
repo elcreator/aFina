@@ -489,7 +489,9 @@ A gift card or store credit needs no manifest, connection or webhook. Register t
 `ProviderRegistry::registerInternalSource('giftcard')` (through `whenResolved()`, as aVoucher does) and record each
 capture with `InternalPayments::capture(new InternalCapture(...))` **inside** the database transaction that takes the
 money; without an open transaction the call is refused. One capture per source and reference, so a repeat returns the
-first one. The full example is in [Internal payment sources](../finance.md#internal-payment-sources).
+first one. The full example is in [Internal payment sources](../finance.md#internal-payment-sources). Ask
+`PaymentQueries::onItsWay()` in that transaction first, so a submitted payment or a late ledger row does not lead to an
+overpaid order: [Money of an order on its way](../finance.md#money-of-an-order-on-its-way).
 
 
 ## Publishing payment events

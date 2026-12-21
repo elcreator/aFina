@@ -19,6 +19,8 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\ErrorCode;
+use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\MissingMappings;
 use Elcreator\aFina\Delivery\Remedy;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\aFinaServiceProvider;
@@ -29,9 +31,12 @@ use Elcreator\aFina\Documents\DocumentException;
 use Elcreator\aFina\Documents\DocumentFile;
 use Elcreator\aFina\Documents\DocumentFileException;
 use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\ObservationStore;
+use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Documents\WatchedDeadline;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -110,6 +115,8 @@ use Psr\Log\NullLogger;
 final class Operations
 {
     public const PAGE_LIMIT = 50;
+    /** The documents page stops asking a slow remote disk for its files after this long. */
+    private const STORED_FILES_SECONDS = 3;
 
     public const SUBJECT_SETTING = 'cms.settings.aFina.mcp.subject_tools';
 
@@ -117,7 +124,7 @@ final class Operations
     public const REFUND_REQUEST_OLD_DAYS = 'cms.settings.aFina.finance.refund_request_old_days';
 
     /** A worker whose last heartbeat is older than this is reported stale. */
-    public const WORKER_STALE_SECONDS = 600;
+    public const WORKER_STALE_SECONDS = Heartbeat::STALE_SECONDS;
 
     /** Bytes of one string a review row shows over the admin surfaces; longer ones are cut. */
     private const REVIEW_LEAF = 20000;
@@ -126,9 +133,6 @@ final class Operations
     private const MONEY_ARGUMENTS_SHOWN = 1000;
 
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D';
-
-    /** `[domain:key]` that subscribers append when a mapping is missing. */
-    private const MAPPING_KEY = '/\[([a-z][a-z0-9_]{0,63}):([^\]\s]{1,191})\]/';
 
     public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
     {
@@ -181,7 +185,7 @@ final class Operations
         $consumers = [];
 
         foreach ($dead as $row) {
-            $code = self::rowCode($row) ?? 'unspecified';
+            $code = MissingMappings::code($row) ?? 'unspecified';
             $codes[$code] = ($codes[$code] ?? 0) + 1;
             $consumers[(string) $row->consumer_id] = ($consumers[(string) $row->consumer_id] ?? 0) + 1;
         }
@@ -656,6 +660,18 @@ final class Operations
         return new IssuerAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
+    public function settingAdmin(): SettingAdmin
+    {
+        return new SettingAdmin($this->app, $this->access, $this->gate);
+    }
+
+    /** The setup checks, with this manager, channel and gate. */
+    public function setupAdmin(): SetupAdmin
+    {
+        return new SetupAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** @param array<string, mixed> $a */
     public function deliveries(array $a): array
     {
@@ -735,7 +751,7 @@ final class Operations
                 'type' => (string) $row->event_type,
                 'entity' => $row->source_entity_type . ':' . $row->source_entity_id,
             ],
-            'error_code' => self::rowCode($row),
+            'error_code' => MissingMappings::code($row),
             'error' => $failure['error'] === '' ? null : ErrorCode::redact($failure['error'], (string) ($row->error_code ?? '')),
             'remedy' => $failure['remedy'] === '' ? null : Remedy::text($failure['remedy']),
             'remedy_key' => Remedy::isKey($failure['remedy']) ? $failure['remedy'] : null,
@@ -905,7 +921,7 @@ final class Operations
 
         $missing = [];
 
-        foreach ($this->failedOnMapping($connection) as [$deliveryId, $domain, $key, $code]) {
+        foreach ($this->missingMappings()->of($connection) as [$deliveryId, $domain, $key, $code]) {
             $slot = $domain . ':' . $key;
             $missing[$slot] ??= ['domain' => $domain, 'key' => $key, 'error_code' => $code, 'deliveries' => 0, 'sample' => [],
                 'mapped_now' => $repository->resolve(new MappingQuery($domain, $key, $connection->id(), $connection->environment())) !== null];
@@ -1194,11 +1210,11 @@ final class Operations
     }
 
     /**
-     * Legal documents packages recorded, newest first: metadata, statuses with their history, links and
-     * file metadata. The recipient, the recipient checks and status reasons only on the manager pages and
-     * only with afina_documents_view; never to agents.
+     * Legal documents packages recorded, newest first: metadata, statuses with their history, what was seen of them
+     * later in their service, links and file metadata. The recipient, the recipient checks, actors and reasons only on
+     * the manager pages and only with afina_documents_view; never to agents.
      *
-     * @param array<string, mixed> $a order, number, provider, environment, kind, deadline (approaching|overdue), page, limit
+     * @param array<string, mixed> $a order, number, provider, environment, kind, deadline (approaching|overdue), changed (bool), page, limit
      */
     public function documents(array $a): array
     {
@@ -1232,6 +1248,10 @@ final class Operations
                 : $query->whereRaw('1 = 0');
         }
 
+        if ($this->flag($a, 'changed')) {
+            ObservationStore::installed($this->db()) ? $query->whereIn('id', $this->db()->table(ObservationStore::TABLE)->select('document_id')) : $query->whereRaw('1 = 0');
+        }
+
         $total = (clone $query)->count();
         $rows = $query->orderByDesc('id')->offset(($page - 1) * $limit)->limit($limit)->get()->all();
         $documents = $this->app->make(DocumentQueries::class)->hydrateMany($rows);
@@ -1243,6 +1263,9 @@ final class Operations
 
         $watched = DeadlineStore::forDocuments($this->db(), $uuids);
         $ids = array_flip($uuids);
+        $observed = ObservationStore::forDocuments($this->db(), array_keys($uuids));
+        $followers = $this->documentFollowers(array_values($uuids));
+        $stored = $this->access->channel === Access::MANAGER ? $this->storedFiles($documents) : [];
         $personal = $this->access->channel === Access::MANAGER && $this->access->can(Permissions::DOCUMENTS);
         $queries = $this->app->make(DocumentQueries::class);
         $connections = [];
@@ -1264,7 +1287,10 @@ final class Operations
                 // Where each deadline stands; the declared ones when the watch table is missing.
                 'deadlines' => $watch ? array_map(static fn (WatchedDeadline $w) => $w->toArray($personal), $watched[$ids[$d->id]] ?? [])
                     : array_map(static fn (DocumentDeadline $x) => $x->toArray(), $d->deadlines),
+                'files' => array_map(static fn (DocumentFile $f) => $f->toArray() + (isset($stored[$f->id]) ? ['stored' => $stored[$f->id]] : []), $d->files),
             ] + $d->toArray($personal) + $this->links($connections[$d->connectionId] ?? null, $d) + [
+                'observations' => array_map(static fn (RecordedObservation $o) => $o->toArray($personal), $observed[$ids[$d->id]] ?? []),
+                'followed_by' => $followers[$d->id] ?? [],
                 'history' => array_map(static fn (StatusReport $r) => [
                     'dimension' => $r->dimension,
                     'status' => $r->status,
@@ -1276,6 +1302,55 @@ final class Operations
                 ] + ($personal ? ['actor' => $r->actor, 'reason' => $r->reason] : []), $queries->history($d->id)),
             ], $documents),
         ];
+    }
+
+    /**
+     * The recorded documents that link these as the ones they correct, cancel, replace or settle.
+     *
+     * @param list<string> $ids
+     * @return array<string, list<array{id: string, relation: string, kind: string, number: ?string, lifecycle: ?string}>> by document id
+     */
+    private function documentFollowers(array $ids): array
+    {
+        $out = [];
+        $rows = $this->db()->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')->where('l.type', DocumentLink::DOCUMENT)
+            ->whereIn('l.target_id', $ids)->orderBy('l.id')->get(['l.target_id', 'l.relation', 'd.uuid', 'd.kind', 'd.number', 'd.lifecycle']);
+
+        foreach ($rows as $row) {
+            $out[(string) $row->target_id][] = ['id' => (string) $row->uuid, 'relation' => (string) $row->relation, 'kind' => (string) $row->kind,
+                'number' => $row->number, 'lifecycle' => $row->lifecycle];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Whether the bytes of each file are on aFina's disk, by file id; the hash is checked only when a file is read.
+     *
+     * @param list<LegalDocument> $documents
+     * @return array<string, string> present, missing, or unknown when the disk does not answer
+     */
+    private function storedFiles(array $documents): array
+    {
+        $files = $this->app->make(DocumentFiles::class);
+        $until = microtime(true) + self::STORED_FILES_SECONDS;
+        $out = [];
+
+        foreach ($documents as $document) {
+            foreach ($document->files as $file) {
+                if (!$file->available()) {
+                    continue;
+                }
+
+                try {
+                    $out[(string) $file->id] = microtime(true) > $until ? 'unknown' : ($files->exists($file) ? 'present' : 'missing');
+                } catch (\Throwable) {
+                    $out[(string) $file->id] = 'unknown';
+                }
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -2715,14 +2790,6 @@ final class Operations
         };
     }
 
-    /** The stored error code of a delivery row; rows from before that column are parsed. */
-    private static function rowCode(object $row): ?string
-    {
-        $code = (string) ($row->error_code ?? '');
-
-        return $code !== '' ? $code : ErrorCode::of(Remedy::fromRow($row->last_error, null)['error']);
-    }
-
     private static function time(mixed $value): ?string
     {
         if ($value === null || $value === '') {
@@ -2822,49 +2889,17 @@ final class Operations
         }
     }
 
-    /**
-     * Dead and retrying deliveries of the connection's consumers whose error names a missing mapping.
-     *
-     * @return list<array{0: string, 1: string, 2: string, 3: ?string}> delivery id, domain, key, error code
-     */
-    private function failedOnMapping(Connection $connection): array
-    {
-        $consumers = $this->consumersOf($connection);
-
-        if ($consumers === []) {
-            return [];
-        }
-
-        $out = [];
-
-        foreach ($this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)->whereIn('status', [DeliveryStatus::DEAD, DeliveryStatus::RETRY])
-            ->where('last_error', 'like', '%[%:%]%')->orderByDesc('updated_at')->limit(500)->get(['id', 'last_error', 'error_code']) as $row) {
-            $error = Remedy::fromRow($row->last_error, null)['error'];
-
-            if (preg_match_all(self::MAPPING_KEY, $error, $m, PREG_SET_ORDER) > 0) {
-                foreach ($m as $match) {
-                    $out[] = [(string) $row->id, $match[1], $match[2], self::rowCode($row)];
-                }
-            }
-        }
-
-        return $out;
-    }
-
     private function deadOn(Connection $connection, string $domain, string $key): int
     {
-        $consumers = $this->consumersOf($connection);
+        $consumers = $this->missingMappings()->consumersOf($connection);
 
         return $consumers === [] ? 0 : $this->db()->table('afina_deliveries')->whereIn('consumer_id', $consumers)
             ->where('status', DeliveryStatus::DEAD)->whereRaw("last_error like ? escape '!'", ['%[' . preg_replace('/[!%_]/', '!$0', $domain . ':' . $key) . ']%'])->count();
     }
 
-    /** @return list<string> */
-    private function consumersOf(Connection $connection): array
+    private function missingMappings(): MissingMappings
     {
-        $registry = $this->app->make(SubscriptionRegistry::class);
-
-        return array_values(array_filter($registry->consumers(), static fn (string $id) => ($registry->get($id)['connection_id'] ?? '') === $connection->id()));
+        return $this->app->make(MissingMappings::class);
     }
 
     private function historyDecision(): ?array
@@ -2953,7 +2988,7 @@ final class Operations
 
         $sources = $this->app->make(OrderSources::class);
 
-        if ($sources->names() !== [] && !$sources->has($source)) {
+        if ($sources->isUnknown($source)) {
             throw AdminFailure::invalid('source', 'Unknown order source "' . $source . '"; known: ' . implode(', ', $sources->names()) . '.');
         }
     }

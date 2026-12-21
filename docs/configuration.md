@@ -162,6 +162,14 @@ See [Foreign exchange](foreign-exchange.md).
 | `fx.tolerance_minor` | config file | `1` | Minor units a value may differ from its rate, or a reported difference from the calculated one, without a review. It shows as rounding. |
 | `fx.max_drift_percent` | config file | `15` | A settlement valued further than this from the entry it settles opens a review. 0: off. |
 
+## Guidance
+
+See [Guidance by country and registration](guidance.md).
+
+| Option | Where | Default | Meaning |
+| --- | --- | --- | --- |
+| `guidance.registrations` | config file | empty | Where your company is registered and as what, for example `['jurisdiction' => 'SK', 'registration' => 'vat_payer']`. One entry per registration. Selects which guidance is shown and nothing else. |
+
 ## Accounting periods
 
 See [Accounting periods](accounting-periods.md).
@@ -191,6 +199,17 @@ The service of a single order is chosen in the manager (Reviews tab, or Invoicin
 | Option | Where | Default | What it does |
 | --- | --- | --- | --- |
 | `obligations.poll_stale_days` | config file | `7` | Linked entities not read back from the accounting service for this many days, or whose last read failed, show as an obligation of unknown outcome. See [Obligations](obligations.md). |
+
+## Setup checks
+
+See [Setup checks](setup-checks.md).
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `setup.every_minutes` | config file | `15` | How often the checks run while no setting changes. After a change they run within a minute. |
+| `setup.outdated_minutes` | config file | `60` | An answer older than this is shown as out of date, and "passed" as unknown. |
+| `setup.evidence_days` | config file | `30` | How long a successful test of a connection, or a list of its permissions, is relied on. |
+| `setup.late_minutes` | config file | `60` | Deliveries that are due for longer than this and were not tried count as late. |
 
 ## Reviews
 

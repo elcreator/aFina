@@ -254,6 +254,19 @@ it('queues an approved payment and records the money from the capture answer onc
         ->and(AfinaApprovalProvider::$captures)->toHaveCount(1);
 });
 
+it('locks the money of the order before the payment when it records the capture answer', function () {
+    $uuid = afinaApprovalPayment();
+    afinaApprovalApprove($uuid);
+    $seen = afinaLockedStatements();
+    afinaApprovalSweep();
+    $locks = array_values(array_filter($seen->getArrayCopy(), static fn (string $q) => str_contains($q, 'for update')
+        && preg_match('/from afina_(subscription_invoices|order_money|payments) /', $q) === 1));
+    $tables = array_map(static fn (string $q) => preg_replace('/^.* from afina_(\\w+) .*$/s', '$1', $q), $locks);
+
+    // The first payment lock is the claim, a transaction of its own that records no money.
+    expect(array_slice(array_values(array_diff($tables, ['subscription_invoices'])), 0, 3))->toBe(['payments', 'order_money', 'payments']);
+});
+
 it('captures from the browser return and keeps the capture key unused while the payer has not approved', function () {
     $uuid = afinaApprovalPayment();
     AfinaApprovalProvider::$answers = [ApprovalCaptureResult::notApproved()];

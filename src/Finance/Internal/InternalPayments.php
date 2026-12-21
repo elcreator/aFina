@@ -12,6 +12,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\TransactionJournal;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -103,6 +104,10 @@ final class InternalPayments
         $money = $capture->money;
         $methodCode = self::methodCode($capture);
 
+        if (!$capture->shopRecorded) {
+            OrderMoneyLock::take($capture->environment, $capture->commerceSource, $capture->orderLocalType, $capture->orderLocalId);
+        }
+
         DB::table('afina_payments')->insert([
             'uuid' => (string) Str::uuid(),
             'connection_id' => '',
@@ -159,6 +164,10 @@ final class InternalPayments
             'causation_id' => $context->causationId,
             'event_id' => $eventId,
         ]);
+
+        if (!$capture->shopRecorded) {
+            OrderMoneyLock::note($payment, [$transaction->fact_id]);
+        }
 
         $this->publisher->publish($event);
 

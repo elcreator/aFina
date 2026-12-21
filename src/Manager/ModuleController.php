@@ -10,6 +10,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -31,28 +32,33 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'obligations', 'reviews', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'setup', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'settings', 'obligations', 'reviews', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
         'overview' => [],
+        'setup' => ['environment', 'connection', 'status'],
         'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
         'payments' => ['order', 'status', 'page', 'request_status', 'request_page'],
-        'documents' => ['order', 'number', 'deadline', 'page'],
+        'documents' => ['order', 'number', 'deadline', 'changed', 'page'],
         'issuers' => ['environment', 'edit', 'order'],
         'obligations' => ['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'],
+        'settings' => ['before', 'change'],
         'reviews' => ['source', 'code', 'page', 'case'],
         'consumers' => [],
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
 
+    /** A change on these tabs may settle a finding of the setup checks. */
+    private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
+
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'obligation_fulfilled', 'obligation_reopened', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'setup_checked', 'issuer_assigned', 'setting_planned', 'setting_reverted', 'setting_cancelled', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -261,10 +267,28 @@ final class ModuleController
     {
         return $this->change($request, 'issuers', static function (Operations $o, array $in) {
             $saved = $o->issuerAdmin()->save(self::pick($in, ['environment', 'action', 'rule', 'position', 'provider', ...IssuerRules::FIELDS,
-                'expected_revision', 'reason', 'confirm', 'accept_warnings']));
+                'expected_revision', 'reason', 'confirm', 'accept_warnings', 'effective_on', 'time_zone', 'token', 'preview', 'revision']));
 
-            return [$saved, 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
+            return $saved['planned'] !== null
+                ? [$saved, 'issuer_rules_planned', null, ['environment' => $saved['environment'], 'edit' => null]]
+                : [$saved, $saved['woken'] === null ? 'issuer_rules_applied' : 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
         });
+    }
+
+    /** Withdraws a planned change of the rules for who issues invoices. */
+    public function issuerPlanCancel(Request $request): HttpResponse
+    {
+        return $this->change($request, 'issuers', static function (Operations $o, array $in) {
+            $done = $o->issuerAdmin()->cancelPlan(self::pick($in, ['environment', 'change', 'reason']));
+
+            return [$done, 'issuer_plan_cancelled', null, ['environment' => $done['environment']]];
+        });
+    }
+
+    /** Runs the setup checks on request; after a change of a setting they run by themselves. */
+    public function setupCheck(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [$o->setupAdmin()->recheck(), 'setup_checked']);
     }
 
     public function issuerAssign(Request $request): HttpResponse
@@ -272,6 +296,182 @@ final class ModuleController
         return $this->change($request, 'issuers', static fn (Operations $o, array $in) => [
             $o->issuerAdmin()->assign(self::pick($in, ['order', 'provider', 'reason', 'against_duty'])), 'issuer_assigned',
         ]);
+    }
+
+    /**
+     * The step before a save of a connection's settings or a mapping, and before taking a change back: what would
+     * change and who is affected. Changes nothing.
+     */
+    public function settingPreview(Request $request): HttpResponse
+    {
+        return $this->settingPage($request, $request->request->all(), null);
+    }
+
+    /**
+     * After the preview. With a date or for a revert, the change is stored by its decision ({@see SettingAdmin});
+     * otherwise, once the preview still holds, by the form's own save, which also wakes the work that waited for it.
+     */
+    public function settingConfirm(Request $request): HttpResponse
+    {
+        $in = $request->request->all();
+        $form = self::scalar($in['form'] ?? '');
+
+        try {
+            $admin = $this->operations()->settingAdmin();
+            $args = self::settingArgs($form, $in) + self::pick($in, ['token', 'reason']);
+            $later = ($args['effective_on'] ?? '') !== '';
+
+            if ($form === 'revert') {
+                $admin->revert($args + ['change' => self::scalar($in['change'] ?? '')]);
+
+                return $this->settingDone($request, $later ? 'setting_planned' : 'setting_reverted');
+            }
+
+            if ($later) {
+                $admin->apply($args, true);
+
+                return $this->settingDone($request, 'setting_planned');
+            }
+
+            $admin->verify($args);
+            self::noMask($in);
+        } catch (AdminFailure $e) {
+            return $this->settingPage($request, $in, $e);
+        }
+
+        // Only what was previewed goes on to the form's own save: no credentials with it, and always an update.
+        $request->request->remove('credentials');
+        $form === 'connection' && $request->request->set('action', 'update');
+
+        return match ($form) {
+            'connection' => $this->connectionSave($request),
+            'mapping' => $this->mappingSave($request),
+            default => $this->mappingDelete($request),
+        };
+    }
+
+    /**
+     * The form's own save stores what it is given. A mask in a value would be stored as it is, while a decided change
+     * reads it as "keep what is stored there": the owner enters the whole value, or leaves the secret part alone.
+     *
+     * @param array<string, mixed> $in
+     */
+    private static function noMask(array $in): void
+    {
+        $values = [$in['value'] ?? '', ...(is_array($in['config'] ?? null) ? $in['config'] : [])];
+
+        foreach ($values as $value) {
+            if (is_string($value) && str_contains($value, SecretMask::MASK)) {
+                throw AdminFailure::invalid('settings', 'The value holds the mask of a hidden value, which would be saved as it is. Enter the whole value, with the secret part.');
+            }
+        }
+    }
+
+    public function settingCancel(Request $request): HttpResponse
+    {
+        return $this->change($request, 'settings', static fn (Operations $o, array $in) => [
+            $o->settingAdmin()->cancel(self::pick($in, ['change', 'reason'])), 'setting_cancelled',
+        ]);
+    }
+
+    private function settingDone(Request $request, string $notice): HttpResponse
+    {
+        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['tab' => 'settings', 'notice' => $notice]), 303, ['Cache-Control' => 'no-store']);
+    }
+
+    /**
+     * The preview page, or the form's own tab with the refusal when there is nothing to preview. A refusal at the
+     * confirmation shows the preview again, as it is now.
+     *
+     * @param array<string, mixed> $in
+     */
+    private function settingPage(Request $request, array $in, ?AdminFailure $failure): HttpResponse
+    {
+        $form = self::scalar($in['form'] ?? '');
+        parse_str(self::scalar($in['return'] ?? ''), $back);
+        $origin = match ($form) {
+            'connection' => 'connections',
+            'mapping', 'mapping_delete' => 'mappings',
+            default => 'settings',
+        };
+
+        try {
+            $shown = $this->operations()->settingAdmin()->preview(self::settingArgs($form, $in));
+        } catch (AdminFailure $e) {
+            return $this->page($request, ['tab' => $origin] + self::filters($origin, $back), $failure ?? $e, $in);
+        }
+
+        return $this->page($request, ['tab' => 'settings'] + self::filters('settings', $back), $failure, $in, [
+            'form' => $form, 'shown' => $shown, 'carry' => self::carry($in, $shown), 'origin' => $origin, 'back' => $back,
+            'date' => self::pick($in, ['effective_on', 'time_zone']),
+        ]);
+    }
+
+    /**
+     * The form's fields as the arguments of the settings preview.
+     *
+     * @param array<string, mixed> $in
+     * @return array<string, mixed>
+     */
+    private static function settingArgs(string $form, array $in): array
+    {
+        $date = self::pick($in, ['effective_on', 'time_zone']);
+        $mapping = self::pick($in, ['connection', 'domain', 'key', 'source']);
+
+        return $date + match ($form) {
+            'connection' => ['settings' => [['connection' => self::scalar($in['connection'] ?? ''), 'replace' => true,
+                'config' => is_array($in['config'] ?? null) ? self::pick($in['config'], array_map('strval', array_keys($in['config']))) : []]]],
+            'mapping' => ['settings' => [$mapping + self::pick($in, ['value', 'json'])]],
+            'mapping_delete' => ['settings' => [$mapping + ['remove' => true]]],
+            'revert' => ['revert' => self::scalar($in['change'] ?? '')],
+            default => throw AdminFailure::invalid('form', 'There is nothing to preview.'),
+        };
+    }
+
+    /**
+     * What the confirmation carries on from the form, as name and value, and which of it must be entered again:
+     * a value with a hidden place is never put in a page.
+     *
+     * @param array<string, mixed> $in
+     * @param array<string, mixed> $shown
+     * @return list<array{name: string, value: string, again: bool}>
+     */
+    private static function carry(array $in, array $shown): array
+    {
+        $hidden = array_merge([], ...array_column($shown['items'], 'hidden'));
+        $again = static function (string $name) use ($hidden): bool {
+            if ($hidden === []) {
+                return false;
+            }
+
+            // A mapping value is one place; a connection has one place per setting.
+            if (!str_starts_with($name, 'config[')) {
+                return $name === 'value';
+            }
+
+            // Escaped as a JSON pointer, as the places are.
+            $key = strtr(explode(']', substr($name, 7), 2)[0], ['~' => '~0', '/' => '~1']);
+
+            return array_filter($hidden, static fn (string $place) => $place === '/' . $key || str_starts_with($place, '/' . $key . '/')) !== [];
+        };
+        $out = [];
+        $walk = static function (string $name, mixed $value) use (&$walk, &$out, $again): void {
+            if (is_array($value)) {
+                foreach ($value as $key => $item) {
+                    $walk($name . '[' . $key . ']', $item);
+                }
+            } elseif (is_scalar($value)) {
+                $out[] = ['name' => $name, 'value' => (string) $value, 'again' => $again($name)];
+            }
+        };
+
+        foreach (['change', 'connection', 'domain', 'key', 'source', 'value', 'json', 'action', 'expected_revision', 'config'] as $field) {
+            if (isset($in[$field])) {
+                $walk($field, $in[$field]);
+            }
+        }
+
+        return $out;
     }
 
     public function refundRequestApprove(Request $request): HttpResponse
@@ -325,6 +525,8 @@ final class ModuleController
         } catch (AdminFailure $e) {
             return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
         }
+
+        $this->operations()->setupAdmin()->settingChanged();
 
         return self::oauthBack($request, $done['connection'], $done['outcome']);
     }
@@ -403,6 +605,10 @@ final class ModuleController
             return $this->page($request, $query, $e, $request->request->all());
         }
 
+        if (in_array($tab, self::SETTING_TABS, true)) {
+            $this->operations()->setupAdmin()->settingChanged();
+        }
+
         $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);
         $query = array_filter(array_replace($query, $result[3] ?? []), static fn ($v) => $v !== null);
 
@@ -412,9 +618,10 @@ final class ModuleController
     /**
      * @param array<string, mixed> $query
      * @param array<string, mixed> $old the form of a refused change, for a tab that fills it in again
+     * @param ?array<string, mixed> $preview the settings tab's preview of a change, with what its confirmation carries
      * @param array<string, mixed> $data what the tab shows, when it was read already
      */
-    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = [], array $data = []): Response
+    private function page(Request $request, array $query, ?AdminFailure $failure = null, array $old = [], ?array $preview = null, array $data = []): Response
     {
         $access = Access::current(Access::MANAGER);
 
@@ -433,7 +640,7 @@ final class ModuleController
             if ($package !== null) {
                 $packageHtml = ($package->render)($filters, $this->ui($request, $tab, $filters));
             } elseif ($data === []) {
-                $data = (new Tabs($operations))->{$tab}($filters);
+                $data = (new Tabs($operations))->{$tab}($filters) + ($tab === 'settings' ? ['preview' => $preview] : []);
             }
         } catch (AdminFailure $e) {
             // A filter the shared reads refuse (an unknown status, say) is shown, not thrown.

@@ -83,7 +83,12 @@
         "period_end": {"$ref": "#/$defs/time"},
         "plan_ref": {"$ref": "#/$defs/provider_ref"},
         "price_ref": {"$ref": "#/$defs/provider_ref"},
-        "local_ref": {"$ref": "#/$defs/local_ref"}
+        "local_ref": {"$ref": "#/$defs/local_ref"},
+        "service_periods": {
+          "description": "The service intervals of the invoice lines as the provider states them, credits of a plan change included, each once. Absent when it told nothing, empty when there are none. period_start and period_end stay the billing period.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/service_period"}
+        }
       }
     },
     "SubscriptionInvoiceFailed": {
@@ -110,6 +115,51 @@
         "price_ref": {"$ref": "#/$defs/provider_ref"},
         "local_ref": {"$ref": "#/$defs/local_ref"}
       }
+    },
+    "service_period": {
+      "description": "One interval in which a service is supplied, or a change to one (docs/service-periods.md). null means unknown, for reason and the ids also that there is none. No accounting period and no recognition entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "id", "kind", "reason", "subscription_id", "billing_period_id", "original", "start", "end", "end_included", "time_zone", "line", "amount", "amount_includes_tax", "proration"],
+      "properties": {
+        "source": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$", "description": "The system that gave the ids."},
+        "id": {"type": "string", "minLength": 1, "maxLength": 191},
+        "kind": {"enum": ["service", "ended", "credit", "unknown"]},
+        "reason": {"enum": ["first", "renewal", "upgrade", "downgrade", "cancellation", "refund", "correction", "other", null]},
+        "subscription_id": {"type": ["string", "null"], "minLength": 1, "maxLength": 191},
+        "billing_period_id": {"type": ["string", "null"], "minLength": 1, "maxLength": 191},
+        "original": {"type": ["string", "null"], "description": "source:id of the period this one changes."},
+        "start": {"$ref": "#/$defs/service_bound"},
+        "end": {"anyOf": [{"$ref": "#/$defs/service_bound"}, {"const": "open"}], "description": "open: known not to be agreed."},
+        "end_included": {"type": ["boolean", "null"], "description": "Whether the end itself belongs to the service."},
+        "time_zone": {"type": ["string", "null"], "description": "IANA zone in which the source counts the days."},
+        "line": {"type": ["string", "null"], "minLength": 1, "maxLength": 191},
+        "amount": {"anyOf": [{"$ref": "#/$defs/money"}, {"type": "null"}], "description": "The part of the line for this interval: not negative for service, not positive for ended and credit."},
+        "amount_includes_tax": {"type": ["boolean", "null"]},
+        "proration": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["method", "part", "whole", "full", "reference"],
+          "properties": {
+            "method": {"enum": ["none", "second", "day", "month", "other"]},
+            "part": {"type": ["integer", "null"], "minimum": 0},
+            "whole": {"type": ["integer", "null"], "minimum": 1},
+            "full": {"anyOf": [{"$ref": "#/$defs/money"}, {"type": "null"}]},
+            "reference": {"type": ["string", "null"], "minLength": 1, "maxLength": 191}
+          }
+        }
+      }
+    },
+    "service_bound": {
+      "description": "An instant in UTC or a calendar day, start and end in one form.",
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z)?$"
+    },
+    "money": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["amount_minor", "currency"],
+      "properties": {"amount_minor": {"type": "integer"}, "currency": {"$ref": "#/$defs/currency"}}
     },
     "ref": {"type": "string", "minLength": 1, "maxLength": 128},
     "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},

@@ -24,7 +24,8 @@ final class SettingHelps
 
     public function __construct()
     {
-        $this->add(self::EXAMPLES, new SettingHelp('aFina::guidance.examples_question', 'aFina::guidance.examples_why', examples: WorkedExample::TYPES));
+        $this->add(self::EXAMPLES, new SettingHelp('aFina::guidance.examples_question', 'aFina::guidance.examples_why', examples: WorkedExample::TYPES,
+            topics: ['invoice/sale', 'adjustment/refund']));
     }
 
     /**
@@ -59,7 +60,7 @@ final class SettingHelps
      * `aFina::manager.partials.setting-help`. Null without help, or while its question has no text.
      *
      * @return ?array{id: string, anchor: string, question: string, why: string, choices: list<array{value: string, text: string}>, advice: string,
-     *     consequences: string, later: string, related: list<string>, examples: list<array{title: string, lines: list<string>}>}
+     *     consequences: string, later: string, related: list<string>, examples: list<array{title: string, lines: list<string>}>, guidance: ?array<string, mixed>}
      */
     public function view(SettingId|string $id): ?array
     {
@@ -109,6 +110,7 @@ final class SettingHelps
             'later' => $this->text($help->later) ?: ($help->advice === '' && $help->choices === [] ? '' : $this->text('aFina::guidance.later_default')),
             'related' => array_values(array_filter(array_map($this->label(...), $help->related))),
             'examples' => array_map($this->example(...), $help->examples),
+            'guidance' => $help->topics === [] ? null : Container::getInstance()->make(GuidanceView::class)->of($help->topics),
         ];
     }
 
