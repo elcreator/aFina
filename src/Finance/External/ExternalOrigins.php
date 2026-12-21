@@ -30,7 +30,7 @@ final class ExternalOrigins
 
     /**
      * Records that aFina is about to export a local movement to a connection; call it before calling the service.
-     * Repeats are no-ops while the outcome is open.
+     * Repeats are no-ops while the outcome is open; a retry of a failed attempt opens it again, a confirmed one stays.
      *
      * @param string $localKind such as `payment` or `refund`
      * @param string $localRef aFina's id of it, such as the payment uuid
@@ -40,12 +40,13 @@ final class ExternalOrigins
     {
         $this->check($localKind, $localRef, $remoteKind);
         $now = Carbon::now();
-        DB::table(self::TABLE)->insertOrIgnore([
-            'environment' => $environment, 'connection_id' => $connectionId, 'origin' => self::AFINA, 'state' => self::ATTEMPT,
-            'local_kind' => $localKind, 'local_ref' => $localRef, 'remote_kind' => $remoteKind, 'remote_id' => '',
-            'commerce_source' => $order->source, 'order_local_type' => $order->localType, 'order_local_id' => $order->localId,
-            'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'created_at' => $now, 'updated_at' => $now,
-        ]);
+        $attempt = ['state' => self::ATTEMPT, 'remote_kind' => $remoteKind, 'commerce_source' => $order->source, 'order_local_type' => $order->localType,
+            'order_local_id' => $order->localId, 'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'updated_at' => $now];
+        $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
+
+        if (DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) === 0) {
+            DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]);
+        }
     }
 
     /** The service made it with this id: its money is aFina's own from now on and never adopted back. */

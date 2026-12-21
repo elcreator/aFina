@@ -303,14 +303,14 @@ final class ExternalMoneyLedger
             // A locking read for the same reason; every writer locks the order's money before these rows (lockOrders()).
             $rows = DB::table(self::TABLE)->where('environment', $order->environment)->where('commerce_source', $order->source)
                 ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $currency)
-                ->sharedLock()->get(['kind', 'state', 'applied_minor']);
+                ->sharedLock()->get(['kind', 'state', 'applied_minor', 'payment_uuid']);
 
             foreach ($rows as $row) {
                 $applied = (int) $row->applied_minor;
                 match (true) {
                     $row->kind === ExternalMovement::CREDIT => $sums['credit'] += $applied,
                     $row->kind === ExternalMovement::WRITE_OFF => $sums['write_off'] += $applied,
-                    in_array($row->state, [self::REVERSED, self::DEALLOCATED], true) => $sums['withdrawn'] += $applied,
+                    in_array($row->state, [self::REVERSED, self::DEALLOCATED], true) => $sums['withdrawn'] += $this->stillInCash($row, $applied),
                     default => null,
                 };
             }
@@ -320,6 +320,18 @@ final class ExternalMoneyLedger
 
         return new MoneyPosition($currency, $cash, $pending, $sums['withdrawn'], $sums['credit'], $sums['write_off'],
             $dueMinor === null ? null : $dueMinor - $settled);
+    }
+
+    /** The part of a withdrawn payment that cash still counts: a refund booked in Finance already took the rest out. */
+    private function stillInCash(object $row, int $applied): int
+    {
+        if ($row->payment_uuid === null || !DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
+            return $applied;
+        }
+
+        $payment = DB::table('afina_payments')->where('uuid', $row->payment_uuid)->sharedLock()->first(['captured_minor', 'refunded_minor']);
+
+        return $payment === null ? $applied : max(0, min($applied, (int) $payment->captured_minor - (int) $payment->refunded_minor));
     }
 
     /** @return list<string> */

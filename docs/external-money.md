@@ -112,7 +112,8 @@ Each change is an event linked to the one before it, with the amount after it an
 
 - `cashMinor`: captured less refunded by every Finance payment of the order, adopted ones included;
 - `pendingMinor`: payments submitted and not captured yet, `null` when unknown;
-- `cashWithdrawnMinor`: adopted payments the service reversed or took off the invoice since;
+- `cashWithdrawnMinor`: adopted payments the service reversed or took off the invoice since, less what Finance has
+  refunded of them (a refund already left `cashMinor`);
 - `creditMinor` and `writeOffMinor`: what the service applied;
 - `openMinor`: what the order still owes, `null` when its total is unknown.
 

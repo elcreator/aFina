@@ -153,6 +153,26 @@ it('holds money that may be an export whose outcome is open, and adopts it after
         ->and($recheck->status)->toBe(AdoptionResult::ADOPTED);
 });
 
+it('holds money again while a retried export of a failed attempt is open, and never reopens a confirmed one', function () {
+    $origins = app(ExternalOrigins::class);
+    $order = new OrderIdentity('test', 'scommerce', '813');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
+    // The retry may reach the service while its answer is lost.
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+
+    $held = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($held->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
+        ->and(afinaExtCounts()['payments'])->toBe(0);
+
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', 'pay-1');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+
+    expect($origins->isOwnExport('test', AFINA_EXT_CONNECTION, 'payment', 'pay-1'))->toBeTrue()
+        ->and(afinaExtLedger()->observe(afinaExtMovement())->state)->toBe(ExternalMoneyLedger::OWN_EXPORT);
+});
+
 it('never adopts an export confirmed while its money waited, neither on a recheck nor by a person', function () {
     $origins = app(ExternalOrigins::class);
     $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
@@ -344,6 +364,19 @@ it('records a reversal as a linked event: a credit stops counting, a payment sta
     expect(afinaExtReview($cash->movementId))->toBeNull()
         ->and(afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED)->status)
         ->toBe(AdoptionResult::UNCHANGED);
+});
+
+it('counts a withdrawn payment refunded in Finance once: the refund takes it out of cash, not out of the open amount again', function () {
+    $cash = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+
+    DB::table('afina_payments')->where('uuid', $cash->paymentId)->update(['refunded_minor' => 3000]);
+    $partial = afinaExtPosition();
+    DB::table('afina_payments')->where('uuid', $cash->paymentId)->update(['refunded_minor' => 10000]);
+    $full = afinaExtPosition();
+
+    expect([$partial->cashMinor, $partial->cashWithdrawnMinor, $partial->openMinor])->toBe([7000, 7000, 10000])
+        ->and([$full->cashMinor, $full->cashWithdrawnMinor, $full->openMinor])->toBe([0, 0, 10000]);
 });
 
 it('records a later change of an adopted payment as a correction without rewriting Finance', function () {
