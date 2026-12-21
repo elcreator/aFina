@@ -596,7 +596,8 @@ it waits in the Reviews tab under *Orders marked paid in the shop* (`shop_manual
   and records one capture (`ledger:<row id>`, as before) with that method and day and the person as its actor.
 - *No money* keeps it out for good. Set the status back in the shop as well.
 
-Resolve and Dismiss are refused. The review id carries a revision, so a page shown before a decision is refused. When the
+*Money received* is refused when aFina counts other money for the order since, such as the same transfer adopted from
+the accounting service, and the total would be more than the order costs. Resolve and Dismiss are refused. The review id carries a revision, so a page shown before a decision is refused. When the
 shop takes the status back, the review closes by itself and nothing was counted. `scommerce.paid_status` set to
 `capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
 made from a paid status before this change stay as they were; `php artisan afina:scommerce:paid-status` lists them,

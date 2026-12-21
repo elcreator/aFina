@@ -7,6 +7,7 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
@@ -79,8 +80,10 @@ final class ManualMoney
         }
 
         $at = Carbon::instance($capturedAt)->utc();
+        $time = $at->format('Y-m-d') === $paidOn ? $at : Carbon::parse($paidOn . ' 12:00:00', 'UTC');
 
-        return $at->format('Y-m-d') === $paidOn ? Timestamp::format($at) : $paidOn . 'T12:00:00.000Z';
+        // Never ahead of now: the shop's day may already have begun while UTC is still on the day before.
+        return Timestamp::format($time->min(Carbon::now()));
     }
 
     /** YYYY-MM-DD of a real day, not after today. */
@@ -165,12 +168,12 @@ final class ManualMoney
         }
     }
 
-    /** The reference a person entered for this Finance payment, if it is a receipt recorded here. */
+    /** The reference a person entered for this Finance payment: '' without one, null when it is no receipt recorded here. */
     public function referenceOf(string $paymentId): ?string
     {
-        $ref = $this->installed() ? DB::table(self::TABLE)->where('payment_uuid', $paymentId)->where('state', self::CAPTURED)->value('transaction_ref') : null;
+        $entry = $this->installed() ? DB::table(self::TABLE)->where('payment_uuid', $paymentId)->where('state', self::CAPTURED)->first(['transaction_ref']) : null;
 
-        return is_string($ref) && $ref !== '' ? $ref : null;
+        return $entry === null ? null : (string) $entry->transaction_ref;
     }
 
     /**
@@ -327,6 +330,17 @@ final class ManualMoney
             }
 
             $order = $this->adapter->orders()->whereKey((int) $entry->order_local_id)->first() ?? throw new ReviewException('The order does not exist any more.');
+            $environment = (string) $entry->environment;
+            OrderMoneyLock::take($environment, OrderMapper::SOURCE, 'order', (string) $order->getKey());
+            $counted = (int) DB::table('afina_payments')->where('environment', $environment)->where('commerce_source', OrderMapper::SOURCE)
+                ->where('order_local_type', 'order')->where('order_local_id', (string) $order->getKey())->where('currency', $entry->currency)
+                ->sum(DB::raw('captured_minor - refunded_minor'));
+            $total = SCommerceLedger::money((string) $order->getAttribute('cost'), (string) $entry->currency)->amount_minor;
+
+            // Paid meanwhile in aFina, such as a payment adopted from the accounting service: this would count it twice.
+            if ($counted + (int) $entry->amount_minor > $total) {
+                throw new ReviewException('aFina counts other money for this order since the review opened, and this would be more than it costs. Check the order\'s payments; if this is the same money, choose No money.');
+            }
             $capturedAt = $row->captured_at === null ? Carbon::now() : Carbon::parse($row->captured_at)->min(Carbon::now());
             $capture = $this->payments->capture(new InternalCapture(
                 source: ShopPayments::SOURCE,

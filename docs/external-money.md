@@ -50,9 +50,9 @@ same movement is nothing; with another amount it is a correction (see [Later cha
 ## Recorded in the shop first
 
 A cashier can record a transfer or cash in the shop, and the accountant can book the same money in the service later.
-When a payment would be more than the order still owes and the order has exactly one payment taken without a gateway
-(a receipt recorded in the shop) of that very amount, which no movement of the connection stands for yet and which never
-crossed to or from it:
+Before anything else is decided for a payment, also a part of what the order owes, aFina looks for exactly one payment of
+the order of that very amount that a package recognises as recorded by a person (a receipt of the shop), which no
+movement of the connection stands for yet and which never crossed to or from it:
 
 - with the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no
   money is added (`AdoptionResult::MATCHED`), and the payment is recorded as coming from the connection, so an exporter
@@ -60,9 +60,11 @@ crossed to or from it:
 - otherwise it waits as `EXTERNAL_MONEY_RECORDED`, where a person can say *Same as the recorded payment*, count it as
   another payment, or decline it.
 
-A package tells the reference a person entered for a Finance payment with `ExternalMoneyLedger::recognise()`; the
-sCommerce adapter does so for the receipts of its form (see [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself)).
-A gateway payment of the same amount stays an excess. Two recorded payments of the amount are never matched by guess.
+A package recognises such payments with `ExternalMoneyLedger::recognise()`, which answers the reference a person entered
+(`''` for none, `null` for a payment that is not one); the sCommerce adapter does so for the receipts of its form and
+for paid statuses a person confirmed (see [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself)).
+A gateway payment or a gift card of the same amount is not such a payment. Two recorded payments of the amount are never
+matched by guess.
 
 ## Chosen by a person
 

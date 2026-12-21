@@ -84,8 +84,9 @@ final class ExternalMoneyLedger
     private array $recognisers = [];
 
     /**
-     * A package tells the reference a person entered for a Finance payment (by its uuid), such as the bank reference of a
-     * receipt recorded in the shop; null when it has none. A movement with the same reference is that payment.
+     * A package recognises a Finance payment (by its uuid) a person recorded, such as a receipt of the shop, and tells the
+     * reference they entered: '' when they entered none, null when the payment is not such a one. A movement with the same
+     * reference is that payment; one of the same amount only waits for a person.
      *
      * @param \Closure(string): ?string $reference
      */
@@ -380,20 +381,21 @@ final class ExternalMoneyLedger
             return $this->hold($row, self::UNMATCHED);
         }
 
-        $fit = $this->fit($row, $target, $movement->partialAllowed);
-
-        if ($fit === self::EXCESS && $row->kind === ExternalMovement::PAYMENT && count($recorded = $this->recorded($row, $target)) === 1) {
-            // Recorded by a person before the accountant: the same reference is the same payment, an equal amount only may be.
+        // Recorded by a person before the accountant, whatever the order still owes: the same reference is the same
+        // payment, an equal amount only may be.
+        if ($row->kind === ExternalMovement::PAYMENT && count($recorded = $this->recorded($row, $target)) === 1) {
             return $this->sameReference($recorded[0], $movement->reference)
                 ? $this->link($row, $target, $recorded[0], null, null) : $this->hold($row, self::RECORDED);
         }
+
+        $fit = $this->fit($row, $target, $movement->partialAllowed);
 
         return $fit === null ? $this->adopt($row, $target, null, null) : $this->hold($row, $fit);
     }
 
     /**
-     * Payments of the order in Finance of exactly this amount, taken without a gateway (a receipt recorded in the shop),
-     * that no movement of the connection stands for yet and that never crossed to or from it.
+     * Payments of the order in Finance of exactly this amount that a package recognises as recorded by a person (a
+     * receipt of the shop), that no movement of the connection stands for yet and that never crossed to or from it.
      *
      * @return list<string> payment uuids
      */
@@ -406,25 +408,30 @@ final class ExternalMoneyLedger
             ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $row->currency)
             ->where('connection_id', '')->where('provider', '!=', $row->source)->whereRaw('captured_minor - refunded_minor = ?', [(int) $row->amount_minor])
             ->orderBy('id')->pluck('uuid')
-            ->reject(fn (string $uuid) => in_array($uuid, $linked, true) || $this->origins->crossed((string) $row->connection_id, $uuid))
+            ->reject(fn (string $uuid) => in_array($uuid, $linked, true) || $this->origins->crossed((string) $row->connection_id, $uuid)
+                || $this->referenceOf($uuid) === null)
             ->values()->all();
+    }
+
+    /** The reference a package knows for a payment a person recorded; '' without one, null when no package recognises it. */
+    private function referenceOf(string $paymentId): ?string
+    {
+        foreach ($this->recognisers as $recognise) {
+            $reference = $recognise($paymentId);
+
+            if ($reference !== null) {
+                return $reference;
+            }
+        }
+
+        return null;
     }
 
     private function sameReference(string $paymentId, ?string $reference): bool
     {
         $normal = static fn (?string $ref) => $ref === null ? '' : strtoupper((string) preg_replace('/\s+/u', '', $ref));
 
-        if ($normal($reference) === '') {
-            return false;
-        }
-
-        foreach ($this->recognisers as $recognise) {
-            if ($normal($recognise($paymentId)) === $normal($reference)) {
-                return true;
-            }
-        }
-
-        return false;
+        return $normal($reference) !== '' && $normal($this->referenceOf($paymentId)) === $normal($reference);
     }
 
     /** The movement is a payment Finance has already: it counts once, and that payment is never exported to the connection. */

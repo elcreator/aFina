@@ -2350,3 +2350,73 @@ it('lists captures counted from a paid status earlier, a bounded page at a time 
         ->and($rest['next'])->toBeNull()
         ->and(DB::table('afina_payments')->count())->toBe(3);
 });
+
+it('matches a part of an order recorded in the shop with the accounting service by reference, and asks on an equal amount only', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash', 'transfer']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(cost: '100.00');
+    $receipts = $this->app->make(ManualReceipts::class);
+    $wire = $receipts->record((int) $order->id, '50.00', 'transfer', '', str_repeat('b', 32), 7, afinaDaysAgo(1), 'VS 815');
+    $cash = $receipts->record((int) $order->id, '20.00', 'cash', '', AFINA_RECEIPT_NONCE, 7);
+
+    foreach ([$wire, $cash] as $recorded) {
+        $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $recorded['payment'], 'orderId' => $order->id]]);
+    }
+
+    // Both would fit what the order still owes, and would be adopted as new money without the match.
+    $transfer = afinaZohoCopy($order, 'zp-1', 5000, 'vs815');
+    $till = afinaZohoCopy($order, 'zp-2', 2000, null);
+
+    expect($transfer->status)->toBe('matched')
+        ->and($till->code)->toBe('EXTERNAL_MONEY_RECORDED')
+        ->and(DB::table('afina_payments')->count())->toBe(2);
+});
+
+it('refuses money received for an order marked paid once the accounting service paid it in aFina meanwhile', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['transfer']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(cost: '100.00');
+    afinaShopRow($order, ['amount' => 100.00, 'metadata' => ['admin_override' => ['manager_user_id' => 5]]]);
+    $reviews = afinaPaidFlags();
+    $id = $reviews->open(1)[0]->id;
+    // The accountant booked the transfer; the order is not paid in aFina yet, so it is adopted.
+    $adopted = afinaZohoCopy($order, 'zp-1', 10000, null);
+
+    expect($adopted->status)->toBe('adopted')
+        ->and(fn () => $reviews->resolveWithInputs($id, 'received', 'manager:1', '', ['method' => 'transfer', 'paid_on' => afinaDaysAgo(1)]))
+        ->toThrow(ReviewException::class, 'more than it costs');
+
+    $reviews->resolveWith($id, 'no_money', 'manager:1', 'booked by the accountant');
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and($reviews->openCount())->toBe(0);
+});
+
+it('never dates a payment ahead of now', function () {
+    $now = Carbon::now();
+
+    expect(ManualMoney::occurredAt($now->copy()->addDay()->format('Y-m-d'), $now))->toBe(Elcreator\aFina\Events\Timestamp::format($now))
+        ->and(ManualMoney::occurredAt(afinaDaysAgo(2), $now))->toBe(afinaDaysAgo(2) . 'T12:00:00.000Z');
+});
+
+it('lets only a manager with the capture permission say a paid status was received through the review tool', function () {
+    require_once __DIR__ . '/../mcp.php';
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    afinaShopScan();
+    afinaPaidFlagRow(afinaBridgeOrder());
+    $args = ['source' => ManualMoneyReviews::KEY, 'id' => afinaPaidFlags()->open(1)[0]->id, 'action' => 'received',
+        'inputs' => ['method' => 'cash', 'paid_on' => afinaDaysAgo(1)], 'reason' => 'till count', 'confirm' => true];
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE]);
+    $refused = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
+
+    expect($refused['ok'])->toBeFalse()->and(json_encode($refused))->toContain('afina_capture')->and(afinaShopCaptures())->toBe([]);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE, Elcreator\aFina\Security\Permissions::CAPTURE]);
+    $done = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
+
+    expect($done['ok'])->toBeTrue()
+        ->and(afinaShopCaptures())->toHaveCount(1)
+        ->and(DB::table(ManualMoney::TABLE)->value('decided_by'))->toContain((string) AFINA_MCP_MANAGER)
+        ->and(DB::table(ManualMoney::TABLE)->value('reason'))->toBe('till count');
+});
