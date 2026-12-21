@@ -15,10 +15,17 @@ use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
 use Elcreator\aFina\Documents\Issuers\IssuerHolding;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleSetting;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Security\Crypt;
+use Elcreator\aFina\Settings\SettingChanges;
+use Elcreator\aFina\Settings\SettingHistory;
+use Elcreator\aFina\Settings\SettingImpacts;
+use Elcreator\aFina\Settings\SettingKinds;
+use Elcreator\aFina\Settings\SettingRecorder;
+use Elcreator\aFina\Events\SubscriptionRegistry;
 use Illuminate\Container\Container;
 use Psr\Log\NullLogger;
 
@@ -103,6 +110,7 @@ function afinaIssuers(string ...$providers): array
 
     $app = Container::getInstance();
     $app->instance(IssuerRegistry::class, $registry);
+    afinaIssuerSettingsWiring($app);
     $app->instance(DocumentIssuers::class, $issuers = afinaIssuersOn(null));
 
     return [$issuers, $fakes];
@@ -111,21 +119,56 @@ function afinaIssuers(string ...$providers): array
 /** The service on another database connection, as a second worker has it. */
 function afinaIssuersOn(?string $connection): DocumentIssuers
 {
-    return new DocumentIssuers(Container::getInstance()->make(IssuerRegistry::class), static fn (string $environment) => afinaIssuerStore($connection)->setting($environment), new DocumentQueries($connection),
+    $rules = afinaIssuerSetting($connection);
+
+    return new DocumentIssuers(Container::getInstance()->make(IssuerRegistry::class), static fn (string $environment, ?DateTimeInterface $at = null, bool $record = false) => $rules->inForce($environment, $at, $record), new DocumentQueries($connection),
         new DeliveryOperations($connection), new CheckpointRepository($connection), connection: $connection);
 }
 
 /** The rules of the site: AfinaIssuerRules stands for its config file. */
 function afinaIssuerStore(?string $connection = null): IssuerRuleStore
 {
-    return new IssuerRuleStore(Container::getInstance()->make(IssuerRegistry::class), static fn () => AfinaIssuerRules::$rules, connection: $connection);
+    $app = Container::getInstance();
+
+    return new IssuerRuleStore($app->make(IssuerRegistry::class), static fn () => AfinaIssuerRules::$rules, connection: $connection,
+        recorder: $app->bound(SettingRecorder::class) ? $app->make(SettingRecorder::class) : null);
+}
+
+/** The rules as a versioned setting, as the service provider wires it. */
+function afinaIssuerSetting(?string $connection = null): IssuerRuleSetting
+{
+    $app = Container::getInstance();
+
+    return new IssuerRuleSetting(afinaIssuerStore($connection), $app->make(SettingHistory::class), $app->make(SettingRecorder::class), static fn () => $app->make(SettingChanges::class));
+}
+
+/** The settings history with the issuer rules as one of its kinds and impact sources. */
+function afinaIssuerSettingsWiring(Container $app): void
+{
+    $app->singleton(SettingHistory::class);
+    $app->singleton(SettingRecorder::class, static fn ($app) => new SettingRecorder($app->make(SettingHistory::class)));
+    $app->singleton(SettingKinds::class, static function () {
+        $kinds = new SettingKinds();
+        $kinds->add(afinaIssuerSetting());
+
+        return $kinds;
+    });
+    $app->singleton(SettingImpacts::class, static function ($app) {
+        $impacts = new SettingImpacts($app->make(SubscriptionRegistry::class), new NullLogger());
+        $impacts->add(afinaIssuerSetting());
+
+        return $impacts;
+    });
+    $app->singleton(SettingChanges::class, static fn ($app) => new SettingChanges($app->make(SettingKinds::class), $app->make(SettingHistory::class),
+        $app->make(SettingRecorder::class), $app->make(SettingImpacts::class), new NullLogger()));
 }
 
 /** A paid test order with the payer's address; `country` is the payer's and null leaves the address out. */
 function afinaIssuerOrder(string $id = '42', ?string $country = 'SK', string $buyer = OrderCustomer::PERSON, array $shipping = [],
     ?bool $delivery = null, string $currency = 'EUR', ?string $domain = null, ?string $countryText = null, string $environment = 'test', array $lines = []): OrderSnapshot
 {
-    return new OrderSnapshot('scommerce', $id, null, 1, $environment, null, null, [], $shipping, 1, 2, '2027-01-15T09:00:00.000Z',
+    // Placed now: the rules in force when the test asks are those of its order.
+    return new OrderSnapshot('scommerce', $id, null, 1, $environment, null, null, [], $shipping, 1, 2, Carbon\Carbon::now()->format('Y-m-d\\TH:i:s.v\\Z'),
         '2027-01-15T09:00:00.000Z', $currency, new Money(12300, $currency), $lines, false,
         customer: new OrderCustomer($buyer),
         billingAddress: $country === null && $countryText === null ? null : new PostalAddress(line1: 'Hlavna 1', city: 'Kosice', postcode: '04001', country: $country, countryText: $countryText ?? $country),

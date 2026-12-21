@@ -40,6 +40,10 @@ final readonly class IssuerDecision
     public const NOT_CONNECTED = 'ISSUER_NOT_CONNECTED';
     public const CHECK_FAILED = 'ISSUER_CHECK_FAILED';
     public const CONFLICT = 'ISSUER_CONFLICT';
+    /** A planned change of the rules was due before the order and is not applied: it waits for a person. */
+    public const RULES_PLAN_OPEN = 'ISSUER_RULES_PLAN_OPEN';
+    /** The version of the rules that decides the order cannot be read back. */
+    public const RULES_GONE = 'ISSUER_RULES_GONE';
     /** No service of the environment issues documents, the asking one included: not a review. */
     public const NONE = 'ISSUER_NONE';
     /** The aFina migrations have not run yet: not a review. */
@@ -52,6 +56,8 @@ final readonly class IssuerDecision
      * @param string $rule `only`, `rule:N` (from 1), `required` (by law), `document` (it already had one) or `operator`
      * @param string $code one of the ISSUER_* codes while unresolved, else ''
      * @param string $message for the operator, with the duty of a `required` order; no customer data
+     * @param ?int $rulesRevision the version of the rules (settings history) the decision was made by; 0: the
+     *        environment had no rules; null when the rules did not decide it or the version is not known
      */
     public function __construct(
         public string $status,
@@ -63,6 +69,7 @@ final readonly class IssuerDecision
         public ?string $country,
         public string $code,
         public string $message,
+        public ?int $rulesRevision = null,
     ) {
     }
 
