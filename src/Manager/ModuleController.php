@@ -10,6 +10,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Delivery\DeliveryLane;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -271,7 +272,7 @@ final class ModuleController
             if ($form === 'revert') {
                 $admin->revert($args + ['change' => self::scalar($in['change'] ?? '')]);
 
-                return $this->settingDone($request, 'setting_reverted');
+                return $this->settingDone($request, $later ? 'setting_planned' : 'setting_reverted');
             }
 
             if ($later) {
@@ -281,15 +282,37 @@ final class ModuleController
             }
 
             $admin->verify($args);
+            self::noMask($in);
         } catch (AdminFailure $e) {
             return $this->settingPage($request, $in, $e);
         }
+
+        // Only what was previewed goes on to the form's own save: no credentials with it, and always an update.
+        $request->request->remove('credentials');
+        $form === 'connection' && $request->request->set('action', 'update');
 
         return match ($form) {
             'connection' => $this->connectionSave($request),
             'mapping' => $this->mappingSave($request),
             default => $this->mappingDelete($request),
         };
+    }
+
+    /**
+     * The form's own save stores what it is given. A mask in a value would be stored as it is, while a decided change
+     * reads it as "keep what is stored there": the owner enters the whole value, or leaves the secret part alone.
+     *
+     * @param array<string, mixed> $in
+     */
+    private static function noMask(array $in): void
+    {
+        $values = [$in['value'] ?? '', ...(is_array($in['config'] ?? null) ? $in['config'] : [])];
+
+        foreach ($values as $value) {
+            if (is_string($value) && str_contains($value, SecretMask::MASK)) {
+                throw AdminFailure::invalid('settings', 'The value holds the mask of a hidden value, which would be saved as it is. Enter the whole value, with the secret part.');
+            }
+        }
     }
 
     public function settingCancel(Request $request): HttpResponse

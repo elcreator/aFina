@@ -225,6 +225,7 @@ final class SettingAdmin
         $reason = $this->reason($a);
         $token = $this->token($a);
         $this->confirmed($a, 'Tell the owner exactly which settings change, and from when, and call again with confirm=true only after they agreed.');
+        $this->destructive($proposals);
 
         $outcome = 'refused';
         $id = null;
@@ -246,6 +247,8 @@ final class SettingAdmin
         $out = $preview->toArray();
 
         foreach ($preview->items as $i => $item) {
+            // The difference says what changes; the whole of a connection's settings is not an agent's to read.
+            unset($out['items'][$i]['current'], $out['items'][$i]['proposed']);
             // Where a value is hidden, not what it is: a form must not carry such a value from step to step.
             $out['items'][$i]['hidden'] = array_values(array_unique([...$item->shownCurrent->hidden, ...$item->shownValue->hidden]));
             $out['items'][$i]['hides_change'] = array_filter($item->diff, static fn (array $place) => isset($place['hidden'])) !== [];
@@ -523,6 +526,20 @@ final class SettingAdmin
     {
         if ($this->access->channel === Access::MCP && !filter_var($a['confirm'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
             throw AdminFailure::invalid('confirm', $what);
+        }
+    }
+
+    /** Removing a setting is as destructive as deleting a mapping: the agent channel needs the same permission. @param list<SettingProposal> $proposals */
+    private function destructive(array $proposals): void
+    {
+        if (array_filter($proposals, static fn (SettingProposal $p) => $p->value === null) === []) {
+            return;
+        }
+
+        if ($this->gate instanceof DestructiveCallGate) {
+            $this->gate->checkDestructiveCall();
+        } else {
+            $this->gate?->check(true);
         }
     }
 

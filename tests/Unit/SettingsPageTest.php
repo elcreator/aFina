@@ -112,8 +112,39 @@ it('never carries a hidden value from the preview to the confirmation: it is ent
     $same = ['value' => '{"code":"S23","api_token":"********"}'] + $fields;
     $html = (string) ($this->preview)($same)->getContent();
 
-    expect($html)->not->toContain(AFINA_MCP_MARKER)->toContain('enter it again')->toContain('Confirm and save')->not->toContain('A hidden value changes')
+    expect($html)->not->toContain(AFINA_MCP_MARKER)->toContain('enter the whole value again')->toContain('Confirm and save')->not->toContain('A hidden value changes')
         ->toContain('name="value" value=""');
+});
+
+it('refuses a mask re-entered as the value, and saves the whole value entered again', function () {
+    $fields = ['form' => 'mapping', 'connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'json' => '1', 'value' => '{"code":"S23","api_token":"********"}'];
+    $token = ($this->token)((string) ($this->preview)($fields)->getContent());
+    $masked = afinaManagerPost('settingConfirm', $fields + ['token' => $token, 'reason' => 'x']);
+    $stored = fn () => ($this->mapping)()->value;
+
+    expect($masked->getStatusCode())->toBe(422)->and($masked->getContent())->toContain('holds the mask of a hidden value')->not->toContain(AFINA_MCP_MARKER)
+        ->and($stored())->toBe(['code' => 'S20', 'api_token' => AFINA_MCP_MARKER]);
+
+    $whole = ['value' => '{"code":"S23","api_token":"' . AFINA_MCP_MARKER . '"}'] + $fields;
+    $saved = afinaManagerPost('settingConfirm', $whole + ['token' => $token, 'reason' => 'VAT 23']);
+
+    expect(afinaNotice($saved))->toBe('mapping_saved')->and($stored())->toBe(['code' => 'S23', 'api_token' => AFINA_MCP_MARKER]);
+});
+
+it('saves secrets with a form of their own, and only the settings with the previewed change', function () {
+    $secrets = afinaManagerPost('connectionSave', ['action' => 'credentials', 'connection' => $this->connection->id(), 'credentials_revision' => (string) $this->repo->get($this->connection->id())->credentialsRevision(),
+        'credentials' => ['api_key' => 'a-new-key']]);
+    $revision = $this->repo->get($this->connection->id())->credentialsRevision();
+    $settings = ['form' => 'connection', 'action' => 'credentials', 'connection' => $this->connection->id(), 'expected_revision' => (string) $this->repo->get($this->connection->id())->configRevision(),
+        'config' => ['base_url' => 'https://erp.example.test', 'timeout' => '30']];
+    $token = ($this->token)((string) ($this->preview)($settings)->getContent());
+    $saved = afinaManagerPost('settingConfirm', $settings + ['token' => $token, 'reason' => 'ERP limit', 'credentials' => ['api_key' => 'sneaked-in']]);
+
+    expect(afinaNotice($secrets))->toBe('connection_credentials')->and(afinaNotice($saved))->toBe('connection_update')
+        // Neither the credentials posted along nor the action a form names are taken on.
+        ->and($this->repo->get($this->connection->id())->credentialsRevision())->toBe($revision)
+        ->and($this->repo->credentials($this->connection->id())['api_key'])->toBe('a-new-key')
+        ->and($this->repo->get($this->connection->id())->config()['timeout'])->toBe(30);
 });
 
 it('does not offer to plan a change of a hidden value, which cannot wait for its day', function () {

@@ -73,6 +73,8 @@ it('previews a change of a connection without writing, showing no hidden value',
     expect($preview['ok'])->toBeTrue()
         ->and($preview['data']['applicable'])->toBeTrue()->and($preview['data']['token'])->not->toBe('')
         ->and($item['label'])->not->toBe('')
+        // The difference says what changes; the whole settings of the connection are not shown.
+        ->and($item)->not->toHaveKey('current')->not->toHaveKey('proposed')
         ->and($item['setting']['kind'])->toBe('connection')->and($item['setting']['connection_id'])->toBe($this->connection->id())
         ->and($item['diff'])->toHaveCount(1)->and($item['diff'][0])->toMatchArray(['path' => '/timeout', 'change' => 'added', 'new' => 30])
         ->and(array_column($item['impact'], 'area'))->toContain('new_transactions', 'issued_documents')
@@ -149,6 +151,30 @@ it('applies a set of settings all or none', function () {
     afinaNoSecrets($refused, $invalid, $applied, $both);
 });
 
+it('returns the first change when the same apply is sent twice', function () {
+    $args = ($this->timeoutChange)();
+    $token = ($this->call)('Preview', $args)['data']['token'];
+    $first = ($this->call)('Apply', $args + ['token' => $token, 'confirm' => true]);
+    $second = ($this->call)('Apply', $args + ['token' => $token, 'confirm' => true]);
+
+    expect($second['data']['change']['id'])->toBe($first['data']['change']['id'])
+        ->and(DB::table('afina_setting_changes')->where('origin', 'decision')->count())->toBe(1);
+});
+
+it('treats the removal of a setting like a delete: only through the destructive gate', function () {
+    $args = ['settings' => [['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'remove' => true]]];
+    $token = ($this->call)('Preview', $args)['data']['token'];
+    $ungated = ($this->call)('Apply', $args + ['token' => $token, 'confirm' => true]);
+
+    \EvolutionCMS\eMCP\Support\CallPermissions::$destructive = true;
+    $gated = ($this->call)('Apply', $args + ['token' => $token, 'confirm' => true]);
+
+    expect($ungated['data']['message'])->toContain('mcp:destructive')->and($gated['ok'])->toBeTrue()->and(($this->taxCode)())->toBeNull();
+    // A change that removes nothing is no delete.
+    \EvolutionCMS\eMCP\Support\CallPermissions::$destructive = false;
+    expect(($this->decide)(($this->timeoutChange)())['ok'])->toBeTrue();
+});
+
 it('removes a mapping and keeps the hidden part of its value hidden', function () {
     $preview = ($this->call)('Preview', ['settings' => [['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'value' => ['code' => 'S23', 'api_token' => '********']]]]);
     $item = $preview['data']['items'][0];
@@ -160,6 +186,7 @@ it('removes a mapping and keeps the hidden part of its value hidden', function (
     // The mask kept what is stored.
     expect($this->mappings->getExact(new MappingQuery('tax', 'SK', $this->connection->id(), 'live'))->value)->toBe(['code' => 'S23', 'api_token' => AFINA_MCP_MARKER]);
 
+    \EvolutionCMS\eMCP\Support\CallPermissions::$destructive = true;
     $removed = ($this->decide)(['settings' => [['connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'remove' => true]]]);
 
     expect($removed['ok'])->toBeTrue()->and(($this->taxCode)())->toBeNull();

@@ -937,7 +937,7 @@ return [
     'ui_set_effect_keeps_version' => 'Keep the settings they have',
     'ui_set_effect_needs_review' => 'Need a decision',
     'ui_set_effect_unknown' => 'Not known',
-    'ui_set_enter_again' => 'This value has a hidden part and is not carried on: enter it again',
+    'ui_set_enter_again' => 'This value has a hidden part and is not carried on: enter the whole value again, with the secret part',
     'ui_set_update_preview' => 'Update the preview',
     'ui_set_back' => 'Back',
     'ui_set_wakes_note' => 'Saved by the form\'s own save: work that stopped for a missing mapping runs again, as it does after any save in the form.',
