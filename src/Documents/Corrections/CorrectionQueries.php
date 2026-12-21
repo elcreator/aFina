@@ -149,7 +149,8 @@ final class CorrectionQueries
         // A document the service shows as following the original, that aFina holds neither as a document nor as a correction.
         $state['followers'] = $this->unrecordedFollowers($db, $original, $counted, $for);
 
-        if ($state['followers'] !== []) {
+        // Applied in any order, an effect that cannot be told stays unknown: a cancellation or replacement does not settle it.
+        if ($state['unknown'] !== [] || $state['followers'] !== []) {
             $state['total'] = null;
             $state['buckets'] = null;
         }

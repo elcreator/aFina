@@ -349,6 +349,26 @@ it('cancels everything left, and nothing more', function () {
         ->toBe('exceeds_correctable');
 });
 
+it('keeps what is left unknown when a document of unknown effect stands beside a cancellation', function () {
+    // A correcting invoice says nothing of its direction.
+    $unknown = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7799', number: 'FA-2027-0099',
+        links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'corrects')]))->document->id;
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-1', 'EUR', [new CorrectionLine('23', -10000, -2300, 'S')], relation: Correction::CANCELS));
+    $position = ($this->position)();
+
+    expect([$position->closed, $position->remainingMinor, $position->remaining])->toBe([true, null, null])
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->code, $d->documentId], $position->duties(CorrectionDuty::REVIEW)))->toBe([['effect_unknown', $unknown]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 1, 0))))->toBe('remaining_unknown')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-2', 'EUR', relation: Correction::CANCELS))))
+        ->toBe('exceeds_correctable');
+
+    // Once the unknown document is out of force, nothing is left.
+    afinaDocRegistry()->transition($unknown, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $position = ($this->position)();
+
+    expect([$position->closed, $position->remainingMinor, $position->duties(CorrectionDuty::REVIEW)])->toBe([true, 0, []]);
+});
+
 it('checks the lines given for a cancellation against what is left, and closes a document once', function () {
     $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
     $cancel = fn (string $key, int $base, int $vat, string $relation = Correction::CANCELS): Correction => new Correction($this->invoice, 'efaktura', $key, 'EUR', [new CorrectionLine('23', -$base, -$vat, 'S')], relation: $relation);

@@ -120,8 +120,8 @@ any order. aFina keeps what a correction changes apart from the money that settl
   until it is issued or abandoned. The currency is the original's.
 - **Unknown stays unknown.** An original with only a total is checked in total; a tax-only correction of it cannot be
   checked and is refused (`remaining_unknown`). A credit note recorded without a correction counts from its own VAT
-  breakdown; a correcting document whose direction or amounts cannot be told makes what is left unknown, and a credit is
-  then refused until a person looks. So does a document the service shows [following the original](#after-issue) that
+  breakdown; a correcting document whose direction or amounts cannot be told makes what is left unknown, even beside a
+  cancellation or replacement, and a credit is then refused until a person looks. So does a document the service shows [following the original](#after-issue) that
   aFina holds neither as a document nor as a correction of that key, until it is recorded (by the external route when no
   package can). Lines that differ from what the correcting credit note says are refused (`document_mismatch`).
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
