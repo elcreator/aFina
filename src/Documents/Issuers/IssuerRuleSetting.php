@@ -14,6 +14,7 @@ use Elcreator\aFina\Settings\SettingKind;
 use Elcreator\aFina\Settings\SettingRecorder;
 use Elcreator\aFina\Settings\SettingRevision;
 use Elcreator\aFina\Settings\SettingState;
+use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -31,9 +32,13 @@ final class IssuerRuleSetting implements SettingKind, SettingImpactSource
     /** The workflow named in the impact of a change. */
     public const WORKFLOW = 'document_issuers';
 
-    /** @param \Closure(): SettingChanges $changes */
-    public function __construct(private IssuerRuleStore $store, private SettingHistory $history, private SettingRecorder $recorder, private \Closure $changes)
+    /** @var \Closure(): SettingChanges */
+    private \Closure $changes;
+
+    /** @param ?\Closure(): SettingChanges $changes lazily, as SettingChanges knows this kind; null: from the container */
+    public function __construct(private IssuerRuleStore $store, private SettingHistory $history, private SettingRecorder $recorder, ?\Closure $changes = null)
     {
+        $this->changes = $changes ?? static fn () => Container::getInstance()->make(SettingChanges::class);
     }
 
     public static function key(string $environment): SettingKey
