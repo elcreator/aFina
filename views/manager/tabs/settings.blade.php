@@ -48,7 +48,11 @@
         @endif
         @if($c['impact'] !== [])
             <h3>{{ $ui->t('ui_set_impact') }}</h3>
-            @include('aFina::manager.partials.setting-impact', ['impact' => $c['impact']])
+            {{-- Kept with the change, one entry per setting that changed. --}}
+            @foreach($c['impact'] as $entry)
+                @if(count($c['impact']) > 1)<p class="af-small af-muted"><code>{{ $entry['setting']['kind'] }}</code></p>@endif
+                @include('aFina::manager.partials.setting-impact', ['impact' => $entry['impact']])
+            @endforeach
         @endif
         @if($canManage && $c['status'] === 'applied' && $c['origin'] !== 'baseline')
             <form class="af-form" method="post" action="{{ $ui->action('settings/preview') }}">

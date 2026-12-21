@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: the manager has a *Setting history* tab and the agent tools `afina.setting.preview`, `.apply`, `.plan`,
+  `.cancel`, `.revert` and `.history` (all `afina_manage`, the history included). The connection settings form and the
+  mapping forms show a preview of what changes and who is affected before they save, and can plan the change for a
+  business day in a named time zone; a change can be taken back from the history as a new version. A hidden value is
+  never shown, kept or carried from step to step. The write tools take `confirm` and an optional `reason` (none is
+  recorded when the owner skips it). The connection form's secrets now have a form of their own. See
+  [Versions of accounting settings](docs/settings-history.md#the-manager-and-agent-tools).
 - Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
   (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
   incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the

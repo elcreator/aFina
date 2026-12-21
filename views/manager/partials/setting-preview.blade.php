@@ -7,9 +7,8 @@
     $date = $preview['date'];
     $later = ($date['effective_on'] ?? '') !== '';
     $revert = $preview['form'] === 'revert';
-    $blocked = !$shown['applicable'] || array_filter($shown['items'], static fn ($i) => $i['hides_change'] || $i['problem'] !== null) !== [];
+    $blocked = !$shown['applicable'] || array_filter($shown['items'], static fn ($i) => $i['problem'] !== null) !== [];
     $again = array_filter($preview['carry'], static fn ($c) => $c['again']) !== [];
-    $hiddenChange = array_filter($shown['items'], static fn ($i) => $i['hides_change']) !== [];
     $back = $ui->url(['tab' => $preview['origin']] + $preview['back']);
 @endphp
 <section class="af-card">
@@ -29,7 +28,7 @@
             <p class="af-small af-muted">{{ $ui->t('ui_set_planned_same', ['id' => $open['id'], 'date' => (string) $open['effective_on']]) }}</p>
         @endforeach
         @if($item['hides_change'])
-            <div class="af-alert af-error" role="alert">{{ $ui->t('ui_set_hidden_changed') }}</div>
+            <div class="af-alert af-warn" role="status">{{ $ui->t('ui_set_hidden_changed') }}</div>
         @endif
         @include('aFina::manager.partials.setting-diff', ['diff' => $item['diff']])
         <h4>{{ $ui->t('ui_set_impact') }}</h4>
@@ -51,7 +50,7 @@
     @endif
 
     @if($blocked)
-        <p class="af-muted">{{ $ui->t($hiddenChange ? 'ui_set_hidden_changed' : 'ui_set_nothing_to_confirm') }}</p>
+        <p class="af-muted">{{ $ui->t('ui_set_nothing_to_confirm') }}</p>
     @else
         <form class="af-form" method="post" action="{{ $ui->action('settings/confirm') }}">
             <input type="hidden" name="_token" value="{{ $ui->csrf }}">

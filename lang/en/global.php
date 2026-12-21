@@ -916,7 +916,7 @@ return [
     'ui_set_scope' => 'Kind',
     'ui_set_outside_warn' => 'This setting was changed past aFina since its last recorded version. Look at the values before you go on.',
     'ui_set_planned_same' => 'Another change of this setting waits: change :id for :date. A setting has one plan at a time; withdraw it first to plan another.',
-    'ui_set_hidden_changed' => 'A hidden value would change. Hidden values are neither shown nor kept: enter secrets as credentials, not as settings.',
+    'ui_set_hidden_changed' => 'A hidden value changes. Hidden values are neither shown nor carried on this page: you enter the value again to confirm, and a hidden value cannot wait for a later day.',
     'ui_set_nothing_to_confirm' => 'There is nothing to confirm: the settings have these values already, or the change is refused above.',
     'ui_set_no_difference' => 'No difference.',
     'ui_set_diff_path' => 'Place',
