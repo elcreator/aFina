@@ -588,6 +588,24 @@ it('reaches the duties past the scan limit once the earlier ones were named', fu
     expect($digest()['reason'])->toBe('nothing_new');
 });
 
+it('keeps the order filter on a duty done by hand when its document belongs to several orders', function () {
+    $deadline = new DocumentDeadline('report_by', '2027-03-01', 'Europe/Bratislava', 'SK 222/2004 § 85o');
+    $multi = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-9', number: 'FA-2027-0009', connectionId: 'c1',
+        links: [DocumentLink::order('scommerce', '50'), DocumentLink::order('scommerce', '51')], deadlines: [$deadline]))->document;
+    ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'deadlines', 'ref' => $multi->id . ':report_by:2027-03-01', 'reason' => 'r', 'evidence' => 'e', 'confirm' => true]);
+
+    foreach (['50', '51'] as $order) {
+        $read = ($this->ops)([Permissions::VIEW])->obligations(['source' => 'deadlines', 'order' => $order, 'state' => 'all'])['sources'][0];
+        $done = ($this->ops)([Permissions::VIEW])->obligations(['source' => 'deadlines', 'order' => $order, 'state' => 'manually_fulfilled'])['sources'][0];
+
+        expect($read['counts'])->toBe(['manually_fulfilled' => 1])->and($read['outstanding'])->toBe(0)
+            ->and(array_column($done['items'], 'kind'))->toBe(['report_by']);
+    }
+
+    $other = ($this->ops)([Permissions::VIEW])->obligations(['source' => 'deadlines', 'order' => '52', 'state' => 'all'])['sources'][0];
+    expect($other['counts'])->toBe([]);
+});
+
 it('never lets a failing obligation source stop the digest of reviews', function () {
     $mailer = new ObligationDigestMailer();
     $this->connector->broken = true;

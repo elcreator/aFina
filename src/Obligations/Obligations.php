@@ -318,10 +318,15 @@ final class Obligations
 
     private function matches(Obligation $o, ObligationScope $scope): bool
     {
-        $fields = ['entity' => $o->legalEntity, 'connection' => $o->connectionId, 'environment' => $o->environment, 'order' => $o->order, 'period' => $o->period, 'code' => $o->kind];
+        $fields = ['entity' => $o->legalEntity, 'connection' => $o->connectionId, 'environment' => $o->environment, 'period' => $o->period, 'code' => $o->kind];
 
         foreach ($scope->filters as $name => $value) {
-            if ($value !== '' && ($fields[$name] ?? null) !== $value) {
+            if ($value === '') {
+                continue;
+            }
+
+            // a document may belong to several orders: the query takes any of them, so does the match
+            if ($name === 'order' ? $value !== $o->order && !in_array($value, $o->orders, true) : ($fields[$name] ?? null) !== $value) {
                 return false;
             }
         }

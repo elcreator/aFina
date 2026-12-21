@@ -40,6 +40,7 @@ final readonly class Obligation
      * @param int|null $amountMinor only when the scope allows amounts
      * @param array<string, scalar|null> $details safe facts
      * @param string|null $evidence what closed it, from the source
+     * @param list<string> $orders every order the duty belongs to, when it belongs to more than the one in `$order`
      * @param array{at: string, by: string, reason: ?string, evidence: ?string}|null $manual who said it was done by hand; the
      *        free text is for the manager pages only ({@see toArray()} keeps it for the caller to cut)
      */
@@ -69,6 +70,7 @@ final readonly class Obligation
         public array $details = [],
         public ?string $evidence = null,
         public ?array $manual = null,
+        public array $orders = [],
     ) {
         if ($ref === '' || strlen($ref) > self::MAX_REF_BYTES || $source === '' || !in_array($state, ObligationState::ALL, true)) {
             throw new \InvalidArgumentException('An obligation has a source, a ref of 1 to ' . self::MAX_REF_BYTES . ' bytes and one of the states ' . implode(', ', ObligationState::ALL) . '.');

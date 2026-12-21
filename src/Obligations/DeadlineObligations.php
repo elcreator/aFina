@@ -147,7 +147,7 @@ final class DeadlineObligations implements ObligationSource
 
         if ($ids !== []) {
             foreach ($this->db()->table('afina_document_links')->where('type', 'order')->whereIn('document_id', $ids)->orderBy('id')->get(['document_id', 'target_id']) as $link) {
-                $orders[(int) $link->document_id] ??= (string) $link->target_id;
+                $orders[(int) $link->document_id][] = (string) $link->target_id;
             }
 
             // When the issuing package last reported on the document: the last time anyone looked at its duties.
@@ -164,7 +164,8 @@ final class DeadlineObligations implements ObligationSource
                 WatchedDeadline::WAIVED => ObligationState::MANUALLY_FULFILLED,
                 default => $due <= DeadlineStore::column($scope->now) ? ObligationState::OVERDUE : ObligationState::DUE,
             };
-            $order = $orders[(int) $r->document_id] ?? null;
+            $linked = $orders[(int) $r->document_id] ?? [];
+            $order = $linked[0] ?? null;
             $links = [new ReviewLink('aFina::global.obligation_link_document', '?tab=documents' . ((string) $r->number !== '' ? '&number=' . rawurlencode((string) $r->number)
                 : ($order !== null ? '&order=' . rawurlencode($order) : '')))];
 
@@ -181,6 +182,7 @@ final class DeadlineObligations implements ObligationSource
                 provider: (string) $r->provider,
                 environment: (string) $r->environment,
                 order: $order,
+                orders: $linked,
                 period: substr((string) $r->due, 0, 7),
                 dueDate: (string) $r->due,
                 dueAt: DeadlineStore::time($r->due_at),
