@@ -117,7 +117,8 @@ it('never carries a hidden value from the preview to the confirmation: it is ent
 });
 
 it('refuses a mask re-entered as the value, and saves the whole value entered again', function () {
-    $fields = ['form' => 'mapping', 'connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'json' => '1', 'value' => '{"code":"S23","api_token":"********"}'];
+    $fields = ['form' => 'mapping', 'connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'json' => '1', 'value' => '{"code":"S23","api_token":"********"}',
+        'expected_revision' => (string) ($this->mapping)()->revision];
     $token = ($this->token)((string) ($this->preview)($fields)->getContent());
     $masked = afinaManagerPost('settingConfirm', $fields + ['token' => $token, 'reason' => 'x']);
     $stored = fn () => ($this->mapping)()->value;
