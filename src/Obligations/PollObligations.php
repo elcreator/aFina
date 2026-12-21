@@ -94,7 +94,10 @@ final class PollObligations implements ObligationSource
             'provider, connection_id, environment, organization, entity_type, count(*) as linked,'
             . ' sum(case when checked_at is null and created_at < ? then 1 else 0 end) as never,'
             . ' sum(case when failure is not null then 1 else 0 end) as failing,'
-            . ' min(case when failure is not null or (checked_at is not null and checked_at < ?) or (checked_at is null and created_at < ?) then coalesce(checked_at, created_at) end) as oldest,'
+            // checked_at is RFC 3339 text and created_at a timestamp: read apart, as one column of both cannot be built on
+            // PostgreSQL nor ordered as text, and joined below in the format of checked_at.
+            . ' min(case when checked_at is not null and (failure is not null or checked_at < ?) then checked_at end) as oldest_checked,'
+            . ' min(case when checked_at is null and (failure is not null or created_at < ?) then created_at end) as oldest_created,'
             . ' sum(case when checked_at is not null and checked_at < ? then 1 else 0 end) as stale,'
             . ' max(checked_at) as last_ok',
             [$created, $cut, $created, $cut],
@@ -114,13 +117,22 @@ final class PollObligations implements ObligationSource
                 // The moment its oldest problem goes back to: the same while the problem lasts, however many others were read
                 // meanwhile, and new once that entity was read, so a statement about one gap does not cover a later one,
                 // not even one that begins on the same day.
-                'ref' => hash('sha1', implode("\n", [$r->provider, $r->connection_id, $r->environment, $r->organization, $r->entity_type, (string) $r->oldest])),
+                'ref' => hash('sha1', implode("\n", [$r->provider, $r->connection_id, $r->environment, $r->organization, $r->entity_type, $this->oldest($r)])),
             ];
         }
 
         usort($groups, static fn (array $a, array $b) => [$a['last_ok'] ?? '', $a['ref']] <=> [$b['last_ok'] ?? '', $b['ref']]);
 
         return $groups;
+    }
+
+    /** The moment the oldest problem of a group goes back to, as RFC 3339 UTC. */
+    private function oldest(object $r): string
+    {
+        $created = $r->oldest_created === null ? null : Timestamp::format(Carbon::parse((string) $r->oldest_created, 'UTC'));
+        $checked = $r->oldest_checked === null ? null : (string) $r->oldest_checked;
+
+        return (string) min(array_filter([$checked, $created], static fn (?string $v) => $v !== null) ?: ['']);
     }
 
     /** @param array<string, mixed> $g */

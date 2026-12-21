@@ -679,7 +679,7 @@ it('locks the money of the order before a payment a stale snapshot of the caller
 
     expect($allocation->status)->toBe(InvoiceAllocation::APPLIED)
         ->and(array_slice($tables, 0, 3))->toBe(['subscription_invoices', 'order_money', 'payments']);
-});
+})->skip(afinaOnServer(), 'needs SQLite: the stale snapshot of REPEATABLE READ is simulated in the SQLite grammar');
 
 it('serializes captures of two new invoices with one remote id on a lock row, opening one payment', function () {
     $sql = [];
