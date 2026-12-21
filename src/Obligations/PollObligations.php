@@ -111,9 +111,10 @@ final class PollObligations implements ObligationSource
                 'provider' => (string) $r->provider, 'connection' => (string) $r->connection_id, 'environment' => (string) $r->environment,
                 'entity' => (string) $r->organization, 'type' => (string) $r->entity_type, 'linked' => (int) $r->linked, 'never' => (int) $r->never,
                 'failing' => (int) $r->failing, 'stale' => (int) $r->stale, 'last_ok' => $r->last_ok === null ? null : (string) $r->last_ok,
-                // The day its oldest problem goes back to: the same while the problem lasts, however many others were read
-                // meanwhile, and new once that entity was read, so a statement about one gap does not cover a later one.
-                'ref' => hash('sha1', implode("\n", [$r->provider, $r->connection_id, $r->environment, $r->organization, $r->entity_type, substr((string) $r->oldest, 0, 10)])),
+                // The moment its oldest problem goes back to: the same while the problem lasts, however many others were read
+                // meanwhile, and new once that entity was read, so a statement about one gap does not cover a later one,
+                // not even one that begins on the same day.
+                'ref' => hash('sha1', implode("\n", [$r->provider, $r->connection_id, $r->environment, $r->organization, $r->entity_type, (string) $r->oldest])),
             ];
         }
 

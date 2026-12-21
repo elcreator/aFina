@@ -633,6 +633,23 @@ it('keeps the ref of a read-back gap while its oldest problem lasts, however man
     expect(($this->items)(['source' => 'polls'])[0]['ref'])->not->toBe($first);
 });
 
+it('does not let a duty done by hand cover a later read-back gap that begins on the same day', function () {
+    $row = fn (string $id, array $o) => DB::table('afina_reconciliations')->insert($o + ['uuid' => "00000000-0000-4000-8000-0000000000{$id}", 'identity_hash' => str_repeat($id, 32),
+        'provider' => 'books', 'connection_id' => 'c1', 'environment' => 'live', 'organization' => 'org-1', 'entity_type' => 'invoice', 'stable_id' => "inv-{$id}",
+        'local_id' => $id, 'created_at' => '2026-11-01 10:00:00']);
+    $row('12', ['checked_at' => '2027-01-02T08:00:00.000Z']);
+    $row('13', ['checked_at' => '2027-01-02T20:00:00.000Z']);
+    $first = ($this->items)(['source' => 'polls'])[0]['ref'];
+    ($this->ops)([Permissions::MANAGE])->obligationFulfil(['source' => 'polls', 'ref' => $first, 'reason' => 'Read by the accountant', 'evidence' => 'Call of 2027-01-15', 'confirm' => true]);
+
+    DB::table('afina_reconciliations')->where('local_id', '12')->update(['checked_at' => '2027-01-15T09:00:00.000Z']);
+    $next = ($this->items)(['source' => 'polls']);
+
+    expect($next)->toHaveCount(1)
+        ->and($next[0]['ref'])->not->toBe($first)
+        ->and($next[0]['state'])->toBe('unknown');
+});
+
 it('asks for each declared line in its own jurisdiction, so a line for one country is not missed', function () {
     $line = new Capability(CapabilityArea::ADJUSTMENT, TransactionType::REFUND, CapabilityLevel::ASSISTED, 'SK',
         evidence: new CapabilityEvidence('docs/refunds.md#refunds', 'tests/Unit/RefundsTest.php::exports a refund', ['Books 3.1'], '2026-12-01'),
