@@ -36,6 +36,7 @@ Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->nam
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
 Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
+Route::post('/issuers/plan-cancel', [ModuleController::class, 'issuerPlanCancel'])->name('afina.manager.issuer_plan_cancel');
 Route::post('/issuers/assign', [ModuleController::class, 'issuerAssign'])->name('afina.manager.issuer_assign');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
 // The one GET that changes something: the public afina/oauth/callback page (or, for a redirect URI of an earlier

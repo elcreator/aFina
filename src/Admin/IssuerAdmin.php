@@ -13,11 +13,20 @@ use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleCheck;
 use Elcreator\aFina\Documents\Issuers\IssuerRules;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleSetting;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Settings\EffectiveDate;
+use Elcreator\aFina\Settings\SettingChange;
+use Elcreator\aFina\Settings\SettingChanges;
+use Elcreator\aFina\Settings\SettingDecision;
+use Elcreator\aFina\Settings\SettingException;
+use Elcreator\aFina\Settings\SettingProposal;
+use Elcreator\aFina\Settings\SettingRevision;
+use Elcreator\aFina\Settings\SettingState;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
@@ -34,6 +43,10 @@ final class IssuerAdmin
 
     /** The `error` of a change that is right but leaves something out; `issuer_warnings` in `extra` says what. */
     public const UNCONFIRMED = 'afina.issuer_warnings';
+    /** The `error` of a change that waits for its preview to be confirmed; `issuer_preview` in `extra` shows it. */
+    public const PREVIEW = 'afina.issuer_preview';
+    /** Changes that go through a preview only: a version of the history comes back as a new one. */
+    public const RESTORE = 'restore';
 
     private const ENVIRONMENTS = ['live', 'test'];
 
@@ -83,7 +96,10 @@ final class IssuerAdmin
             'configured' => count($configured->entries),
             'configured_valid' => $configured->errors === [],
             'waiting' => $this->waiting($environment),
-            'changes' => array_map(static fn (array $c) => ['before' => self::listView($c['before']), 'after' => self::listView($c['after']), 'at' => self::time($c['at'])] + $c, $store->changes($environment)),
+            'versions' => $this->versions($environment),
+            'plans' => $this->plans($environment),
+            // The log of this screen from before versions were kept; later entries are versions as well.
+            'changes' => $this->earlier($environment),
             'can_check' => $this->app->bound(OrderProviderInterface::class),
         ];
     }
@@ -111,9 +127,10 @@ final class IssuerAdmin
         $this->access->require(Permissions::MANAGE);
         $environment = $this->environment($a);
         $action = $this->text($a, 'action', 16);
+        $actions = [...IssuerRuleStore::ACTIONS, self::RESTORE];
 
-        if (!in_array($action, IssuerRuleStore::ACTIONS, true)) {
-            throw AdminFailure::invalid('action', 'action is one of ' . implode(', ', IssuerRuleStore::ACTIONS) . '.');
+        if (!in_array($action, $actions, true)) {
+            throw AdminFailure::invalid('action', 'action is one of ' . implode(', ', $actions) . '.');
         }
 
         $store = $this->store();
@@ -126,7 +143,7 @@ final class IssuerAdmin
             throw AdminFailure::conflict('Somebody changed the rules meanwhile. Look at the list below and try again.');
         }
 
-        if (!$state['own'] && !in_array($action, ['copy', 'add'], true) || $action === 'add' && !$state['own'] && ($configured->entries !== [] || $configured->errors !== [])) {
+        if (!$state['own'] && !in_array($action, ['copy', 'add', self::RESTORE], true) || in_array($action, ['add', self::RESTORE], true) && !$state['own'] && ($configured->entries !== [] || $configured->errors !== [])) {
             throw AdminFailure::refused('The rules of the config file are used. Copy them first, then change the copy here.');
         }
 
@@ -154,6 +171,7 @@ final class IssuerAdmin
             'delete' => self::without($list, $index),
             'copy' => $list,
             'reset' => null,
+            self::RESTORE => $this->version($environment, $this->text($a, 'revision', 10)),
         };
         $reason = $this->text($a, 'reason', 500);
 
@@ -165,8 +183,21 @@ final class IssuerAdmin
             throw AdminFailure::invalid('rules', 'Tick the confirmation.');
         }
 
+        $date = $this->effective($a);
+        $token = $this->text($a, 'token', 256);
+        $after = $new === null ? $configured : IssuerRules::fromConfig([$environment => $new], $environment, array_keys($this->registry()->all()));
+
+        if ($action === self::RESTORE || $date !== null || $token !== '' || $this->flag($a, 'preview')) {
+            if ($action === 'copy') {
+                throw AdminFailure::refused('The rules of the config file are copied at once; plan the change of the copy afterwards.');
+            }
+
+            // Confirming the preview confirms its warnings.
+            return $this->decide($environment, $action, $new, $date, $token, $reason, $current, $after, $token === '' ? $this->warnings($environment, $current, $after) : null);
+        }
+
         if (!$this->flag($a, 'accept_warnings')) {
-            $this->assertNoNewWarning($environment, $current, $new === null ? $configured : IssuerRules::fromConfig([$environment => $new], $environment, array_keys($this->registry()->all())));
+            $this->assertNoNewWarning($environment, $current, $after);
         }
 
         try {
@@ -177,7 +208,175 @@ final class IssuerAdmin
             throw AdminFailure::invalid('rules', $e->getMessage());
         }
 
-        return ['environment' => $environment, 'action' => $action, 'revision' => $state['revision'] + 1, 'woken' => $woken];
+        return ['environment' => $environment, 'action' => $action, 'revision' => $state['revision'] + 1, 'woken' => $woken, 'planned' => null];
+    }
+
+    /**
+     * Withdraws a planned change of the rules, or closes one that could not be applied on its date.
+     *
+     * @param array<string, mixed> $a environment, change (its id), reason
+     */
+    public function cancelPlan(array $a): array
+    {
+        $this->gate?->check(false);
+        $this->access->require(Permissions::MANAGE);
+        $environment = $this->environment($a);
+        $id = $this->text($a, 'change', 20);
+        $reason = $this->text($a, 'reason', 500);
+
+        if ($reason === '') {
+            throw AdminFailure::invalid('reason', 'A reason is required; it is kept in the audit trail.');
+        }
+
+        $plan = ctype_digit($id) ? $this->history()->change((int) $id) : null;
+
+        if ($plan === null || !$plan->proposes(IssuerRuleSetting::key($environment))) {
+            throw AdminFailure::notFound('No planned change of these rules has this number.');
+        }
+
+        try {
+            $this->changes()->cancel($plan->id, $this->access->actorId(), $reason);
+        } catch (SettingException $e) {
+            throw AdminFailure::refused(SecretMask::redact($e->getMessage(), 500));
+        }
+
+        // Orders held by the plan are decided again.
+        $this->store()->wake($environment);
+
+        return ['environment' => $environment, 'change' => $plan->id];
+    }
+
+    /**
+     * A change through the settings history: its preview, refused once with PREVIEW, or the confirmed preview applied
+     * now or stored for its date.
+     *
+     * @param list<mixed>|null $new
+     * @param ?array<string, mixed> $warnings null when confirmed
+     */
+    private function decide(string $environment, string $action, ?array $new, ?EffectiveDate $date, string $token, string $reason, IssuerRules $current, IssuerRules $after, ?array $warnings): array
+    {
+        $proposals = [new SettingProposal(IssuerRuleSetting::key($environment), $new)];
+
+        try {
+            if ($token === '') {
+                $preview = $this->changes()->preview($proposals, $date);
+                $item = $preview->toArray()['items'][0];
+
+                if ($item['problem'] !== null) {
+                    throw AdminFailure::refused(SecretMask::redact($item['problem']['message'], 500));
+                }
+
+                if (!$preview->applicable()) {
+                    throw AdminFailure::refused('The rules are like this already.');
+                }
+
+                throw new AdminFailure(self::PREVIEW, 'Nothing is saved yet. Check what changes and confirm it.', 422, ['issuer_preview' => [
+                    'token' => $preview->token,
+                    'effective' => $preview->toArray()['effective'],
+                    'before' => self::listView(array_column($current->entries, 'rule')),
+                    'after' => self::listView(array_column($after->entries, 'rule')),
+                    'to_config' => $new === null,
+                    'impact' => $item['impact'],
+                    'warnings' => $warnings,
+                ]]);
+            }
+
+            $change = $this->changes()->apply($proposals, $token, $this->access->actorId(), $reason, $date);
+        } catch (SettingException $e) {
+            throw match ($e->reason) {
+                SettingException::STALE => AdminFailure::conflict('Somebody changed the rules since the preview. Nothing was saved. Look at the list below and try again.'),
+                SettingException::NOT_FUTURE => AdminFailure::invalid('effective_on', SecretMask::redact($e->getMessage(), 500)),
+                SettingException::INVALID => AdminFailure::invalid('rules', SecretMask::redact($e->getMessage(), 500)),
+                default => AdminFailure::refused(SecretMask::redact($e->getMessage(), 500)),
+            };
+        }
+
+        $planned = $change->status === SettingChange::SCHEDULED;
+
+        return ['environment' => $environment, 'action' => $action, 'revision' => $this->store()->state($environment)['revision'], 'woken' => 0,
+            'planned' => $planned ? $change->effectiveOn : null, 'change' => $change->id];
+    }
+
+    /** The business date a change starts on, from `effective_on` and `time_zone`; null: at once. */
+    private function effective(array $a): ?EffectiveDate
+    {
+        $date = $this->text($a, 'effective_on', 10);
+
+        if ($date === '') {
+            return null;
+        }
+
+        try {
+            return EffectiveDate::on($date, $this->text($a, 'time_zone', 64));
+        } catch (SettingException $e) {
+            throw AdminFailure::invalid(str_contains($e->getMessage(), 'time zone') ? 'time_zone' : 'effective_on', $e->getMessage());
+        }
+    }
+
+    /** @return list<mixed> the own list of a version, for taking it back */
+    private function version(string $environment, string $revision): array
+    {
+        $version = ctype_digit($revision) ? $this->history()->revision(IssuerRuleSetting::key($environment), (int) $revision) : null;
+
+        if ($version === null || $version->managedBy !== SettingState::MANAGER || !is_array($version->value) || !array_is_list($version->value) || $version->hidden !== []) {
+            throw AdminFailure::invalid('revision', 'Only a version with a list of its own can be taken back; for the config file use "Back to the config file".');
+        }
+
+        return $version->value;
+    }
+
+    /** @return list<array<string, mixed>> the versions of the rules, newest first, without secrets */
+    private function versions(string $environment): array
+    {
+        $out = [];
+        // What this screen did, by the revision of the stored list it wrote.
+        $actions = array_column($this->store()->changes($environment, 50), 'action', 'revision');
+
+        foreach ($this->setting()->versions($environment) as $index => $version) {
+            $change = $this->history()->change($version->changeId);
+            $file = $version->managedBy === SettingState::FILE;
+            $written = in_array($change?->origin, [SettingDecision::DIRECT, SettingDecision::DECISION], true);
+            $out[] = [
+                'revision' => $version->revision,
+                'in_force_at' => self::time($version->inForceAt),
+                'time_known' => $version->timeKnown,
+                'origin' => $change->origin ?? SettingDecision::OUTSIDE,
+                'action' => $written ? $actions[$version->version] ?? null : null,
+                'actor' => $change?->actor,
+                'reason' => $change?->reason,
+                'file' => $file,
+                'exists' => $version->value !== null,
+                'rules' => $version->value === null ? [] : self::listView($file
+                    ? array_column($this->store()->readValue($version->value, SettingState::FILE, $environment)->entries, 'rule') : $version->value),
+                'latest' => $index === 0,
+                'restorable' => $index > 0 && !$file && is_array($version->value) && array_is_list($version->value) && $version->hidden === [],
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return list<array<string, mixed>> planned changes of the rules and those that could not be applied */
+    private function plans(string $environment): array
+    {
+        $key = IssuerRuleSetting::key($environment);
+
+        return array_map(static function (SettingChange $plan) use ($key) {
+            $item = array_values(array_filter($plan->proposal, static fn (array $p) => ($p['key']['environment'] ?? '') === $key->environment && ($p['key']['kind'] ?? '') === $key->kind))[0] ?? [];
+
+            return ['id' => $plan->id, 'status' => $plan->status, 'effective_on' => $plan->effectiveOn, 'time_zone' => $plan->timeZone, 'actor' => $plan->actor,
+                'reason' => $plan->reason, 'message' => $plan->status === SettingChange::NEEDS_REVIEW ? $plan->message : null,
+                'to_config' => ($item['value'] ?? null) === null, 'rules' => self::listView(is_array($item['value'] ?? null) ? $item['value'] : [])];
+        }, $this->history()->open($key));
+    }
+
+    /** @return list<array<string, mixed>> the entries of the change log from before the first version */
+    private function earlier(string $environment): array
+    {
+        $first = $this->history()->revision(IssuerRuleSetting::key($environment), 1);
+        $changes = array_filter($this->store()->changes($environment), static fn (array $c) => $first === null || ($c['at'] !== null && $c['at']->lessThan($first->inForceAt)));
+
+        return array_values(array_map(static fn (array $c) => ['before' => self::listView($c['before']), 'after' => self::listView($c['after']), 'at' => self::time($c['at'])] + $c, $changes));
     }
 
     /**
@@ -201,8 +400,11 @@ final class IssuerAdmin
 
         $decision = $assigned ? null : $issuers->preview($order, (string) $asker);
         $rule = $assigned ? $stored->rule : $decision->rule;
-        $number = $decision !== null && str_starts_with($rule, 'rule:') ? (int) substr($rule, 5) : null;
-        $entry = $number === null ? null : $this->store()->rules($identity->environment)->entries[$number - 1] ?? null;
+        $revision = $assigned ? $stored->rulesRevision : $decision->rulesRevision;
+        $number = str_starts_with($rule, 'rule:') ? (int) substr($rule, 5) : null;
+        // The rule as it was in the version that decided; without one only a preview can point into today's list.
+        $list = $revision !== null ? $this->setting()->rulesOf($identity->environment, $revision) : ($assigned ? null : $this->store()->rules($identity->environment));
+        $entry = $number === null ? null : $list?->entries[$number - 1] ?? null;
 
         return [
             'order' => $identity->localId,
@@ -221,6 +423,7 @@ final class IssuerAdmin
             'owner' => $assigned ? $stored->provider : $decision->owner,
             'rule' => $rule,
             'rule_view' => $entry === null ? null : self::ruleView($entry),
+            'rules_revision' => $revision,
             'code' => $decision->code ?? '',
             'duty' => $assigned ? $stored->duty() : '',
             'message' => $decision === null || ($decision->owner !== '' && $rule !== IssuerDecision::REQUIRED) ? '' : $decision->message,
@@ -276,12 +479,22 @@ final class IssuerAdmin
     /** @throws AdminFailure UNCONFIRMED */
     private function assertNoNewWarning(string $environment, IssuerRules $before, IssuerRules $after): void
     {
+        $warnings = $this->warnings($environment, $before, $after);
+
+        if ($warnings !== null) {
+            throw new AdminFailure(self::UNCONFIRMED, 'Nothing is saved yet. Read the warnings at the form and confirm them.', 422, ['issuer_warnings' => $warnings]);
+        }
+    }
+
+    /** @return ?array<string, mixed> what a correct change leaves out; null when nothing */
+    private function warnings(string $environment, IssuerRules $before, IssuerRules $after): ?array
+    {
         if ($after->errors !== []) {
-            return; // decides nothing yet, and the store refuses a new mistake
+            return null; // decides nothing yet, and the store refuses a new mistake
         }
 
         if ($before->errors === [] && $after->rules === $before->rules) {
-            return; // such as a copy of the config file
+            return null; // such as a copy of the config file
         }
 
         $connected = array_column($this->services($environment), 'connected');
@@ -303,20 +516,18 @@ final class IssuerAdmin
         $address = $environment === 'live' && $after->rules !== [] && $this->app->make(AddressRule::class)->awaitsIssuerRules();
 
         if ($unreached === [] && $unchecked === [] && $gaps === [] && $waits === [] && !$address) {
-            return;
+            return null;
         }
 
-        throw new AdminFailure(self::UNCONFIRMED, 'Nothing is saved yet. Read the warnings at the form and confirm them.', 422, [
-            'issuer_warnings' => [
-                'gaps' => $gaps ?? [],
-                'gaps_checked' => $gaps !== null,
-                'waits' => $waits,
-                'unreached' => array_map(static fn (int $i) => $i + 1, array_keys($unreached)),
-                'unchecked' => array_map(static fn (int $i) => $i + 1, array_values($unchecked)),
-                'empty' => $after->rules === [],
-                'address' => $address,
-            ],
-        ]);
+        return [
+            'gaps' => $gaps ?? [],
+            'gaps_checked' => $gaps !== null,
+            'waits' => $waits,
+            'unreached' => array_map(static fn (int $i) => $i + 1, array_keys($unreached)),
+            'unchecked' => array_map(static fn (int $i) => $i + 1, array_values($unchecked)),
+            'empty' => $after->rules === [],
+            'address' => $address,
+        ];
     }
 
     private function problem(string $environment): ?string
@@ -471,6 +682,21 @@ final class IssuerAdmin
     private function store(): IssuerRuleStore
     {
         return $this->app->make(IssuerRuleStore::class);
+    }
+
+    private function setting(): IssuerRuleSetting
+    {
+        return $this->app->make(IssuerRuleSetting::class);
+    }
+
+    private function changes(): SettingChanges
+    {
+        return $this->app->make(SettingChanges::class);
+    }
+
+    private function history(): \Elcreator\aFina\Settings\SettingHistory
+    {
+        return $this->app->make(\Elcreator\aFina\Settings\SettingHistory::class);
     }
 
     private function issuers(): DocumentIssuers

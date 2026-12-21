@@ -161,6 +161,7 @@ function afinaIssuerSettingsWiring(Container $app): void
     });
     $app->singleton(SettingChanges::class, static fn ($app) => new SettingChanges($app->make(SettingKinds::class), $app->make(SettingHistory::class),
         $app->make(SettingRecorder::class), $app->make(SettingImpacts::class), new NullLogger()));
+    $app->singleton(IssuerRuleSetting::class, static fn () => afinaIssuerSetting());
 }
 
 /** A paid test order with the payer's address; `country` is the payer's and null leaves the address out. */
