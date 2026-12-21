@@ -267,6 +267,15 @@ it('splits a reading of several fields: what is newest stands, an older field go
         ->and(($this->kinds)(true))->toBe(['edited']);
 });
 
+it('keeps of an older reading in the history only the fields that differ from what stands for them', function () {
+    ($this->observe)(Seen::content(($this->by)(10), ['number' => 'B', 'total' => new Money(99900, 'EUR')]));
+
+    expect(($this->observe)(Seen::content(($this->by)(5), ['number' => 'B'])))->toBeNull()
+        ->and(($this->observe)(Seen::content(($this->by)(5), ['number' => 'B', 'total' => new Money(1, 'EUR')]))->data)->toHaveKeys(['total'])->not->toHaveKey('number')
+        ->and(($this->kinds)())->toBe(['edited', 'edited'])
+        ->and(($this->kinds)(true))->toBe(['edited']);
+});
+
 it('records a document in force again only after something ended it, also when only its lifecycle says so', function () {
     expect(($this->observe)(Seen::inForce(($this->by)(1))))->toBeNull();
 

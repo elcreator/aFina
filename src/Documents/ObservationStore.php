@@ -31,6 +31,15 @@ final class ObservationStore
     {
         // Locked, so a transaction that read before another one committed still sees its row.
         $latest = self::of($db, $documentId, $seen)->where('applied', true)->orderByDesc('id')->lockForUpdate()->first();
+        $restricted = $document->restrictedAt !== null;
+        $text = static fn (?string $value, int $max): ?string => $value === null || ($value = trim(SecretMask::redact($value, $max))) === '' ? null : $value;
+        $told = [
+            'actor' => $restricted ? null : $seen->by->actor,
+            'reason' => $restricted ? null : $text($seen->by->reason, 500),
+            'evidence' => $text($seen->evidence ?? $seen->by->evidence, 191),
+            'reconciliation_id' => $seen->by->reconciliationId,
+            'occurred_at' => $seen->by->occurredAt === null ? null : self::column($seen->by->occurredAt),
+        ];
         $at = self::column($seen->by->seenAt);
         $stale = [];
         $mark = $watermark = null;
@@ -49,10 +58,16 @@ final class ObservationStore
                 isset($marks[$field]) ? $fieldMark->update(['seen_at' => $at]) : $fieldMark->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $field, 'seen_at' => $at]);
             }
 
-            $late = count($stale) === count($read);
-            $stale = $late ? [] : $stale;
+            if (count($stale) === count($read)) {
+                // Read before the latest reading of each of its fields: the history only, like the stale part of a newer reading.
+                $history = self::history($document, $seen, $read, $latest);
+
+                return $history === null ? null : self::insert($db, $documentId, $seen, $history, false, $told);
+            }
+
+            $late = false;
         } else {
-            // A repeated reading moves `confirmed_at` only, and a first one that matched what was issued moves its mark, so each still orders the ones that come after it.
+            // A repeated reading of a state or a file moves `confirmed_at` only, and a first one that matched what was issued moves its mark, so each still orders the ones that come after it.
             $mark = self::marks($db, $documentId, $seen)->lockForUpdate()->value('seen_at');
             $watermark = max([$latest === null ? null : self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at)),
                 $mark === null ? null : self::column((string) self::time($mark))]);
@@ -60,7 +75,7 @@ final class ObservationStore
         }
 
         [$kind, $data] = match ($seen->aspect) {
-            DocumentObservation::CONTENT => self::content($document, $seen, $late ? null : $latest, $stale),
+            DocumentObservation::CONTENT => self::content($document, $seen, $latest, $stale),
             DocumentObservation::STATE => self::state($document, $seen, $latest, $late),
             DocumentObservation::FILE => self::file($document, $seen, $latest, $late),
             default => [$seen->kind, $seen->data],
@@ -68,15 +83,6 @@ final class ObservationStore
 
         $same = static fn (?object $row): bool => $row !== null && $row->kind === $kind && self::equal(self::plain(self::decode($row->data)), self::plain($data));
 
-        $restricted = $document->restrictedAt !== null;
-        $text = static fn (?string $value, int $max): ?string => $value === null || ($value = trim(SecretMask::redact($value, $max))) === '' ? null : $value;
-        $told = [
-            'actor' => $restricted ? null : $seen->by->actor,
-            'reason' => $restricted ? null : $text($seen->by->reason, 500),
-            'evidence' => $text($seen->evidence ?? $seen->by->evidence, 191),
-            'reconciliation_id' => $seen->by->reconciliationId,
-            'occurred_at' => $seen->by->occurredAt === null ? null : self::column($seen->by->occurredAt),
-        ];
         // The fields read before their latest reading go to the history only, unless that is what stands for them.
         $history = $stale === [] ? null : self::history($document, $seen, $stale, $latest);
         $history = $history === null ? null : self::insert($db, $documentId, $seen, $history, false, $told);
@@ -243,7 +249,7 @@ final class ObservationStore
     {
         $standing = $latest === null ? [] : self::plain(self::decode($latest->data));
         $fields = array_filter(self::content($document, $seen, null, array_values(array_diff(array_keys($seen->data), $stale)))[1] ?? [],
-            static fn (array $differs, string $name) => !array_key_exists($name, $standing) || !self::equal(self::plain([$differs])[0], $standing[$name]), ARRAY_FILTER_USE_BOTH);
+            static fn (array $differs, string $name) => !array_key_exists($name, $standing) || !self::equal(array_diff_key($differs, ['seen_at' => true]), $standing[$name]), ARRAY_FILTER_USE_BOTH);
 
         return $fields === [] ? null : [RecordedObservation::EDITED, $fields];
     }
