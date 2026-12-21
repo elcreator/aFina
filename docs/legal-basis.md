@@ -9,7 +9,9 @@ for it rather than a guessed one.
 
 The guidance names who publishes each source. The Slovak acts are read in Slov-Lex, the legal portal of the Ministry of
 Justice of the Slovak Republic, and the Czech acts in e-Sbírka, the legal portal of the Ministry of the Interior of the
-Czech Republic (`authority` in `KernelRequirements`). The authority publishes the text; it is not the legislator.
+Czech Republic (`authority` in `KernelRequirements`). The authority publishes the text; it is not the legislator. **unverified:** the
+operators of the two portals are named from general knowledge, not from an official page read on a day: both portals
+are scripts that show no imprint without a browser.
 
 ## LB-SK-VAT-76: retention of invoices in Slovakia
 

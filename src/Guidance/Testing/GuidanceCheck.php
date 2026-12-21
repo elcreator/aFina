@@ -34,6 +34,10 @@ final class GuidanceCheck
                 }
             }
 
+            if ($r->withdrawnReason !== '' && $english($r->withdrawnReason) === '') {
+                $out[] = "{$r->ref()}: no English text {$r->withdrawnReason}";
+            }
+
             foreach ($r->statements as $s) {
                 if ($s->source !== null) {
                     array_push($out, ...array_map(static fn (string $p) => "{$r->ref()}: {$p}", self::source($s->source, $entries)));

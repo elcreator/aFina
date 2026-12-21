@@ -54,7 +54,7 @@ an online lookup. `GuidanceLibrary::freshness()` lists what speaks against it:
 | `withdrawn` | `withdrawnOn` is today or earlier. The version stays for the decisions that used it. |
 | `superseded` | A higher version of the same id covers the day too. On a day before it takes over, the older version is as it was. |
 | `unverified` | A source has no day of the check. |
-| `review_overdue` | `reviewBy` is before today. A missed day shows that nobody has read the sources again, not that the law changed. |
+| `review_overdue` | `reviewBy` is before today and the version has not ended. A missed day shows that nobody has read the sources again, not that the law changed. A version that ended before today is read for past events only and is not asked to be read again. |
 | `future` | The version starts after today. |
 
 Beside a text that has any of them the manager shows the warning, the reason of a withdrawal, the question for the
@@ -160,7 +160,7 @@ Do this by the day in `reviewBy`, and whenever an act is amended:
 6. Run the check below and add the fingerprint of the new version.
 
 **Withdraw** a text that must no longer be relied on, such as one for a repealed provision with no replacement, by adding
-`withdrawnOn` and `withdrawnReason` to that version. Neither changes its fingerprint. Naming the `authority` of a source
+`withdrawnOn` and `withdrawnReason` to that version. Neither changes its fingerprint; `GuidanceCheck` asks for an English text of the reason. Naming the `authority` of a source
 does not either. **Replace** a text by the next version of the id (steps 3 and 4), which supersedes it for its days.
 
 Never remove a released version. A decision refers to it.
@@ -176,7 +176,7 @@ installation. `--on` fixes the day. It lists:
 
 | Finding | Meaning |
 | --- | --- |
-| `review_overdue`, `unverified`, `withdrawn`, `superseded`, `future` | The states above. A version that ended before the day is not asked to be read again. A withdrawn one is only listed as withdrawn. |
+| `review_overdue`, `unverified`, `withdrawn`, `superseded`, `future` | The states above. A withdrawn one is only listed as withdrawn. |
 | `source_incomplete` | A source has no address, provision or authority. |
 | `translation_missing` | A language has fewer of the texts of a version than English. |
 | `translation_lagging` | All texts exist, but the translation was made from an older revision, or no revision is recorded. |

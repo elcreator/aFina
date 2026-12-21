@@ -109,7 +109,8 @@ final class GuidanceLibrary
             $out[] = GuidanceFreshness::UNVERIFIED;
         }
 
-        if ($r->reviewBy < $today) {
+        // A version that ended before today is read for past events only: nobody has to read its sources again.
+        if ($r->reviewBy < $today && ($r->effectiveUntil === null || $r->effectiveUntil >= $today)) {
             $out[] = GuidanceFreshness::REVIEW_OVERDUE;
         }
 

@@ -116,7 +116,7 @@ final class GuidanceView
             'topic' => $this->t('topic_' . $topic->area->value . '_' . $topic->transaction->value) ?: (string) $topic,
             'gaps' => array_map(fn (GuidanceGap $g) => $this->t('gap_' . $g->value), $answer->gaps),
             // The gaps say already that the only text was not reviewed; of several texts each says it.
-            'records' => array_map(fn (GuidanceRecord $r) => (count($answer->records) === 1 && $r->reviewer === '' ? ['review' => ''] : []) + $this->record($r, $answer->freshness[$r->ref()] ?? []), $answer->records),
+            'records' => array_map(fn (GuidanceRecord $r) => (count($answer->records) === 1 && $r->reviewer === '' ? ['review' => ''] : []) + $this->record($r, $answer->freshness[$r->ref()] ?? [], count($answer->records) === 1 ? $answer->gaps : []), $answer->records),
             'others' => array_map(fn (GuidanceRecord $r) => ['name' => $this->period($r, 'other')] + $this->record($r, $this->library->freshness($r)), $answer->others),
         ];
     }
@@ -124,9 +124,10 @@ final class GuidanceView
     /**
      * @param list<GuidanceFreshness> $fresh what speaks against relying on it today. Then no made-up example is shown: it
      *        would look as current as the text it illustrates, and the accountant's question stays
+     * @param list<GuidanceGap> $said what the case says already; the record does not repeat it, except why it was withdrawn
      * @return array<string, mixed>
      */
-    private function record(GuidanceRecord $r, array $fresh): array
+    private function record(GuidanceRecord $r, array $fresh, array $said = []): array
     {
         $checked = $r->sourcesCheckedOn();
         $statements = $fresh === [] ? $r->statements : array_values(array_filter($r->statements, static fn (GuidanceStatement $s) => $s->kind !== GuidanceKind::EXAMPLE));
@@ -135,7 +136,8 @@ final class GuidanceView
             'ref' => $r->ref(),
             'stale' => $fresh !== [],
             'warnings' => array_map(fn (GuidanceFreshness $f) => $f === GuidanceFreshness::WITHDRAWN
-                ? $this->t('gap_withdrawn_on', ['day' => (string) $r->withdrawnOn, 'reason' => $this->text($r->withdrawnReason)]) : $this->t('gap_' . $f->gap()->value), $fresh),
+                ? $this->t('gap_withdrawn_on', ['day' => (string) $r->withdrawnOn, 'reason' => $this->text($r->withdrawnReason)]) : $this->t('gap_' . $f->gap()->value),
+                array_values(array_filter($fresh, static fn (GuidanceFreshness $f) => $f === GuidanceFreshness::WITHDRAWN || !in_array($f->gap(), $said, true)))),
             'title' => $this->text($r->title),
             'english' => $this->untranslated($r),
             'period' => $this->period($r, 'period'),

@@ -8,7 +8,7 @@ use Elcreator\aFina\Guidance\GuidanceRecord;
 use Elcreator\aFina\Guidance\GuidanceReport;
 use Elcreator\aFina\Guidance\LinkProbe;
 use Illuminate\Console\Command;
-use Illuminate\Contracts\Translation\Translator;
+use Illuminate\Translation\Translator;
 
 /**
  * For the maintainers of guidance: what is overdue, withdrawn, unverified or incomplete, and which translations lag the

@@ -118,6 +118,9 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | `afina:settings:activate` | always | applies planned changes of settings that are due and records settings changed outside aFina (see [Versions of accounting settings](settings-history.md)) |
 | `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |
 
+Run by hand, for those who keep guidance: `php artisan afina:guidance:report` lists guidance that is overdue, withdrawn or
+unverified and translations that lag it, offline (see [Outdated guidance](guidance.md#outdated-guidance)).
+
 They run only if the server's cron calls the CMS scheduler every minute, for example:
 
 ```

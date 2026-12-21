@@ -41,9 +41,6 @@ final class GuidanceReport
 
         foreach ($this->library->all() as $r) {
             $fresh = $this->library->freshness($r, $today);
-            // A version that no longer covers any day is read for past events only: nobody has to read it again.
-            $ended = $r->effectiveUntil !== null && $r->effectiveUntil < $today;
-            $fresh = array_values(array_filter($fresh, static fn (GuidanceFreshness $f) => !($ended && $f === GuidanceFreshness::REVIEW_OVERDUE)));
             $withdrawn = $r->withdrawn($today);
             // A withdrawn text is not read again: the withdrawal is all there is to say.
             $fresh = $withdrawn ? [GuidanceFreshness::WITHDRAWN] : $fresh;

@@ -155,14 +155,11 @@ it('keeps the fingerprint of a released version when it is withdrawn or its auth
         ->and($plain->toArray()['sources'][0])->not->toHaveKey('authority')->and($named->toArray()['sources'][0]['authority'])->toBe('The legal portal of a ministry');
 });
 
-it('changes no setting while it reads, judges or reports', function () {
-    $config = ['cms' => ['settings' => ['aFina' => ['guidance' => ['registrations' => [['jurisdiction' => 'SK', 'registration' => 'vat_payer']]]]]]];
-    $before = $config;
-    $library = afinaFreshLibrary(afinaFresh(1, ['reviewBy' => '2026-01-01']));
-    afinaFreshAsk($library);
-    (new GuidanceReport($library))->build('2026-12-19', static fn (string $k) => $k);
+it('does not ask a version that ended before today to be read again', function () {
+    $library = afinaFreshLibrary($ended = afinaFresh(1, ['reviewBy' => '2026-01-01', 'effectiveUntil' => '2026-12-18']), $open = afinaFresh(2, ['reviewBy' => '2026-01-01', 'effectiveFrom' => '2026-12-19', 'effectiveUntil' => '2026-12-19']));
 
-    expect($config)->toBe($before);
+    expect(afinaFreshValues($library->freshness($ended, '2026-12-19')))->toBe([])->and(afinaFreshValues($library->freshness($ended, '2026-12-18')))->toBe(['review_overdue'])
+        ->and(afinaFreshValues($library->freshness($open, '2026-12-19')))->toBe(['review_overdue']);
 });
 
 /** @return array<string, array{has: Closure, revisions: array<string, string>}> */
@@ -251,6 +248,23 @@ it('asks addresses only on request and keeps their answer apart from the worth o
         ->and(array_column($online['findings'], 'kind'))->toBe(['link_broken'])
         // The text is as verified, current and reviewed as before: only the address does not answer.
         ->and($online['records'])->toBe($offline['records'])->and(afinaFreshAsk($library)->settled())->toBeTrue();
+});
+
+it('asks for an English text of the reason of a withdrawal', function () {
+    $dir = sys_get_temp_dir() . '/afina-fresh-' . bin2hex(random_bytes(4));
+    mkdir($dir . '/docs', 0777, true);
+    file_put_contents($dir . '/docs/legal-basis.md', "## LB-XX-1: x\n\n- **Checked:** 2026-12-01\n- **Source:** https://law.example/1\n");
+    $gone = afinaFresh(1, ['withdrawnOn' => '2026-12-19', 'withdrawnReason' => 'books::why']);
+
+    try {
+        $problems = GuidanceCheck::problems([$gone], $dir, static fn (string $k): string => $k === 'books::why' ? '' : $k);
+    } finally {
+        unlink($dir . '/docs/legal-basis.md');
+        rmdir($dir . '/docs');
+        rmdir($dir);
+    }
+
+    expect($problems)->toBe(['books.sk_vat_payer.invoice@1: no English text books::why']);
 });
 
 it('compares the sources with the legal basis and the released fingerprints when asked', function () {
