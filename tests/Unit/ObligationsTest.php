@@ -46,6 +46,7 @@ use Illuminate\Support\Facades\DB;
 class FakeObligationSource implements ObligationSource
 {
     public bool $broken = false;
+    public bool $paged = false;
     /** @var array<string, Obligation> */
     public array $rows = [];
 
@@ -80,8 +81,10 @@ class FakeObligationSource implements ObligationSource
     {
         $this->broken && throw new RuntimeException('db down');
 
-        return new ObligationPage(array_values(array_filter($this->rows, static fn (Obligation $o) => in_array($o->state, $scope->states(), true)
-            && ($scope->filter('order') === null || $o->order === $scope->filter('order')))));
+        $rows = array_values(array_filter($this->rows, static fn (Obligation $o) => in_array($o->state, $scope->states(), true)
+            && ($scope->filter('order') === null || $o->order === $scope->filter('order'))));
+
+        return $this->paged ? new ObligationPage(array_slice($rows, ($page - 1) * ObligationSource::PAGE_SIZE, ObligationSource::PAGE_SIZE), $page * ObligationSource::PAGE_SIZE < count($rows)) : new ObligationPage($rows);
     }
 
     public function find(string $ref, ObligationScope $scope): ?Obligation
@@ -561,6 +564,28 @@ it('reminds once per period about what is overdue, blocked, skipped or unknown, 
     $later = $digest();
 
     expect($later['sent'])->toBeTrue()->and(end($mailer->sent))->toContain('3 accounting obligations need attention (2 overdue, 1 blocked, 0 skipped, 0 unknown)');
+});
+
+it('reaches the duties past the scan limit once the earlier ones were named', function () {
+    $mailer = new ObligationDigestMailer();
+    $digest = fn () => (new ReviewDigest($this->app->make(ReviewSources::class), $mailer, $this->app->make('translator'), 'ops@example.test', 3,
+        'https://example.test/manager/modules/x?tab=reviews', $this->app->make(Obligations::class)))->run();
+    $this->connector->paged = true;
+
+    for ($i = 0; $i < Obligations::FLAGGED_PER_SOURCE; $i++) {
+        $this->connector->rows['r-' . sprintf('%04d', $i)] = afinaObligationDuty('r-' . sprintf('%04d', $i), 'skipped');
+    }
+
+    expect($digest()['sent'])->toBeTrue(); // the first 500 are named, with the overdue deadline
+
+    // A duty that arises after them sorts behind them: the same first 500 must not hide it.
+    $this->connector->rows['r-9999'] = afinaObligationDuty('r-9999', 'blocked');
+    Carbon::setTestNow('2027-01-15 11:30:00');
+    $next = $digest();
+
+    expect($next['sent'])->toBeTrue()->and(end($mailer->sent))->toContain('1 accounting obligations need attention (0 overdue, 1 blocked, 0 skipped, 0 unknown)');
+    Carbon::setTestNow('2027-01-15 12:30:00');
+    expect($digest()['reason'])->toBe('nothing_new');
 });
 
 it('never lets a failing obligation source stop the digest of reviews', function () {

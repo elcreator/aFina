@@ -16,6 +16,8 @@ final class Obligations
 {
     /** Most duties of one source a reminder looks at. */
     public const FLAGGED_PER_SOURCE = 500;
+    /** A ceiling on the pages read for one source, so a source that never ends cannot hold the digest. */
+    public const FLAGGED_MAX_PAGES = 400;
 
     public function __construct(
         private ObligationSources $registered,
@@ -101,11 +103,13 @@ final class Obligations
     /**
      * The outstanding duties that are more than merely due, of the sources aFina does not already count as reviews, for a
      * reminder: with the statements of people laid over, so a duty done by hand is not named. At most
-     * {@see FLAGGED_PER_SOURCE} of each source; a failing source is skipped.
+     * {@see FLAGGED_PER_SOURCE} of each source that `$skip` does not leave out; a duty it leaves out is read past, not
+     * counted, so a duty far down a long list is still reached. A failing source is skipped.
      *
+     * @param (\Closure(Obligation): bool)|null $skip true for a duty that need not be returned (named already)
      * @return list<Obligation>
      */
-    public function flagged(ObligationScope $scope): array
+    public function flagged(ObligationScope $scope, ?\Closure $skip = null): array
     {
         $out = [];
         $scope = $scope->withState(ObligationState::FILTER_OUTSTANDING);
@@ -116,11 +120,16 @@ final class Obligations
             }
 
             try {
-                for ($page = 1; $page <= intdiv(self::FLAGGED_PER_SOURCE, ObligationSource::PAGE_SIZE); $page++) {
+                $kept = 0;
+
+                for ($page = 1; $kept < self::FLAGGED_PER_SOURCE && $page <= self::FLAGGED_MAX_PAGES; $page++) {
                     [$items, $more] = $this->listed($source, $scope, $page);
 
                     foreach ($items as $duty) {
-                        $duty->state !== ObligationState::DUE && $out[] = $duty;
+                        if ($duty->state !== ObligationState::DUE && !($skip !== null && $skip($duty)) && $kept < self::FLAGGED_PER_SOURCE) {
+                            $out[] = $duty;
+                            $kept++;
+                        }
                     }
 
                     if (!$more) {

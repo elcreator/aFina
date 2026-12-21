@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Review;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Obligations\Obligation;
 use Elcreator\aFina\Obligations\ObligationScope;
 use Elcreator\aFina\Obligations\Obligations;
 use Illuminate\Support\Facades\DB;
@@ -138,7 +139,7 @@ final class ReviewDigest
             $hashes = [];
             $states = [];
 
-            foreach ($this->obligations->flagged(new ObligationScope(now: $now)) as $duty) {
+            foreach ($this->obligations->flagged(new ObligationScope(now: $now), static fn (Obligation $duty) => isset($named[substr($duty->key(), 0, 16)])) as $duty) {
                 $hash = substr($duty->key(), 0, 16);
 
                 if (!isset($named[$hash]) && !isset($hashes[$hash])) {
