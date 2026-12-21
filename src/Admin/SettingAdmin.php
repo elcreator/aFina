@@ -135,6 +135,7 @@ final class SettingAdmin
         $this->access->require(Permissions::MANAGE);
         $id = $this->changeId($a, 'change');
         $reason = $this->reason($a);
+        $this->confirmed($a, 'Tell the owner which change is withdrawn, and call again with confirm=true only after they agreed.');
         $outcome = 'refused';
 
         try {
@@ -223,10 +224,7 @@ final class SettingAdmin
     {
         $reason = $this->reason($a);
         $token = $this->token($a);
-
-        if ($this->access->channel === Access::MCP && !filter_var($a['confirm'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
-            throw AdminFailure::invalid('confirm', 'Tell the owner exactly which settings change, and from when, and call again with confirm=true only after they agreed.');
-        }
+        $this->confirmed($a, 'Tell the owner exactly which settings change, and from when, and call again with confirm=true only after they agreed.');
 
         $outcome = 'refused';
         $id = null;
@@ -518,6 +516,14 @@ final class SettingAdmin
         }
 
         return $reason;
+    }
+
+    /** Agents confirm every write explicitly, also when the owner told them to skip asking: they pass the flag themselves. */
+    private function confirmed(array $a, string $what): void
+    {
+        if ($this->access->channel === Access::MCP && !filter_var($a['confirm'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            throw AdminFailure::invalid('confirm', $what);
+        }
     }
 
     /** @param array<string, mixed> $a */

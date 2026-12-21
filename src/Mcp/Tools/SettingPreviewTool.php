@@ -8,9 +8,11 @@ use Elcreator\aFina\Security\Permissions;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.setting.preview')]
-#[Description('Show what a change of settings would do, without changing anything: the old and the new value, the scope, who manages the setting, plans of the same setting, and what is affected (new transactions, queued work, issued documents, other), each with an effect new_version, keeps_version, needs_review or unknown; unknown is not none. Hidden values are never shown. Returns a token for afina.setting.apply or afina.setting.plan. Give `settings`, or `revert` (a change number from afina.setting.history) to preview taking a change back. Needs the afina_manage permission.')]
+#[Description('Read-only. Show what a change of settings would do, without changing anything: the old and the new value, the scope, who manages the setting, plans of the same setting, and what is affected (new transactions, queued work, issued documents, other), each with an effect new_version, keeps_version, needs_review or unknown; unknown is not none. Hidden values are never shown. Returns a token for afina.setting.apply or afina.setting.plan. Give `settings`, or `revert` (a change number from afina.setting.history) to preview taking a change back. Needs the afina_manage permission.')]
+#[IsReadOnly]
 class SettingPreviewTool extends AfinaTool
 {
     protected const PERMISSION = Permissions::MANAGE;

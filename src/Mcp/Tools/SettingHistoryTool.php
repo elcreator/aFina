@@ -8,9 +8,11 @@ use Elcreator\aFina\Security\Permissions;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('afina.setting.history')]
-#[Description('Read the history of settings, without secrets: the latest changes (status applied, scheduled, needs_review or cancelled; actor, reason, origin, business date and time zone, what was affected), one change with the versions it made (`change`), or the versions of one setting (`connection`, with `domain` and `key` for a mapping). Origin shows how it came: decision, direct, file, remote, outside (written past aFina) or baseline. Needs the afina_manage permission.')]
+#[Description('Read-only. Read the history of settings, without secrets: the latest changes (status applied, scheduled, needs_review or cancelled; actor, reason, origin, business date and time zone, what was affected), one change with the versions it made (`change`), or the versions of one setting (`connection`, with `domain` and `key` for a mapping). Origin shows how it came: decision, direct, file, remote, outside (written past aFina) or baseline. Needs the afina_manage permission.')]
+#[IsReadOnly]
 class SettingHistoryTool extends AfinaTool
 {
     protected const PERMISSION = Permissions::MANAGE;
