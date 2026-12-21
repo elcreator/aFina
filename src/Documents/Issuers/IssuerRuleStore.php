@@ -112,12 +112,12 @@ final class IssuerRuleStore
     }
 
     /**
-     * The last changes, the newest first.
+     * The last changes, the newest first; with $before only those made before then.
      *
      * @return list<array{revision: int, action: string, before: mixed, after: mixed, actor: string, reason: string, at: ?Carbon}> a list is
      *         null where the config file was used
      */
-    public function changes(string $environment, int $limit = 10): array
+    public function changes(string $environment, int $limit = 10, ?\DateTimeInterface $before = null): array
     {
         if (!$this->installed()) {
             return [];
@@ -125,7 +125,10 @@ final class IssuerRuleStore
 
         $list = static fn (?string $json) => $json === null ? null : self::decoded($json);
 
-        return $this->db()->table(self::CHANGES)->where('environment', $environment)->orderByDesc('revision')->limit($limit)->get()
+        return $this->db()->table(self::CHANGES)->where('environment', $environment)
+            // As the rows were written: in the format of the connection.
+            ->when($before !== null, static fn ($q) => $q->where('created_at', '<', Carbon::instance($before)))
+            ->orderByDesc('revision')->limit($limit)->get()
             ->map(static fn (object $r) => ['revision' => (int) $r->revision, 'action' => (string) $r->action, 'before' => $list($r->rules_before),
                 'after' => $list($r->rules_after), 'actor' => (string) $r->actor_id, 'reason' => (string) $r->reason,
                 'at' => $r->created_at === null ? null : Carbon::parse((string) $r->created_at)])->values()->all();

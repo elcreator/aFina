@@ -20,7 +20,8 @@
             <div class="af-small">@include('aFina::manager.partials.issuer-match', ['rule' => $check['rule_view']])</div>
         @endif
         @if($check['rules_revision'] !== null)
-            <p class="af-small af-muted">{{ $check['rules_revision'] === 0 ? $ui->t('ui_issuer_check_no_rules_version') : $ui->t('ui_issuer_check_version', ['n' => $check['rules_revision']]) }}</p>
+            <p class="af-small af-muted">{{ $check['rules_revision'] === 0 ? $ui->t('ui_issuer_check_no_rules_version' . ($assigned ? '' : '_expected'))
+                : $ui->t('ui_issuer_check_version' . ($assigned ? '' : '_expected'), ['n' => $check['rules_revision']]) }}</p>
         @endif
     @endif
     @if($check['duty'] !== '')<p>{{ $ui->t('ui_issuer_duty') }}: {{ $check['duty'] }}</p>@endif

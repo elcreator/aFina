@@ -121,13 +121,14 @@ the decision of the order.
 | --- | --- |
 | Has its service | Keeps it, and the version that decided it. Issued documents are never changed or moved. |
 | Waits for a decision | The rules of now, when it is asked again. Saving or planning a change wakes it. |
-| Placed before a change, not asked about yet | The rules in force when it was placed. |
+| Placed before a change, not asked about yet | The rules in force when it was placed. When those rules decide nothing for it, it waits, and at its next check (a minute or so) it is decided by the rules of now. |
 | Placed on or after the date of a planned change that could not be applied | Waits in Reviews (`ISSUER_RULES_PLAN_OPEN`) until you withdraw the plan or apply the rules you want. |
 | Placed before the versions began | The first recorded version, marked as assumed. |
 
 ### Preview, plan and take back
 
-Each change form of the Invoicing tab has **Preview**: it shows the rules before and after, when it applies and what it
+A change made at once while a change of the same rules is planned is asked about first: the planned one could then not
+be applied on its date. Each change form of the Invoicing tab has **Preview**: it shows the rules before and after, when it applies and what it
 affects (orders waiting, orders placed but not asked about yet, orders with a service), and saves nothing. Confirm it
 there. If the rules changed since the preview, it is refused and nothing is saved.
 

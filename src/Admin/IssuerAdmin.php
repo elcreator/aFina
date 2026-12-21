@@ -193,11 +193,15 @@ final class IssuerAdmin
             }
 
             // Confirming the preview confirms its warnings.
-            return $this->decide($environment, $action, $new, $date, $token, $reason, $current, $after, $token === '' ? $this->warnings($environment, $current, $after) : null);
+            $warnings = $token === '' ? $this->warnings($environment, $current, $after) : null;
+            // A planned change refuses a second one by itself.
+            $warnings = $token === '' && $date === null ? $this->withPlans($environment, $warnings) : $warnings;
+
+            return $this->decide($environment, $action, $new, $date, $token, $reason, $current, $after, $warnings);
         }
 
-        if (!$this->flag($a, 'accept_warnings')) {
-            $this->assertNoNewWarning($environment, $current, $after);
+        if (!$this->flag($a, 'accept_warnings') && ($warnings = $this->withPlans($environment, $this->warnings($environment, $current, $after))) !== null) {
+            throw new AdminFailure(self::UNCONFIRMED, 'Nothing is saved yet. Read the warnings at the form and confirm them.', 422, ['issuer_warnings' => $warnings]);
         }
 
         try {
@@ -293,7 +297,8 @@ final class IssuerAdmin
 
         $planned = $change->status === SettingChange::SCHEDULED;
 
-        return ['environment' => $environment, 'action' => $action, 'revision' => $this->store()->state($environment)['revision'], 'woken' => 0,
+        // The kind woke the waiting orders after the commit; it does not count them.
+        return ['environment' => $environment, 'action' => $action, 'revision' => $this->store()->state($environment)['revision'], 'woken' => null,
             'planned' => $planned ? $change->effectiveOn : null, 'change' => $change->id];
     }
 
@@ -374,9 +379,9 @@ final class IssuerAdmin
     private function earlier(string $environment): array
     {
         $first = $this->history()->revision(IssuerRuleSetting::key($environment), 1);
-        $changes = array_filter($this->store()->changes($environment), static fn (array $c) => $first === null || ($c['at'] !== null && $c['at']->lessThan($first->inForceAt)));
 
-        return array_values(array_map(static fn (array $c) => ['before' => self::listView($c['before']), 'after' => self::listView($c['after']), 'at' => self::time($c['at'])] + $c, $changes));
+        return array_map(static fn (array $c) => ['before' => self::listView($c['before']), 'after' => self::listView($c['after']), 'at' => self::time($c['at'])] + $c,
+            $this->store()->changes($environment, 10, $first?->inForceAt));
     }
 
     /**
@@ -476,14 +481,30 @@ final class IssuerAdmin
         return ['order' => $identity->localId, 'environment' => $identity->environment, 'owner' => $assigned->provider];
     }
 
-    /** @throws AdminFailure UNCONFIRMED */
-    private function assertNoNewWarning(string $environment, IssuerRules $before, IssuerRules $after): void
+    /** @return list<array{id: int, date: ?string, zone: ?string}> changes of the environment's rules that wait for their date */
+    private function plansDue(string $environment): array
     {
-        $warnings = $this->warnings($environment, $before, $after);
+        return array_values(array_map(static fn (SettingChange $c) => ['id' => $c->id, 'date' => $c->effectiveOn, 'zone' => $c->timeZone],
+            array_filter($this->history()->open(IssuerRuleSetting::key($environment)), static fn (SettingChange $c) => $c->status === SettingChange::SCHEDULED)));
+    }
 
-        if ($warnings !== null) {
-            throw new AdminFailure(self::UNCONFIRMED, 'Nothing is saved yet. Read the warnings at the form and confirm them.', 422, ['issuer_warnings' => $warnings]);
-        }
+    /**
+     * The warnings with the planned changes a change of now leaves unfit for their date.
+     *
+     * @param ?array<string, mixed> $warnings
+     * @return ?array<string, mixed>
+     */
+    private function withPlans(string $environment, ?array $warnings): ?array
+    {
+        $plans = $this->plansDue($environment);
+
+        return $plans === [] ? $warnings : ($warnings ?? self::noWarnings()) + ['plans' => $plans];
+    }
+
+    /** @return array<string, mixed> warnings that say nothing, for adding one */
+    private static function noWarnings(): array
+    {
+        return ['gaps' => [], 'gaps_checked' => true, 'waits' => [], 'unreached' => [], 'unchecked' => [], 'empty' => false, 'address' => false];
     }
 
     /** @return ?array<string, mixed> what a correct change leaves out; null when nothing */

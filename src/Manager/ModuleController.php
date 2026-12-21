@@ -51,7 +51,7 @@ final class ModuleController
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_planned', 'issuer_plan_cancelled', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_rules_applied', 'issuer_rules_planned', 'issuer_plan_cancelled', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -235,7 +235,7 @@ final class ModuleController
 
             return $saved['planned'] !== null
                 ? [$saved, 'issuer_rules_planned', null, ['environment' => $saved['environment'], 'edit' => null]]
-                : [$saved, 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
+                : [$saved, $saved['woken'] === null ? 'issuer_rules_applied' : 'issuer_rules_saved', $saved['woken'], ['environment' => $saved['environment'], 'edit' => null]];
         });
     }
 

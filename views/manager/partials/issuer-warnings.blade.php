@@ -22,6 +22,9 @@
 @if($warnings['unchecked'] !== [])
     <p>{{ $ui->t('ui_issuer_warn_rules_unchecked', ['n' => implode(', ', $warnings['unchecked'])]) }}</p>
 @endif
+@foreach($warnings['plans'] ?? [] as $plan)
+    <p>{{ $ui->t('ui_issuer_warn_plan', ['id' => $plan['id'], 'date' => $plan['date'], 'zone' => $plan['zone']]) }}</p>
+@endforeach
 @if($accept)
     <label class="af-check"><input type="checkbox" name="accept_warnings" value="1" required> {{ $ui->t('ui_issuer_warn_accept') }}</label>
 @endif

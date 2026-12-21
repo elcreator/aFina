@@ -594,8 +594,12 @@ return [
     'ui_issuer_history_earlier' => 'Changes before versions were kept',
     'ui_issuer_check_version' => 'Decided by version :n of the rules.',
     'ui_issuer_check_no_rules_version' => 'Decided while the environment had no rules.',
+    'ui_issuer_check_version_expected' => 'Version :n of the rules would decide it.',
+    'ui_issuer_check_no_rules_version_expected' => 'It would be decided as in an environment without rules.',
+    'ui_issuer_warn_plan' => 'Change :id of these rules is planned from :date (:zone). A change now means it cannot be applied on its date, and orders from then on wait for you. Withdraw it first, or plan this change instead.',
     'notice_issuer_rules_saved' => 'Rules saved. Waiting deliveries that are decided again: :n.',
     'notice_issuer_assigned' => 'The order has its new service.',
+    'notice_issuer_rules_applied' => 'Rules saved. Orders that wait for a decision are decided again.',
     'notice_issuer_rules_planned' => 'The change of the rules is planned. It applies at the start of its date.',
     'notice_issuer_plan_cancelled' => 'The planned change of the rules is withdrawn.',
     // What to do while it is not decided who issues; also shown on the waiting deliveries.

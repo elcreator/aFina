@@ -283,11 +283,6 @@ final class DocumentIssuers
         return $this->rules($environment)->errors;
     }
 
-    /** The rules that would decide an order of the environment placed at $at, without recording anything. */
-    public function rulesFor(string $environment, ?\DateTimeInterface $at = null): IssuerRuleVersion
-    {
-        return $this->rulesAt($environment, $at, false);
-    }
 
     /**
      * The services that issue documents in the environment now.

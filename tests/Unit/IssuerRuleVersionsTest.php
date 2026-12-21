@@ -253,3 +253,23 @@ it('records a direct write with its actor and reason, and a hidden-looking reaso
     expect($change)->toMatchObject(['origin' => SettingDecision::DIRECT, 'actor' => 'manager:7'])
         ->and($change->reason)->not->toContain('abcdef12');
 });
+
+it('hides nothing of realistic rules, so they can be planned and taken back', function () {
+    $rules = [
+        ['match' => ['domain' => ['shop.example.com', 'www.my-very-long-shop-name-for-testing.example'], 'currency' => ['EUR', 'CZK'], 'buyer' => 'business'], 'provider' => 'efaktura'],
+        ['match' => ['billing_country' => ['SK', 'CZ', 'AT'], 'delivery_country' => '*'], 'provider' => 'fakturoid'],
+        ['provider' => 'zoho'],
+    ];
+    ($this->save)($rules);
+    $plan = ($this->decide)([['provider' => 'zoho']], EffectiveDate::on('2027-01-16', 'Europe/Bratislava'));
+    $first = $this->history->latest($this->key);
+    $this->changes->cancel($plan->id, 'manager:5', 'not yet');
+    ($this->save)([['provider' => 'zoho']], 'change');
+    $back = $this->changes->proposal($this->key, $first->revision);
+    $this->changes->apply([$back], $this->changes->preview([$back])->token, 'manager:5', 'back');
+
+    expect($first->hidden)->toBe([])
+        ->and($plan->status)->toBe(SettingChange::SCHEDULED)
+        ->and($this->history->latest($this->key)->value)->toBe($first->value)
+        ->and($this->store->rules('test')->rules)->toHaveCount(3);
+});

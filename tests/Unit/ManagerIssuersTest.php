@@ -434,7 +434,7 @@ it('previews a change with what it affects, saves nothing until it is confirmed,
     $done = ($this->rule)('add', ['provider' => 'efaktura', 'token' => afinaPreviewToken($html)]);
     $latest = Elcreator\aFina\Documents\Issuers\IssuerRuleSetting::key('test');
 
-    expect($done->getStatusCode())->toBe(303)->and($done->headers->get('Location'))->toContain('notice=issuer_rules_saved')
+    expect($done->getStatusCode())->toBe(303)->and($done->headers->get('Location'))->toContain('notice=issuer_rules_applied')
         ->and(($this->providers)())->toBe(['efaktura'])
         ->and($this->app->make(Elcreator\aFina\Settings\SettingHistory::class)->change($this->app->make(Elcreator\aFina\Settings\SettingHistory::class)->latest($latest)->changeId))
         ->toMatchObject(['origin' => 'decision', 'actor' => 'manager:' . AFINA_MCP_MANAGER, 'reason' => 'tax advisor'])
@@ -498,4 +498,38 @@ it('says which version of the rules decided an order', function () {
 
     expect(($this->html)(['order' => '42']))->toContain('Decided by version 1 of the rules.')->toContain('SK')
         ->and(DB::table('afina_document_issuers')->value('rules_revision'))->toBe(1);
+});
+
+it('asks before a change of now leaves a planned change unfit for its date', function () {
+    ($this->rule)('add', ['provider' => 'efaktura', 'accept_warnings' => '1']);
+    $fields = ['provider' => 'fakturoid', 'effective_on' => '2027-01-16', 'time_zone' => 'Europe/Bratislava'];
+    ($this->rule)('add', $fields + ['token' => afinaPreviewToken((string) ($this->rule)('add', $fields)->getContent())]);
+    $plan = $this->app->make(Elcreator\aFina\Settings\SettingHistory::class)->open()[0];
+    // The form of rule 1 is open, as after its link.
+    $asked = ($this->rule)('change', ['rule' => '1', 'provider' => 'fakturoid', 'return' => 'environment=test&edit=1']);
+    $preview = (string) ($this->rule)('change', ['rule' => '1', 'provider' => 'fakturoid', 'preview' => '1', 'return' => 'environment=test&edit=1'])->getContent();
+    $warning = 'Change ' . $plan->id . ' of these rules is planned from 2027-01-16 (Europe/Bratislava).';
+
+    expect($asked->getStatusCode())->toBe(422)->and((string) $asked->getContent())->toContain($warning)
+        ->and(($this->providers)())->toBe(['efaktura'])
+        ->and($preview)->toContain($warning)->toContain('Nothing is saved yet');
+
+    $saved = ($this->rule)('change', ['rule' => '1', 'provider' => 'fakturoid', 'accept_warnings' => '1']);
+
+    expect($saved->getStatusCode())->toBe(303)->and(($this->providers)())->toBe(['fakturoid']);
+});
+
+it('keeps listing the changes from before the versions however many came after', function () {
+    DB::table('afina_document_issuer_rules')->insert(['environment' => 'test', 'rules' => '[{"match":{},"provider":"efaktura"}]', 'revision' => 1,
+        'updated_by' => 'manager:1', 'created_at' => '2026-12-01 10:00:00', 'updated_at' => '2026-12-01 10:00:00']);
+    DB::table('afina_document_issuer_rule_changes')->insert(['id' => 'old-change', 'environment' => 'test', 'revision' => 1, 'action' => 'add', 'rules_before' => null,
+        'rules_after' => '[{"match":{},"provider":"efaktura"}]', 'actor_id' => 'manager:1', 'reason' => 'the very first rule', 'created_at' => '2026-12-01 10:00:00']);
+
+    foreach (range(1, 11) as $i) {
+        ($this->rule)('change', ['rule' => '1', 'provider' => $i % 2 === 1 ? 'fakturoid' : 'efaktura', 'country' => '', 'accept_warnings' => '1']);
+    }
+
+    expect($this->store->state('test')['revision'])->toBe(12)
+        ->and(($this->html)())->toContain('Changes before versions were kept')->toContain('the very first rule')
+        ->and(($this->rule)('change', ['rule' => '1', 'provider' => 'efaktura', 'preview' => '1'])->getStatusCode())->toBe(422);
 });
