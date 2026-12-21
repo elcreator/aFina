@@ -79,7 +79,9 @@ a `RetryPolicy` and a `PrincipalReference`. A handler implements `JobHandlerInte
   deliveries: `JobStatus::$remedy` holds it as stored, `remedyText()` translates it, and `afina:jobs:drain` lists the
   jobs it buried with their remedy.
 - **Deferral.** `JobOutcome::deferred($reason, $seconds)` runs the job again after that wait without spending an
-  attempt, for a handler waiting on a lock held under someone else's lease.
+  attempt, for a handler waiting on a lock held under someone else's lease. A job cannot wait on subjects as a parked
+  delivery does; one that meets an order without a chosen invoicing service hands the wait to a delivery, see
+  [Background jobs](integration/document-issuer.md#background-jobs).
 
 - **No handler.** A job whose type has no handler in this process (its package is switched off) is not taken by the
   worker, and one claimed anyway waits through a deferral without spending an attempt. It stays queued and runs once
@@ -112,6 +114,7 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | `afina:finance-receipts` | with Finance | settles stored payment webhook receipts that are due (by hand also lists, replays and dismisses quarantined ones, see [Finance](finance.md)) |
 | `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending, looks up pending payments, runs owed captures and finds refunds no notification reported |
 | `afina:documents:issuers` | always | checks the rules for who issues invoices and decides waiting orders again after a change (see [One invoicing service per order](document-issuers.md)) |
+| `afina:settings:activate` | always | applies planned changes of settings that are due and records settings changed outside aFina (see [Versions of accounting settings](settings-history.md)) |
 | `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |
 
 They run only if the server's cron calls the CMS scheduler every minute, for example:

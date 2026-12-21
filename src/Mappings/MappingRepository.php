@@ -4,6 +4,9 @@ namespace Elcreator\aFina\Mappings;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Settings\Kinds\MappingSettingKind;
+use Elcreator\aFina\Settings\SettingDecision;
+use Elcreator\aFina\Settings\SettingRecorder;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -27,6 +30,11 @@ final class MappingRepository
 
     /** @var list<callable(MappingDeleted): void> */
     private array $deleteListeners = [];
+
+    /** @param ?SettingRecorder $recorder keeps the versions of the mappings; null keeps none */
+    public function __construct(private ?SettingRecorder $recorder = null)
+    {
+    }
 
     /**
      * Registers a "mapping saved" listener, e.g. to requeue UNMAPPED_* failures. It runs
@@ -73,10 +81,11 @@ final class MappingRepository
         return null;
     }
 
-    /** Exact scope and key only: no wildcard, no default; tombstones are returned. */
-    public function getExact(MappingQuery $query): ?MappingValue
+    /** Exact scope and key only: no wildcard, no default; tombstones are returned. $lock holds the row for the caller's transaction. */
+    public function getExact(MappingQuery $query, bool $lock = false): ?MappingValue
     {
-        $row = $this->scope($this->db(), $query->domain, $query->sourceKey, $query->connectionId, $query->environment, $query->source)->first();
+        $row = $this->scope($this->db(), $query->domain, $query->sourceKey, $query->connectionId, $query->environment, $query->source)
+            ->when($lock, static fn ($q) => $q->lockForUpdate())->first();
 
         return $row ? $this->hydrate($row) : null;
     }
@@ -196,7 +205,7 @@ final class MappingRepository
                     'created_at' => $now,
                 ]);
 
-                return [$this->hydrate($db->table(self::TABLE)->where('id', $id)->first()), true];
+                return [$this->recorded(null, $this->hydrate($db->table(self::TABLE)->where('id', $id)->first()), self::decision($change)), true];
             }
 
             if ($row->managed_by !== $change->managedBy) {
@@ -213,12 +222,13 @@ final class MappingRepository
 
             $db->table(self::TABLE)->where('id', $row->id)->update($fields + ['revision' => (int) $row->revision + 1]);
 
-            return [$this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), true];
+            return [$this->recorded($this->readable($row), $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), self::decision($change)), true];
         });
 
         [$value, $written] = $saved;
 
-        if ($written) {
+        // A previewed decision changes the setting only: listeners would run work that stopped before.
+        if ($written && $change->decision?->isPreviewed() !== true) {
             $this->notify($value);
         }
 
@@ -285,7 +295,7 @@ final class MappingRepository
                 'created_at' => $now,
             ]);
 
-            return $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first());
+            return $this->recorded($this->readable($row), $this->hydrate($db->table(self::TABLE)->where('id', $row->id)->first()), new SettingDecision($actorId, $reason));
         });
 
         $this->afterCommit(fn () => $this->dispatch($this->deleteListeners, new MappingDeleted(
@@ -293,6 +303,35 @@ final class MappingRepository
         )));
 
         return $value;
+    }
+
+    private function recorded(?MappingValue $before, MappingValue $after, SettingDecision $decision): MappingValue
+    {
+        $this->recorder?->record(MappingSettingKind::key($after->domain, $after->sourceKey, $after->connectionId, $after->environment, $after->source),
+            MappingSettingKind::state($before), MappingSettingKind::state($after), $decision);
+
+        return $after;
+    }
+
+    /** The row before a write; null when its JSON is broken, which the write may repair. */
+    private function readable(object $row): ?MappingValue
+    {
+        try {
+            return $this->hydrate($row);
+        } catch (\JsonException) {
+            return null;
+        }
+    }
+
+    private static function decision(MappingChange $change): SettingDecision
+    {
+        $said = static fn (string $key) => is_string($change->metadata[$key] ?? null) ? $change->metadata[$key] : null;
+
+        return $change->decision ?? new SettingDecision($said('saved_by'), $said('reason'), match (true) {
+            $change->managedBy === 'config' => SettingDecision::FILE,
+            $change->managedBy === 'hosted', $change->origin === 'remote' => SettingDecision::REMOTE,
+            default => SettingDecision::DIRECT,
+        });
     }
 
     private function notify(MappingValue $value): void

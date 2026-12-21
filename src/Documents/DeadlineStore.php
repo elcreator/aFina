@@ -25,7 +25,7 @@ final class DeadlineStore
 
     /**
      * Records a deadline or its replacement. A replacement with another end reopens a deadline still watched,
-     * so it can warn and be missed again for that end; a fulfilled or waived one stays so. An end already
+     * so it can warn and be missed again for that end; a closed one stays so. An end already
      * announced (a replay that brings an earlier end back) gets its state and events back instead, so each end
      * is announced once.
      */
@@ -127,7 +127,7 @@ final class DeadlineStore
         }
     }
 
-    /** @return bool whether it moved: false once fulfilled or waived */
+    /** @return bool whether it moved: false once closed */
     public static function fulfil(DbConnection $db, object $row, string $at, ?string $status, ?string $evidence, Carbon $now): bool
     {
         return $db->table(self::TABLE)->where('id', $row->id)->whereIn('state', WatchedDeadline::WATCHED)->update([
@@ -139,17 +139,37 @@ final class DeadlineStore
         ]) === 1;
     }
 
+    /** @return bool whether it moved: false once closed */
+    public static function noLongerApplies(DbConnection $db, object $row, string $code, ?string $evidence, Carbon $now): bool
+    {
+        if (!property_exists($row, 'not_applicable_code')) {
+            throw new DocumentException('Run the aFina migrations first.');
+        }
+
+        return $db->table(self::TABLE)->where('id', $row->id)->whereIn('state', WatchedDeadline::WATCHED)->update([
+            'state' => WatchedDeadline::NOT_APPLICABLE,
+            'not_applicable_at' => self::column($now),
+            'not_applicable_code' => $code,
+            'evidence' => $evidence,
+            'updated_at' => $now,
+        ]) === 1;
+    }
+
     /**
      * Sets a watched deadline aside. After an erasure the reason, which may name a person, is not kept; the actor
      * is the manager's id (`manager:<id>`), staff rather than the data subject, and stays.
      *
      * @return bool whether it moved: false when waived already
-     * @throws DocumentException a fulfilled deadline
+     * @throws DocumentException a fulfilled deadline, or one that no longer applies
      */
     public static function waive(DbConnection $db, object $row, string $reason, string $actor, bool $restricted, Carbon $now): bool
     {
         if ($row->state === WatchedDeadline::FULFILLED) {
             throw new DocumentException("The {$row->kind} deadline is fulfilled already; there is nothing to waive.");
+        }
+
+        if ($row->state === WatchedDeadline::NOT_APPLICABLE) {
+            throw new DocumentException("The {$row->kind} deadline no longer applies already; there is nothing to waive.");
         }
 
         $reason = $restricted ? null : SecretMask::redact($reason, 500);
@@ -256,6 +276,8 @@ final class DeadlineStore
             self::time($row->waived_at),
             $row->waive_reason === null ? null : (string) $row->waive_reason,
             $row->waived_by === null ? null : (string) $row->waived_by,
+            self::time($row->not_applicable_at ?? null),
+            isset($row->not_applicable_code) ? (string) $row->not_applicable_code : null,
         );
     }
 

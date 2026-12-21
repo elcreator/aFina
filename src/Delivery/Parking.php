@@ -137,17 +137,22 @@ final class Parking
      *
      * @param bool $pending whether to mark running ones and leave a signal; the outbox does not, as syncWakes()
      *                      catches its events by the stream position
+     * @param bool $others whether the delivery running in this process is left out: it made the change itself
      * @return int parked deliveries woken
      */
-    public static function wakeKey(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null, bool $pending = true): int
+    public static function wakeKey(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null, bool $pending = true, bool $others = false): int
     {
+        $self = $others ? CurrentDelivery::id() : null;
+
         if ($pending) {
-            self::signal($db, $subjectKey, $now, $consumerId);
+            $seq = self::signal($db, $subjectKey, $now, $consumerId);
+            $self !== null && $seq !== null && CurrentDelivery::sent($seq);
         }
 
         // A locking read sees wake rows committed after an older snapshot of the caller's transaction; the
         // update then locks only those deliveries, by primary key, not every parked row.
         $ids = $db->table('afina_delivery_wakes')->where('subject_key', $subjectKey)->sharedLock()->pluck('delivery_id')->all();
+        $ids = $self === null ? $ids : array_values(array_filter($ids, static fn ($id) => (string) $id !== $self));
         $woken = 0;
 
         foreach (array_chunk($ids, 500) as $chunk) {
@@ -171,19 +176,23 @@ final class Parking
      * Records a non-event wake of the subject under the next value of the signal counter. Call it before reading
      * the deliveries to wake (wakeKey()). In its own transaction, or a savepoint of the caller's, which then holds
      * the counter row to its commit.
+     *
+     * @return int|null the signal's number; null before the migrations that count them
      */
-    public static function signal(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null): void
+    public static function signal(DbConnection $db, string $subjectKey, Carbon $now, ?string $consumerId = null): ?int
     {
-        $db->transaction(static function () use ($db, $subjectKey, $now, $consumerId) {
+        return $db->transaction(static function () use ($db, $subjectKey, $now, $consumerId) {
             $counter = $db->table('afina_sequences')->where('name', self::SIGNALS);
 
             // No counter row (migrations not run yet): nothing to number, and no lease can look for a signal.
             if ($counter->increment('value') !== 1) {
-                return;
+                return null;
             }
 
-            $db->table('afina_wake_signals')->insert(['seq' => (int) $counter->value('value'), 'subject_key' => $subjectKey,
-                'consumer_id' => $consumerId, 'woken_at' => $now]);
+            $seq = (int) $counter->value('value');
+            $db->table('afina_wake_signals')->insert(['seq' => $seq, 'subject_key' => $subjectKey, 'consumer_id' => $consumerId, 'woken_at' => $now]);
+
+            return $seq;
         });
     }
 
@@ -192,13 +201,15 @@ final class Parking
      * counter value. The caller waits on the counter row first (syncWakes()).
      *
      * @param list<Subject> $subjects
+     * @param list<int> $except signals that do not count (CurrentDelivery::ownSignals())
      */
-    public static function signalledAfter(DbConnection $db, array $subjects, string $consumerId, int $signalSeq): bool
+    public static function signalledAfter(DbConnection $db, array $subjects, string $consumerId, int $signalSeq, array $except = []): bool
     {
         foreach (array_chunk(array_map(static fn (Subject $s) => $s->key(), $subjects), 500) as $keys) {
             if ($db->table('afina_wake_signals')
                 ->whereIn('subject_key', $keys)
                 ->where('seq', '>', $signalSeq)
+                ->when($except !== [], static fn (Builder $q) => $q->whereNotIn('seq', $except))
                 ->where(static fn (Builder $q) => $q->whereNull('consumer_id')->orWhere('consumer_id', $consumerId))
                 ->exists()) {
                 return true;
