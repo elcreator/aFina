@@ -54,14 +54,18 @@ final class ExternalMoneyLedger
     public const CASH_CHANGED = 'EXTERNAL_MONEY_CASH_CHANGED';
     public const CASH_REVERSED = 'EXTERNAL_MONEY_CASH_REVERSED';
     public const CASH_DEALLOCATED = 'EXTERNAL_MONEY_CASH_DEALLOCATED';
+    /** The order has a payment a person recorded of this very amount, which the service may show as this one. */
+    public const RECORDED = 'EXTERNAL_MONEY_RECORDED';
 
     /** Codes a person settles by choosing the order or declining the money. */
-    public const SELECTION = [self::UNMATCHED, self::AMBIGUOUS, self::PARTIAL, self::EXCESS, self::OPEN_UNKNOWN, self::EXPORT_UNCLEAR];
+    public const SELECTION = [self::UNMATCHED, self::AMBIGUOUS, self::PARTIAL, self::EXCESS, self::OPEN_UNKNOWN, self::EXPORT_UNCLEAR, self::RECORDED];
     /** Codes of an adopted payment the service changed afterwards. */
     public const CASH = [self::CASH_CHANGED, self::CASH_REVERSED, self::CASH_DEALLOCATED];
 
     /** Count it for the chosen order. */
     public const ADOPT = 'adopt';
+    /** It is the payment already recorded for the order: linked to it, no new money. */
+    public const SAME = 'same';
     /** It does not count for the shop: a duplicate, aFina's own export, or not a payment of an order. */
     public const DECLINE = 'decline';
     /** The accountant settles the change of an adopted payment outside aFina; Finance stays as recorded. */
@@ -74,6 +78,20 @@ final class ExternalMoneyLedger
         private ExternalReferenceRepository $references,
         private PaymentQueries $queries,
     ) {
+    }
+
+    /** @var list<\Closure(string): ?string> */
+    private array $recognisers = [];
+
+    /**
+     * A package tells the reference a person entered for a Finance payment (by its uuid), such as the bank reference of a
+     * receipt recorded in the shop; null when it has none. A movement with the same reference is that payment.
+     *
+     * @param \Closure(string): ?string $reference
+     */
+    public function recognise(\Closure $reference): void
+    {
+        $this->recognisers[] = $reference;
     }
 
     /** @throws FinanceException */
@@ -200,6 +218,19 @@ final class ExternalMoneyLedger
                 return $this->result(AdoptionResult::DECLINED, $this->reload($row));
             }
 
+            if ($action === self::SAME) {
+                $target = $this->candidates($row)[0] ?? null;
+                $recorded = $target === null ? [] : $this->recorded($row, $target);
+
+                if (count($recorded) !== 1) {
+                    $refused = 'The order has no single payment of this amount to link any more; read the review again.';
+
+                    return null;
+                }
+
+                return $this->link($row, $target, $recorded[0], $actor, $reason);
+            }
+
             if ($action === self::SETTLED) {
                 $this->event($row, 'settled', (int) $row->amount_minor, 0, null, $actor, $reason);
                 $this->update($row, $this->closed());
@@ -293,7 +324,11 @@ final class ExternalMoneyLedger
     /** @return list<string> */
     public static function actionsOf(string $code, bool $hasCandidates): array
     {
-        return in_array($code, self::CASH, true) ? [self::SETTLED] : [...($hasCandidates ? [self::ADOPT] : []), self::DECLINE];
+        return match (true) {
+            in_array($code, self::CASH, true) => [self::SETTLED],
+            $code === self::RECORDED => [self::SAME, self::ADOPT, self::DECLINE],
+            default => [...($hasCandidates ? [self::ADOPT] : []), self::DECLINE],
+        };
     }
 
     /** @return list<AdoptionTarget> */
@@ -347,7 +382,62 @@ final class ExternalMoneyLedger
 
         $fit = $this->fit($row, $target, $movement->partialAllowed);
 
+        if ($fit === self::EXCESS && $row->kind === ExternalMovement::PAYMENT && count($recorded = $this->recorded($row, $target)) === 1) {
+            // Recorded by a person before the accountant: the same reference is the same payment, an equal amount only may be.
+            return $this->sameReference($recorded[0], $movement->reference)
+                ? $this->link($row, $target, $recorded[0], null, null) : $this->hold($row, self::RECORDED);
+        }
+
         return $fit === null ? $this->adopt($row, $target, null, null) : $this->hold($row, $fit);
+    }
+
+    /**
+     * Payments of the order in Finance of exactly this amount, taken without a gateway (a receipt recorded in the shop),
+     * that no movement of the connection stands for yet and that never crossed to or from it.
+     *
+     * @return list<string> payment uuids
+     */
+    private function recorded(object $row, AdoptionTarget $target): array
+    {
+        $order = $target->order;
+        $linked = DB::table(self::TABLE)->where('connection_id', $row->connection_id)->whereNotNull('payment_uuid')->pluck('payment_uuid')->all();
+
+        return DB::table('afina_payments')->where('environment', $order->environment)->where('commerce_source', $order->source)
+            ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $row->currency)
+            ->where('connection_id', '')->where('provider', '!=', $row->source)->whereRaw('captured_minor - refunded_minor = ?', [(int) $row->amount_minor])
+            ->orderBy('id')->pluck('uuid')
+            ->reject(fn (string $uuid) => in_array($uuid, $linked, true) || $this->origins->crossed((string) $row->connection_id, $uuid))
+            ->values()->all();
+    }
+
+    private function sameReference(string $paymentId, ?string $reference): bool
+    {
+        $normal = static fn (?string $ref) => $ref === null ? '' : strtoupper((string) preg_replace('/\s+/u', '', $ref));
+
+        if ($normal($reference) === '') {
+            return false;
+        }
+
+        foreach ($this->recognisers as $recognise) {
+            if ($normal($recognise($paymentId)) === $normal($reference)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** The movement is a payment Finance has already: it counts once, and that payment is never exported to the connection. */
+    private function link(object $row, AdoptionTarget $target, string $paymentId, ?string $actor, ?string $reason): AdoptionResult
+    {
+        $order = $target->order;
+        $money = new Money((int) $row->amount_minor, (string) $row->currency);
+        $this->origins->adopted((string) $row->environment, (string) $row->connection_id, $paymentId, (string) $row->kind, (string) $row->remote_id, $order, $money);
+        $this->event($row, 'matched', $money->amount_minor, 0, null, $actor, $reason);
+        $this->update($row, ['state' => self::ADOPTED, 'applied_minor' => $money->amount_minor, 'commerce_source' => $order->source,
+            'order_local_type' => $order->localType, 'order_local_id' => $order->localId, 'payment_uuid' => $paymentId] + $this->closed());
+
+        return $this->result(AdoptionResult::MATCHED, $this->reload($row));
     }
 
     /** null when the movement fits what the order has open, else the review code. Takes the order's money lock. */

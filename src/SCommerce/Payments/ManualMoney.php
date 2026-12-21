@@ -157,6 +157,14 @@ final class ManualMoney
         }
     }
 
+    /** The reference a person entered for this Finance payment, if it is a receipt recorded here. */
+    public function referenceOf(string $paymentId): ?string
+    {
+        $ref = $this->installed() ? DB::table(self::TABLE)->where('payment_uuid', $paymentId)->where('state', self::CAPTURED)->value('transaction_ref') : null;
+
+        return is_string($ref) && $ref !== '' ? $ref : null;
+    }
+
     /** The manager's actor id written by the receipt form. */
     public static function recordedBy(object $row): ?string
     {

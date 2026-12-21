@@ -122,6 +122,13 @@ final class ExternalOrigins
     }
 
     /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
+    /** Whether the payment crossed to or from the connection already, either way. */
+    public function crossed(string $connectionId, string $paymentId): bool
+    {
+        return $this->installed() && DB::table(self::TABLE)->where('local_kind', 'payment')->where('local_ref', $paymentId)
+            ->where('connection_id', $connectionId)->exists();
+    }
+
     public function adopted(string $environment, string $connectionId, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
     {
         $now = Carbon::now();

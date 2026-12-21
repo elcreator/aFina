@@ -9,6 +9,11 @@
   day and a reference too, and keeps them with the manager who recorded it. Upgrade note: run the migrations (one new
   table).
 
+- Added: a payment an accounting service shows that [was recorded in the shop first](docs/external-money.md#recorded-in-the-shop-first)
+  counts once. With the same reference (`ExternalMovement::$reference`, recognised through
+  `ExternalMoneyLedger::recognise()`) it is linked to the recorded payment, adds no money and is not exported back; with
+  the same amount only it waits as `EXTERNAL_MONEY_RECORDED` with the decision *Same as the recorded payment*.
+
 - Added: [money recorded in an accounting service](docs/external-money.md). A package that reads payments, credits and
   write-offs from its service reports each with `ExternalMoneyLedger::observe()`. aFina adopts one once when it fits
   exactly one order bound to the invoice it was applied to, in the same organization, environment and currency, for what

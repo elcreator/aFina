@@ -5,6 +5,7 @@ namespace Elcreator\aFina\SCommerce\Payments;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -101,6 +102,15 @@ final class PaymentBridge
         }
 
         $app->afterResolving(ReviewSources::class, $reviews);
+
+        // An accounting service's copy of a receipt recorded here, with the same reference, is that receipt.
+        $recognise = static fn (ExternalMoneyLedger $ledger) => $ledger->recognise(static fn (string $payment): ?string => $app->make(ManualMoney::class)->referenceOf($payment));
+
+        if ($app->resolved(ExternalMoneyLedger::class)) {
+            $recognise($app->make(ExternalMoneyLedger::class));
+        }
+
+        $app->afterResolving(ExternalMoneyLedger::class, $recognise);
 
         $app->singleton(ManualReceipts::class, static fn ($app) => new ManualReceipts(
             $app->make(SCommerceAdapter::class),

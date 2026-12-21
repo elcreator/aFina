@@ -2236,3 +2236,56 @@ it('records the day, the reference and who recorded a receipt, and refuses a wro
         ->and(afinaReceiptRefusal(fn () => $receipts->record((int) $order->id, '1.00', 'cash', '', str_repeat('c', 32), 7, '2026-02-30')))->toBe('date')
         ->and(afinaReceiptRefusal(fn () => $receipts->record((int) $order->id, '1.00', 'cash', '', str_repeat('c', 32), 7, '', str_repeat('x', 192))))->toBe('reference');
 });
+
+/** The same money as the accountant records it in an accounting service, applied to the invoice of the order. */
+function afinaZohoCopy(FakeOrder $order, string $remoteId, int $minor, ?string $reference): Elcreator\aFina\Finance\External\AdoptionResult
+{
+    $app = Container::getInstance();
+    $app->make(ProviderRegistry::class)->registerInternalSource('zoho');
+    $app->make(Elcreator\aFina\References\ExternalReferenceRepository::class)->attach(new Elcreator\aFina\References\ReferenceBinding(
+        new Elcreator\aFina\References\ReferenceQuery('zoho', 'invoice', 'order', (string) $order->id, 'zoho-1', 'live', 'scommerce'), 'inv-' . $order->id));
+    $target = new Elcreator\aFina\Finance\External\AdoptionTarget(new OrderIdentity('live', 'scommerce', (string) $order->id), 'org-1', 'EUR', 10000,
+        new Elcreator\aFina\References\ExternalIdentity('zoho', 'invoice', 'inv-' . $order->id, 'zoho-1', 'live'));
+
+    return $app->make(Elcreator\aFina\Finance\External\ExternalMoneyLedger::class)->observe(new Elcreator\aFina\Finance\External\ExternalMovement(
+        'zoho', 'zoho-1', 'live', 'org-1', 'payment', $remoteId, new Money($minor, 'EUR'), [$target], reference: $reference));
+}
+
+it('counts a transfer recorded in the shop once when the accountant books it in the accounting service later', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash', 'transfer']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(cost: '100.00');
+    $receipts = $this->app->make(ManualReceipts::class);
+    $cash = $receipts->record((int) $order->id, '30.00', 'cash', '', AFINA_RECEIPT_NONCE, 7);
+    $wire = $receipts->record((int) $order->id, '70.00', 'transfer', '', str_repeat('b', 32), 7, afinaDaysAgo(1), 'SK-VS 4711');
+
+    foreach ([$cash, $wire] as $recorded) {
+        $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $recorded['payment'], 'orderId' => $order->id]]);
+    }
+
+    $transfer = afinaZohoCopy($order, 'zp-1', 7000, 'sk-vs4711');
+    // The cash, booked by the accountant without the slip number: only the amount fits.
+    $till = afinaZohoCopy($order, 'zp-2', 3000, null);
+    $payments = DB::table('afina_payments')->orderBy('id')->get(['uuid', 'provider']);
+
+    expect($transfer->status)->toBe('matched')
+        ->and($transfer->paymentId)->toBe($payments[1]->uuid)
+        ->and($till->code)->toBe('EXTERNAL_MONEY_RECORDED')
+        ->and($payments->pluck('provider')->all())->toBe(['scommerce', 'scommerce'])
+        ->and(afinaShopCaptures())->toHaveCount(2)
+        ->and($this->app->make(Elcreator\aFina\Finance\External\ExternalOrigins::class)->mayExport('zoho-1', $payments[1]->uuid))->toBeFalse()
+        ->and($this->app->make(Elcreator\aFina\Finance\External\ExternalOrigins::class)->mayExport('zoho-1', $payments[0]->uuid))->toBeTrue();
+});
+
+it('takes no second receipt or paid status for money adopted from the accounting service first', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['transfer']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(cost: '100.00');
+    $adopted = afinaZohoCopy($order, 'zp-1', 10000, 'VS 1');
+    afinaBridgeWorker()->run(100);
+
+    expect($adopted->status)->toBe('adopted')
+        ->and($this->app->make(ManualReceipts::class)->outstanding($order->fresh()))->toBe(0)
+        ->and(afinaReceiptRefusal(fn () => afinaManualReceipt($order, '100.00', 'transfer')))->toBe('too_much')
+        ->and(DB::table('afina_payments')->count())->toBe(1);
+});
