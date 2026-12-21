@@ -63,8 +63,8 @@ test drops all tables of that database and runs the migrations again, so point i
 The second `peer` session some tests open connects to the same database. Tests that only make sense on SQLite are
 skipped with a reason.
 
-The server lanes need the PostgreSQL fixes of the stacked `card/QA16` branch (for example the aggregate sequence lock in
-`OutboxPublisher`) to pass.
+The whole suite was last run with PHP 8.3 on SQLite 3.53, PostgreSQL 16.15 and MySQL 8.4.13. A server run takes about an
+hour.
 
 ```sh
 docker.exe run -d --name afina-qa-pg -p 127.0.0.1:55432:5432 -e POSTGRES_DB=afina -e POSTGRES_USER=afina -e POSTGRES_PASSWORD=afina postgres:16

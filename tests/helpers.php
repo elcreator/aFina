@@ -415,6 +415,44 @@ function afinaLockedStatements(): ArrayObject
     return $seen;
 }
 
+/** Collects the selects that take no lock, also on SQLite, whose grammar leaves every lock out. */
+trait AfinaCollectsUnlockedReads
+{
+    /** @var list<string> without identifier quotes */
+    public array $unlocked = [];
+
+    public function compileSelect(Illuminate\Database\Query\Builder $query): string
+    {
+        $sql = parent::compileSelect($query);
+
+        if ($query->lock === null) {
+            $this->unlocked[] = afinaPlainSql($sql);
+        }
+
+        return $sql;
+    }
+}
+
+/** From now on collects the selects without a lock in `unlocked` of the returned grammar, in the SQL of the test's driver. */
+function afinaUnlockedReads(): Illuminate\Database\Query\Grammars\Grammar
+{
+    $db = Illuminate\Support\Facades\DB::connection();
+    $grammar = match ($db->getDriverName()) {
+        'pgsql' => new class($db) extends Illuminate\Database\Query\Grammars\PostgresGrammar {
+            use AfinaCollectsUnlockedReads;
+        },
+        'mysql' => new class($db) extends Illuminate\Database\Query\Grammars\MySqlGrammar {
+            use AfinaCollectsUnlockedReads;
+        },
+        default => new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+            use AfinaCollectsUnlockedReads;
+        },
+    };
+    $db->setQueryGrammar($grammar);
+
+    return $grammar;
+}
+
 /**
  * Makes every insert into $table whose $column is $value fail: a real trigger on SQLite and PostgreSQL, a thrown
  * QueryException before the statement on MySQL (a trigger there needs privileges a test user may lack). Call the
@@ -441,7 +479,7 @@ function afinaRefuseInserts(string $table, string $column, string $value): Closu
 
     $on = true;
     $db->beforeExecuting(static function (string $sql, array $bindings, $connection) use (&$on, $table, $value): void {
-        if ($on && str_starts_with(afinaPlainSql(strtolower($sql)), "insert into {$table} ") && in_array($value, $bindings, true)) {
+        if ($on && preg_match("/^insert (ignore )?into {$table} /", afinaPlainSql(strtolower($sql))) === 1 && in_array($value, $bindings, true)) {
             throw new Illuminate\Database\QueryException($connection->getName(), $sql, $bindings, new PDOException('down'));
         }
     });

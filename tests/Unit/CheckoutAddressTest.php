@@ -177,7 +177,7 @@ it('never refuses an order that another package places, and asks a person for it
     $period = ($this->place)(['id' => 7], 'afina_subscriptions', ['payment_status' => 3]);
     $imported = FakeOrder::query()->create(['user_info' => ['email' => 'bob@example.com'], 'products' => [], 'cost' => 5, 'currency' => 'EUR']);
 
-    expect(DB::table('afina_order_addresses')->where('state', 'open')->where('cause', 'order')->pluck('local_id')->all())
+    expect(DB::table('afina_order_addresses')->where('state', 'open')->where('cause', 'order')->orderBy('local_id')->pluck('local_id')->all())
         ->toBe([(string) $period->id, (string) $imported->id]);
 
     $imported->delete();
@@ -194,7 +194,7 @@ it('writes the address an operator completes into the order', function () {
 
     expect($order->user_info)->toEqual(['email' => 'bob@example.com', 'address' => ['state' => 'KE', 'city' => 'Kosice', 'country' => 'SK', 'street' => 'Hlavna 1', 'zip' => '04001']])
         ->and($order->manager_notes)->toContain('completed by manager:5')->not->toContain('Hlavna')
-        ->and(DB::table('afina_events')->orderBy('id')->pluck('event_type')->all())->toBe(['OrderCreated', 'OrderUpdated'])
+        ->and(DB::table('afina_events')->orderBy('stream_seq')->pluck('event_type')->all())->toBe(['OrderCreated', 'OrderUpdated'])
         ->and(DB::table('afina_order_addresses')->value('state'))->toBe('done')
         ->and(fn () => $writer->write('999', ['city' => 'X'], 'manager:5'))->toThrow(NotFoundException::class);
 });

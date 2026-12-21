@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: on MySQL, attaching a reference again with the same metadata raised its revision, because MySQL returns the keys
+  of a JSON object in its own order. Only metadata that differs does now, on every database.
+- Fixed: the conditions of an invoicing rule are read in one order on every database. On MySQL a rule saved again without
+  a change could count as a changed one. When an order lacks several values a rule asks for, the one named first is now
+  the first in the order of the form, not of the configuration file.
+- Fixed: on MySQL a reconciliation run read an entity again when its last check was in the same millisecond.
 - Added: [setup checks](docs/setup-checks.md). The new Setup tab shows per connection and environment what is missing for
   the accounting work: expired or missing permissions, invoices no service or more than one may issue, mappings without a value,
   refunds that are not recorded, runs that stopped and decisions nobody has taken. Each finding says what it affects,
