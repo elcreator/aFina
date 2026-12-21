@@ -506,11 +506,16 @@ final class Questionnaires
             'respondent_user_id' => $userId, 'respondent' => $respondent, 'answered_on' => $answeredOn, 'explanation' => $explanation, 'proposed' => $proposed,
             'evidence' => $evidence, 'actor' => mb_substr($actor, 0, 64),
         ];
-        $answer['submission_key'] = hash('sha256', json_encode(array_values($answer), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        $content = hash('sha256', json_encode(array_values($answer), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        // The key also names the answer it follows: the same content is a retry only of the newest answer to the
+        // question, and a new submission after another answer (A, B, then A again).
+        $last = $this->db()->table(self::ANSWERS)->where('questionnaire_id', $row->id)->where('subject', $subject)->orderByDesc('id')->limit(2)->get(['id', 'submission_key'])->all();
 
-        if (($done = $this->db()->table(self::ANSWERS)->where('submission_key', $answer['submission_key'])->value('id')) !== null) {
-            return ['answer' => (int) $done, 'duplicate' => true];
+        if ($last !== [] && hash_equals((string) $last[0]->submission_key, self::submissionKey($content, isset($last[1]) ? (int) $last[1]->id : 0))) {
+            return ['answer' => (int) $last[0]->id, 'duplicate' => true];
         }
+
+        $answer['submission_key'] = self::submissionKey($content, $last === [] ? 0 : (int) $last[0]->id);
 
         try {
             $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject) {
@@ -753,6 +758,11 @@ final class Questionnaires
             is_string($value) => SecretMask::redact($value, 300),
             default => $value,
         };
+    }
+
+    private static function submissionKey(string $content, int $previous): string
+    {
+        return hash('sha256', $content . ':' . $previous);
     }
 
     /** @param list<array<string, mixed>> $items */

@@ -114,8 +114,9 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    Sharing records each decision as asked of the accountant, so the list shows *Awaiting response*.
 3. **Answer.** Only the named account, signed in with `afina_advice_answer`, reads and answers it. Anybody else, also an
    administrator or another accountant with the link, is told it does not exist. An answer gives an explanation and may
-   propose one of the offered values. It changes no setting and no record of advice. The same answer sent twice is stored
-   once; a new answer to the same question replaces the earlier one.
+   propose one of the offered values. It changes no setting and no record of advice. The same answer sent twice in a row is
+   stored once; a new answer to the same question replaces the earlier one, also when it repeats an answer given before
+   the one it replaces.
 4. **Review.** A manager accepts or turns down each answer with a reason. To use a proposed value of a connection setting,
    they open the [settings preview](settings-history.md) of that answer and apply it with its token: the change carries the
    reason and the request. When the request names a date that lies ahead, the value is planned for it and the setting

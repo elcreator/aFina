@@ -234,6 +234,21 @@ it('stores a submission sent twice once', function () {
         ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $first['answer'], 'reason' => 'ok']))->error)->toBe('invalid');
 });
 
+it('stores an earlier answer sent again after another one as the newest answer', function () {
+    $id = ($this->shared)();
+    $a = ['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the orders.', 'value' => 'orders'];
+    $first = ($this->accountant)()->answer($a);
+    $b = ($this->accountant)()->answer(['explanation' => 'Book the invoices.', 'value' => 'invoices'] + $a);
+    $again = ($this->accountant)()->answer($a);
+    $retry = ($this->accountant)()->answer($a);
+
+    expect($again['duplicate'])->toBeFalse()->and($again['answer'])->not->toBe($first['answer'])
+        ->and($retry)->toBe(['answer' => $again['answer'], 'duplicate' => true])
+        ->and(array_column(($this->owner)()->preview(['id' => $id])['answers'], 'status', 'id'))
+        ->toBe([$again['answer'] => 'submitted', $b['answer'] => 'superseded', $first['answer'] => 'superseded'])
+        ->and(($this->accountant)()->open(['id' => $id])['answers'][AFINA_Q_MODE]['proposed'])->toBe('orders');
+});
+
 it('shows the recipient their newest answer to a question when they read the request again', function () {
     $id = ($this->shared)();
     $answer = ['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the orders.', 'value' => 'orders'];
