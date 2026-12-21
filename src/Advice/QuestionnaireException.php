@@ -1,0 +1,22 @@
+<?php
+
+namespace Elcreator\aFina\Advice;
+
+/** Why a questionnaire call was refused. Nothing is stored when it is thrown. */
+final class QuestionnaireException extends \RuntimeException
+{
+    /** No such request, or not one for this account: the two look the same. */
+    public const NOT_FOUND = 'not_found';
+    /** Revoked, expired, being changed by the owner, or its connection is not the one it was drafted for. */
+    public const CLOSED = 'closed';
+    /** The request or what it shows changed since it was read: read it again. */
+    public const STALE = 'stale';
+    /** The setting or the question changed since it was asked: the answer no longer fits. */
+    public const OUTDATED = 'outdated';
+    public const INVALID = 'invalid';
+
+    public function __construct(public readonly string $reason, string $message)
+    {
+        parent::__construct($message);
+    }
+}

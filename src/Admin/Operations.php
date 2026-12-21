@@ -683,6 +683,12 @@ final class Operations
         return new SetupAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Questions for an accountant, with this manager, channel and gate. */
+    public function questionnaireAdmin(): QuestionnaireAdmin
+    {
+        return new QuestionnaireAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** @param array<string, mixed> $a */
     public function deliveries(array $a): array
     {

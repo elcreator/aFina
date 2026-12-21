@@ -53,7 +53,7 @@ it('registers the aFina permissions once and gives administrators view, manage a
     expect(DB::table('permissions_groups')->count())->toBe(1)
         ->and($group->lang_key)->toBe('aFina::global.permissions_group')
         ->and(DB::table('permissions')->where('group_id', $group->id)->orderBy('key')->pluck('key')->all())
-        ->toBe(['afina_capture', 'afina_documents_view', 'afina_manage', 'afina_refund', 'afina_view'])
+        ->toBe(['afina_advice_answer', 'afina_capture', 'afina_documents_view', 'afina_manage', 'afina_refund', 'afina_view'])
         ->and(DB::table('role_permissions')->where('role_id', 1)->orderBy('permission')->pluck('permission')->all())
         ->toBe([Permissions::DOCUMENTS, Permissions::MANAGE, Permissions::VIEW]);
 });
@@ -76,7 +76,7 @@ it('adds the documents permission to a site that has the others, leaving a disab
     $documents->down();
 
     expect(DB::table('permissions')->where('key', Permissions::DOCUMENTS)->exists())->toBeFalse()
-        ->and(DB::table('permissions')->count())->toBe(4);
+        ->and(DB::table('permissions')->count())->toBe(count(Permissions::ALL) - 1);
 });
 
 it('removes its permissions and group on down', function () {
@@ -96,4 +96,17 @@ it('has an English label for every permission', function () {
     foreach ([...array_column(Permissions::ALL, 'lang_key'), 'aFina::global.permissions_group'] as $key) {
         expect($messages)->toHaveKey(substr($key, strlen('aFina::global.')));
     }
+});
+
+it('registers the answer permission without granting it to any role', function () {
+    afinaCorePermissionTables();
+    (require afinaPath('database/migrations/2026_12_06_000013_add_afina_permissions.php'))->up();
+    DB::table('permissions')->where('key', Permissions::ADVICE_ANSWER)->delete();
+    $migration = require afinaPath('database/migrations/2027_01_05_000025_add_afina_advice_answer_permission.php');
+    $migration->up();
+    $migration->up();
+
+    expect(DB::table('permissions')->where('key', Permissions::ADVICE_ANSWER)->count())->toBe(1)
+        ->and(DB::table('role_permissions')->where('permission', Permissions::ADVICE_ANSWER)->count())->toBe(0)
+        ->and(Permissions::ADMINISTRATOR_DEFAULTS)->not->toContain(Permissions::ADVICE_ANSWER);
 });

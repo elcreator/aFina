@@ -1,0 +1,316 @@
+<?php
+
+require_once __DIR__ . '/../setup.php';
+require_once __DIR__ . '/../settings.php';
+
+use AfinaTests\Connections\FakeConnector;
+use Carbon\Carbon;
+use Elcreator\aFina\Admin\Access;
+use Elcreator\aFina\Admin\AdminFailure;
+use Elcreator\aFina\Admin\QuestionnaireAdmin;
+use Elcreator\aFina\Advice\AdviceBoard;
+use Elcreator\aFina\Advice\Questionnaires;
+use Elcreator\aFina\Capabilities\CapabilityRegistry;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Guidance\SettingHelps;
+use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\SettingProposal;
+use Elcreator\aFina\Setup\OpenQuestion;
+use Elcreator\aFina\Setup\PackageSetup;
+use Elcreator\aFina\Setup\SetupRole;
+use Elcreator\aFina\Setup\SetupServices;
+use Illuminate\Support\Facades\DB;
+
+/** Open decisions put to a named accountant: scoped, previewed, revocable, and never a setting change by themselves. */
+
+const AFINA_Q_MODE = 'connection:fakeerp.mode';
+const AFINA_Q_GIFT = 'question:fakeerp.gift_card_tax';
+const AFINA_Q_OWNER = 1;
+const AFINA_Q_ACCOUNTANT = 7;
+const AFINA_Q_OTHER = 8;
+
+beforeEach(function () {
+    $this->app = afinaSettingsBoot();
+    $this->app->singleton(CapabilityRegistry::class);
+    SetupServices::register($this->app);
+    afinaSetupBeat();
+    $this->app->singleton(SettingHelps::class);
+    $this->app->make(SettingHelps::class)->add(AFINA_Q_MODE, ['question' => 'Do you send orders or invoices?', 'why' => 'It decides which document is booked.',
+        'choices' => ['orders' => 'Orders are booked', 'invoices' => 'Invoices are booked'], 'related' => ['connection:fakeerp.base_url'],
+        'examples' => ['invoicing']]);
+    Carbon::setTestNow('2026-12-21 10:00:00');
+    // Every connection asks the same two questions; the help describes the mode.
+    afinaSetupDescribe(static fn (Connection $c) => new PackageSetup(mappings: [], syncs: [], questions: [
+        new OpenQuestion(AFINA_Q_MODE, 'Orders or invoices?', SetupRole::ACCOUNTANT),
+        new OpenQuestion(AFINA_Q_GIFT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER),
+    ]));
+    $this->live = afinaFakeConnection('acme', 'live');
+    $this->test = afinaFakeConnection('acme', 'test');
+    $this->other = afinaFakeConnection('globex', 'live');
+    afinaSetupHealth()->run('console');
+
+    $this->as = function (int $user, array $permissions, int $role = 2): QuestionnaireAdmin {
+        afinaMcpAs($user, $permissions, $role);
+
+        return new QuestionnaireAdmin($this->app, Access::current(Access::MANAGER));
+    };
+    $this->owner = fn (): QuestionnaireAdmin => ($this->as)(AFINA_Q_OWNER, [Permissions::VIEW, Permissions::MANAGE], 1);
+    $this->accountant = fn (): QuestionnaireAdmin => ($this->as)(AFINA_Q_ACCOUNTANT, [Permissions::ADVICE_ANSWER]);
+    // Drafts and shares a request for the live connection, as the owner previewed it.
+    $this->shared = function (array $subjects = [AFINA_Q_MODE, AFINA_Q_GIFT], ?Connection $connection = null, string $expires = '2027-01-10'): string {
+        $id = ($this->owner)()->draft(['connection' => ($connection ?? $this->live)->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => $subjects])['id'];
+        ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => $expires]);
+
+        return $id;
+    };
+    $this->refused = function (callable $call): AdminFailure {
+        try {
+            $call();
+        } catch (AdminFailure $e) {
+            return $e;
+        }
+
+        throw new RuntimeException('The call was not refused.');
+    };
+    $this->connection = fn (Connection $c): Connection => $this->app->make(ConnectionRepository::class)->get($c->id());
+    // The advice states of one connection, by subject.
+    $this->board = function (string $connectionId): array {
+        $states = [];
+
+        foreach ((new AdviceBoard($this->app))->rows() as $row) {
+            $row->connectionId === $connectionId && $states[$row->subject] = $row->state->value;
+        }
+
+        ksort($states);
+
+        return $states;
+    };
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+    afinaMcpAs(1, [Permissions::VIEW, Permissions::MANAGE]);
+});
+
+it('shares only the previewed questions of one connection, without credentials or other settings', function () {
+    $id = ($this->shared)();
+    $view = ($this->accountant)()->open(['id' => $id]);
+    $json = json_encode($view);
+
+    expect(array_column($view['questions'], 'subject'))->toBe([AFINA_Q_MODE, AFINA_Q_GIFT])
+        ->and($view['questions'][0]['choices'])->toBe(['orders' => 'Orders are booked', 'invoices' => 'Invoices are booked'])
+        ->and($view['questions'][0]['help']['examples'][0]['type'])->toBe('invoicing')
+        ->and($view['questions'][0]['help'])->not->toHaveKey('related')
+        ->and($view['questions'][0])->not->toHaveKey('pin')
+        ->and($json)->not->toContain(AFINA_MCP_MARKER)->not->toContain('erp.example.test')
+        ->and($json)->not->toContain($this->live->id())->not->toContain($this->other->id())->not->toContain('Jana')
+        // The owner recorded nothing; sharing put both questions to the named accountant.
+        ->and(($this->board)($this->live->id()))->toBe([AFINA_Q_MODE => 'awaiting_response', AFINA_Q_GIFT => 'awaiting_response'])
+        ->and(($this->board)($this->other->id()))->toBe([AFINA_Q_MODE => 'suggested', AFINA_Q_GIFT => 'suggested']);
+});
+
+it('drafts only open questions of the connection named, never another setting, business or environment', function () {
+    $draft = fn (array $subjects, ?Connection $c = null) => ($this->owner)()->draft(['connection' => ($c ?? $this->live)->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT,
+        'recipient' => 'Jana Novakova', 'subjects' => $subjects]);
+
+    expect(($this->refused)(fn () => $draft(['connection:fakeerp.base_url']))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => $draft(['connection:fakeerp.api_key']))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => $draft([]))->error)->toBe('invalid')
+        ->and(($this->refused)(fn () => ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'my accountant',
+            'subjects' => [AFINA_Q_MODE]]))->error)->toBe('invalid');
+
+    // Two businesses and two environments of one: each request holds its own connection's questions only.
+    $live = ($this->shared)([AFINA_Q_MODE]);
+    $test = ($this->shared)([AFINA_Q_MODE], $this->test);
+    $answered = ($this->accountant)()->answer(['id' => $test, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book invoices in the test books.', 'value' => 'invoices']);
+
+    expect(($this->owner)()->preview(['id' => $live])['environment'])->toBe('live')
+        ->and(($this->owner)()->preview(['id' => $test])['environment'])->toBe('test')
+        ->and(array_column(($this->owner)()->preview(['id' => $live])['answers'], 'id'))->toBe([])
+        ->and(array_column(($this->owner)()->preview(['id' => $test])['answers'], 'id'))->toBe([$answered['answer']]);
+});
+
+it('lets only the named recipient read and answer, and nobody answer in their name', function () {
+    $id = ($this->shared)();
+    $answer = ['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax is due when the card is used.'];
+
+    // Forwarded: another account with the answer permission, or an administrator who manages, gets nothing.
+    $forwarded = ($this->as)(AFINA_Q_OTHER, [Permissions::ADVICE_ANSWER]);
+    $administrator = ($this->as)(AFINA_Q_OWNER, [Permissions::VIEW, Permissions::MANAGE, Permissions::ADVICE_ANSWER], 1);
+
+    expect(($this->refused)(fn () => $forwarded->open(['id' => $id]))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => $forwarded->answer($answer))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => $administrator->answer($answer))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => $forwarded->open(['id' => str_repeat('0', 24)]))->getMessage())->toBe(($this->refused)(fn () => $forwarded->open(['id' => $id]))->getMessage())
+        // The recipient without the permission, and the recipient doing the owner's part.
+        ->and(($this->refused)(fn () => ($this->as)(AFINA_Q_ACCOUNTANT, [Permissions::VIEW])->open(['id' => $id]))->error)->toBe('forbidden')
+        ->and(($this->refused)(fn () => ($this->accountant)()->preview(['id' => $id]))->error)->toBe('forbidden')
+        ->and(($this->refused)(fn () => ($this->accountant)()->export(['id' => $id]))->error)->toBe('forbidden')
+        ->and(($this->refused)(fn () => ($this->accountant)()->revoke(['id' => $id, 'reason' => 'x']))->error)->toBe('forbidden')
+        ->and(($this->refused)(fn () => ($this->as)(0, [Permissions::ADVICE_ANSWER])->open(['id' => $id]))->error)->toBe('forbidden')
+        ->and(DB::table(Questionnaires::ANSWERS)->count())->toBe(0);
+
+    $done = ($this->accountant)()->answer($answer);
+    $stored = DB::table(Questionnaires::ANSWERS)->where('id', $done['answer'])->first();
+
+    expect($stored->respondent_user_id)->toEqual(AFINA_Q_ACCOUNTANT)->and($stored->source)->toBe('accountant')->and($stored->respondent)->toBe('Jana Novakova')
+        ->and($stored->actor)->toBe('manager:' . AFINA_Q_ACCOUNTANT);
+});
+
+it('shows a draft to nobody but the owner and shares only what was previewed', function () {
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE]])['id'];
+    $hash = ($this->owner)()->preview(['id' => $id])['hash'];
+
+    expect(($this->refused)(fn () => ($this->accountant)()->open(['id' => $id]))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => ($this->owner)()->export(['id' => $id]))->error)->toBe('invalid')
+        ->and(($this->refused)(fn () => ($this->owner)()->share(['id' => $id, 'hash' => str_repeat('a', 64), 'expires_on' => '2027-01-10']))->error)->toBe('afina.conflict')
+        ->and(($this->refused)(fn () => ($this->owner)()->share(['id' => $id, 'hash' => $hash, 'expires_on' => '2027-06-10']))->error)->toBe('invalid');
+
+    // The value shown in the preview moved before sharing: preview again.
+    afinaDecide([new SettingProposal(ConnectionSettingKind::key($this->live), ['mode' => 'orders'] + ($this->connection)($this->live)->config())]);
+
+    expect(($this->refused)(fn () => ($this->owner)()->share(['id' => $id, 'hash' => $hash, 'expires_on' => '2027-01-10']))->error)->toBe('afina.conflict');
+
+    ($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_MODE]]);
+    $preview = ($this->owner)()->preview(['id' => $id]);
+    ($this->owner)()->share(['id' => $id, 'hash' => $preview['hash'], 'expires_on' => '2027-01-10']);
+    $export = ($this->owner)()->export(['id' => $id]);
+
+    expect($preview['questions'][0]['current'])->toBe('orders')
+        ->and($export['questions'])->toBe(($this->accountant)()->open(['id' => $id])['questions'])
+        ->and(array_column(($this->owner)()->preview(['id' => $id])['events'], 'event'))->toBe(['drafted', 'edited', 'shared', 'exported', 'opened']);
+});
+
+it('closes a revoked or expired request to its recipient and keeps the answers received for review', function () {
+    $id = ($this->shared)();
+    $first = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax is due when the card is used.']);
+
+    expect(($this->refused)(fn () => ($this->owner)()->revoke(['id' => $id, 'reason' => '']))->error)->toBe('invalid');
+
+    ($this->owner)()->revoke(['id' => $id, 'reason' => 'Asked another adviser']);
+    $closed = ($this->refused)(fn () => ($this->accountant)()->open(['id' => $id]));
+
+    expect($closed->error)->toBe('refused')->and($closed->status)->toBe(410)
+        ->and(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Orders.']))->status)->toBe(410)
+        ->and(($this->owner)()->accept(['answer' => $first['answer'], 'reason' => 'Matches our tax adviser'])['status'])->toBe('accepted');
+
+    $expiring = ($this->shared)([AFINA_Q_MODE], null, '2026-12-22');
+    ($this->accountant)()->open(['id' => $expiring]);
+    Carbon::setTestNow('2026-12-23 00:00:00');
+
+    expect(($this->refused)(fn () => ($this->accountant)()->open(['id' => $expiring]))->status)->toBe(410)
+        ->and(($this->owner)()->preview(['id' => $expiring])['state'])->toBe('expired');
+});
+
+it('refuses a question that is not in the request, also one of another request', function () {
+    $live = ($this->shared)([AFINA_Q_GIFT]);
+    $other = ($this->shared)([AFINA_Q_MODE], $this->other);
+
+    expect(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $live, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Orders.', 'value' => 'orders']))->error)
+        ->toBe('not_found')
+        ->and(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $live, 'revision' => 1, 'subject' => 'connection:fakeerp.base_url', 'explanation' => 'x', 'value' => 'https://evil.test']))->error)
+        ->toBe('not_found')
+        ->and(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $other, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Orders.', 'value' => 'maybe']))->error)
+        ->toBe('invalid')
+        ->and(DB::table(Questionnaires::ANSWERS)->count())->toBe(0);
+});
+
+it('stores a submission sent twice once', function () {
+    $id = ($this->shared)();
+    $answer = ['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices'];
+    $first = ($this->accountant)()->answer($answer);
+    $again = ($this->accountant)()->answer($answer);
+    $changed = ($this->accountant)()->answer(['explanation' => 'Book the invoices, they carry the tax.'] + $answer);
+    $answers = array_column(($this->owner)()->preview(['id' => $id])['answers'], 'status', 'id');
+
+    expect($first['duplicate'])->toBeFalse()->and($again)->toBe(['answer' => $first['answer'], 'duplicate' => true])
+        ->and(DB::table(Questionnaires::EVENTS)->where('event', 'answered')->count())->toBe(2)
+        ->and($answers)->toBe([$changed['answer'] => 'submitted', $first['answer'] => 'superseded'])
+        ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $first['answer'], 'reason' => 'ok']))->error)->toBe('invalid');
+});
+
+it('takes a shared request away while the owner edits it and outdates only answers to changed questions', function () {
+    $id = ($this->shared)([AFINA_Q_GIFT]);
+    $kept = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax is due when the card is used.']);
+
+    expect(($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_GIFT, AFINA_Q_MODE], 'reason' => 'One more question'])['revision'])->toBe(2)
+        ->and(($this->refused)(fn () => ($this->accountant)()->open(['id' => $id]))->status)->toBe(410);
+
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2027-01-10']);
+
+    // An answer to the revision read before the edit is refused; the unchanged question keeps its answer.
+    expect(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Orders.', 'value' => 'orders']))->error)
+        ->toBe('afina.conflict')
+        ->and(array_column(($this->owner)()->preview(['id' => $id])['answers'], 'status', 'id'))->toBe([$kept['answer'] => 'submitted']);
+
+    // A changed question outdates its answer.
+    $mode = ($this->accountant)()->answer(['id' => $id, 'revision' => 2, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $checks = $this->app->make(\Elcreator\aFina\Setup\SetupChecks::class);
+    (new ReflectionProperty($checks, 'described'))->setValue($checks, [FakeConnector::ID => static fn () => new PackageSetup(mappings: [], syncs: [], questions: [
+        new OpenQuestion(AFINA_Q_MODE, 'Orders or invoices?', SetupRole::ACCOUNTANT),
+        new OpenQuestion(AFINA_Q_GIFT, 'When is tax recorded for gift cards and vouchers?', SetupRole::TAX_ADVISER),
+    ])]);
+    afinaSetupHealth()->run('console');
+    ($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_GIFT, AFINA_Q_MODE], 'reason' => 'The question was reworded']);
+
+    expect(array_column(($this->owner)()->preview(['id' => $id])['answers'], 'status', 'id'))->toBe([$mode['answer'] => 'submitted', $kept['answer'] => 'outdated'])
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $kept['answer'])->where('event', 'outdated')->count())->toBe(1);
+});
+
+it('changes no setting on an answer and progresses only the answered question after review', function () {
+    $id = ($this->shared)();
+    $before = ($this->connection)($this->live);
+    $history = DB::table('afina_setting_changes')->count();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $after = ($this->connection)($this->live);
+
+    expect($after->config())->toBe($before->config())->and($after->configRevision())->toBe($before->configRevision())
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and(($this->board)($this->live->id()))->toBe([AFINA_Q_MODE => 'awaiting_response', AFINA_Q_GIFT => 'awaiting_response']);
+
+    // Review: the ACC-27 preview, then applying it with its token and a reason.
+    $preview = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview'];
+    $missing = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => '', 'token' => $preview['token']]));
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $preview['token']]);
+
+    expect($missing->error)->toBe('invalid')->and($preview['applicable'])->toBeTrue()
+        ->and($accepted['status'])->toBe('applied')->and($accepted['change'])->toBeInt()
+        ->and(($this->connection)($this->live)->config()['mode'])->toBe('invoices')
+        ->and(($this->connection)($this->test)->config())->not->toHaveKey('mode')
+        ->and(($this->connection)($this->other)->config())->not->toHaveKey('mode')
+        ->and(DB::table('afina_setting_changes')->where('id', $accepted['change'])->value('reason'))->toContain('Our accountant books invoices')->toContain($id)
+        ->and(($this->board)($this->live->id()))->toBe([AFINA_Q_MODE => 'confirmed', AFINA_Q_GIFT => 'awaiting_response'])
+        ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->orderByDesc('id')->value('evidence'))->toBe("aFina questionnaire {$id}, answer {$done['answer']}")
+        ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'again']))->error)->toBe('invalid');
+});
+
+it('outdates an answer whose setting moved before review, with a record of it', function () {
+    $id = ($this->shared)([AFINA_Q_MODE]);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    afinaDecide([new SettingProposal(ConnectionSettingKind::key($this->live), ['mode' => 'orders'] + ($this->connection)($this->live)->config())]);
+
+    expect(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'ok']))->extra['questionnaire_error'])->toBe('outdated')
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->pluck('event')->all())->toBe(['answered', 'outdated'])
+        ->and(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Still invoices.', 'value' => 'invoices']))
+            ->extra['questionnaire_error'])->toBe('outdated');
+});
+
+it('tells advice the owner entered from offline review apart from the accountant’s answer', function () {
+    $id = ($this->shared)();
+    ($this->owner)()->export(['id' => $id]);
+    $offline = ($this->owner)()->recordOffline(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'respondent' => 'Jana Novakova', 'answered_on' => '2026-12-20',
+        'explanation' => 'Tax when the card is used, letter of 20 December.', 'evidence' => 'Letter 2026/41']);
+
+    expect(($this->refused)(fn () => ($this->owner)()->recordOffline(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'respondent' => 'Jana', 'answered_on' => '2027-01-01',
+        'explanation' => 'x']))->error)->toBe('invalid');
+
+    ($this->owner)()->accept(['answer' => $offline['answer'], 'reason' => 'Letter received']);
+    $answer = ($this->owner)()->preview(['id' => $id])['answers'][0];
+    $note = DB::table('afina_advice_notes')->where('subject', AFINA_Q_GIFT)->where('connection_id', $this->live->id())->orderByDesc('id')->first();
+
+    expect($answer['source'])->toBe('owner')->and($answer['actor'])->toBe('manager:' . AFINA_Q_OWNER)->and($answer['status'])->toBe('accepted')
+        ->and($note->state)->toBe('confirmed')->and($note->evidence)->toBe('Letter 2026/41')
+        ->and(($this->accountant)()->open(['id' => $id])['answers'])->toBe([]);
+});

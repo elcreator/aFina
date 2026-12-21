@@ -1,0 +1,823 @@
+<?php
+
+namespace Elcreator\aFina\Advice;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Guidance\SettingHelps;
+use Elcreator\aFina\Guidance\SettingId;
+use Elcreator\aFina\Security\SecretMask;
+use Elcreator\aFina\Settings\EffectiveDate;
+use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\SettingChanges;
+use Elcreator\aFina\Settings\SettingException;
+use Elcreator\aFina\Settings\SettingPreview;
+use Elcreator\aFina\Settings\SettingProposal;
+use Elcreator\aFina\Setup\SetupRole;
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * Open decisions of one connection put to one named accountant. The owner drafts the questions, previews exactly what
+ * the accountant will see and shares it with an expiry; the accountant, signed in to their own manager account, reads
+ * that snapshot and proposes answers. An answer changes nothing: a person who manages aFina reviews it, and a proposed
+ * value of a connection setting is applied only through the preview and token of {@see SettingChanges}.
+ *
+ * The scope of a request is read from its row, never from the caller: the connection, its environment, the questions
+ * and the revision. A request of another account, another connection or one that does not exist look the same.
+ * Requests, answers and events are evidence: answers and events are never changed.
+ */
+final class Questionnaires
+{
+    public const TABLE = 'afina_questionnaires';
+    public const ANSWERS = 'afina_questionnaire_answers';
+    public const EVENTS = 'afina_questionnaire_events';
+
+    public const DRAFT = 'draft';
+    public const SHARED = 'shared';
+    public const REVOKED = 'revoked';
+    /** Read from the expiry, never stored. */
+    public const EXPIRED = 'expired';
+
+    /** Who gave the answer: the recipient on their screen, or the owner who entered advice received offline. */
+    public const ACCOUNTANT = 'accountant';
+    public const OWNER = 'owner';
+
+    /** Where an answer stands. Only a submitted answer can be reviewed. */
+    public const SUBMITTED = 'submitted';
+    public const SUPERSEDED = 'superseded';
+    public const OUTDATED = 'outdated';
+    public const ACCEPTED = 'accepted';
+    public const APPLIED = 'applied';
+    public const REJECTED = 'rejected';
+
+    /** The longest a request stays open. */
+    public const MAX_DAYS = 90;
+
+    private const REVIEWS = [self::ACCEPTED, self::APPLIED, self::REJECTED];
+    private const MAX_VALUE_BYTES = 4000;
+
+    public function __construct(private Container $app, private ?string $connection = null)
+    {
+    }
+
+    public function installed(): bool
+    {
+        return Schema::connection($this->connection)->hasTable(self::TABLE);
+    }
+
+    /**
+     * Drafts a request. Nobody but the owner sees it until it is shared.
+     *
+     * @param list<string> $subjects setting ids of decisions the setup checks list as open for this connection
+     * @throws QuestionnaireException NOT_FOUND for an unknown connection or a question it does not have, INVALID
+     */
+    public function draft(string $connectionId, int $recipientUserId, string $recipientName, array $subjects, string $actor, ?string $effectiveOn = null, ?string $timeZone = null): string
+    {
+        $connection = $this->connectionOf($connectionId);
+
+        if ($recipientUserId <= 0) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Name the manager account of the accountant.');
+        }
+
+        if (!AdviceNotes::named($recipientName)) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Name the accountant, not only their role.');
+        }
+
+        $effective = $this->effective($effectiveOn, $timeZone);
+        $items = $this->items($connection, $subjects);
+        $now = Carbon::now()->utc();
+        $id = bin2hex(random_bytes(12));
+        $row = [
+            'public_id' => $id,
+            'connection_id' => $connection->id(),
+            'environment' => $connection->environment(),
+            'account_key' => $connection->accountKeyProvisional() ? '' : $connection->accountKey(),
+            'recipient_user_id' => $recipientUserId,
+            'recipient_name' => mb_substr(SecretMask::redact(trim($recipientName), 191), 0, 191),
+            'state' => self::DRAFT,
+            'revision' => 1,
+            'items' => json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            'items_hash' => self::hash($items, $effective),
+            'effective_on' => $effective?->date,
+            'time_zone' => $effective?->timeZone,
+            'created_by' => mb_substr($actor, 0, 64),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        $this->db()->transaction(function (DbConnection $db) use ($row, $actor) {
+            $pk = (int) $db->table(self::TABLE)->insertGetId($row);
+            $this->event($db, $pk, null, 'drafted', 1, $actor, null, ['questions' => array_column(json_decode($row['items'], true), 'subject')]);
+        });
+
+        return $id;
+    }
+
+    /**
+     * Changes the questions of a request. A shared one goes back to a draft with a new revision: the accountant can
+     * neither read nor answer it until the owner previews and shares it again, and answers to questions that changed
+     * are outdated.
+     *
+     * @param list<string> $subjects
+     * @return int the revision
+     */
+    public function edit(string $id, array $subjects, string $actor, ?string $reason = null, ?string $effectiveOn = null, ?string $timeZone = null): int
+    {
+        $row = $this->row($id);
+
+        if ($row->state === self::REVOKED) {
+            throw new QuestionnaireException(QuestionnaireException::CLOSED, 'The request was revoked: draft a new one.');
+        }
+
+        $connection = $this->liveConnection($row) ?? throw new QuestionnaireException(QuestionnaireException::CLOSED, 'The connection of this request is gone or is another one now.');
+        $effective = $this->effective($effectiveOn, $timeZone);
+        $items = $this->items($connection, $subjects);
+        $hash = self::hash($items, $effective);
+
+        if (hash_equals((string) $row->items_hash, $hash)) {
+            return (int) $row->revision;
+        }
+
+        $revision = (int) $row->revision + 1;
+
+        $this->db()->transaction(function (DbConnection $db) use ($row, $items, $hash, $effective, $revision, $actor, $reason) {
+            $updated = $db->table(self::TABLE)->where('id', $row->id)->where('revision', $row->revision)->update([
+                'state' => self::DRAFT, 'revision' => $revision, 'items' => json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'items_hash' => $hash,
+                'effective_on' => $effective?->date, 'time_zone' => $effective?->timeZone, 'updated_at' => Carbon::now()->utc(),
+            ]);
+
+            if ($updated !== 1) {
+                throw new QuestionnaireException(QuestionnaireException::STALE, 'Somebody changed the request meanwhile: read it again.');
+            }
+
+            $this->event($db, (int) $row->id, null, 'edited', $revision, $actor, $this->reason($reason), ['questions' => array_column($items, 'subject')]);
+            $current = array_column($items, 'hash', 'subject');
+
+            foreach ($this->answerRows((int) $row->id) as $answer) {
+                if (($current[$answer->subject] ?? null) !== $answer->item_hash && $this->reviewOf((int) $answer->id) === null && !$this->hasEvent((int) $answer->id, 'outdated')) {
+                    $this->event($db, (int) $row->id, (int) $answer->id, 'outdated', $revision, $actor, 'The owner changed the question.');
+                }
+            }
+        });
+
+        return $revision;
+    }
+
+    /**
+     * What the owner shares, as the accountant will see it, with the hash that share() takes.
+     *
+     * @return array<string, mixed>
+     */
+    public function preview(string $id): array
+    {
+        $row = $this->row($id);
+
+        return $this->view($row) + ['hash' => (string) $row->items_hash, 'state' => $this->state($row), 'connection_id' => (string) $row->connection_id,
+            'environment' => (string) $row->environment, 'recipient_user_id' => (int) $row->recipient_user_id, 'recipient' => (string) $row->recipient_name];
+    }
+
+    /**
+     * Shares exactly the previewed draft with its recipient until the end of a day (UTC), and records for each
+     * question that it was put to the accountant.
+     *
+     * @throws QuestionnaireException STALE when the draft or what it shows changed since the preview
+     */
+    public function share(string $id, string $hash, string $expiresOn, string $actor): void
+    {
+        $row = $this->row($id);
+
+        if ($row->state !== self::DRAFT) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, $row->state === self::SHARED ? 'The request is shared already.' : 'The request was revoked: draft a new one.');
+        }
+
+        $connection = $this->liveConnection($row) ?? throw new QuestionnaireException(QuestionnaireException::CLOSED, 'The connection of this request is gone or is another one now.');
+        $items = json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR);
+        $effective = $row->effective_on === null ? null : EffectiveDate::on((string) $row->effective_on, (string) $row->time_zone);
+
+        // What the owner previewed must be what is shared, and must still be what the setup checks and settings say.
+        if (!hash_equals((string) $row->items_hash, $hash) || self::hash($this->items($connection, array_column($items, 'subject')), $effective) !== $hash) {
+            throw new QuestionnaireException(QuestionnaireException::STALE, 'The questions or what they show changed since the preview: preview them again.');
+        }
+
+        $today = Carbon::now()->utc();
+
+        if (!DocumentDates::date($expiresOn) || $expiresOn < $today->format('Y-m-d') || $expiresOn > $today->copy()->addDays(self::MAX_DAYS)->format('Y-m-d')) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'The request ends on a day (Y-m-d) from today to ' . self::MAX_DAYS . ' days ahead.');
+        }
+
+        $this->db()->transaction(function (DbConnection $db) use ($row, $expiresOn, $actor, $today) {
+            $updated = $db->table(self::TABLE)->where('id', $row->id)->where('revision', $row->revision)->where('state', self::DRAFT)
+                ->update(['state' => self::SHARED, 'expires_at' => Carbon::parse($expiresOn . ' 23:59:59.999', 'UTC'), 'shared_at' => $today, 'updated_at' => $today]);
+
+            if ($updated !== 1) {
+                throw new QuestionnaireException(QuestionnaireException::STALE, 'Somebody changed the request meanwhile: read it again.');
+            }
+
+            $this->event($db, (int) $row->id, null, 'shared', (int) $row->revision, $actor, null, ['expires_on' => $expiresOn]);
+        });
+
+        $notes = $this->app->make(AdviceNotes::class);
+
+        foreach ($items as $item) {
+            $notes->record($item['subject'], (string) $row->connection_id, AdviceNotes::ASKED, $actor, adviser: (string) $row->recipient_name, role: (string) $item['role'],
+                topic: (string) $item['topic']);
+        }
+    }
+
+    /** Ends the access of the recipient at once. Answers received before stay for review. */
+    public function revoke(string $id, string $actor, string $reason): void
+    {
+        $row = $this->row($id);
+        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the request is revoked.');
+
+        if ($row->state === self::REVOKED) {
+            return;
+        }
+
+        $this->db()->transaction(function (DbConnection $db) use ($row, $actor, $reason) {
+            $db->table(self::TABLE)->where('id', $row->id)->update(['state' => self::REVOKED, 'updated_at' => Carbon::now()->utc()]);
+            $this->event($db, (int) $row->id, null, 'revoked', (int) $row->revision, $actor, $reason);
+        });
+    }
+
+    /**
+     * The shared questions for review away from the site, as the accountant sees them. Only what the owner shared.
+     *
+     * @return array<string, mixed>
+     */
+    public function export(string $id, string $actor): array
+    {
+        $row = $this->row($id);
+
+        if ($row->state !== self::SHARED) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Only a shared request is exported: preview and share it first.');
+        }
+
+        $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, null, 'exported', (int) $row->revision, $actor));
+
+        return $this->view($row);
+    }
+
+    /**
+     * The request as its recipient reads it.
+     *
+     * @return array<string, mixed>
+     * @throws QuestionnaireException NOT_FOUND for anybody but the recipient, CLOSED when it cannot be answered now
+     */
+    public function open(string $id, int $userId): array
+    {
+        $row = $this->forRecipient($id, $userId);
+        $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, null, 'opened', (int) $row->revision, 'manager:' . $userId));
+        $mine = [];
+
+        foreach ($this->answers($id) as $answer) {
+            if ($answer['source'] === self::ACCOUNTANT && $answer['revision'] === (int) $row->revision) {
+                $mine[$answer['subject']] = ['answer' => $answer['id'], 'status' => $answer['status'], 'explanation' => $answer['explanation'],
+                    'proposed' => $answer['proposed'], 'answered_on' => $answer['answered_on']];
+            }
+        }
+
+        return $this->view($row) + ['answers' => $mine];
+    }
+
+    /**
+     * The recipient's answer to one question of the revision they read. It changes no setting and no advice record.
+     *
+     * @param bool $proposes whether a value is proposed; $value is that value
+     * @return array{answer: int, duplicate: bool}
+     * @throws QuestionnaireException NOT_FOUND, CLOSED, STALE for another revision, OUTDATED, INVALID
+     */
+    public function answer(string $id, int $userId, int $revision, string $subject, string $explanation, bool $proposes = false, mixed $value = null): array
+    {
+        $row = $this->forRecipient($id, $userId);
+
+        return $this->store($row, $revision, $subject, self::ACCOUNTANT, $userId, (string) $row->recipient_name, Carbon::now()->utc()->format('Y-m-d'), $explanation,
+            $proposes, $value, null, 'manager:' . $userId);
+    }
+
+    /**
+     * Advice the owner received away from the site (by mail, on paper), entered against a shared question. It is told
+     * apart from an answer of the recipient everywhere.
+     *
+     * @return array{answer: int, duplicate: bool}
+     */
+    public function recordOffline(string $id, string $actor, int $revision, string $subject, string $respondent, string $answeredOn, string $explanation, bool $proposes = false,
+        mixed $value = null, ?string $evidence = null): array
+    {
+        $row = $this->row($id);
+
+        if ($row->shared_at === null) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Share or export the questions before recording advice on them.');
+        }
+
+        if (trim($respondent) === '') {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say who gave the advice.');
+        }
+
+        if (!DocumentDates::date($answeredOn) || $answeredOn > Carbon::now()->utc()->format('Y-m-d')) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Give the day the advice was given (Y-m-d), not in the future.');
+        }
+
+        $evidence = $evidence === null || trim($evidence) === '' ? null : mb_substr(SecretMask::redact(trim($evidence), 500), 0, 500);
+
+        return $this->store($row, $revision, $subject, self::OWNER, null, mb_substr(SecretMask::redact(trim($respondent), 191), 0, 191), $answeredOn, $explanation, $proposes,
+            $value, $evidence, $actor);
+    }
+
+    /**
+     * Every answer of a request with where it stands, the newest first. For those who manage aFina.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function answers(string $id): array
+    {
+        $row = $this->row($id);
+        $items = array_column(json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR), null, 'subject');
+        $connection = $this->liveConnection($row);
+        $newest = [];
+        $out = [];
+
+        foreach ($this->answerRows((int) $row->id) as $answer) {
+            $status = $this->status($answer, $items, $connection, $newest);
+            $newest[$answer->subject] ??= true;
+            $out[] = [
+                'id' => (int) $answer->id,
+                'subject' => (string) $answer->subject,
+                'revision' => (int) $answer->revision,
+                'source' => (string) $answer->source,
+                'respondent' => (string) $answer->respondent,
+                'answered_on' => (string) $answer->answered_on,
+                'explanation' => (string) $answer->explanation,
+                'proposes' => $answer->proposed !== null,
+                'proposed' => $answer->proposed === null ? null : json_decode((string) $answer->proposed, true)['value'] ?? null,
+                'evidence' => $answer->evidence === null ? null : (string) $answer->evidence,
+                'actor' => (string) $answer->actor,
+                'status' => $status,
+                'review' => $this->reviewOf((int) $answer->id),
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return list<array<string, mixed>> what happened to a request, the oldest first */
+    public function events(string $id): array
+    {
+        $row = $this->row($id);
+
+        return array_map(static fn (object $e) => [
+            'event' => (string) $e->event, 'answer' => $e->answer_id === null ? null : (int) $e->answer_id, 'revision' => (int) $e->revision, 'actor' => (string) $e->actor,
+            'reason' => $e->reason === null ? null : (string) $e->reason, 'data' => $e->data === null ? [] : json_decode((string) $e->data, true), 'at' => (string) $e->created_at,
+        ], $this->db()->table(self::EVENTS)->where('questionnaire_id', $row->id)->orderBy('id')->get()->all());
+    }
+
+    /**
+     * The settings preview of applying an answer: null when the answer proposes no value, or the question is no
+     * stored setting of the connection. Writes nothing.
+     */
+    public function previewAnswer(int $answerId): ?SettingPreview
+    {
+        [$row, $answer] = $this->answerOf($answerId);
+        $proposal = $this->proposal($row, $answer);
+
+        return $proposal === null ? null : $this->app->make(SettingChanges::class)->preview([$proposal], $this->effectiveOf($row));
+    }
+
+    /**
+     * Accepts an answer after review. With the token of {@see previewAnswer()} the proposed value is applied through
+     * the settings history with the reason; without it the advice is recorded and no setting changes. Either way the
+     * decision is recorded as advised in the advice notes.
+     *
+     * @return array{status: string, change: ?int}
+     * @throws QuestionnaireException OUTDATED, INVALID; SettingException from the settings history, nothing recorded then
+     */
+    public function accept(int $answerId, string $actor, string $reason, ?string $token = null): array
+    {
+        [$row, $answer] = $this->reviewable($answerId, $actor);
+        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is accepted.');
+        $change = null;
+
+        if ($token !== null) {
+            $proposal = $this->proposal($row, $answer) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'This answer proposes no value of a setting to apply.');
+            $change = $this->app->make(SettingChanges::class)->apply([$proposal], $token, $actor, 'Advice ' . $row->public_id . '#' . $answer->id . ': ' . $reason,
+                $this->effectiveOf($row))->id;
+        }
+
+        $status = $change === null ? self::ACCEPTED : self::APPLIED;
+        $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $row->revision, $actor, $reason,
+            $change === null ? [] : ['change' => $change]));
+
+        $item = array_column(json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR), null, 'subject')[$answer->subject];
+        $board = $this->board();
+        $this->app->make(AdviceNotes::class)->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
+            (string) $answer->respondent, (string) $answer->explanation,
+            $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
+            role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $board->fingerprint((string) $answer->subject, (string) $row->connection_id));
+
+        return ['status' => $status, 'change' => $change];
+    }
+
+    /** Turns an answer down. The question stays open. */
+    public function reject(int $answerId, string $actor, string $reason): void
+    {
+        [$row, $answer] = $this->reviewable($answerId, $actor);
+        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is turned down.');
+        $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, (int) $answer->id, self::REJECTED, (int) $row->revision, $actor, $reason));
+    }
+
+    /** @return list<array<string, mixed>> the requests, the newest first, without their questions */
+    public function list(?string $connectionId = null): array
+    {
+        if (!$this->installed()) {
+            return [];
+        }
+
+        $q = $this->db()->table(self::TABLE)->orderByDesc('id')->limit(200);
+
+        if ($connectionId !== null) {
+            $q->where('connection_id', $connectionId);
+        }
+
+        return array_map(fn (object $row) => ['id' => (string) $row->public_id, 'connection_id' => (string) $row->connection_id, 'environment' => (string) $row->environment,
+            'recipient_user_id' => (int) $row->recipient_user_id, 'recipient' => (string) $row->recipient_name, 'state' => $this->state($row), 'revision' => (int) $row->revision,
+            'questions' => count(json_decode((string) $row->items, true) ?: []), 'expires_at' => $row->expires_at === null ? null : (string) $row->expires_at], $q->get()->all());
+    }
+
+    /** The recipient of a request, for the screen that checks the signed-in account. Null for none. */
+    public function recipientOf(string $id): ?int
+    {
+        $row = $this->installed() && preg_match('/^[a-f0-9]{24}$/D', $id) === 1 ? $this->db()->table(self::TABLE)->where('public_id', $id)->first() : null;
+
+        return $row === null ? null : (int) $row->recipient_user_id;
+    }
+
+    /** @return array{answer: int, duplicate: bool} */
+    private function store(object $row, int $revision, string $subject, string $source, ?int $userId, string $respondent, string $answeredOn, string $explanation, bool $proposes,
+        mixed $value, ?string $evidence, string $actor): array
+    {
+        if ($revision !== (int) $row->revision) {
+            throw new QuestionnaireException(QuestionnaireException::STALE, 'The owner changed the questions since you read them: read them again.');
+        }
+
+        $items = array_column(json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR), null, 'subject');
+        $item = $items[$subject] ?? throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'This request has no such question.');
+        $connection = $this->liveConnection($row) ?? throw new QuestionnaireException(QuestionnaireException::CLOSED, 'The connection of this request is gone or is another one now.');
+
+        if (!hash_equals((string) $item['pin'], $this->pin($subject, $connection) ?? '')) {
+            throw new QuestionnaireException(QuestionnaireException::OUTDATED, 'The setting or the question changed since it was asked: the owner has to ask again.');
+        }
+
+        $explanation = mb_substr(SecretMask::redact(trim($explanation), 2000), 0, 2000);
+
+        if ($explanation === '') {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Explain the answer.');
+        }
+
+        $proposed = null;
+
+        if ($proposes) {
+            if ($item['choices'] !== [] && !array_key_exists(is_bool($value) ? (int) $value : (is_scalar($value) ? (string) $value : ''), $item['choices'])) {
+                throw new QuestionnaireException(QuestionnaireException::INVALID, 'Choose one of the values the question offers.');
+            }
+
+            $proposed = json_encode(['value' => $value], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+
+            if ($proposed === false || strlen($proposed) > self::MAX_VALUE_BYTES) {
+                throw new QuestionnaireException(QuestionnaireException::INVALID, 'The proposed value is too long or cannot be stored.');
+            }
+        }
+
+        $answer = [
+            'questionnaire_id' => (int) $row->id, 'revision' => $revision, 'subject' => $subject, 'item_hash' => (string) $item['hash'], 'source' => $source,
+            'respondent_user_id' => $userId, 'respondent' => $respondent, 'answered_on' => $answeredOn, 'explanation' => $explanation, 'proposed' => $proposed,
+            'evidence' => $evidence, 'actor' => mb_substr($actor, 0, 64),
+        ];
+        $answer['submission_key'] = hash('sha256', json_encode(array_values($answer), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+
+        if (($done = $this->db()->table(self::ANSWERS)->where('submission_key', $answer['submission_key'])->value('id')) !== null) {
+            return ['answer' => (int) $done, 'duplicate' => true];
+        }
+
+        try {
+            $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject) {
+                $answerId = (int) $db->table(self::ANSWERS)->insertGetId($answer + ['created_at' => Carbon::now()->utc()]);
+                $this->event($db, (int) $row->id, $answerId, 'answered', $revision, $actor, null, ['source' => $source, 'subject' => $subject]);
+
+                return $answerId;
+            });
+        } catch (UniqueConstraintViolationException) {
+            return ['answer' => (int) $this->db()->table(self::ANSWERS)->where('submission_key', $answer['submission_key'])->value('id'), 'duplicate' => true];
+        }
+
+        return ['answer' => $answerId, 'duplicate' => false];
+    }
+
+    /** @return array{0: object, 1: object} the request and an answer that can be reviewed now */
+    private function reviewable(int $answerId, string $actor): array
+    {
+        [$row, $answer] = $this->answerOf($answerId);
+        $status = null;
+
+        foreach ($this->answers((string) $row->public_id) as $a) {
+            $status = $a['id'] === $answerId ? $a['status'] : $status;
+        }
+
+        if ($status === self::OUTDATED) {
+            if (!$this->hasEvent($answerId, 'outdated')) {
+                $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, $answerId, 'outdated', (int) $row->revision, $actor,
+                    'The setting or the question changed since it was answered.'));
+            }
+
+            throw new QuestionnaireException(QuestionnaireException::OUTDATED, 'The setting or the question changed since it was answered: the answer no longer fits.');
+        }
+
+        if ($status !== self::SUBMITTED) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, $status === self::SUPERSEDED ? 'A newer answer to this question replaces this one.' : 'This answer was reviewed already.');
+        }
+
+        return [$row, $answer];
+    }
+
+    /** @return array{0: object, 1: object} */
+    private function answerOf(int $answerId): array
+    {
+        $answer = $this->installed() ? $this->db()->table(self::ANSWERS)->where('id', $answerId)->first() : null;
+        $row = $answer === null ? null : $this->db()->table(self::TABLE)->where('id', $answer->questionnaire_id)->first();
+
+        if ($answer === null || $row === null) {
+            throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such answer.');
+        }
+
+        return [$row, $answer];
+    }
+
+    /**
+     * Where an answer stands. A review is final; otherwise an answer to a question that changed, or to a setting whose
+     * value moved, is outdated, and an older answer to the same question is superseded.
+     *
+     * @param array<string, array<string, mixed>> $items of the current revision, by subject
+     * @param array<string, true> $newest subjects with a newer answer that counts
+     */
+    private function status(object $answer, array $items, ?Connection $connection, array $newest): string
+    {
+        if (($review = $this->reviewOf((int) $answer->id)) !== null) {
+            return $review['status'];
+        }
+
+        $item = $items[$answer->subject] ?? null;
+
+        if ($item === null || $item['hash'] !== $answer->item_hash || $connection === null || !hash_equals((string) $item['pin'], $this->pin((string) $answer->subject, $connection) ?? '')) {
+            return self::OUTDATED;
+        }
+
+        return isset($newest[$answer->subject]) ? self::SUPERSEDED : self::SUBMITTED;
+    }
+
+    /** @return ?array{status: string, actor: string, reason: ?string, change: ?int, at: string} */
+    private function reviewOf(int $answerId): ?array
+    {
+        $e = $this->db()->table(self::EVENTS)->where('answer_id', $answerId)->whereIn('event', self::REVIEWS)->orderBy('id')->first();
+
+        return $e === null ? null : ['status' => (string) $e->event, 'actor' => (string) $e->actor, 'reason' => $e->reason === null ? null : (string) $e->reason,
+            'change' => $e->data === null ? null : (json_decode((string) $e->data, true)['change'] ?? null), 'at' => (string) $e->created_at];
+    }
+
+    private function hasEvent(int $answerId, string $event): bool
+    {
+        return $this->db()->table(self::EVENTS)->where('answer_id', $answerId)->where('event', $event)->exists();
+    }
+
+    /** @return list<object> the newest first */
+    private function answerRows(int $pk): array
+    {
+        return $this->db()->table(self::ANSWERS)->where('questionnaire_id', $pk)->orderByDesc('id')->get()->all();
+    }
+
+    /** The proposal that gives a connection field the answered value; null when there is none to apply. */
+    private function proposal(object $row, object $answer): ?SettingProposal
+    {
+        $id = SettingId::parse((string) $answer->subject);
+        $connection = $this->liveConnection($row);
+
+        if ($answer->proposed === null || $id->kind !== SettingId::CONNECTION || $connection === null) {
+            return null;
+        }
+
+        $config = $connection->config();
+        Arr::set($config, $id->key, json_decode((string) $answer->proposed, true)['value'] ?? null);
+
+        return new SettingProposal(ConnectionSettingKind::key($connection), $config);
+    }
+
+    /**
+     * The request for its recipient, open now. Anybody else is told it does not exist.
+     */
+    private function forRecipient(string $id, int $userId): object
+    {
+        $row = $this->installed() && preg_match('/^[a-f0-9]{24}$/D', $id) === 1 ? $this->db()->table(self::TABLE)->where('public_id', $id)->first() : null;
+
+        if ($row === null || $userId <= 0 || (int) $row->recipient_user_id !== $userId) {
+            throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such request.');
+        }
+
+        $message = match ($this->state($row)) {
+            self::DRAFT => $row->shared_at === null ? null : 'The owner is changing these questions. They will share them again.',
+            self::REVOKED => 'The owner revoked this request.',
+            self::EXPIRED => 'This request has expired.',
+            default => $this->liveConnection($row) === null ? 'This request no longer applies.' : '',
+        };
+
+        if ($message === null) {
+            throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such request.');
+        }
+
+        if ($message !== '') {
+            throw new QuestionnaireException(QuestionnaireException::CLOSED, $message);
+        }
+
+        return $row;
+    }
+
+    private function row(string $id): object
+    {
+        $row = $this->installed() && preg_match('/^[a-f0-9]{24}$/D', $id) === 1 ? $this->db()->table(self::TABLE)->where('public_id', $id)->first() : null;
+
+        return $row ?? throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such request.');
+    }
+
+    private function state(object $row): string
+    {
+        return $row->state === self::SHARED && $row->expires_at !== null && Carbon::now()->utc()->greaterThan(Carbon::parse((string) $row->expires_at, 'UTC'))
+            ? self::EXPIRED : (string) $row->state;
+    }
+
+    /** @return array<string, mixed> what the recipient sees: the questions as shared, no ids of anything else */
+    private function view(object $row): array
+    {
+        $items = json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR);
+
+        return [
+            'id' => (string) $row->public_id,
+            'revision' => (int) $row->revision,
+            'effective' => $row->effective_on === null ? null : ['date' => (string) $row->effective_on, 'time_zone' => (string) $row->time_zone],
+            'expires_at' => $row->expires_at === null ? null : (string) $row->expires_at,
+            'questions' => array_map(static fn (array $item) => array_diff_key($item, ['pin' => 0, 'hash' => 0]), $items),
+        ];
+    }
+
+    /**
+     * The questions as they read now: only decisions the setup checks list as open for this connection, with their
+     * help, the choices and examples, and the current value of a connection field with secrets masked.
+     *
+     * @param list<string> $subjects
+     * @return list<array<string, mixed>>
+     */
+    private function items(Connection $connection, array $subjects): array
+    {
+        $subjects = array_values(array_unique(array_map('strval', $subjects)));
+        sort($subjects);
+
+        if ($subjects === []) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Choose at least one question.');
+        }
+
+        $questions = $this->board()->questions();
+        $helps = $this->app->make(SettingHelps::class);
+        $items = [];
+
+        foreach ($subjects as $subject) {
+            $question = $questions[AdviceNotes::key($subject, $connection->id())] ?? null;
+
+            // Only open decisions of this very connection: no other setting, connection or business.
+            if ($question === null) {
+                throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, "{$subject} is no open question of this connection.");
+            }
+
+            $help = $helps->find($subject)?->toArray() ?? [];
+            $id = SettingId::parse($subject);
+            $item = [
+                'subject' => $subject,
+                'role' => $question['role'] instanceof SetupRole ? $question['role']->value : (string) $question['role'],
+                'topic' => (string) $question['topic'],
+                'params' => array_map('strval', $question['params']),
+                'label' => $helps->label($subject),
+                'help' => array_diff_key($help, ['related' => 0, 'choices' => 0]),
+                'choices' => $help['choices'] ?? [],
+                'current' => $id->kind === SettingId::CONNECTION ? self::masked($id->key, Arr::get($connection->config(), $id->key)) : null,
+                'pin' => $this->pin($subject, $connection) ?? '',
+            ];
+            $item['hash'] = hash('sha256', json_encode($item, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+            $items[] = $item;
+        }
+
+        return $items;
+    }
+
+    /**
+     * What shows that the question still reads as it did: the fingerprint of a connection field, otherwise the
+     * question as the setup checks list it. Null when it is no longer listed or cannot be read.
+     */
+    private function pin(string $subject, Connection $connection): ?string
+    {
+        $board = $this->board();
+
+        if (($fingerprint = $board->fingerprint($subject, $connection->id())) !== null) {
+            return $fingerprint;
+        }
+
+        $question = $board->questions()[AdviceNotes::key($subject, $connection->id())] ?? null;
+
+        return $question === null ? null : hash('sha256', json_encode([$subject, $question['topic'], $question['params']], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    private static function masked(string $field, mixed $value): mixed
+    {
+        return match (true) {
+            SecretMask::isSecretName((string) preg_replace('/^.*\./', '', $field)) => $value === null || $value === '' ? '' : SecretMask::MASK,
+            is_array($value) => SecretMask::tree($value, [], 300),
+            is_string($value) => SecretMask::redact($value, 300),
+            default => $value,
+        };
+    }
+
+    /** @param list<array<string, mixed>> $items */
+    private static function hash(array $items, ?EffectiveDate $effective): string
+    {
+        return hash('sha256', json_encode([array_column($items, 'hash'), $effective?->date, $effective?->timeZone], JSON_THROW_ON_ERROR));
+    }
+
+    /** The connection of a request while it is the one drafted for: the same environment and business. */
+    private function liveConnection(object $row): ?Connection
+    {
+        try {
+            $connection = $this->app->make(ConnectionRepository::class)->get((string) $row->connection_id);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $account = $connection->accountKeyProvisional() ? '' : $connection->accountKey();
+
+        return $connection->environment() !== $row->environment || ($row->account_key !== '' && $account !== $row->account_key) ? null : $connection;
+    }
+
+    private function connectionOf(string $connectionId): Connection
+    {
+        try {
+            return $this->app->make(ConnectionRepository::class)->get($connectionId);
+        } catch (\Throwable) {
+            throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such connection.');
+        }
+    }
+
+    private function effective(?string $date, ?string $timeZone): ?EffectiveDate
+    {
+        if (($date ?? '') === '') {
+            return null;
+        }
+
+        try {
+            return EffectiveDate::on((string) $date, (string) $timeZone);
+        } catch (SettingException $e) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, $e->getMessage());
+        }
+    }
+
+    /** The planned date of the request while it lies ahead; a date that has begun means at once. */
+    private function effectiveOf(object $row): ?EffectiveDate
+    {
+        $effective = $row->effective_on === null ? null : EffectiveDate::on((string) $row->effective_on, (string) $row->time_zone);
+
+        return $effective !== null && $effective->at > new \DateTimeImmutable(Carbon::now()->utc()->format('Y-m-d H:i:s.u'), new \DateTimeZone('UTC')) ? $effective : null;
+    }
+
+    private function reason(?string $reason): ?string
+    {
+        $reason = $reason === null ? '' : trim($reason);
+
+        return $reason === '' ? null : mb_substr(SecretMask::redact($reason, 500), 0, 500);
+    }
+
+    /** @param array<string, mixed> $data */
+    private function event(DbConnection $db, int $pk, ?int $answerId, string $event, int $revision, string $actor, ?string $reason = null, array $data = []): void
+    {
+        $db->table(self::EVENTS)->insert(['questionnaire_id' => $pk, 'answer_id' => $answerId, 'event' => $event, 'revision' => $revision, 'actor' => mb_substr($actor, 0, 64),
+            'reason' => $reason, 'data' => $data === [] ? null : json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'created_at' => Carbon::now()->utc()]);
+    }
+
+    private function board(): AdviceBoard
+    {
+        return $this->app->bound(AdviceBoard::class) ? $this->app->make(AdviceBoard::class) : new AdviceBoard($this->app);
+    }
+
+    private function db(): DbConnection
+    {
+        return DB::connection($this->connection);
+    }
+}
