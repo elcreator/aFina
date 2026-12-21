@@ -170,6 +170,13 @@ final class CorrectionLedger
             [$lines, $net] = $this->effect($c, $before, $document, $original);
             $this->assertMatches($c, $lines, $net, $document, $original);
             $closes = $c->relation !== Correction::CORRECTS;
+
+            if ($closes && $c->lines !== []) {
+                // Lines given for a cancellation or replacement fit what is left, before closing sets the rest to zero.
+                $open = $this->queries->state($db, $original, $records, [$lines, $net, false], $c);
+                $open['total'] === null || self::check($before, $open, $lines, $net, false);
+            }
+
             self::check($before, $this->queries->state($db, $original, $records, [$lines, $net, $closes], $c), $lines, $net, $closes);
 
             $now = self::now();
@@ -233,14 +240,17 @@ final class CorrectionLedger
      */
     private function effect(Correction $c, array $before, ?object $document, object $original): array
     {
+        if ($c->relation !== Correction::CORRECTS && $before['closed']) {
+            throw new CorrectionException('exceeds_correctable', "Document {$c->originalId} is already cancelled or replaced.");
+        }
+
         if ($c->lines !== []) {
             return [$c->lines, $c->netMinor()];
         }
 
         if ($c->relation !== Correction::CORRECTS) {
-            if ($before['closed'] || $before['total'] === null) {
-                throw $before['closed'] ? new CorrectionException('exceeds_correctable', "Document {$c->originalId} is already cancelled or replaced.")
-                    : new CorrectionException('remaining_unknown', "What is left of document {$c->originalId} is not known; name the lines.");
+            if ($before['total'] === null) {
+                throw new CorrectionException('remaining_unknown', "What is left of document {$c->originalId} is not known; name the lines.");
             }
 
             $lines = array_values(array_map(static fn (array $b) => new CorrectionLine($b['rate'], -$b['base_minor'], -$b['vat_minor'], $b['category']),

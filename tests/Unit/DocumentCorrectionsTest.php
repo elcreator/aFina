@@ -349,6 +349,19 @@ it('cancels everything left, and nothing more', function () {
         ->toBe('exceeds_correctable');
 });
 
+it('checks the lines given for a cancellation against what is left, and closes a document once', function () {
+    $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460));
+    $cancel = fn (string $key, int $base, int $vat, string $relation = Correction::CANCELS): Correction => new Correction($this->invoice, 'efaktura', $key, 'EUR', [new CorrectionLine('23', -$base, -$vat, 'S')], relation: $relation);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-st-1', 8001, 1840))))->toBe('exceeds_correctable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-rp-1', 8000, 1841, Correction::REPLACES))))->toBe('exceeds_correctable')
+        ->and($this->ledger->record($cancel('ef-st-2', 8000, 1840))->netMinor)->toBe(-9840)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-st-3', 1, 0))))->toBe('exceeds_correctable')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record($cancel('ef-rp-2', 1, 0, Correction::REPLACES))))->toBe('exceeds_correctable')
+        ->and($this->ledger->record($cancel('ef-st-2', 8000, 1840))->netMinor)->toBe(-9840)
+        ->and(($this->position)()->remainingMinor)->toBe(0);
+});
+
 it('checks each line whose original amounts the issuer told', function () {
     $line = static fn (int $base, int $vat, ?int $original = 4000): CorrectionLine => new CorrectionLine('23', -$base, -$vat, 'S', 'line-2', $original, $original === null ? null : $original * 23 / 100);
     $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [$line(3000, 690)]));
