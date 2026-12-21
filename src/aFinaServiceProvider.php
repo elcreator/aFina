@@ -120,6 +120,12 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Guidance\SettingHelps::class);
+        $this->app->singleton(Guidance\GuidanceLibrary::class, static function () {
+            $library = new Guidance\GuidanceLibrary();
+            $library->register(Guidance\KernelGuidance::PACKAGE, Guidance\KernelGuidance::records(...));
+
+            return $library;
+        });
         $this->app->singleton(Review\ReviewSources::class);
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Fx\FxReviews::KEY) === null
             ? $sources->add(new Fx\FxReviews($app->make(Fx\FxRegistry::class), $app->make(Fx\FxQueries::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
@@ -331,6 +337,9 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
             $app->make(Fx\FxQueries::class),
         ));
+        $this->app->singleton(ServicePeriods\ServicePeriodQueries::class);
+        $this->app->singleton(ServicePeriods\ServicePeriodRegistry::class, static fn ($app) => new ServicePeriods\ServicePeriodRegistry(
+            $app->make(ServicePeriods\ServicePeriodQueries::class)));
         $this->app->singleton(IssuerRegistry::class);
         $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
             static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
@@ -461,7 +470,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([DeliverCommand::class, JobsDrainCommand::class, SubjectFindCommand::class, SubjectExportCommand::class, SubjectEraseCommand::class, SubjectReviewCommand::class,
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
-            DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class,
+            DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
             Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
             Console\SettingsActivateCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');

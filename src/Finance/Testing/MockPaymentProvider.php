@@ -68,7 +68,7 @@ use Elcreator\aFina\Operations\Recovery;
  * changePriceWhenPaid() leaves the price until payUpdateInvoice(). Notifications `subscription.updated` (data:
  * subscription_id, status, plan, price, period_start, period_end, cancel_at_period_end, canceled_at, pending_price,
  * pending_at, update_price, update_invoice, trial_end, customer, local_ref, occurred_at), `invoice.paid` (the payment members plus invoice_id, subscription_id, billing_reason, period_start,
- * period_end, plan, price, local_ref) and `invoice.payment_failed` (payment_id, invoice_id, subscription_id,
+ * period_end, plan, price, local_ref, service_periods) and `invoice.payment_failed` (payment_id, invoice_id, subscription_id,
  * attempt, next_attempt_at, failure_code, occurred_at) report subscription state and invoices.
  */
 final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaymentProvider, RecoversCreate, Refundable, ExpiresCheckout, ChangesPriceWhenPaid,
@@ -464,6 +464,7 @@ final class MockPaymentProvider implements PaymentProviderInterface, WebhookPaym
             $text('local_ref'),
             (int) ($data['attempt'] ?? 1),
             $text('next_attempt_at'),
+            isset($data['service_periods']) ? array_map(\Elcreator\aFina\ServicePeriods\ServicePeriod::fromArray(...), $data['service_periods']) : null,
         ) : null;
 
         $kind = match ($notification->eventType) {

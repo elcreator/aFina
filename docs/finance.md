@@ -42,8 +42,13 @@ provider, and recording verified captures and refunds. Authorize/void and deposi
   payer's complete address; nothing is stored in the payment tables and the provider is not called. The address is
   `PaymentInitiation::$billingAddress`, or else the order snapshot's `billingAddress`. An order of a source without an order
   provider has no address unless the caller passes it. A payment that is already open goes on, and its capture, refunds and
-  notifications never ask for an address. A payment without an order is not
-  checked, and neither is a subscription opened with `RecurringPayments::checkout()`: ask for the address before you call it.
+  notifications never ask for an address. A payment without an order is not checked.
+- **The address of a subscriber.** `RecurringPayments::checkout()` takes the payer's `PostalAddress` as its last argument and
+  hands it to the provider as `SubscriptionCheckoutRequest::$billingAddress`. Once the address rule is on, an incomplete one
+  is refused with the same `AddressRequiredException` before anything is stored or sent. Without the argument nothing is
+  checked, so ask for the address before you call it. Like the payer's contact it is not part of the operation, the
+  metadata, `toArray()` or any event, and dumps hide it: the same key with another address, also an
+  incomplete one, returns the first checkout.
 
 ## Webhook receipts
 
@@ -508,7 +513,8 @@ belong to a subscriptions package.
   existing payment has, uses that payment when it carries no order and pays no other invoice, and is quarantined the
   same way otherwise; when that payment's captures are announced already, the invoice takes no order. An invoice
   payment reported under another remote id is quarantined (`remote_payment_mismatch`). `SubscriptionInvoicePaid`
-  is published once per invoice.
+  is published once per invoice. Where the provider states them, it carries the service intervals of the invoice lines
+  as `service_periods` ([Service periods](service-periods.md)).
   A failed attempt (`FactKind::FAILURE` with the invoice) publishes
   `SubscriptionInvoiceFailed` once per attempt number, in whatever order attempts arrive, and touches no payment.
 - **One order per period.** The capture's `PaymentCaptured` is held until the invoice is allocated to the order of

@@ -109,6 +109,10 @@ or `"8.5"`.
   `payable_total` and `tax_rounding`: several taxes per line, in the shape of `TaxComponent::toArray()` ([Taxes](taxes.md)).
   They are in the snapshot only when the order stores them. sCommerce does not keep them yet: its tax event drops keys
   it does not know. A stored component that cannot be read stays in the list as an unknown tax.
+- `service_periods` on a line: the time its service is supplied in, in the shape of `ServicePeriod::toArray()` ([Service
+  periods](service-periods.md)). They are in the snapshot only when the order stores them, and are not made up from other
+  keys such as `period_start`. One that cannot be read stays in the list as an unknown period. The package that writes the
+  order puts them on the line: sCommerce's tax event keeps them there, but takes none from a listener.
 - On each line `gtin`: the product's `gtin` (or `ean`) with spaces and hyphens removed, kept only as 8, 12, 13 or 14
   digits, else `null`.
 - `shipping_method`: `{code, name, tax_code}` from `delivery_info` (`method` is the code; `method_name` or `title`
@@ -470,7 +474,7 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
   back. The provider gets `success_url` and `cancel_url` in the payment metadata: absolute URLs on this site from
   `scommerce.return_urls` in `config/aFina.php`, a path or an absolute URL on the site's host where `{identifier}`
   becomes the order identifier. sCommerce has no storefront order page of its own (its pay link takes only POST), so
-  point `success` at the theme's thank-you page and `cancel` at a page that shows the order's pay buttons. Empty
+  point `success` at the theme's thank-you page and `cancel` at a page that shows the order's pay button. Empty
   values use the start page with `?order=<identifier>&payment=success` (or `cancel`). Paths are resolved against
   `scommerce.site_url`, else the `site_url` of Evolution CMS. A URL on another host is ignored with a warning; without
   an absolute site URL no return URLs are sent, and a provider that needs them refuses the payment.
@@ -530,8 +534,10 @@ The classes live in `Elcreator\aFina\SCommerce\Payments` and load only behind th
 - **Closed orders.** sCommerce after 1.4.2 collects nothing for a cancelled, returned or deleted order: no pay button, no
   pay link and no receipt. Refunds stay possible.
 - **Paying with another method later.** The pay link of sCommerce after 1.4.2 takes only the method saved in the order
-  and answers a form for another one with "nothing due". With 1.4.2 a customer can pay a placed order with any method,
-  so after the update show only the button of the order's own method.
+  and answers a form for another one with "nothing due". There `payButton()` of any other aFina method, and of every
+  method on an order without a saved one, is empty; with 1.4.2 a customer can pay a placed order with any method and
+  every button shows. A package may offer a link of its own for this: with aVoucher installed the customer can pay the
+  rest of an order with a gift card or another online method through its pay page, see that package's documentation.
 
 ## Payments the shop takes itself
 

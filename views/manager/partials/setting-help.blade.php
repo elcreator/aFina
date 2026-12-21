@@ -14,6 +14,7 @@
         <p><em>{{ $example['title'] }}</em></p>
         <ul>@foreach($example['lines'] as $line)<li>{{ $line }}</li>@endforeach</ul>
     @endforeach
+    @includeWhen(($guide['guidance'] ?? null) !== null, 'aFina::manager.partials.guidance', ['guidance' => $guide['guidance'] ?? null])
     @foreach(['consequences', 'advice', 'later'] as $part)
         @if($guide[$part] !== '')<p><strong>{{ $ui->label('aFina::guidance.' . $part) }}</strong> {{ $guide[$part] }}</p>@endif
     @endforeach

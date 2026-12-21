@@ -9,6 +9,7 @@ use Elcreator\aFina\Events\InvalidEventException;
 use Elcreator\aFina\Events\Jcs;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\ServicePeriods\ServicePeriod;
 
 /**
  * Subscription event contract v1: the payload of `SubscriptionChanged`, `SubscriptionInvoicePaid` and
@@ -56,7 +57,7 @@ final class SubscriptionContract
             'current_period_start', 'current_period_end', 'cancel_at_period_end', 'canceled_at', 'pending_change', 'pending_update', 'trial',
             'trial_ends_at', 'local_ref', 'revision', 'observed_at'],
         self::INVOICE_PAID => ['invoice_id', 'subscription_id', 'provider', 'provider_account', 'environment', 'payment_id', 'fact_id', 'amount_minor',
-            'currency', 'paid_at', 'billing_reason', 'period_start', 'period_end', 'plan_ref', 'price_ref', 'local_ref'],
+            'currency', 'paid_at', 'billing_reason', 'period_start', 'period_end', 'plan_ref', 'price_ref', 'local_ref', 'service_periods'],
         self::INVOICE_FAILED => ['invoice_id', 'subscription_id', 'provider', 'provider_account', 'environment', 'amount_minor', 'currency', 'failed_at',
             'attempt', 'next_attempt_at', 'reason', 'billing_reason', 'period_start', 'period_end', 'plan_ref', 'price_ref', 'local_ref'],
     ];
@@ -85,7 +86,7 @@ final class SubscriptionContract
             '/price_ref', '/current_period_start', '/current_period_end', '/cancel_at_period_end', '/canceled_at', '/pending_change', '/pending_update',
             '/trial', '/trial_ends_at', '/local_ref',
             '/revision', '/observed_at', '/payment_id', '/fact_id', '/amount_minor', '/currency', '/paid_at', '/failed_at', '/attempt',
-            '/next_attempt_at', '/reason', '/billing_reason', '/period_start', '/period_end'],
+            '/next_attempt_at', '/reason', '/billing_reason', '/period_start', '/period_end', '/service_periods'],
         'mask' => [],
     ];
 
@@ -199,6 +200,7 @@ final class SubscriptionContract
             'reason' => is_string($v) && preg_match(self::REASON, $v) ? null : 'must be a lowercase code of at most 64 characters',
             'pending_change' => self::pendingChange($v),
             'pending_update' => self::pendingUpdate($v),
+            'service_periods' => self::servicePeriods($v),
             default => null,
         };
     }
@@ -222,6 +224,30 @@ final class SubscriptionContract
         return $object !== null && array_keys($object) === self::PENDING_UPDATE_MEMBERS && EventValidator::boundedString($object['price_ref'], 1, 191)
             && EventValidator::boundedString($object['invoice_id'], 1, self::MAX_REF)
             ? null : 'must be an object of an invoice_id of 1 to ' . self::MAX_REF . ' and a price_ref of 1 to 191 characters';
+    }
+
+    private static function servicePeriods(mixed $v): ?string
+    {
+        if (!is_array($v) || !array_is_list($v)) {
+            return 'must be a list of service periods';
+        }
+
+        try {
+            ServicePeriod::assertList(array_map(static function (mixed $item): ServicePeriod {
+                $data = json_decode((string) json_encode($item), true);
+
+                // Every member is there, null for an unknown fact, and no other one.
+                if (!is_array($data) || array_diff(ServicePeriod::MEMBERS, array_keys($data)) !== [] || array_diff(array_keys($data), ServicePeriod::MEMBERS) !== []) {
+                    throw new \InvalidArgumentException('A service period has the members ' . implode(', ', ServicePeriod::MEMBERS) . '.');
+                }
+
+                return ServicePeriod::fromArray($data);
+            }, $v));
+        } catch (\RuntimeException | \InvalidArgumentException $e) {
+            return 'must be valid service periods: ' . $e->getMessage();
+        }
+
+        return null;
     }
 
     /** @return array<string, mixed>|null */

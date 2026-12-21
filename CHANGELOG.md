@@ -11,6 +11,43 @@
   their setup with `Setup\SetupChecks::describe()`; until they do, those answers are unknown.
   Upgrade note: run the migrations (one new table), then test each connection once: earlier tests do not say which
   settings they used, so these connections are unknown until then.
+- Added: [service periods](docs/service-periods.md). An order line, a document and the paid invoice of a subscription can say
+  for which time a service is sold: ids of the subscription, billing period and interval, start and end as stated, time
+  zone, the part of the amount and how it was prorated (`ServicePeriods\ServicePeriod`). Unknown dates stay unknown and
+  are never taken from the invoice or the payment. Upgrades, cancellations and credits are entries against the original
+  period, which is not rewritten. `ServicePeriods\ServicePeriodRegistry` keeps each of them once, with or without a shop,
+  `ServicePeriods\ServicePeriodSupport` lets a connector name what it cannot pass on, and
+  `afina:service-periods:export` writes them as CSV for the accountant. The *Documents* tab shows those of a document. aFina
+  spreads no amount and makes no recognition entry. Optional: payloads, fingerprints and content hashes without them do
+  not change. `SubscriptionInvoicePaid` has the new optional member `service_periods`.
+  Upgrade note: run the migrations (one new table, one new column of `afina_documents`).
+- Added: [guidance by country and registration](docs/guidance.md) beside settings. A package can put a provision,
+  what the software does and a made-up example beside a setting, in versions with first and last day, sources, limits, a question for
+  the accountant and the day to read the sources again. aFina ships the dates of invoices and corrections for VAT payers
+  in Slovakia (with the changes of 1 January 2027 and 1 July 2030) and in the Czech Republic. No accountant or tax
+  adviser has reviewed these texts, and the manager says so next to them. The owner states the registrations in
+  `guidance.registrations`; nothing is concluded from a language, a currency or a country alone. A case that is not
+  covered, overlaps, is out of its days or overdue is explained and goes to the accountant. Old versions stay available by
+  `id@version`. Reading guidance changes no setting and calls no service. The declaration `afina` (revision 2) lists the
+  provisions as requirements. For packages: `SettingHelp` takes `topics`, and `Guidance\GuidanceLibrary` their records.
+- Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
+  (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
+  incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the
+  operation, its metadata or any event. Without the argument everything works as before.
+- Added: `DocumentRegistry::noLongerApplies()` for a package that set a document deadline which does not apply any more,
+  for example because the invoice was cancelled or handed over another way. The deadline leaves the watch with the
+  package's reason code and evidence; it counts neither as met nor as waived, and the Documents tab shows it as *No longer
+  applies*. Upgrade note: run the migrations (two new columns).
+- Fixed: with the sCommerce after 1.4.2 `payButton()` is empty for another method than the one saved in the order. Its pay
+  link refuses such a form (409), so the button could not work. With 1.4.2 every button shows as before. See
+  [Paying with another method later](docs/scommerce-adapter.md).
+- Added: `PaymentQueries::forOrder()` tells the stage of a pending payment. `PaymentRecord::$pendingStage` is `processing`
+  when the customer has paid and the money is on its way, and `awaiting_customer` when only the payment page was opened.
+- Documentation: how a background job of a package waits for an order without a chosen invoicing service, or runs again
+  after a reassignment: [Background jobs](docs/integration/document-issuer.md#background-jobs).
+- Fixed: a delivery that waits for who issues the documents of an order runs as soon as the first claim stores it, for
+  example a refund that came before any service claimed the order. Until now only a later change woke it, so it waited
+  for its safety recheck. The delivery that made the claim is not woken by it.
 - Added: versions of accounting settings. Every change of a connection's public settings or of a mapping is kept with its
   actor, reason, time and difference, without secrets. Changes from configuration files and writes past aFina are recorded
   as such. Packages can preview a set of changes with what it affects, apply it all or not at all, plan it for a business

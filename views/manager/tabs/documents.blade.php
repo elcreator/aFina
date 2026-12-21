@@ -82,6 +82,23 @@
                     </tbody>
                 </table>
             @endif
+            @if(($d['service_periods'] ?? []) !== [])
+                <table class="af-table">
+                    <thead><tr><th>{{ $ui->t('ui_service_period') }}</th><th>{{ $ui->t('ui_service_start') }}</th><th>{{ $ui->t('ui_service_end') }}</th><th>{{ $ui->t('ui_service_amount') }}</th><th>{{ $ui->t('ui_service_changes') }}</th></tr></thead>
+                    <tbody>
+                    @foreach($d['service_periods'] as $period)
+                        <tr>
+                            <td>{{ $ui->t('ui_service_kind_' . $period['kind']) }}@if($period['reason'] !== null) ({{ $ui->t('ui_service_reason_' . $period['reason']) }})@endif <code>{{ $period['source'] }}:{{ $period['id'] }}</code></td>
+                            <td>{{ $period['start'] ?? $ui->t('ui_service_unknown') }}</td>
+                            <td>@if($period['end'] === 'open'){{ $ui->t('ui_service_open') }}@else{{ $period['end'] ?? $ui->t('ui_service_unknown') }}@if($period['end'] !== null) ({{ $ui->t($period['end_included'] === null ? 'ui_service_end_unclear' : ($period['end_included'] ? 'ui_service_end_included' : 'ui_service_end_excluded')) }})@endif @endif
+                                <span class="af-muted">{{ $period['time_zone'] ?? $ui->t('ui_service_zone_unknown') }}</span></td>
+                            <td>{{ $period['amount'] === null ? $ui->t('ui_service_unknown') : $ui->money($period['amount']['amount_minor'], $period['amount']['currency']) }}</td>
+                            <td>@if($period['original'] !== null)<code>{{ $period['original'] }}</code>@elseif(in_array($period['kind'], ['ended', 'credit'], true)){{ $ui->t('ui_service_unknown') }}@endif</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            @endif
             <p class="af-small">{{ $ui->t('ui_document_links') }}:
                 @foreach($d['orders'] as $o) {{ $ui->t('ui_order') }} <a href="{{ $ui->url(['tab' => 'payments', 'order' => $o['id']]) }}">{{ $o['id'] }}</a>@endforeach
                 @foreach($d['payments'] as $p) · {{ $p['relation'] }} <code class="af-small">{{ $p['id'] }}</code>@endforeach
@@ -102,6 +119,7 @@
                                 @if($state !== null)<span class="af-badge {{ $deadlineTone[$state] ?? '' }}">{{ $ui->t('ui_deadline_state_' . $state) }}</span>@endif
                                 @if($state === 'fulfilled') <span class="af-small">{{ $ui->time($due['fulfilled_at']) }}@if($due['late']) · {{ $ui->t('ui_deadline_late') }}@endif @if($due['fulfilled_status']) · {{ $due['fulfilled_status'] }}@endif @if($due['evidence']) · <code>{{ $due['evidence'] }}</code>@endif</span>@endif
                                 @if($state === 'waived') <span class="af-small">{{ $ui->time($due['waived_at']) }}@if($due['waived_by'] ?? null) · {{ $due['waived_by'] }}@endif @if($due['waive_reason'] ?? null) · {{ $due['waive_reason'] }}@endif</span>@endif
+                                @if($state === 'not_applicable') <span class="af-small">{{ $ui->time($due['not_applicable_at']) }} · <code>{{ $due['not_applicable_code'] }}</code>@if($due['evidence']) · <code>{{ $due['evidence'] }}</code>@endif</span>@endif
                             </td>
                             <td class="af-small">{{ $due['basis'] ?? '' }}</td>
                             <td>

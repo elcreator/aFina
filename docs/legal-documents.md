@@ -9,12 +9,12 @@ documents of an order when several are installed: [One invoicing service per ord
 
 - **Issued evidence is frozen.** A document is found again by provider, connection, environment and the issuing
   system's id, so recording the same report twice changes nothing. Once issued, its content (issuer, jurisdiction,
-  series and number, kind, format, legal dates, totals, recipient) is hashed and a report with other content is
+  series and number, kind, format, legal dates, totals, recipient, service periods) is hashed and a report with other content is
   refused with `DocumentConflictException`; so is a second original file or another value of a provider identifier.
   A correction or cancellation is a new document linked to the original (`corrects`, `cancels`); only a draft may
   change.
-  One exception: a repeated report that differs only by having [tax detail](taxes.md#data-recorded-before) the recorded
-  one lacks, or lacking what it has, is accepted and changes nothing. The recorded detail stays as it was.
+  One exception: a repeated report that differs only by having [tax detail](taxes.md#data-recorded-before) or
+  service periods the recorded one lacks, or lacking what it has, is accepted and changes nothing. The recorded detail stays as it was.
 - **Numbering belongs to the issuer.** The legal number is stored with the issuer id, jurisdiction and series, unique
   per environment, issuer and series, apart from the order number, the issuing system's id and the ids other systems
   give it (`ksef_number`, `peppol_message_id`, `payment_reference`), which are set once per key.
@@ -35,7 +35,8 @@ documents of an order when several are installed: [One invoicing service per ord
   and, for a document in another currency, the VAT in the tax currency with the exchange rate (rate, source, date,
   method; other events and rates: [Foreign exchange](foreign-exchange.md)). What one rate per line cannot tell, such as
   stacked or withheld taxes and different treatments at 0 %, goes into the optional tax components, gross and
-  withheld amount ([Taxes](taxes.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
+  withheld amount ([Taxes](taxes.md)). The time a service is supplied in, with the amount for it, is in the optional
+  service periods ([Service periods](service-periods.md)). Lines stay in the issuing system. The recipient keeps company id, tax id (DIČ), VAT id and Peppol scheme
   and id apart, with the latest Peppol discovery (`found`, `not_registered`, `unknown`) and VAT id validation
   (`valid`, `invalid`, `unavailable`) the package made. A recipient not registered is a state to act on: aFina never
   falls back to a PDF or issues a second document on its own. Packages may record deadlines (`issue_by`,
@@ -75,8 +76,10 @@ that knows them, and so does the responsibility for the date. aFina keeps it, wa
   names the statuses that meet it when recording it (`fulfilledBy`, such as reporting `reported`): the first of them
   that becomes current fulfils it, as of the status time, also when the status came first. A report older than the
   current status of its dimension fulfils nothing. A manager with `afina_manage` can **waive** a deadline on the
-  Documents tab, with a reason. `fulfilled` and `waived` are final: neither the watcher nor a late report moves
-  them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
+  Documents tab, with a reason. A package that learns that a deadline it set no longer applies, because the invoice was
+  cancelled or handed over another way, says so with `DocumentRegistry::noLongerApplies()`: the deadline becomes
+  `not_applicable` with the package's reason code, the time and the evidence, and counts neither as met nor as waived.
+  `fulfilled`, `waived` and `not_applicable` are final: neither the watcher nor a late report moves them again. Recording the same deadline again changes nothing; a new last day reopens a deadline still watched,
   and an end it had before comes back with what was announced for it, so no end is announced twice.
 - **Events.** `DocumentDeadlineApproaching` and `DocumentDeadlineMissed` are contract v1 document events
   (`DocumentContract::DEADLINE_TYPES`, kept apart from `DocumentContract::TYPES`), with the document as their subject.

@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\DB;
  * day ended moves to `overdue` and publishes `DocumentDeadlineMissed`, without the warning when it was
  * never warned. Each move is one transaction: a conditional update from the state the run read, and the
  * event in the outbox only when that update changed the row, so concurrent runs publish each event once.
- * Fulfilled and waived deadlines are never moved.
+ * Closed deadlines (fulfilled, waived, no longer applicable) are never moved.
  */
 final class DeadlineWatcher
 {
