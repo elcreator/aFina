@@ -184,6 +184,41 @@ it('keeps the time of a repeated reading, so an older one delivered afterwards d
         ->and(($this->observe)(Seen::content(($this->by)(11), ['number' => 'FA-2027-0001'])))->toMatchObject(['kind' => 'restored', 'applied' => true]);
 });
 
+it('keeps the time of a first reading that matched what was issued, so an older change delivered afterwards is no current state', function () {
+    expect(($this->observe)(Seen::content(($this->by)(10), ['number' => 'FA-2027-0001'])))->toBeNull();
+
+    $late = ($this->observe)(Seen::content(($this->by)(5), ['number' => 'B']));
+
+    expect($late)->toMatchObject(['kind' => 'edited', 'applied' => false, 'standing' => false])
+        ->and(($this->observe)(Seen::content(($this->by)(5), ['number' => 'B'])))->toBeNull() // a retry
+        ->and(($this->observe)(Seen::content(($this->by)(10), ['number' => 'FA-2027-0001'])))->toBeNull()
+        ->and(($this->observe)(Seen::content(($this->by)(12), ['number' => 'C']))->standing)->toBeTrue()
+        ->and(($this->observe)(Seen::content(($this->by)(11), ['number' => 'FA-2027-0001'])))->toBeNull()
+        ->and(($this->kinds)(true))->toBe(['edited']);
+});
+
+it('orders an unchanged first reading of a state and of a file too, and a later mark only moves forward', function () {
+    expect(($this->observe)(Seen::inForce(($this->by)(10))))->toBeNull()
+        ->and(($this->observe)(Seen::inForce(($this->by)(7))))->toBeNull() // older, moves nothing
+        ->and(($this->observe)(Seen::voided(($this->by)(8))))->toMatchObject(['applied' => false, 'standing' => false])
+        ->and(($this->observe)(Seen::voided(($this->by)(11)))->standing)->toBeTrue();
+
+    $file = fn (int $minute, string $bytes) => ($this->observe)(Seen::file(($this->by)($minute), hash('sha256', $bytes), strlen($bytes)));
+
+    expect($file(10, AFINA_DOC_UBL))->toBeNull()
+        ->and($file(6, 'a'))->toMatchObject(['kind' => 'file_replaced', 'applied' => false, 'standing' => false])
+        ->and($file(11, 'a'))->toMatchObject(['kind' => 'file_replaced', 'applied' => true, 'standing' => true]);
+});
+
+it('does not order by a reading that said nothing about what was issued', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-thin', number: null, totals: new DocumentTotals(new Money(100, 'EUR')), dates: new DocumentDates('Europe/Bratislava')))->document->id;
+    $observe = fn (Seen $seen) => afinaDocRegistry()->observe($id, $seen);
+
+    expect($observe(Seen::content(($this->by)(10), ['number' => 'X'])))->toBeNull()
+        ->and($observe(Seen::file(($this->by)(10), hash('sha256', 'z'), 1, role: 'other')))->toBeNull()
+        ->and($observe(Seen::content(($this->by)(5), ['total' => new Money(100, 'CZK')]))->applied)->toBeTrue();
+});
+
 it('records a document in force again only after something ended it, also when only its lifecycle says so', function () {
     expect(($this->observe)(Seen::inForce(($this->by)(1))))->toBeNull();
 

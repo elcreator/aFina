@@ -61,7 +61,9 @@ documents of an order when several are installed: [One invoicing service per ord
 Somebody can still change, void or delete a document in the service that issued it. aFina keeps what was issued and
 records beside it what a package sees later. Such an observation says what was seen, when it was read, when it happened
 if the service tells, which package read it, who did it if known, and the evidence. Observations are only ever added; a repeated reading adds one only for
-a first actor, time or proof.
+a first actor, time or proof. Even then its time is kept, so a reading delivered late, which
+was taken before the latest one, stays in the history and never becomes the current state; this holds for a first
+reading that matched what was issued as well.
 
 | Observation | Means |
 |---|---|

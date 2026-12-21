@@ -19,10 +19,11 @@ use Illuminate\Support\Str;
 final class ObservationStore
 {
     public const TABLE = 'afina_document_observations';
+    private const MARKS = 'afina_document_observation_marks';
 
     public static function installed(DbConnection $db): bool
     {
-        return $db->getSchemaBuilder()->hasTable(self::TABLE);
+        return $db->getSchemaBuilder()->hasTable(self::TABLE) && $db->getSchemaBuilder()->hasTable(self::MARKS);
     }
 
     /** The caller holds the lock of the document row. @return RecordedObservation|null null when it says nothing new */
@@ -30,8 +31,10 @@ final class ObservationStore
     {
         // Locked, so a transaction that read before another one committed still sees its row.
         $latest = self::of($db, $documentId, $seen)->where('applied', true)->orderByDesc('id')->lockForUpdate()->first();
-        // A repeated reading moves `confirmed_at` only, so it still orders the ones that come after it.
-        $watermark = $latest === null ? null : self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at));
+        // A repeated reading moves `confirmed_at` only, and a first one that matched what was issued moves its mark, so each still orders the ones that come after it.
+        $mark = self::marks($db, $documentId, $seen)->lockForUpdate()->value('seen_at');
+        $watermark = max([$latest === null ? null : self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at)),
+            $mark === null ? null : self::column((string) self::time($mark))]);
         $late = $watermark !== null && self::column($seen->by->seenAt) < $watermark;
         [$kind, $data] = match ($seen->aspect) {
             DocumentObservation::CONTENT => self::content($document, $seen, $late ? null : $latest),
@@ -55,6 +58,10 @@ final class ObservationStore
         if ($kind === null || ($same($latest) && ($late || !self::tellsMore($db, $documentId, $seen, $same, $told)))) {
             if ($kind !== null && !$late && $latest !== null && self::column($seen->by->seenAt) > $watermark) {
                 $db->table(self::TABLE)->where('id', $latest->id)->update(['confirmed_at' => self::column($seen->by->seenAt)]);
+            } elseif ($kind === null && !$late && $latest === null && self::compared($document, $seen)) {
+                $marks = self::marks($db, $documentId, $seen);
+                $mark === null ? $marks->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $seen->subject, 'seen_at' => self::column($seen->by->seenAt)])
+                    : $marks->where('seen_at', '<', self::column($seen->by->seenAt))->update(['seen_at' => self::column($seen->by->seenAt)]);
             }
 
             return null;
@@ -181,6 +188,17 @@ final class ObservationStore
         };
     }
 
+    /** Whether the reading was set against something aFina keeps as issued, so that matching it says something. */
+    private static function compared(LegalDocument $document, DocumentObservation $seen): bool
+    {
+        return match ($seen->aspect) {
+            DocumentObservation::CONTENT => array_filter($seen->data, static fn (mixed $v, string $name) => is_bool($v) || self::issued($document, $name) !== null, ARRAY_FILTER_USE_BOTH) !== [],
+            DocumentObservation::STATE => true,
+            DocumentObservation::FILE => $document->filesOf($seen->subject) !== [],
+            default => false,
+        };
+    }
+
     /** @return string|array{amount_minor: int, currency: string}|null null when the issued record does not say */
     private static function issued(LegalDocument $document, string $field): string|array|null
     {
@@ -194,6 +212,11 @@ final class ObservationStore
             'tax_base' => $document->totals?->taxBase?->toArray(),
             default => null,
         };
+    }
+
+    private static function marks(DbConnection $db, int $documentId, DocumentObservation $seen): \Illuminate\Database\Query\Builder
+    {
+        return $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $seen->subject]);
     }
 
     private static function of(DbConnection $db, int $documentId, DocumentObservation $seen): \Illuminate\Database\Query\Builder

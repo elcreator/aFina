@@ -12,6 +12,20 @@ use Illuminate\Support\Facades\Schema;
 return new class extends Migration {
     public function up(): void
     {
+        $driver = Schema::getConnection()->getDriverName();
+
+        if (!Schema::hasTable('afina_document_observation_marks')) {
+            // The time of the latest reading that matched what was issued, where no observation row says so.
+            Schema::create('afina_document_observation_marks', function (Blueprint $table) use ($driver) {
+                $table->unsignedBigInteger('document_id');
+                $table->string('aspect', 16);
+                IdentityCollation::apply($table->string('subject', 191), $driver)->default('');
+                $table->dateTime('seen_at', 3); // UTC
+
+                $table->primary(['document_id', 'aspect', 'subject'], 'afina_document_observation_marks_key');
+            });
+        }
+
         if (Schema::hasTable('afina_document_observations')) {
             if (!Schema::hasColumn('afina_document_observations', 'confirmed_at')) {
                 Schema::table('afina_document_observations', fn (Blueprint $table) => $table->dateTime('confirmed_at', 3)->nullable()->after('seen_at'));
@@ -19,8 +33,6 @@ return new class extends Migration {
 
             return;
         }
-
-        $driver = Schema::getConnection()->getDriverName();
 
         Schema::create('afina_document_observations', function (Blueprint $table) use ($driver) {
             $table->bigIncrements('id');
