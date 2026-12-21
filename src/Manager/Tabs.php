@@ -126,6 +126,27 @@ final class Tabs
         return $admin->rules(array_intersect_key($filters, ['environment' => true])) + ['check' => $check, 'check_failure' => $failure];
     }
 
+    /**
+     * The planned and recent changes of settings. Only for afina_manage: a viewer sees a note instead.
+     *
+     * @param array<string, string> $filters
+     */
+    public function settings(array $filters): array
+    {
+        $admin = $this->operations->settingAdmin();
+        [$overview, $failure] = self::attempt(fn () => $admin->overview(array_intersect_key($filters, ['before' => true])));
+        [$detail, $detailFailure] = isset($filters['change']) && $failure === null ? self::attempt(fn () => $admin->history(['change' => $filters['change']])) : [null, null];
+        $failure ??= $detailFailure;
+
+        return ['overview' => $overview, 'detail' => $detail, 'forbidden' => $failure?->error === 'forbidden', 'failure' => $failure?->error === 'forbidden' ? null : $failure];
+    }
+
+    /** @param array<string, string> $filters */
+    public function obligations(array $filters): array
+    {
+        return ['list' => $this->operations->obligations(array_intersect_key($filters, array_flip(['source', 'state', 'entity', 'connection', 'environment', 'order', 'period', 'code', 'page'])))];
+    }
+
     /** @param array<string, string> $filters */
     public function reviews(array $filters): array
     {

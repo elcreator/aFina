@@ -32,6 +32,8 @@ Route::post('/payments/refund-requests/approve', [ModuleController::class, 'refu
 Route::post('/payments/cancel', [ModuleController::class, 'paymentCancel'])->name('afina.manager.payment_cancel');
 Route::post('/payments/refund-requests/reject', [ModuleController::class, 'refundRequestReject'])->name('afina.manager.refund_request_reject');
 Route::post('/documents/deadlines/waive', [ModuleController::class, 'deadlineWaive'])->name('afina.manager.deadline_waive');
+Route::post('/obligations/fulfil', [ModuleController::class, 'obligationFulfil'])->name('afina.manager.obligation_fulfil');
+Route::post('/obligations/reopen', [ModuleController::class, 'obligationReopen'])->name('afina.manager.obligation_reopen');
 Route::post('/reviews/resolve', [ModuleController::class, 'reviewResolve'])->name('afina.manager.review_resolve');
 Route::post('/reviews/dismiss', [ModuleController::class, 'reviewDismiss'])->name('afina.manager.review_dismiss');
 Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina.manager.review_act');
@@ -39,6 +41,10 @@ Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina
 Route::post('/reviews/personal', [ModuleController::class, 'reviewPersonal'])->name('afina.manager.review_personal');
 Route::post('/setup/check', [ModuleController::class, 'setupCheck'])->name('afina.manager.setup_check');
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
+Route::post('/settings/preview', [ModuleController::class, 'settingPreview'])->name('afina.manager.setting_preview');
+Route::post('/settings/confirm', [ModuleController::class, 'settingConfirm'])->name('afina.manager.setting_confirm');
+Route::post('/settings/cancel', [ModuleController::class, 'settingCancel'])->name('afina.manager.setting_cancel');
+Route::post('/issuers/plan-cancel', [ModuleController::class, 'issuerPlanCancel'])->name('afina.manager.issuer_plan_cancel');
 Route::post('/issuers/assign', [ModuleController::class, 'issuerAssign'])->name('afina.manager.issuer_assign');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');
 // The one GET that changes something: the public afina/oauth/callback page (or, for a redirect URI of an earlier

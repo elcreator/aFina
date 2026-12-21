@@ -199,7 +199,8 @@ it('remembers since when an answer is the same and drops the answers of a connec
 it('answers nothing before its table exists, and unknown for an unreadable row', function () {
     afinaSetupHealth()->run('console');
 
-    foreach (['{"status":"passed"}', '{"status":"blocked","findings":[]}', 'x'] as $damaged) {
+    // A JSON column of MySQL and PostgreSQL refuses text that is no JSON; SQLite stores it.
+    foreach (['{"status":"passed"}', '{"status":"blocked","findings":[]}', ...(afinaOnServer() ? [] : ['x'])] as $damaged) {
         DB::table('afina_setup_results')->where('check_key', 'workers')->update(['result' => $damaged]);
         expect(afinaSetupStored('workers')->result->findings[0]->code ?? null)->toBe('result_unreadable', $damaged);
     }

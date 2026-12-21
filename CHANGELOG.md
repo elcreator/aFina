@@ -10,6 +10,38 @@
   Nothing here starts a refund. Optional: credit notes of packages that do not call it are
   counted from their VAT breakdown, and no payload or content hash changes. Upgrade note: run the migrations (three new tables).
 
+- Added: [Obligations](docs/obligations.md), a tab and three agent tools (`afina.obligation.list`, `.fulfil`, `.reopen`) that show
+  what still has to happen on the accounting side, apart from whether an event was delivered. A duty is due, overdue,
+  blocked, skipped, unknown, done by hand or verified, with where it comes from and when its source last looked. The
+  kernel reports document deadlines (by the clock, in the deadline's own time zone), linked entities not read back from
+  the accounting service, work a connection cannot do as it is set up (an export switched off, a missing permission) and
+  every open review; a package adds its own with `ObligationSource`. The lists are paged per source and scoped by legal
+  entity, connection, order and period; amounts need `afina_documents_view`. A person can record that a duty was done by
+  hand with a reason and evidence; that writes nothing to any service. The review digest also reminds about overdue,
+  blocked, skipped and unknown obligations, each once per `reviews.overdue_days`. Upgrade note: run the migrations (one
+  new table); new option `obligations.poll_stale_days`.
+- Added: the manager has a *Setting history* tab and the agent tools `afina.setting.preview`, `.apply`, `.plan`,
+  `.cancel`, `.revert` and `.history` (all `afina_manage`, the history included). The connection settings form and the
+  mapping forms show a preview of what changes and who is affected before they save, and can plan the change for a
+  business day in a named time zone; a change can be taken back from the history as a new version. A hidden value is
+  never shown, kept or carried from step to step. The write tools take `confirm` and an optional `reason` (none is
+  recorded when the owner skips it). The connection form's secrets now have a form of their own. See
+  [Versions of accounting settings](docs/settings-history.md#the-manager-and-agent-tools).
+- Added: the rules for who issues invoices are versioned (settings kind `document_issuers`). An order is decided by the
+  rules in force when it was placed, one that waited for a decision by the rules of now, and keeps the version with its
+  service (`IssuerAssignment::$rulesRevision`, `IssuerDecision::$rulesRevision`). The Invoicing tab previews a change with
+  what it affects, plans it for a business date in a named time zone, lists and withdraws planned changes, lists every
+  version and takes one back as a new version; *Check an order* names the version that decided it. Orders placed after a
+  plan that could not be applied wait with `ISSUER_RULES_PLAN_OPEN`. Rules stored before keep their meaning; their first
+  version is recorded when they are next read. Upgrade note: run the migrations (two new columns). See
+  [Preview, plan and take back](docs/document-issuers.md#preview-plan-and-take-back).
+- Added: provider settlements. A payment package can report with `Settlement\SettlementSource` what moved its account at the
+  provider: charges, refunds, fees, chargebacks, reserves, conversions and payouts. aFina records each movement once, keeps
+  every correction, and checks per balance and currency that the opening balance and the movements make the closing one, to
+  the cent. Unknown fees are never zero. What does not fit, is missing or was read in part waits in the Reviews tab
+  (*Settlements of payment providers*). Nothing becomes a payment or an event. No package reports settlements yet. See
+  [Provider settlements](docs/settlements.md).
+  Upgrade note: run the migrations (five new tables).
 - Added: what happens to a document [after it was issued](docs/legal-documents.md#after-issue). A package that reads its
   documents again can record with `DocumentRegistry::observe()` that one was edited, voided, deleted, given another file or
   followed by another document in its service, with source, time and evidence. The issued record and its files stay as issued, no

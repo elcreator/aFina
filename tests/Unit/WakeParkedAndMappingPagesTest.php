@@ -149,6 +149,17 @@ it('wakes the consumers of a connection and the unbound ones of its environment 
     expect($saved->connection->config()['base_url'])->toBe('https://erp3.example.test');
 });
 
+it('wakes the parked deliveries of a connection after its secrets are saved on their own (the credentials form)', function () {
+    $c = afinaFakeConnection();
+    $this->registry->subscribe('adolibarr.erp', ['OrderCreated'], $c->id());
+    $parked = afinaK43Parked('adolibarr.erp', '817');
+
+    $this->app->make(ConnectionManager::class)->setCredentials($c->id(), ['api_key' => 'repaired-key-1234']);
+
+    expect(afinaK43Due($parked))->toBeTrue()
+        ->and(DB::table('afina_delivery_actions')->where('action', 'wake_parked')->pluck('reason')->unique()->values()->all())->toBe(['connection_updated']);
+});
+
 it('wakes the consumers of a mapping\'s connection after the mapping is saved, as the service provider wires it', function () {
     (new aFinaServiceProvider($this->app))->register();
     $this->app->singleton(ConnectionSources::class, static fn () => new ConnectionSources());

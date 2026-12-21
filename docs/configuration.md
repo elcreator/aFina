@@ -194,6 +194,12 @@ that has to issue by law goes before them.
 
 The service of a single order is chosen in the manager (Reviews tab, or Invoicing once it has one) or with `afina:documents:issuer`.
 
+## Obligations
+
+| Option | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `obligations.poll_stale_days` | config file | `7` | Linked entities not read back from the accounting service for this many days, or whose last read failed, show as an obligation of unknown outcome. See [Obligations](obligations.md). |
+
 ## Setup checks
 
 See [Setup checks](setup-checks.md).

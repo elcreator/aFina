@@ -42,6 +42,12 @@ final class OrderSources
         return array_map('strval', array_keys($this->names));
     }
 
+    /** A name no adapter reported; never while none reported, as then nothing can be judged. */
+    public function isUnknown(string $name): bool
+    {
+        return $name !== '' && $this->names !== [] && !isset($this->names[$name]);
+    }
+
     public function has(string $name): bool
     {
         return isset($this->names[$name]);

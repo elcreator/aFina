@@ -27,6 +27,7 @@ explicit even for it.
 | `afina.refund_request.list` | read | `afina_view` | Finance tables; waiting first, `old` past `finance.refund_request_old_days`; 50 per page |
 | `afina.document.list` | read | `afina_view` | no recipient data, reasons or files; what was seen later in the service; `deadline` and `changed` filters; 50 per page |
 | `afina.review.list` | read | `afina_view` | open operator reviews by source and code; 50 per source and page; with each review's `actions` and `closable_by`, and `links`, `deadline`, `overdue`, `consequence` and `pending` where it has them; an action with `allowed: false` needs the `permission` it names; personal values are never shown; resolve and dismiss are manager-only |
+| `afina.obligation.list` | read | `afina_view` | what still has to happen on the accounting side, by source, with `state`, `entity`, `connection`, `environment`, `order`, `period` and `code` filters; 50 per source and page; amounts need `afina_documents_view`; who fulfilled a duty by hand and what they wrote is shown on the manager pages only; no customer data. See [Obligations](obligations.md) |
 | `afina.operation.list` | read | `afina_view` | |
 | `afina.scommerce.payment_method.list` | read | `afina_view` | sCommerce payment bridge active |
 | `afina.consumer.pause` | write | `afina_manage` | history lane only |
@@ -35,6 +36,12 @@ explicit even for it.
 | `afina.delivery.retry_by_code` | write | `afina_manage` | by error or park code; consumer, environment, subject |
 | `afina.delivery.wake` | write | `afina_manage` | by `subject` (and `consumer`), or the parked ones of one `consumer` (and `connection`), 500 per call |
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
+| `afina.setting.preview` | read | `afina_manage` | what a set of `settings` (or a `revert`) would change and who is affected; `effective_on` with `time_zone` for a later day; returns the `token` |
+| `afina.setting.history` | read | `afina_manage` | latest changes, one `change` with its versions, or the versions of one setting; no secrets |
+| `afina.setting.apply` | write | `afina_manage` | the previewed `settings` and `token`; `confirm=true`; `reason` optional; wakes nothing, see [Versions of settings](settings-history.md#the-manager-and-agent-tools) |
+| `afina.setting.plan` | write | `afina_manage` | as apply, for `effective_on` in `time_zone` (an IANA name, never guessed) |
+| `afina.setting.cancel` | write | `afina_manage` | a planned change or one that needs a decision; `confirm=true`; `reason` optional |
+| `afina.setting.revert` | write | `afina_manage` | takes a change back as a new version; `change`, `token` of its preview, `confirm=true`; `reason` optional |
 | `afina.operation.run` | write | `afina_manage` | plus `afina_refund` / `afina_capture`, the destructive scope and `confirm=true` for money; see below |
 | `afina.scommerce.payment_method.add` | write | `afina_manage` | sCommerce payment bridge active; live connection |
 | `afina.connection.save` | write; delete and secrets destructive | `afina_manage` | secrets only with `mcp.connection_secrets`; `confirm=true` for delete and secrets |
@@ -48,6 +55,8 @@ explicit even for it.
 | `afina.payment.cancel` | destructive, money | `afina_manage` | pending payment, provider with `CancelsPayment`; `reason`, `confirm=true`; repeats the same cancel |
 | `afina.refund_request.reject` | destructive | `afina_refund` | `reason`, `confirm=true` |
 | `afina.review.act` | destructive | `afina_manage` | one of the review's `actions`; `inputs` (values by key for the action's `inputs` fields); `confirm=true`; `reason` optional (omit it when the owner skips it) |
+| `afina.obligation.fulfil` | write | `afina_manage` | records that a person did an outstanding duty by hand: `source`, `ref`, `confirm=true`; `reason` and `evidence` optional (omit one when the owner skips it; stored as none); writes nothing to any service |
+| `afina.obligation.reopen` | write | `afina_manage` | takes that statement back: `source`, `ref`, `confirm=true`, `reason` optional |
 | `afina.subject.find` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.export` | read, personal data | `afina_manage` | `mcp.subject_tools` |
 | `afina.subject.erase` | destructive, personal data | `afina_manage` | `mcp.subject_tools`, `confirm=true` |

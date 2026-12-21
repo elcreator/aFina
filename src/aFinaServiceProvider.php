@@ -44,6 +44,7 @@ use Elcreator\aFina\Documents\Issuers\AddressDuty;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Documents\Issuers\IssuerReviews;
+use Elcreator\aFina\Documents\Issuers\IssuerRuleSetting;
 use Elcreator\aFina\Documents\Issuers\IssuerRuleStore;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -132,6 +133,8 @@ class aFinaServiceProvider extends ServiceProvider
         $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Periods\PeriodReviews::KEY) === null
             ? $sources->add(new Periods\PeriodReviews($app->make(Periods\PeriodRegistry::class), $app->make(Periods\PeriodQueries::class), $app->make(DocumentQueries::class),
                 $app->bound('translator') ? $app->make('translator') : null)) : null);
+        $this->callAfterResolving(Review\ReviewSources::class, static fn (Review\ReviewSources $sources, $app) => $sources->get(Settlement\SettlementReviews::KEY) === null
+            ? $sources->add(new Settlement\SettlementReviews($app->make(Settlement\SettlementLedger::class), $app->bound('translator') ? $app->make('translator') : null)) : null);
         // Here, not in the shop adapter: packages declare their electronic lines whether or not a shop is installed.
         $this->app->singleton(Commerce\ElectronicReasons::class, static fn ($app) => new Commerce\ElectronicReasons(self::logger($app)));
         $this->app->bind(Review\DigestMailer::class, Review\EvoDigestMailer::class);
@@ -142,6 +145,17 @@ class aFinaServiceProvider extends ServiceProvider
             (string) $app['config']->get('cms.settings.' . self::NAME . '.operator_email', ''),
             (int) $app['config']->get('cms.settings.' . self::NAME . '.reviews.overdue_days', 3),
             ($base = Manager\OAuthCallback::moduleBase()) === '' ? '' : $base . '?tab=reviews',
+            $app->make(Obligations\Obligations::class),
+        ));
+        $this->app->singleton(Obligations\ObligationSources::class);
+        $this->app->bind(Obligations\Obligations::class, static fn ($app) => new Obligations\Obligations(
+            $app->make(Obligations\ObligationSources::class),
+            $app->make(Review\ReviewSources::class),
+            new Obligations\ObligationMarks(),
+            new Obligations\DeadlineObligations(),
+            new Obligations\PollObligations((int) $app['config']->get('cms.settings.' . self::NAME . '.obligations.poll_stale_days', Obligations\PollObligations::DEFAULT_STALE_DAYS)),
+            new Obligations\ConfigurationObligations($app->make(Capabilities\CapabilityRegistry::class), static fn () => $app->make(Connections\ConnectionRepository::class)->list()),
+            self::logger($app),
         ));
         $this->registerSettings();
         $this->app->singleton(Capabilities\CapabilityRegistry::class, static function () {
@@ -340,15 +354,20 @@ class aFinaServiceProvider extends ServiceProvider
             (array) $app['config']->get('cms.settings.' . self::NAME . '.fx', []),
             $app->make(Fx\FxQueries::class),
         ));
+        $this->app->singleton(Settlement\SettlementSources::class);
+        $this->app->singleton(Settlement\SettlementQueries::class, static fn () => new Settlement\SettlementQueries());
+        $this->app->singleton(Settlement\SettlementLedger::class, static fn () => new Settlement\SettlementLedger());
         $this->app->singleton(ServicePeriods\ServicePeriodQueries::class);
         $this->app->singleton(ServicePeriods\ServicePeriodRegistry::class, static fn ($app) => new ServicePeriods\ServicePeriodRegistry(
             $app->make(ServicePeriods\ServicePeriodQueries::class)));
         $this->app->singleton(IssuerRegistry::class);
         $this->app->singleton(IssuerRuleStore::class, static fn ($app) => new IssuerRuleStore($app->make(IssuerRegistry::class),
-            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app)));
+            static fn () => $app['config']->get('cms.settings.' . self::NAME . '.document_issuers.rules'), self::logger($app), recorder: $app->make(Settings\SettingRecorder::class)));
+        $this->app->singleton(IssuerRuleSetting::class, static fn ($app) => new IssuerRuleSetting($app->make(IssuerRuleStore::class), $app->make(Settings\SettingHistory::class),
+            $app->make(Settings\SettingRecorder::class), static fn () => $app->make(Settings\SettingChanges::class)));
         $this->app->singleton(DocumentIssuers::class, static fn ($app) => new DocumentIssuers(
             $app->make(IssuerRegistry::class),
-            static fn (string $environment) => $app->make(IssuerRuleStore::class)->setting($environment),
+            static fn (string $environment, ?\DateTimeInterface $at = null, bool $record = false) => $app->make(IssuerRuleSetting::class)->inForce($environment, $at, $record),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryOperations::class),
             $app->make(CheckpointRepository::class),
@@ -406,10 +425,16 @@ class aFinaServiceProvider extends ServiceProvider
             $kinds = new Settings\SettingKinds();
             $kinds->add(new Settings\Kinds\ConnectionSettingKind($app));
             $kinds->add(new Settings\Kinds\MappingSettingKind($app, $app->make(MappingRepository::class)));
+            $kinds->add($app->make(IssuerRuleSetting::class));
 
             return $kinds;
         });
-        $this->app->singleton(Settings\SettingImpacts::class, static fn ($app) => new Settings\SettingImpacts($app->make(SubscriptionRegistry::class), self::logger($app)));
+        $this->app->singleton(Settings\SettingImpacts::class, static function ($app) {
+            $impacts = new Settings\SettingImpacts($app->make(SubscriptionRegistry::class), self::logger($app));
+            $impacts->add($app->make(IssuerRuleSetting::class));
+
+            return $impacts;
+        });
         $this->app->singleton(Settings\SettingChanges::class, static fn ($app) => new Settings\SettingChanges(
             $app->make(Settings\SettingKinds::class),
             $app->make(Settings\SettingHistory::class),
