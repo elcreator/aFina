@@ -90,7 +90,7 @@ final class ManualMoney
     public static function validDate(string $value): bool
     {
         return preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/', $value, $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
-            && $value >= '2000-01-01' && $value <= Carbon::now()->addDay()->format('Y-m-d');
+            && $value >= '2000-01-01' && $value <= Carbon::now()->format('Y-m-d');
     }
 
     /** A bank or terminal reference: up to 191 bytes, no control characters. */

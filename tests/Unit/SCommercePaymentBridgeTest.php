@@ -2184,6 +2184,8 @@ it('refuses money received without a method or a day, and closes the review when
 
     expect($refused(['method' => 'wire', 'paid_on' => afinaDaysAgo(3)]))->toBe('Choose how it was paid.')
         ->and($refused(['method' => 'cash', 'paid_on' => Carbon::now()->addDays(3)->format('Y-m-d')]))->toContain('the day the money was received')
+        ->and($refused(['method' => 'cash', 'paid_on' => Carbon::now()->addDay()->format('Y-m-d')]))->toContain('the day the money was received')
+        ->and(ManualMoney::validDate(Carbon::now()->format('Y-m-d')))->toBeTrue()
         ->and($refused(['method' => 'cash', 'paid_on' => afinaDaysAgo(3), 'transaction_ref' => "a\nb"]))->toContain('one line')
         ->and($reviews->openCount())->toBe(1);
 
