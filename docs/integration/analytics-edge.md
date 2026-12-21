@@ -184,7 +184,7 @@ constructor; they return read-only objects and change nothing.
 | A fact recorded earlier | `Facts\FactQueries::find(...)` or `findByAlias(...)`: a `StoredFact` or null |
 | The local side of many remote ids | `References\ExternalReferenceRepository::reverseMany(...)` |
 | Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)` |
-| The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`, optionally with `commerceSource`, `orderLocalType` and `offset` for paging: none without Finance |
+| The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`, optionally with `commerceSource`, `orderLocalType` and `offset` for paging: none without Finance. `PaymentRecord::$pendingStage` tells a pending payment the customer has finished (`processing`) from one only opened (`awaiting_customer`) |
 | The refunds of a payment (Finance) | `Finance\Refunds\RefundQueries::forPayment($paymentUuid)`: `RefundRecord`s oldest first, whatever their status; none without Finance |
 | Whether the kernel tables exist yet | `Connections\ConnectionRepository::installed()` |
 | The connection of a binding, or of a config key | `ConnectionRepository::find($provider, $accountKey, $environment)`, `findByConfigKey($configKey)`: a `Connection` or null |

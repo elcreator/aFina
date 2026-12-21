@@ -11,6 +11,24 @@
   covered, overlaps, is out of its days or overdue is explained and goes to the accountant. Old versions stay available by
   `id@version`. Reading guidance changes no setting and calls no service. The declaration `afina` (revision 2) lists the
   provisions as requirements. For packages: `SettingHelp` takes `topics`, and `Guidance\GuidanceLibrary` their records.
+- Added: `RecurringPayments::checkout()` takes the payer's address as an optional last argument and hands it to the provider
+  (`SubscriptionCheckoutRequest::$billingAddress`), for example to prefill the page. While every order needs an address, an
+  incomplete one is refused with `AddressRequiredException` before anything is sent. The address is not stored with the
+  operation, its metadata or any event. Without the argument everything works as before.
+- Added: `DocumentRegistry::noLongerApplies()` for a package that set a document deadline which does not apply any more,
+  for example because the invoice was cancelled or handed over another way. The deadline leaves the watch with the
+  package's reason code and evidence; it counts neither as met nor as waived, and the Documents tab shows it as *No longer
+  applies*. Upgrade note: run the migrations (two new columns).
+- Fixed: with the sCommerce after 1.4.2 `payButton()` is empty for another method than the one saved in the order. Its pay
+  link refuses such a form (409), so the button could not work. With 1.4.2 every button shows as before. See
+  [Paying with another method later](docs/scommerce-adapter.md).
+- Added: `PaymentQueries::forOrder()` tells the stage of a pending payment. `PaymentRecord::$pendingStage` is `processing`
+  when the customer has paid and the money is on its way, and `awaiting_customer` when only the payment page was opened.
+- Documentation: how a background job of a package waits for an order without a chosen invoicing service, or runs again
+  after a reassignment: [Background jobs](docs/integration/document-issuer.md#background-jobs).
+- Fixed: a delivery that waits for who issues the documents of an order runs as soon as the first claim stores it, for
+  example a refund that came before any service claimed the order. Until now only a later change woke it, so it waited
+  for its safety recheck. The delivery that made the claim is not woken by it.
 - Added: versions of accounting settings. Every change of a connection's public settings or of a mapping is kept with its
   actor, reason, time and difference, without secrets. Changes from configuration files and writes past aFina are recorded
   as such. Packages can preview a set of changes with what it affects, apply it all or not at all, plan it for a business

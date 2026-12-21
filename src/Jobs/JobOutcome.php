@@ -33,7 +33,8 @@ final readonly class JobOutcome
 
     /**
      * Runs the job again after $seconds without spending an attempt: for a handler that is waiting on someone else
-     * (e.g. a lock held under its own lease), not for a failure, so its wait must be bounded.
+     * (e.g. a lock held under its own lease), not for a failure, so its wait must be bounded. A wait for a record or a
+     * person's decision belongs in a delivery, which parks on subjects (docs/integration/document-issuer.md).
      */
     public static function deferred(string $reason, int $seconds): self
     {

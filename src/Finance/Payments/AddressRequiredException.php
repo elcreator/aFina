@@ -4,7 +4,7 @@ namespace Elcreator\aFina\Finance\Payments;
 
 use Elcreator\aFina\Finance\FinanceException;
 
-/** No new payment is opened for an order without the payer's complete address. Nothing was sent to the provider. */
+/** No new payment or subscription checkout is opened without the payer's complete address. Nothing was sent to the provider. */
 final class AddressRequiredException extends FinanceException
 {
     public const CODE = 'AFINA_ADDRESS_REQUIRED';

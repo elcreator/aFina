@@ -9,6 +9,8 @@ namespace Elcreator\aFina\Delivery;
 final class CurrentDelivery
 {
     private static ?string $id = null;
+    /** @var array<string, list<int>> wake signals a run sent about what it did itself, by delivery id */
+    private static array $ownSignals = [];
 
     public static function id(): ?string
     {
@@ -24,11 +26,26 @@ final class CurrentDelivery
     {
         $outer = self::$id;
         self::$id = $deliveryId;
+        self::$ownSignals = $outer === null ? [] : array_diff_key(self::$ownSignals, [$deliveryId => true]);
 
         try {
             return $work();
         } finally {
             self::$id = $outer;
         }
+    }
+
+    /** Remembers a signal that must not wake the running delivery, which made the announced change (Parking::wakeKey()). */
+    public static function sent(int $signalSeq): void
+    {
+        if (self::$id !== null) {
+            self::$ownSignals[self::$id][] = $signalSeq;
+        }
+    }
+
+    /** @return list<int> the signals the last run of the delivery sent about its own changes */
+    public static function ownSignals(string $deliveryId): array
+    {
+        return self::$ownSignals[$deliveryId] ?? [];
     }
 }

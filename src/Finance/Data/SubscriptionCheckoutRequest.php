@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Finance\Data;
 
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Connections\ConnectionInterface;
 
 /**
@@ -9,6 +10,9 @@ use Elcreator\aFina\Connections\ConnectionInterface;
  * idempotency key and localRef as metadata of the subscription, so its notifications echo it back
  * (SubscriptionState::$localRef, SubscriptionInvoice::$localRef). No name or e-mail: the customer is created
  * by an opaque reference, or $customerRef names an existing one.
+ *
+ * `billingAddress` is the payer's address as the caller gave it, to prefill the page or work out tax; null: not given. It
+ * is personal data: send it to the provider, never log or store it.
  */
 final readonly class SubscriptionCheckoutRequest
 {
@@ -26,10 +30,17 @@ final readonly class SubscriptionCheckoutRequest
         public ?string $customerRef = null,
         public int $quantity = 1,
         public array $metadata = [],
+        public ?PostalAddress $billingAddress = null,
     ) {
     }
 
-    /** Serializable view; credentials are never part of it. */
+    /** var_dump() and dumpers show whether there is an address, never its values. */
+    public function __debugInfo(): array
+    {
+        return $this->toArray() + ['billing_address' => $this->billingAddress === null ? null : '[redacted]'];
+    }
+
+    /** Serializable view; credentials and the address are never part of it. */
     public function toArray(): array
     {
         return [

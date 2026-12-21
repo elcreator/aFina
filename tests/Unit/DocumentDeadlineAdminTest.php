@@ -109,6 +109,18 @@ it('waives from the manager page and comes back to the documents tab', function 
         ->and(afinaDocQueries()->deadlines($this->late)[0]->state)->toBe('waived');
 });
 
+it('shows a deadline that no longer applies with its code, off the overdue list and without a waive form', function () {
+    afinaDocRegistry()->noLongerApplies($this->late, 'report_by', 'INVOICE_CANCELLED', 'doc-77');
+    afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
+    $page = (string) afinaManagerGet(['tab' => 'documents', 'number' => 'FA-2027-0001'])->getContent();
+
+    expect($page)->toContain('No longer applies')->toContain('INVOICE_CANCELLED')->toContain('doc-77')
+        ->and($page)->not->toContain('documents/deadlines/waive')
+        ->and(($this->ops)([Permissions::VIEW])->documentDeadlineCounts()['overdue'])->toBe(0)
+        ->and(fn () => ($this->ops)([Permissions::MANAGE])->documentDeadlineWaive(['document' => $this->late, 'kind' => 'report_by', 'reason' => 'x']))
+            ->toThrow(AdminFailure::class, 'no longer applies already');
+});
+
 it('filters afina.document.list by deadline for agents', function () {
     afinaMcpAs(AFINA_MCP_MANAGER, [Permissions::VIEW]);
 

@@ -817,7 +817,7 @@ it('subscribes for every environment with an allowlist view without the executio
 
 it('renders a pay button with the server-side amount and nothing when nothing is due', function () {
     $card = afinaBridgeAdd('live', 'card', ['css_class' => 'btn pay']);
-    $order = afinaBridgeOrder();
+    $order = afinaBridgeOrder(extra: ['payment_info' => ['method' => $card['key']]]);
     $method = afinaCheckoutMethods()[$card['key']];
 
     $html = $method->payButton($order->toArray() + ['cost' => '1.00']);
@@ -830,6 +830,21 @@ it('renders a pay button with the server-side amount and nothing when nothing is
     $this->app->make(LedgerSubscriber::class)->handle(afinaBridgeCaptured($order));
 
     expect($method->payButton($order->identifier))->toBe('');
+});
+
+it('renders no pay button the pay link would refuse: after sCommerce 1.4.2 only the one of the order\'s own method', function () {
+    $card = afinaBridgeAdd('live', 'card');
+    $pal = afinaBridgeAdd('live', 'paypal', [], 'mockpal');
+    $own = afinaBridgeOrder(extra: ['payment_info' => ['method' => $card['key']]]);
+    $cash = afinaBridgeOrder(extra: ['payment_info' => ['method' => 'cash']]);
+    $none = afinaBridgeOrder();
+    $shown = static fn (FakeOrder $order) => array_map(static fn (array $row) => afinaCheckoutMethods()[$row['key']]->payButton($order->identifier) !== '', [$card, $pal]);
+    $any = !method_exists(FakeOrder::class, 'allowsPaymentCollection');
+
+    expect([$shown($own), $shown($cash), $shown($none)])->toBe([[true, $any], [$any, $any], [$any, $any]])
+        // The caller's array cannot choose another method than the stored one.
+        ->and(afinaCheckoutMethods()[$pal['key']]->payButton(['payment_info' => ['method' => $pal['key']]] + $own->toArray()) !== '')->toBe($any)
+        ->and(afinaCheckoutMethods()[$card['key']]->payButton((int) $own->id))->not->toBe('');
 });
 
 it('publishes one aFina event when a domain event and the observer report the same change', function () {
