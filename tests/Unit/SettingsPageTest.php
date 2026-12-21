@@ -116,6 +116,28 @@ it('never carries a hidden value from the preview to the confirmation: it is ent
         ->toContain('name="value" value=""');
 });
 
+it('keeps a typed secret out of the page when the value it came with is refused', function () {
+    $secret = 'a-typed-secret-' . 'value';
+    $opaque = 'Qm9vZ3lHb2F0c0FyZUZ1bm55' . 'MTIzNDU2Nzg5MAx7Kp';
+    // Each is refused: a mask with nothing stored to fill it in, or a value the setting does not accept.
+    $refused = [
+        ($this->plainMapping)('{"note":"********","api_token":"' . $secret . '"}') + ['json' => '1'],
+        // Hidden for its shape, not its name.
+        ($this->plainMapping)('{"note":"********","ref":"' . $opaque . '"}') + ['json' => '1'],
+        ($this->plainMapping)('{"pad":"' . str_repeat('x', 4200) . '","api_token":"' . $secret . '"}') + ['json' => '1'],
+        ['form' => 'connection', 'action' => 'update', 'connection' => $this->connection->id(), 'expected_revision' => (string) $this->connection->configRevision(),
+            'config' => ['base_url' => 'https://erp.example.test', 'note' => '********', 'signing_secret' => $secret]],
+        ['form' => 'connection', 'action' => 'update', 'connection' => 'no-such-connection', 'config' => ['base_url' => 'https://erp.example.test', 'signing_secret' => $secret]],
+    ];
+
+    foreach ($refused as $i => $fields) {
+        $html = (string) ($this->preview)($fields)->getContent();
+
+        expect(str_contains($html, $secret) || str_contains($html, $opaque))->toBeFalse("case {$i} shows the secret")
+            ->and($html)->not->toContain('Confirm and save');
+    }
+});
+
 it('refuses a mask re-entered as the value, and saves the whole value entered again', function () {
     $fields = ['form' => 'mapping', 'connection' => $this->connection->id(), 'domain' => 'tax', 'key' => 'SK', 'json' => '1', 'value' => '{"code":"S23","api_token":"********"}',
         'expected_revision' => (string) ($this->mapping)()->revision];

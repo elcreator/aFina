@@ -203,6 +203,25 @@ it('shows a changed hidden value as changed, never what it is', function () {
     afinaNoSecrets($preview);
 });
 
+it('names the hidden places of a refused value, so that nobody carries it on', function () {
+    $secret = 'a-typed-secret-' . 'value';
+    // The mask has nothing stored to fill it in, so the value is refused before it is checked.
+    $args = ['settings' => [['connection' => $this->connection->id(), 'domain' => 'product_sku', 'key' => 'A-1', 'value' => ['note' => '********', 'api_token' => $secret]]]];
+    $preview = ($this->call)('Preview', $args);
+    $item = $preview['data']['items'][0];
+
+    expect($item['problem']['reason'])->toBe('hidden_value')->and($item['hidden'])->toContain('/api_token')
+        ->and(str_contains($preview['json'], $secret))->toBeFalse();
+    afinaNoSecrets($preview);
+
+    // A value the setting does not accept, mask or not.
+    $args['settings'][0]['value'] = ['pad' => str_repeat('x', 4200), 'api_token' => $secret];
+    $preview = ($this->call)('Preview', $args);
+
+    expect($preview['data']['items'][0]['problem'])->not->toBeNull()->and($preview['data']['items'][0]['hidden'])->toContain('/api_token')
+        ->and(str_contains($preview['json'], $secret))->toBeFalse();
+});
+
 it('plans a change for a business day in a named time zone and applies it on that day', function () {
     $args = ($this->timeoutChange)() + ['effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'];
     $preview = ($this->call)('Preview', $args);
