@@ -245,6 +245,30 @@ it('shows the recipient their newest answer to a question when they read the req
         ->and($mine['status'])->toBe('submitted');
 });
 
+it('never reopens a request revoked while the owner was editing it', function () {
+    $id = ($this->shared)();
+    [$read, $revoked] = [false, false];
+    // The revocation lands after the edit read the request and before it writes.
+    DB::connection()->beforeExecuting(function (string $sql) use ($id, &$read, &$revoked) {
+        if ($revoked || !str_starts_with(strtolower(ltrim($sql)), 'select')) {
+            return;
+        }
+
+        if (str_contains($sql, Questionnaires::TABLE)) {
+            $read = true;
+        } elseif ($read) {
+            $revoked = true;
+            ($this->owner)()->revoke(['id' => $id, 'reason' => 'Asked another adviser']);
+        }
+    });
+    $stale = ($this->refused)(fn () => ($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_GIFT], 'reason' => 'Only the tax question']));
+
+    expect($revoked)->toBeTrue()->and($stale->extra['questionnaire_error'])->toBe('stale')
+        ->and(($this->owner)()->preview(['id' => $id])['state'])->toBe('revoked')
+        ->and(($this->refused)(fn () => ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2027-01-10']))->error)
+        ->toBe('invalid');
+});
+
 it('takes a shared request away while the owner edits it and outdates only answers to changed questions', function () {
     $id = ($this->shared)([AFINA_Q_GIFT]);
     $kept = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax is due when the card is used.']);

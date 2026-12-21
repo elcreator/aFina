@@ -151,7 +151,8 @@ final class Questionnaires
         $revision = (int) $row->revision + 1;
 
         $this->db()->transaction(function (DbConnection $db) use ($row, $items, $hash, $effective, $revision, $actor, $reason) {
-            $updated = $db->table(self::TABLE)->where('id', $row->id)->where('revision', $row->revision)->update([
+            // Revoking keeps the revision: the state read must still hold, or a revoked request would come back as a draft.
+            $updated = $db->table(self::TABLE)->where('id', $row->id)->where('revision', $row->revision)->where('state', $row->state)->update([
                 'state' => self::DRAFT, 'revision' => $revision, 'items' => json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'items_hash' => $hash,
                 'effective_on' => $effective?->date, 'time_zone' => $effective?->timeZone, 'updated_at' => Carbon::now()->utc(),
             ]);
