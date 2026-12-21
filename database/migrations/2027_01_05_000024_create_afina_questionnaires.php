@@ -57,7 +57,7 @@ return new class extends Migration {
                 $table->char('submission_key', 64)->unique(); // the same submission twice is stored once
                 $table->dateTime('created_at', 3);
 
-                $table->index(['questionnaire_id', 'subject', 'id'], 'afina_questionnaire_answers_subject');
+                $table->index(['questionnaire_id', 'id'], 'afina_questionnaire_answers_request');
             });
         }
 

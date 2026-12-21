@@ -116,7 +116,8 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    once; a new answer to the same question replaces the earlier one.
 4. **Review.** A manager accepts or turns down each answer with a reason. To use a proposed value of a connection setting,
    they open the [settings preview](settings-history.md) of that answer and apply it with its token: the change carries the
-   reason and the request, on the planned date if it lies ahead. Accepting without the token records the advice only.
+   reason and the request. When the request names a date that lies ahead, the value is planned for it and the setting
+   does not change before. Accepting without the token records the advice only.
    Either way the decision shows *Confirmation recorded* with the accountant's name and the request as its reference;
    unanswered questions stay *Awaiting response*.
 
@@ -130,7 +131,9 @@ draft with a new revision, hidden from the accountant until shared again; an ans
 and answers to questions that changed are outdated. An answer is outdated, too, when the setting moved or the question
 changed since it was asked, or the connection is no longer in the same environment and business; an outdated answer cannot
 be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepted,
-applied, rejected, revoked) are kept: answers and steps are never changed.
+applied, planned, rejected, revoked) are kept: answers and steps are never changed.
+
+The manager screens for these steps, and a tool for agents, are not there yet: the kernel calls are.
 
 | Who | Needs |
 | --- | --- |

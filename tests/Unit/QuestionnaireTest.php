@@ -101,7 +101,8 @@ it('shares only the previewed questions of one connection, without credentials o
 
     expect(array_column($view['questions'], 'subject'))->toBe([AFINA_Q_MODE, AFINA_Q_GIFT])
         ->and($view['questions'][0]['choices'])->toBe(['orders' => 'Orders are booked', 'invoices' => 'Invoices are booked'])
-        ->and($view['questions'][0]['help']['examples'][0]['type'])->toBe('invoicing')
+        ->and($view['questions'][0]['help']['question'])->toBe('Do you send orders or invoices?')
+        ->and($view['questions'][0]['help']['examples'][0]['lines'])->not->toBeEmpty()
         ->and($view['questions'][0]['help'])->not->toHaveKey('related')
         ->and($view['questions'][0])->not->toHaveKey('pin')
         ->and($json)->not->toContain(AFINA_MCP_MARKER)->not->toContain('erp.example.test')
@@ -316,3 +317,34 @@ it('tells advice the owner entered from offline review apart from the accountant
         ->and($note->state)->toBe('confirmed')->and($note->evidence)->toBe('Letter 2026/41')
         ->and(($this->accountant)()->open(['id' => $id])['answers'])->toBe([]);
 });
+
+it('plans a value for the date the owner chose and changes nothing before it', function () {
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE],
+        'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'])['id'];
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Invoices from the new year.', 'value' => 'invoices']);
+    $before = ($this->connection)($this->live)->config();
+    $preview = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview'];
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'From the new year', 'token' => $preview['token']]);
+
+    expect($preview['effective']['date'])->toBe('2027-01-01')
+        ->and($accepted['status'])->toBe('planned')->and(DB::table('afina_setting_changes')->where('id', $accepted['change'])->value('status'))->toBe('scheduled')
+        ->and(($this->connection)($this->live)->config())->toBe($before)
+        ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->orderByDesc('id')->value('fingerprint'))->toBeNull()
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('confirmed');
+});
+
+it('closes a request whose connection moved to another environment or business, and changes nothing', function (string $column, string $value) {
+    $id = ($this->shared)([AFINA_Q_MODE]);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $before = DB::table('afina_connections')->where('id', $this->live->id())->value('config');
+    DB::table('afina_connections')->where('id', $this->live->id())->update([$column => $value]);
+
+    expect(($this->refused)(fn () => ($this->accountant)()->open(['id' => $id]))->status)->toBe(410)
+        ->and(($this->refused)(fn () => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Orders.', 'value' => 'orders']))->status)
+        ->toBe(410)
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('outdated')
+        ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'ok']))->extra['questionnaire_error'])->toBe('outdated')
+        ->and(($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview'])->toBeNull()
+        ->and(DB::table('afina_connections')->where('id', $this->live->id())->value('config'))->toBe($before);
+})->with([['environment', 'staging'], ['account_key', 'initech']]);

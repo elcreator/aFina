@@ -11,6 +11,7 @@ use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\EffectiveDate;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\SettingChange;
 use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingException;
 use Elcreator\aFina\Settings\SettingPreview;
@@ -55,12 +56,14 @@ final class Questionnaires
     public const OUTDATED = 'outdated';
     public const ACCEPTED = 'accepted';
     public const APPLIED = 'applied';
+    /** Accepted, and the value is stored for the planned date: the setting has not changed yet. */
+    public const PLANNED = 'planned';
     public const REJECTED = 'rejected';
 
     /** The longest a request stays open. */
     public const MAX_DAYS = 90;
 
-    private const REVIEWS = [self::ACCEPTED, self::APPLIED, self::REJECTED];
+    private const REVIEWS = [self::ACCEPTED, self::APPLIED, self::PLANNED, self::REJECTED];
     private const MAX_VALUE_BYTES = 4000;
 
     public function __construct(private Container $app, private ?string $connection = null)
@@ -392,25 +395,25 @@ final class Questionnaires
 
     /**
      * Accepts an answer after review. With the token of {@see previewAnswer()} the proposed value is applied through
-     * the settings history with the reason; without it the advice is recorded and no setting changes. Either way the
-     * decision is recorded as advised in the advice notes.
+     * the settings history with the reason (applied, or planned while the request's date lies ahead); without it the
+     * advice is recorded and no setting changes. Either way the decision is recorded as advised in the advice notes.
      *
-     * @return array{status: string, change: ?int}
+     * @return array{status: string, change: ?int} status: accepted, applied or planned
      * @throws QuestionnaireException OUTDATED, INVALID; SettingException from the settings history, nothing recorded then
      */
     public function accept(int $answerId, string $actor, string $reason, ?string $token = null): array
     {
         [$row, $answer] = $this->reviewable($answerId, $actor);
         $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is accepted.');
-        $change = null;
+        [$change, $status] = [null, self::ACCEPTED];
 
         if ($token !== null) {
             $proposal = $this->proposal($row, $answer) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'This answer proposes no value of a setting to apply.');
-            $change = $this->app->make(SettingChanges::class)->apply([$proposal], $token, $actor, 'Advice ' . $row->public_id . '#' . $answer->id . ': ' . $reason,
-                $this->effectiveOf($row))->id;
+            $applied = $this->app->make(SettingChanges::class)->apply([$proposal], $token, $actor, 'Advice ' . $row->public_id . '#' . $answer->id . ': ' . $reason,
+                $this->effectiveOf($row));
+            [$change, $status] = [$applied->id, $applied->status === SettingChange::APPLIED ? self::APPLIED : self::PLANNED];
         }
 
-        $status = $change === null ? self::ACCEPTED : self::APPLIED;
         $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $row->revision, $actor, $reason,
             $change === null ? [] : ['change' => $change]));
 
@@ -419,7 +422,9 @@ final class Questionnaires
         $this->app->make(AdviceNotes::class)->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
             (string) $answer->respondent, (string) $answer->explanation,
             $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
-            role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $board->fingerprint((string) $answer->subject, (string) $row->connection_id));
+            role: (string) $item['role'], topic: (string) $item['topic'],
+            // A planned value is not the setting yet: pinning today's value would call the advice due once the plan applies.
+            fingerprint: $status === self::PLANNED ? null : $board->fingerprint((string) $answer->subject, (string) $row->connection_id));
 
         return ['status' => $status, 'change' => $change];
     }
@@ -700,7 +705,8 @@ final class Questionnaires
                 throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, "{$subject} is no open question of this connection.");
             }
 
-            $help = $helps->find($subject)?->toArray() ?? [];
+            // Rendered now, in the owner's language, so that the export reads without the site and the hash covers the text.
+            $help = $helps->view($subject) ?? [];
             $id = SettingId::parse($subject);
             $item = [
                 'subject' => $subject,
@@ -708,8 +714,8 @@ final class Questionnaires
                 'topic' => (string) $question['topic'],
                 'params' => array_map('strval', $question['params']),
                 'label' => $helps->label($subject),
-                'help' => array_diff_key($help, ['related' => 0, 'choices' => 0]),
-                'choices' => $help['choices'] ?? [],
+                'help' => array_intersect_key($help, array_flip(['question', 'why', 'advice', 'consequences', 'later', 'examples'])),
+                'choices' => array_column($help['choices'] ?? [], 'text', 'value'),
                 'current' => $id->kind === SettingId::CONNECTION ? self::masked($id->key, Arr::get($connection->config(), $id->key)) : null,
                 'pin' => $this->pin($subject, $connection) ?? '',
             ];

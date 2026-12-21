@@ -7,7 +7,7 @@ documents without them. It also shows the personal values of a [difference to th
 on request. A review action may need a permission of its own besides manage. Refund and capture are not part of manage and are not assigned to any role by default.
 `afina_advice_answer` is for the manager account of an accountant: it reads and answers only the
 [questions shared with that account](setup-checks.md#asking-an-accountant) and grants nothing else of aFina. No role gets
-it by default, and managing aFina does not include it. A refund from the sCommerce order screen needs both sCommerce's
+it by default, and managing aFina does not include it. The screen where the accountant answers is not there yet. A refund from the sCommerce order screen needs both sCommerce's
 `scommerce_payment_refund` and `afina_refund`.
 
 ## Video
