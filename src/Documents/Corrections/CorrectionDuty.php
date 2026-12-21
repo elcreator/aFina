@@ -18,7 +18,11 @@ final readonly class CorrectionDuty
     public const CORRECT = 'correction_due';
     /** A correcting document is recorded without a correction here: what it changed is counted from its totals, its settlement is not tracked. */
     public const RECORD = 'record_due';
-    /** A correcting document whose effect aFina cannot tell, or remaining amounts below zero: a person looks. */
+    /**
+     * A person looks: a correcting document whose effect aFina cannot tell (`effect_unknown`), one the service shows and
+     * aFina has not recorded (`followed_unrecorded`), a correcting document cancelled later (`correcting_document_cancelled`),
+     * or remaining amounts below zero (`over_corrected`).
+     */
     public const REVIEW = 'review';
     public const KINDS = [self::ISSUE, self::SETTLE, self::PAY, self::CORRECT, self::RECORD, self::REVIEW];
 
@@ -31,6 +35,7 @@ final readonly class CorrectionDuty
         public ?string $documentId = null,
         public ?string $refundId = null,
         public ?string $code = null,
+        public ?string $externalId = null,
     ) {
     }
 }

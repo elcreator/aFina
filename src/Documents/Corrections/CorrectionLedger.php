@@ -19,6 +19,9 @@ use Illuminate\Support\Str;
  * cannot issue it says so (block()), and a manager then issues it outside and records it with the external route and
  * its evidence. Nothing here moves money or asks for a refund: a refund is made, and a payment received, elsewhere and
  * only named by a settlement.
+ *
+ * Each call is one transaction that starts by locking the original, so what it reads next is what other workers
+ * committed. Call it outside a transaction of your own that has read already: there, the database may show it older rows.
  */
 final class CorrectionLedger
 {
@@ -72,8 +75,10 @@ final class CorrectionLedger
      */
     public function settle(string $correctionId, Settlement $settlement): SettlementRecord
     {
-        return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $settlement) {
-            [$original, $row] = $this->lockCorrection($db, $correctionId);
+        $originalId = $this->originalOf($correctionId);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $settlement, $originalId) {
+            [$original, $row] = $this->lockCorrection($db, $originalId, $correctionId);
             $record = $this->queries->records($db, [$row])[0];
             $refuse = static fn (string $reason, string $message) => new CorrectionException($reason, $message);
             $stored = $db->table('afina_document_correction_settlements')->where('correction_id', $row->id)->where('kind', $settlement->kind)->where('ref', $settlement->ref)->first();
@@ -158,6 +163,7 @@ final class CorrectionLedger
             }
 
             [$lines, $net] = $this->effect($c, $before, $document, $original);
+            self::assertMatches($c, $lines, $net, $document, $original);
             $closes = $c->relation !== Correction::CORRECTS;
             self::check($before, $this->queries->state($db, $original, $records, [$lines, $net, $closes], $c), $lines, $net, $closes);
 
@@ -188,6 +194,10 @@ final class CorrectionLedger
 
         if (!$same) {
             throw new CorrectionException('conflict', "Correction {$c->source}:{$c->key} is recorded with other content.");
+        }
+
+        if ($document !== null && $row->document_id === null) {
+            self::assertMatches($c, $stored->lines, $stored->netMinor, $document, $db->table('afina_documents')->where('id', $row->original_id)->first());
         }
 
         if ($stored->status === CorrectionRecord::ABANDONED) {
@@ -240,6 +250,33 @@ final class CorrectionLedger
         }
 
         return [$effect[0], $effect[1]];
+    }
+
+    /** The lines must be what the correcting document says it changed, where its own totals tell. */
+    private static function assertMatches(Correction $c, array $lines, int $net, ?object $document, object $original): void
+    {
+        $effect = $document === null || $c->relation !== Correction::CORRECTS ? null
+            : CorrectionQueries::effectOf((object) ((array) $document + ['relation' => $c->relation]), $original);
+
+        if ($effect === null) {
+            return;
+        }
+
+        $sum = static function (array $lines): array {
+            $sums = [];
+
+            foreach ($lines as $l) {
+                $sums[$l->treatment()] = [($sums[$l->treatment()][0] ?? 0) + $l->baseDeltaMinor, ($sums[$l->treatment()][1] ?? 0) + $l->vatDeltaMinor];
+            }
+
+            ksort($sums);
+
+            return array_filter($sums, static fn (array $s) => $s !== [0, 0]);
+        };
+
+        if ($effect[0] !== [] ? $sum($effect[0]) !== $sum($lines) : $effect[1] !== $net) {
+            throw new CorrectionException('document_mismatch', "Document {$document->uuid} changes other amounts than correction {$c->source}:{$c->key}.");
+        }
     }
 
     /**
@@ -317,7 +354,8 @@ final class CorrectionLedger
             default => null,
         };
 
-        $allocated = (int) $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)->where('ref', $settlement->ref)->sum('amount_minor');
+        $allocated = array_sum(array_map('intval', $db->table('afina_document_correction_settlements')->where('kind', Settlement::REFUND)->where('ref', $settlement->ref)
+            ->lockForUpdate()->pluck('amount_minor')->all()));
 
         if ($allocated + $settlement->amountMinor > (int) $refund->amount_minor) {
             throw new CorrectionException('refund_exhausted', "Refund {$settlement->ref} has " . ((int) $refund->amount_minor - $allocated) . ' left to allocate.');
@@ -330,8 +368,10 @@ final class CorrectionLedger
             throw new \InvalidArgumentException('A code is a lowercase id of up to 64 characters.');
         }
 
-        return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $update) {
-            [, $row] = $this->lockCorrection($db, $correctionId);
+        $originalId = $this->originalOf($correctionId);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($correctionId, $update, $originalId) {
+            [, $row] = $this->lockCorrection($db, $originalId, $correctionId);
 
             if ($row->status !== CorrectionRecord::PENDING) {
                 throw new CorrectionException('not_pending', "Correction {$correctionId} is {$row->status}.");
@@ -343,14 +383,23 @@ final class CorrectionLedger
         });
     }
 
-    /** @return array{0: object, 1: object} the original, locked, and the correction read after the lock */
-    private function lockCorrection(DbConnection $db, string $correctionId): array
+    /** Read before the transaction: it never changes, and a read inside would fix what the transaction sees before the lock. */
+    private function originalOf(string $correctionId): int
     {
-        $originalId = $db->table('afina_document_corrections')->where('uuid', $correctionId)->value('original_id')
-            ?? throw new CorrectionException('correction_unknown', "No correction {$correctionId}.");
+        return (int) ($this->db()->table('afina_document_corrections')->where('uuid', $correctionId)->value('original_id')
+            ?? throw new CorrectionException('correction_unknown', "No correction {$correctionId}."));
+    }
+
+    /**
+     * Locks the original first, as every call does, then the correction.
+     *
+     * @return array{0: object, 1: object}
+     */
+    private function lockCorrection(DbConnection $db, int $originalId, string $correctionId): array
+    {
         $original = $db->table('afina_documents')->where('id', $originalId)->lockForUpdate()->first();
 
-        return [$original, $db->table('afina_document_corrections')->where('uuid', $correctionId)->first()];
+        return [$original, $db->table('afina_document_corrections')->where('uuid', $correctionId)->lockForUpdate()->first()];
     }
 
     private static function settlementOf(CorrectionRecord $record, string $uuid): SettlementRecord

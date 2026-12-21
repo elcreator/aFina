@@ -6,6 +6,8 @@ use Carbon\Carbon;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\ObservationStore;
+use Elcreator\aFina\Documents\RecordedObservation;
 use Elcreator\aFina\Events\Timestamp;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Support\Facades\DB;
@@ -49,7 +51,15 @@ final class CorrectionQueries
         $currency = $original->currency === null ? null : (string) $original->currency;
         $duties = [];
 
+        $cancelled = $db->table('afina_documents')->whereIn('uuid', array_filter(array_map(static fn (CorrectionRecord $r) => $r->documentId, $records)))
+            ->where('lifecycle', DocumentStatus::CANCELLED)->pluck('uuid')->all();
+
         foreach ($records as $r) {
+            if ($r->status === CorrectionRecord::ISSUED && in_array($r->documentId, $cancelled, true)) {
+                // Still counted: whether the cancelled correction is in force again is for a person to tell.
+                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $r->netMinor, $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
+            }
+
             if ($r->status === CorrectionRecord::PENDING) {
                 $duties[] = new CorrectionDuty(CorrectionDuty::ISSUE, $r->netMinor, $r->currency, $r->id, $r->documentId, code: $r->blockedCode);
             } elseif ($r->outstandingMinor() > 0) {
@@ -63,6 +73,10 @@ final class CorrectionQueries
 
         foreach ($state['unknown'] as $documentId) {
             $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, documentId: $documentId, code: 'effect_unknown');
+        }
+
+        foreach ($state['followers'] as $externalId) {
+            $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, null, $currency, code: 'followed_unrecorded', externalId: $externalId);
         }
 
         if (self::below($state)) {
@@ -84,7 +98,7 @@ final class CorrectionQueries
      * @param list<CorrectionRecord> $records
      * @param array{0: list<CorrectionLine>, 1: ?int, 2: bool}|null $candidate lines, net and whether it cancels or replaces
      * @param Correction|null $for the correction being recorded: its own document is not counted apart from it
-     * @return array{original: ?int, total: ?int, buckets: ?array, lines: array, closed: bool, unknown: list<string>, unrecorded: list<array{0: string, 1: ?int}>, originals: array<string, array{0: int, 1: int}>}
+     * @return array{original: ?int, total: ?int, buckets: ?array, lines: array, closed: bool, unknown: list<string>, unrecorded: list<array{0: string, 1: ?int}>, followers: list<string>, originals: array<string, array{0: int, 1: int}>}
      */
     public function state(DbConnection $db, object $original, array $records, ?array $candidate = null, ?Correction $for = null): array
     {
@@ -95,15 +109,11 @@ final class CorrectionQueries
         if (is_array($totals)) {
             $breakdown = $totals['vat_breakdown'] ?? [];
             $buckets = $breakdown === [] ? null : self::buckets($breakdown, 1);
-            $total = match (true) {
-                $buckets !== null => array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $buckets)),
-                isset($totals['tax_base'], $totals['vat']) => $totals['tax_base']['amount_minor'] + $totals['vat']['amount_minor'],
-                isset($totals['gross']) => $totals['gross']['amount_minor'],
-                default => $totals['total']['amount_minor'],
-            };
+            $total = $buckets !== null ? array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $buckets)) : self::amountOf($totals);
         }
 
-        $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'unrecorded' => [], 'originals' => []];
+        $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'unrecorded' => [],
+            'followers' => [], 'originals' => []];
         $counted = array_values(array_filter($records, static fn (CorrectionRecord $r) => $r->status !== CorrectionRecord::ABANDONED));
         $effects = array_map(static fn (CorrectionRecord $r) => [$r->lines, $r->netMinor, $r->relation !== Correction::CORRECTS], $counted);
 
@@ -134,6 +144,14 @@ final class CorrectionQueries
 
         foreach ($effects as [$lines, $net, $closes]) {
             self::apply($state, $lines, $net, $closes);
+        }
+
+        // A document the service shows as following the original, that aFina holds neither as a document nor as a correction.
+        $state['followers'] = $this->unrecordedFollowers($db, $original, $counted, $for);
+
+        if ($state['followers'] !== []) {
+            $state['total'] = null;
+            $state['buckets'] = null;
         }
 
         return $state;
@@ -213,6 +231,38 @@ final class CorrectionQueries
     }
 
     /**
+     * External ids of documents seen following the original in its service (DocumentRegistry::observe()) that are neither
+     * recorded as linked to it nor reported as a correction under that key.
+     *
+     * @param list<CorrectionRecord> $records
+     * @return list<string>
+     */
+    private function unrecordedFollowers(DbConnection $db, object $original, array $records, ?Correction $for): array
+    {
+        if (!$db->getSchemaBuilder()->hasTable('afina_document_observations')) {
+            return [];
+        }
+
+        $followers = array_filter(ObservationStore::forDocuments($db, [(int) $original->id])[(int) $original->id] ?? [],
+            static fn (RecordedObservation $o) => $o->kind === RecordedObservation::FOLLOWED);
+        $keys = [...array_map(static fn (CorrectionRecord $r) => $r->key, $records), ...($for === null ? [] : [$for->key])];
+        $linked = $db->table('afina_document_links as l')->join('afina_documents as d', 'd.id', '=', 'l.document_id')
+            ->where('l.type', DocumentLink::DOCUMENT)->where('l.target_id', $original->uuid)->get(['d.uuid', 'd.external_id'])->all();
+        $open = [];
+
+        foreach ($followers as $o) {
+            $externalId = (string) $o->data['external_id'];
+
+            if (!in_array($externalId, $keys, true) && !in_array($externalId, array_column($linked, 'external_id'), true)
+                && !in_array($o->data['document_id'] ?? null, array_column($linked, 'uuid'), true)) {
+                $open[$externalId] = $externalId;
+            }
+        }
+
+        return array_values($open);
+    }
+
+    /**
      * What a correcting document did, from its own totals: [lines, net, closes], or null when that cannot be told.
      *
      * @internal for the ledger
@@ -237,9 +287,17 @@ final class CorrectionQueries
             return [array_values($lines), -array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $breakdown)), false];
         }
 
-        $net = isset($totals['tax_base'], $totals['vat']) ? $totals['tax_base']['amount_minor'] + $totals['vat']['amount_minor'] : $totals['total']['amount_minor'];
+        return [[], -self::amountOf($totals), false];
+    }
 
-        return [[], -$net, false];
+    /** Tax base and VAT together, else the gross, else the amount payable: one measure for originals and credit notes. */
+    private static function amountOf(array $totals): int
+    {
+        return match (true) {
+            isset($totals['tax_base'], $totals['vat']) => $totals['tax_base']['amount_minor'] + $totals['vat']['amount_minor'],
+            isset($totals['gross']) => $totals['gross']['amount_minor'],
+            default => $totals['total']['amount_minor'],
+        };
     }
 
     /** @return array<string, array{rate: string, category: ?string, base_minor: int, vat_minor: int}> */

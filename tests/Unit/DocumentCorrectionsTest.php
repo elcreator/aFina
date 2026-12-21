@@ -14,9 +14,12 @@ use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\Corrections\SettlementRecord;
 use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentObservation;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\DocumentTotals;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\ObservedBy;
+use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\Money;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -250,7 +253,7 @@ it('lets only one of two workers credit what is left', function () {
     // The second worker runs completely between the first one's start and its lock of the original.
     // On SQLite it runs inside the first one's transaction, which the refusal rolls back: what it saw is counted in the listener.
     DB::listen(function ($query) use (&$raced, &$results, $second) {
-        if (!$raced && str_contains($query->sql, 'from "afina_documents" where "uuid"') && str_starts_with(strtolower($query->sql), 'select')) {
+        if (!$raced && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select * from afina_documents where uuid')) {
             $raced = true;
             $results['second'] = $this->ledger->reserve($second);
             $results['rows'] = DB::table('afina_document_corrections')->count();
@@ -269,7 +272,7 @@ it('reports the same correction from two workers once', function () {
     $results = [];
 
     DB::listen(function ($query) use (&$raced, &$results, $credit) {
-        if (!$raced && str_contains($query->sql, 'from "afina_documents" where "uuid"') && str_starts_with(strtolower($query->sql), 'select')) {
+        if (!$raced && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select * from afina_documents where uuid')) {
             $raced = true;
             $results['second'] = $this->ledger->record($credit);
         }
@@ -397,4 +400,51 @@ it('gives packages one ledger from the service provider', function () {
 
     expect($app->make(CorrectionLedger::class))->toBe($app->make(CorrectionLedger::class))
         ->and($app->make(CorrectionQueries::class)->position($this->invoice)->remainingMinor)->toBe(12300);
+});
+
+it('refuses lines that differ from what the credit note says', function () {
+    $reserved = $this->ledger->reserve(($this->credit)('ef-cn-1', 2000, 460));
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 4000, 920);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 2000, 460, documentId: $note))))->toBe('document_mismatch')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-2', 2000, 460, documentId: $note))))->toBe('document_mismatch')
+        ->and($this->ledger->record(($this->credit)('ef-cn-2', 4000, 920, documentId: $note))->netMinor)->toBe(-4920)
+        ->and((new CorrectionQueries())->find($reserved->id)->status)->toBe(CorrectionRecord::PENDING);
+});
+
+it('cannot tell what is left while the service shows a correction aFina does not hold', function () {
+    afinaDocRegistry()->observe($this->invoice, DocumentObservation::followedBy(new ObservedBy('efaktura.poll', '2027-01-20T10:00:00.000Z'), 'corrects', 'ef-cn-77', 'DB-77'));
+    $position = ($this->position)();
+
+    expect($position->remainingMinor)->toBeNull()
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->code, $d->externalId], $position->duties))->toBe([['followed_unrecorded', 'ef-cn-77']])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-1', 1, 0))))->toBe('remaining_unknown');
+
+    // A manager records it from the service, by the external route.
+    $this->ledger->record(new Correction($this->invoice, 'manager', 'ef-cn-77', 'EUR', [new CorrectionLine('23', -1000, -230, 'S')],
+        route: Correction::EXTERNAL, evidence: 'DB-77', actor: 'manager:7'));
+
+    expect(($this->position)()->remainingMinor)->toBe(11070)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1230]]);
+});
+
+it('keeps counting a correction whose credit note was cancelled later, for a person to look at', function () {
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 2000, 460);
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $position = ($this->position)();
+
+    expect($position->remainingMinor)->toBe(9840)
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->code, $d->correctionId], $position->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 'correcting_document_cancelled', $credit->id], [CorrectionDuty::SETTLE, null, $credit->id]]);
+});
+
+it('keeps two credit notes of an older package that together exceed the invoice, and asks a person', function () {
+    afinaCreditNote($this->invoice, 'ef-cn-1', 8000, 1840);
+    afinaCreditNote($this->invoice, 'ef-cn-2', 4000, 920);
+    $position = ($this->position)();
+
+    expect([$position->remainingMinor, count($position->documents)])->toBe([-2460, 2])
+        ->and(($this->duties)())->toBe([[CorrectionDuty::RECORD, 9840], [CorrectionDuty::RECORD, 4920], [CorrectionDuty::REVIEW, 2460]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(($this->credit)('ef-cn-3', 1, 0))))->toBe('exceeds_correctable');
 });
