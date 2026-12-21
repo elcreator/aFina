@@ -54,6 +54,9 @@ function afinaOrderAt(string $id, string $at): OrderSnapshot
 }
 
 it('reads the rules stored before the versions with the meaning they had', function (?string $stored, mixed $config, ?string $owner, string $code, string $managedBy) {
+    if ($stored === '{broken' && afinaOnServer()) {
+        $this->markTestSkipped('needs SQLite: a JSON column of MySQL and PostgreSQL refuses text that is not JSON');
+    }
     AfinaIssuerRules::$rules = $config;
     $stored === 'none' || DB::table('afina_document_issuer_rules')->insert(['environment' => 'test', 'rules' => $stored, 'revision' => 3, 'updated_by' => 'manager:1', 'created_at' => now(), 'updated_at' => now()]);
     $providers = ['efaktura', 'fakturoid', 'zoho'];
@@ -286,7 +289,8 @@ it('gives the config file a row to lock before its rules are first recorded, so 
     };
 
     expect($this->issuers->claim(afinaIssuerOrder(), 'fakturoid'))->toMatchObject(['owner' => 'fakturoid', 'rulesRevision' => 1])
-        ->and($first('/^0 insert or ignore into "afina_document_issuer_rules"/'))->toBeInt()->toBeLessThan($first('/insert into "afina_setting_revisions"/'))
+        // insert or ignore (SQLite), insert ignore (MySQL), insert ... on conflict do nothing (PostgreSQL)
+        ->and($first('/^0 insert (or ignore |ignore )?into [`"]afina_document_issuer_rules[`"]/'))->toBeInt()->toBeLessThan($first('/insert into [`"]afina_setting_revisions[`"]/'))
         ->and($this->issuers->claim(afinaIssuerOrder('43'), 'fakturoid'))->toMatchObject(['owner' => 'fakturoid', 'rulesRevision' => 1])
         ->and(DB::table('afina_document_issuer_rules')->get(['environment', 'rules', 'revision', 'updated_by'])->map(static fn ($row) => (array) $row)->all())
         ->toBe([['environment' => 'test', 'rules' => null, 'revision' => 0, 'updated_by' => null]])

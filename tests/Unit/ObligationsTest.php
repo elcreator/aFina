@@ -749,6 +749,22 @@ it('does not let a duty done by hand cover a later read-back gap that begins on 
         ->and($next[0]['state'])->toBe('unknown');
 });
 
+it('finds the oldest problem of a group across entities read stale and never read, on every database', function () {
+    $row = fn (string $id, array $o) => DB::table('afina_reconciliations')->insert($o + ['uuid' => "00000000-0000-4000-8000-0000000000{$id}", 'identity_hash' => str_repeat($id, 32),
+        'provider' => 'books', 'connection_id' => 'c1', 'environment' => 'live', 'organization' => 'org-1', 'entity_type' => 'invoice', 'stable_id' => "inv-{$id}",
+        'local_id' => $id]);
+    // Read last at 08:00, and never read though linked at 10:00 the same day: the first is the oldest problem.
+    $row('12', ['checked_at' => '2027-01-02T08:00:00.000Z', 'created_at' => '2026-11-01 10:00:00']);
+    $row('14', ['checked_at' => null, 'created_at' => '2027-01-02 10:00:00']);
+    $first = ($this->items)(['source' => 'polls']);
+
+    DB::table('afina_reconciliations')->where('local_id', '14')->update(['checked_at' => '2027-01-15T09:00:00.000Z']);
+
+    expect($first)->toHaveCount(1)
+        ->and($first[0]['details']['never_read'])->toBe('1')
+        ->and(($this->items)(['source' => 'polls'])[0]['ref'])->toBe($first[0]['ref']);
+});
+
 it('counts every review of a code, also past the pages it reads to tell the states apart', function () {
     $this->review->items = [new ReviewItem('late', 'ONE', 'order:1', Carbon::now(), 'Late', deadline: '2027-01-10')];
 
