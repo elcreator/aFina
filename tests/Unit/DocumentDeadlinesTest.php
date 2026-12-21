@@ -18,6 +18,7 @@ use Elcreator\aFina\Privacy\SubjectData;
 use Elcreator\aFina\Privacy\SubjectSelector;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     afinaDocumentsBoot(); // the clock stands at 2027-01-15 09:30 UTC
@@ -366,6 +367,63 @@ it('waives only a watched deadline, and keeps no reason after an erasure', funct
         ->and(afinaWatched($id)->state)->toBe('waived')
         ->and([$after->state, $after->waiveReason, $after->waivedBy])->toBe(['waived', null, 'manager:7'])
         ->and(json_encode(DB::table('afina_document_deadlines')->get()->all(), JSON_UNESCAPED_UNICODE))->not->toContain('Nováková');
+});
+
+it('takes a deadline off that no longer applies, as neither met nor waived, for good', function () {
+    $reported = [DocumentStatus::REPORTING => ['reported']];
+    $deadlines = [afinaDeadline('2027-01-14', fulfilledBy: $reported), afinaDeadline('2027-01-30', DocumentDeadline::ISSUE_BY), afinaDeadline('2027-01-14', DocumentDeadline::DELIVER_BY)];
+    $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: $deadlines))->document->id;
+    afinaDocRegistry()->fulfil($id, 'deliver_by', '2027-01-10T09:00:00.000Z', 'receipt-1');
+
+    $off = afinaDocRegistry()->noLongerApplies($id, 'report_by', 'INVOICE_CANCELLED', 'doc-2');
+    $at = $off->notApplicableAt;
+    Carbon::setTestNow(Carbon::now()->addHour());
+    $again = afinaDocRegistry()->noLongerApplies($id, 'report_by', 'SENT_BY_EMAIL');
+    $met = afinaDocRegistry()->noLongerApplies($id, 'deliver_by', 'INVOICE_CANCELLED');
+    afinaDocRegistry()->fulfil($id, 'report_by', evidence: 'receipt-2');
+    afinaDocRegistry()->amend($id, deadlines: [afinaDeadline('2027-01-13', fulfilledBy: $reported)]);
+    afinaDocRegistry()->transition($id, new StatusReport(DocumentStatus::REPORTING, 'reported'));
+    $report = afinaWatcher()->run();
+
+    expect($off)->toMatchObject(['state' => 'not_applicable', 'notApplicableCode' => 'INVOICE_CANCELLED', 'evidence' => 'doc-2', 'fulfilledAt' => null, 'waivedAt' => null])
+        ->and($at)->not->toBeNull()
+        ->and($again)->toMatchObject(['notApplicableCode' => 'INVOICE_CANCELLED', 'notApplicableAt' => $at, 'evidence' => 'doc-2'])
+        ->and($met)->toMatchObject(['state' => 'fulfilled', 'evidence' => 'receipt-1', 'notApplicableCode' => null])
+        ->and(afinaWatched($id, 'report_by'))->toMatchObject(['state' => 'not_applicable', 'evidence' => 'doc-2', 'fulfilledAt' => null])
+        ->and(afinaWatched($id, 'report_by')->toArray())->toMatchArray(['not_applicable_at' => $at, 'not_applicable_code' => 'INVOICE_CANCELLED'])
+        ->and($report['overdue'])->toBe(0)
+        ->and(afinaDeadlineEvents())->toBe([])
+        ->and(fn () => afinaDocRegistry()->waive($id, 'report_by', 'x', 'manager:7'))->toThrow(DocumentException::class, 'no longer applies already')
+        ->and(fn () => afinaDocRegistry()->noLongerApplies($id, 'issue_by', 'Jana Nováková asked'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => afinaDocRegistry()->noLongerApplies($id, 'issue_by', 'INVOICE_CANCELLED', ''))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => afinaDocRegistry()->noLongerApplies($id, 'other_by', 'INVOICE_CANCELLED'))->toThrow(DocumentException::class, 'has no other_by deadline')
+        ->and(afinaWatched($id, 'issue_by')->state)->toBe('open');
+});
+
+it('keeps a miss announced before the deadline stopped applying', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-14')]))->document->id;
+    afinaWatcher()->run();
+    $missed = afinaDeadlineEvents();
+
+    expect($missed)->toHaveCount(1)
+        ->and(afinaDocRegistry()->noLongerApplies($id, 'report_by', 'INVOICE_CANCELLED'))->toMatchObject(['state' => 'not_applicable'])
+        ->and(afinaWatched($id)->overdueAt)->not->toBeNull()
+        ->and(afinaWatcher()->run()['overdue'])->toBe(0)
+        ->and(afinaDeadlineEvents())->toBe($missed);
+});
+
+it('reads deadlines before the migration of the new state, and adds its columns once', function () {
+    $id = afinaDocRegistry()->record(afinaDocInvoice(deadlines: [afinaDeadline('2027-01-30')]))->document->id;
+    Schema::table('afina_document_deadlines', fn ($table) => $table->dropColumn(['not_applicable_at', 'not_applicable_code']));
+
+    expect(fn () => afinaDocRegistry()->noLongerApplies($id, 'report_by', 'INVOICE_CANCELLED'))->toThrow(DocumentException::class, 'migrations')
+        ->and(afinaWatched($id)->state)->toBe('open');
+
+    $migration = require afinaPath('database/migrations/2026_12_31_000089_add_afina_deadline_not_applicable.php');
+    $migration->up();
+    $migration->up();
+
+    expect(afinaDocRegistry()->noLongerApplies($id, 'report_by', 'INVOICE_CANCELLED')->state)->toBe('not_applicable');
 });
 
 it('carries no personal data in the deadline events', function () {

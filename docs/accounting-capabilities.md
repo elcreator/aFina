@@ -28,7 +28,7 @@ jurisdiction other than those named has been tested.
 
 <!-- matrix:start -->
 
-Format 1. Declarations: `afina` of elcreator/afina, revision 1, `afina_finance` of elcreator/afina, revision 1.
+Format 1. Declarations: `afina` of elcreator/afina, revision 2, `afina_finance` of elcreator/afina, revision 1.
 
 | Area | Transaction | Jurisdiction | Legal entity | API edition | Level | Holds | Limits and what a person does | Evidence | Reviewed |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -57,7 +57,20 @@ What the law asks for, whatever a package does:
 | Entry | Jurisdiction | Legal entity | Area | Summary | Provision | Checked |
 | --- | --- | --- | --- | --- | --- | --- |
 | LB-SK-VAT-76 | SK | vat_payer | retention | A VAT payer keeps copies of issued invoices for ten years following the year they relate to. | 222/2004 Z. z. § 76 ods. 1 písm. a) | 2026-12-19 |
+| LB-SK-VAT-72 | SK | vat_payer | invoice | A VAT payer makes out an invoice for a domestic supply to another taxable person or to a legal person. | 222/2004 Z. z. § 72 ods. 1 písm. a) | 2026-12-19 |
+| LB-SK-VAT-73-1A | SK | vat_payer | invoice | The invoice is made out within 15 days from the day of supply. | 222/2004 Z. z. § 73 ods. 1 písm. a) | 2026-12-19 |
+| LB-SK-VAT-73-1A-2030 | SK | vat_payer | invoice | The invoice is made out within ten days from the day of supply. | 222/2004 Z. z. § 73 ods. 1 písm. a) | 2026-12-19 |
+| LB-SK-VAT-85O-6 | SK | vat_payer | invoice | A mandatory e-invoice is made out within 15 days from the day of supply. | 222/2004 Z. z. § 85o ods. 6 písm. a) | 2026-12-19 |
+| LB-SK-VAT-25-1 | SK | vat_payer | adjustment | The tax base is corrected when a supply is cancelled, goods are returned or the price changes. | 222/2004 Z. z. § 25 ods. 1 | 2026-12-19 |
+| LB-SK-VAT-73-1E | SK | vat_payer | adjustment | The corrective invoice is made out within 15 days from the end of the month of the event that decides the correction. | 222/2004 Z. z. § 73 ods. 1 písm. e) | 2026-12-19 |
+| LB-SK-VAT-73-1E-2030 | SK | vat_payer | adjustment | The corrective invoice is made out within ten days from the day of the event that decides the correction. | 222/2004 Z. z. § 73 ods. 1 písm. e) | 2026-12-19 |
+| LB-SK-VAT-85O-6 | SK | vat_payer | adjustment | The correction of a mandatory e-invoice is made out within 15 days from the end of the month of the event that decides it. | 222/2004 Z. z. § 85o ods. 6 písm. c) | 2026-12-19 |
 | LB-CZ-VAT-35 | CZ | - | retention | Tax documents are kept for 10 years from the end of the tax period in which the supply took place. | 235/2004 Sb. § 35 odst. 2 | 2026-12-19 |
+| LB-CZ-VAT-28-1 | CZ | vat_payer | invoice | A VAT payer makes out a tax document for a supply to a taxable person or to a legal person. | 235/2004 Sb. § 28 odst. 1 písm. a) | 2026-12-19 |
+| LB-CZ-VAT-28-8 | CZ | vat_payer | invoice | The tax document is made out within 15 days from the day on which the duty to declare the tax or the supply arose. | 235/2004 Sb. § 28 odst. 8 | 2026-12-19 |
+| LB-CZ-VAT-21 | CZ | vat_payer | invoice | The duty to declare the tax arises on the day of supply, with a day of its own for goods and for services. | 235/2004 Sb. § 20a odst. 1, § 21 odst. 1 písm. a) and odst. 3 | 2026-12-19 |
+| LB-CZ-VAT-42 | CZ | vat_payer | adjustment | A VAT payer corrects the tax base when something that changes it happens after the supply. | 235/2004 Sb. § 42 odst. 1 písm. a) | 2026-12-19 |
+| LB-CZ-VAT-42-5 | CZ | vat_payer | adjustment | The corrective tax document is made out within 15 days from the day of the facts that decide the correction. | 235/2004 Sb. § 42 odst. 3 písm. a), odst. 4 and odst. 5 | 2026-12-19 |
 
 <!-- matrix:end -->
 
@@ -174,7 +187,7 @@ How other parts of aFina and packages use it:
 | Reader | Uses |
 | --- | --- |
 | Setup check | `overview()` of each connection. `unmet` gives the next action, `unknown` a check that could not be completed, `permissionsCheckedAt` its freshness. Where `unmet` is empty, `unsupported` and `external_only` need the manual route, not a setting. |
-| Guidance per jurisdiction | `requirements()` for the law and `forConnection()` for the product's limits, side by side and never merged. The same area, legal entity, transaction type, jurisdiction and day select the guidance. |
+| [Guidance per jurisdiction](guidance.md) | The same question selects the guidance: area, transaction type, jurisdiction, legal entity and day. Its law is named by the same `StatutoryRequirement` objects, apart from what the product does. |
 | Validation status | The level and its evidence belong to the technical side. `reviewer` is who answers for the package's line; it is no adviser's confirmation of this shop. `CapabilityAnswer::toArray()` keeps an answer with its revision. |
 
 ## Law and behaviour apart

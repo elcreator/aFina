@@ -31,7 +31,7 @@ class DocumentsTool extends AfinaTool
             'environment' => $schema->string()->description('test or live'),
             'kind' => $schema->string()->description('invoice, credit_note, advance_invoice, tax_invoice, fiscal_receipt or other'),
             'deadline' => $schema->string()->enum(['approaching', 'overdue'])
-                ->description('Only documents with a deadline within its warning time (approaching) or past its last day and not met or waived (overdue)'),
+                ->description('Only documents with a deadline within its warning time (approaching) or past its last day and still watched: not met, not waived and not marked as no longer applicable (overdue)'),
             'page' => $schema->integer()->min(1)->description('Page, from 1'),
             'limit' => $schema->integer()->min(1)->max(50)->description('Items per page, at most 50 (default 20)'),
         ];

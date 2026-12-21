@@ -6,6 +6,7 @@ use Elcreator\aFina\aFinaServiceProvider;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Addresses\PaymentAddresses;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
@@ -58,7 +59,13 @@ class FinanceServiceProvider extends ServiceProvider
             $app->make(EventPublisher::class),
             (bool) ($app->bound('config') ? $app['config']->get('cms.settings.aFina.subscriptions.trialing_as_active', true) : true),
         ));
-        $this->app->singleton(RecurringPayments::class);
+        $this->app->singleton(RecurringPayments::class, static fn ($app) => new RecurringPayments(
+            $app->make(ConnectionRepository::class),
+            $app->make(ProviderRegistry::class),
+            $app->make(OperationRunner::class),
+            $app->make(SubscriptionStates::class),
+            $app->bound(AddressRule::class) ? $app->make(AddressRule::class) : null,
+        ));
         $this->app->singleton(PaymentJournal::class);
         $this->app->singleton(PaymentQueries::class);
         $this->app->singleton(RefundQueries::class);

@@ -3,6 +3,8 @@
 require_once __DIR__ . '/../finance.php';
 
 use Carbon\Carbon;
+use Elcreator\aFina\Addresses\AddressRule;
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -30,6 +32,8 @@ use Elcreator\aFina\Finance\Data\SubscriptionState;
 use Elcreator\aFina\Finance\Data\VerifiedNotification;
 use Elcreator\aFina\Finance\Data\WebhookRequest;
 use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\FinanceServiceProvider;
+use Elcreator\aFina\Finance\Payments\AddressRequiredException;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\ProviderException;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -1109,6 +1113,7 @@ it('pages held invoices by id and filters them by the commerce source of their a
 final class AfinaSubsBasicRecurringProvider implements PaymentProviderInterface, WebhookPaymentProvider, \Elcreator\aFina\Finance\Contracts\RecurringProvider
 {
     public static int $calls = 0;
+    public static ?\Elcreator\aFina\Finance\Data\SubscriptionCheckoutRequest $last = null;
 
     public function manifest(): ProviderManifest
     {
@@ -1139,6 +1144,7 @@ final class AfinaSubsBasicRecurringProvider implements PaymentProviderInterface,
     public function checkout(\Elcreator\aFina\Finance\Data\SubscriptionCheckoutRequest $request): \Elcreator\aFina\Finance\Data\SubscriptionCheckout
     {
         self::$calls++;
+        self::$last = $request;
 
         return new \Elcreator\aFina\Finance\Data\SubscriptionCheckout(OutcomeStatus::PENDING, 'cs_basic', 'https://basic.invalid/cs');
     }
@@ -1188,6 +1194,78 @@ function afinaSubsTrialingAsActive(bool $on): void
     $app->singleton(SubscriptionStates::class, static fn ($app) => new SubscriptionStates($app->make(\Elcreator\aFina\Events\EventPublisher::class), $on));
     $app->singleton(RecurringPayments::class);
 }
+
+it('hands the payer\'s address to the provider only, and refuses an incomplete one before anything is sent', function () {
+    $this->app->singleton(AddressRule::class);
+    // The binding of a site, not the one this file makes.
+    (new FinanceServiceProvider($this->app))->register();
+    $context = afinaSubsBasicContext();
+    $open = static fn (string $key, ?PostalAddress ...$address) => afinaSubsRecurring()->checkout($context, 'member-42', 'price_gold_m',
+        'https://shop.example/thanks', 'https://shop.example/plans', $key, null, 1, ['plan' => 'gold'], ...$address);
+    $full = new PostalAddress(line1: 'Tajna 7', city: 'Kosice', postcode: '04001', country: 'SK');
+    $partial = new PostalAddress(city: 'Kosice', country: 'SK');
+    $rule = $this->app->make(AddressRule::class);
+    DB::table('afina_order_address_rule')->where('id', 1)->update(['enforced_at' => null]);
+
+    // Off: as given.
+    expect($open('off', $partial)->status)->toBe(OutcomeStatus::PENDING)
+        ->and(AfinaSubsBasicRecurringProvider::$last->billingAddress)->toBe($partial);
+
+    $rule->switchOn('manager:5');
+    $operations = DB::table('afina_operations')->count();
+    expect(fn () => $open('on', $partial))->toThrow(AddressRequiredException::class, 'street, postcode')
+        ->and(AfinaSubsBasicRecurringProvider::$calls)->toBe(1)
+        ->and(DB::table('afina_operations')->count())->toBe($operations);
+
+    $open('on', $full);
+    $request = AfinaSubsBasicRecurringProvider::$last;
+    $dump = print_r($request, true);
+
+    expect($request->billingAddress)->toBe($full)
+        ->and(json_encode([$request->toArray(), DB::table('afina_operations')->get(), DB::table('afina_events')->get()]))->not->toContain('Tajna')->not->toContain('04001')
+        ->and($dump)->not->toContain('Tajna')->toContain('[redacted]')
+        // Another address is not another intent, and without one nothing is checked.
+        ->and($open('on', new PostalAddress(line1: 'Ina 1', city: 'Brno', postcode: '60200', country: 'CZ'))->checkoutRef)->toBe('cs_basic')
+        ->and(AfinaSubsBasicRecurringProvider::$calls)->toBe(2)
+        ->and($open('none')->status)->toBe(OutcomeStatus::PENDING)
+        ->and(AfinaSubsBasicRecurringProvider::$last->billingAddress)->toBeNull();
+});
+
+it('returns the checkout a key has opened whatever address a retry gives, and asks for one where nothing was sent', function () {
+    $this->app->singleton(AddressRule::class);
+    (new FinanceServiceProvider($this->app))->register();
+    $context = afinaSubsBasicContext();
+    $partial = new PostalAddress(city: 'Kosice', country: 'SK');
+    $open = static fn (string $key) => afinaSubsRecurring()->checkout($context, 'member-42', 'price_gold_m',
+        'https://shop.example/thanks', 'https://shop.example/plans', $key, billingAddress: $partial);
+    DB::table('afina_order_address_rule')->where('id', 1)->update(['enforced_at' => null]);
+    $open('before');
+    $this->app->make(AddressRule::class)->switchOn('manager:5');
+
+    expect($open('before')->checkoutRef)->toBe('cs_basic');
+
+    // The outcome of the call is not known: it may have opened a checkout.
+    DB::table('afina_operations')->update(['state' => 'unknown', 'result' => null]);
+    expect($open('before')->status)->toBe(OutcomeStatus::UNKNOWN);
+
+    // The provider refused it before any effect, so the next call would send the address.
+    DB::table('afina_operations')->update(['state' => 'pending']);
+    expect(fn () => $open('before'))->toThrow(AddressRequiredException::class, 'street, postcode');
+
+    // The same, but the first call ended only after the state was read.
+    DB::table('afina_operations')->update(['state' => 'unknown']);
+    $done = false;
+    DB::listen(function ($query) use (&$done): void {
+        if (!$done && str_contains($query->sql, 'select "idempotency_key", "state"')) {
+            $done = true;
+            DB::table('afina_operations')->update(['state' => 'pending']);
+        }
+    });
+    expect(fn () => $open('before'))->toThrow(AddressRequiredException::class, 'street, postcode')
+        ->and($done)->toBeTrue()
+        ->and(DB::table('afina_operations')->value('state'))->toBe('pending')
+        ->and(AfinaSubsBasicRecurringProvider::$calls)->toBe(1);
+});
 
 it('tells when a checkout expires, keeps it for a repeated key and reads an answer stored before the field', function () {
     $open = static fn () => afinaSubsRecurring()->checkout(afinaSubsContext(), 'member-42', 'price_gold_m', 'https://shop.example/thanks',

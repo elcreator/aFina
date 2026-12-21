@@ -385,6 +385,7 @@ return [
     'ui_deadline_state_overdue' => 'Overdue',
     'ui_deadline_state_fulfilled' => 'Met',
     'ui_deadline_state_waived' => 'Waived',
+    'ui_deadline_state_not_applicable' => 'No longer applies',
     'ui_deadline_late' => 'after the last day',
     'ui_deadline_waive' => 'Waive',
     'ui_deadline_waive_hint' => 'Take this deadline off the watch, for example when it does not apply to this document. It stays in the list as waived with your reason; it cannot be reopened.',

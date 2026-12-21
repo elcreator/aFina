@@ -20,7 +20,9 @@ final readonly class WatchedDeadline
     public const OVERDUE = 'overdue';
     public const FULFILLED = 'fulfilled';
     public const WAIVED = 'waived';
-    public const STATES = [self::OPEN, self::WARNED, self::OVERDUE, self::FULFILLED, self::WAIVED];
+    /** The package that set it says that it no longer applies: not met, and no operator's waiver. */
+    public const NOT_APPLICABLE = 'not_applicable';
+    public const STATES = [self::OPEN, self::WARNED, self::OVERDUE, self::FULFILLED, self::WAIVED, self::NOT_APPLICABLE];
 
     /** States the watcher still moves. */
     public const WATCHED = [self::OPEN, self::WARNED, self::OVERDUE];
@@ -30,6 +32,7 @@ final readonly class WatchedDeadline
      * @param string|null $fulfilledStatus `dimension:status` when a status fulfilled it
      * @param string|null $waiveReason personal data: only on the manager pages, removed by an erasure
      * @param string|null $waivedBy the manager who waived it (`manager:<id>`); only on the manager pages
+     * @param string|null $notApplicableCode the package's reason code, such as `INVOICE_CANCELLED`
      */
     public function __construct(
         public string $documentId,
@@ -44,6 +47,8 @@ final readonly class WatchedDeadline
         public ?string $waivedAt = null,
         public ?string $waiveReason = null,
         public ?string $waivedBy = null,
+        public ?string $notApplicableAt = null,
+        public ?string $notApplicableCode = null,
     ) {
     }
 
@@ -70,6 +75,8 @@ final readonly class WatchedDeadline
             'late' => $this->late(),
             'evidence' => $this->evidence,
             'waived_at' => $this->waivedAt,
+            'not_applicable_at' => $this->notApplicableAt,
+            'not_applicable_code' => $this->notApplicableCode,
         ] + ($personal ? ['waive_reason' => $this->waiveReason, 'waived_by' => $this->waivedBy] : []);
     }
 }

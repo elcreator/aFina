@@ -119,6 +119,7 @@
                                 @if($state !== null)<span class="af-badge {{ $deadlineTone[$state] ?? '' }}">{{ $ui->t('ui_deadline_state_' . $state) }}</span>@endif
                                 @if($state === 'fulfilled') <span class="af-small">{{ $ui->time($due['fulfilled_at']) }}@if($due['late']) · {{ $ui->t('ui_deadline_late') }}@endif @if($due['fulfilled_status']) · {{ $due['fulfilled_status'] }}@endif @if($due['evidence']) · <code>{{ $due['evidence'] }}</code>@endif</span>@endif
                                 @if($state === 'waived') <span class="af-small">{{ $ui->time($due['waived_at']) }}@if($due['waived_by'] ?? null) · {{ $due['waived_by'] }}@endif @if($due['waive_reason'] ?? null) · {{ $due['waive_reason'] }}@endif</span>@endif
+                                @if($state === 'not_applicable') <span class="af-small">{{ $ui->time($due['not_applicable_at']) }} · <code>{{ $due['not_applicable_code'] }}</code>@if($due['evidence']) · <code>{{ $due['evidence'] }}</code>@endif</span>@endif
                             </td>
                             <td class="af-small">{{ $due['basis'] ?? '' }}</td>
                             <td>

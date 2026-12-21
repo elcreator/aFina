@@ -13,6 +13,7 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Heartbeat;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerException;
 use Elcreator\aFina\Documents\Issuers\IssuerHolding;
@@ -21,7 +22,17 @@ use Elcreator\aFina\Documents\Issuers\IssuerReviews;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Jobs\DatabaseTaskQueue;
+use Elcreator\aFina\Jobs\ExecutionContext;
+use Elcreator\aFina\Jobs\JobHandlerInterface;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFina\Jobs\JobWorker;
 use Elcreator\aFina\Outbox\EventStore;
+use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewSources;
 use Illuminate\Console\Application as Artisan;
@@ -63,6 +74,34 @@ final class AfinaIssuingSubscriber implements EventSubscriberInterface
         $this->issued++;
 
         return DeliveryOutcome::succeeded();
+    }
+}
+
+/** A consumer with the answer a test gives it. */
+final class AfinaAnsweringSubscriber implements EventSubscriberInterface
+{
+    public int $runs = 0;
+
+    /** @param Closure(): DeliveryOutcome $answer */
+    public function __construct(private string $id, private Closure $answer)
+    {
+    }
+
+    public function id(): string
+    {
+        return $this->id;
+    }
+
+    public function eventTypes(): array
+    {
+        return [SubscriptionRegistry::ALL];
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        $this->runs++;
+
+        return ($this->answer)();
     }
 }
 
@@ -142,6 +181,118 @@ it('runs a delivery again that waited longer than the park limit for the decisio
 
     expect($expired)->toBe(['fakturoid-orders' => 'dead', 'zoho-orders' => 'dead'])
         ->and(($this->issued)())->toBe(['fakturoid' => 1, 'zoho' => 0]);
+});
+
+it('wakes a delivery that waits for the owner when the first claim stores one', function () {
+    AfinaIssuerRules::test(['provider' => 'fakturoid']);
+    $waits = fn () => DeliveryOutcome::park('AWAITING_INVOICE', 'No invoice yet.', [afinaIssuerIdentity()->issuerSubject()->toArray()]);
+    $this->app->make(SubscriptionRegistry::class)->register($refunds = new AfinaAnsweringSubscriber('zoho-refunds',
+        fn () => $this->issuers->assignment(afinaIssuerIdentity()) === null ? $waits() : DeliveryOutcome::succeeded()));
+    ($this->pay)();
+    DB::table('afina_deliveries')->where('consumer_id', '!=', 'zoho-refunds')->update(['next_at' => Carbon::now()->addSeconds(10)]);
+    ($this->work)();
+    $before = ($this->statuses)()['zoho-refunds'];
+
+    // Before the safety recheck of a minute.
+    Carbon::setTestNow(Carbon::now()->addSeconds(11));
+    ($this->work)();
+    ($this->work)();
+
+    expect($before)->toBe('parked')
+        ->and(($this->issued)())->toBe(['fakturoid' => 1, 'zoho' => 0])
+        ->and(($this->statuses)()['zoho-refunds'])->toBe('succeeded')
+        ->and($refunds->runs)->toBe(2);
+});
+
+it('does not wake the delivery whose own claim made the decision, only for a later change', function (bool $undecidedBefore, bool $parkedBefore, bool $changedToo) {
+    $undecidedBefore && $this->issuers->claim(afinaIssuerOrder(), 'zoho');
+    AfinaIssuerRules::test(['provider' => 'fakturoid']);
+    $park = fn () => DeliveryOutcome::park('AWAITING_PAYMENT', 'Not paid in full yet.', [afinaIssuerIdentity()->issuerSubject()->toArray()]);
+    $claims = !$parkedBefore;
+    $this->app->make(SubscriptionRegistry::class)->register($own = new AfinaAnsweringSubscriber('fakturoid-advances', function () use ($park, $changedToo, &$claims) {
+        if ($claims) {
+            $this->issuers->claim(afinaIssuerOrder(), 'fakturoid');
+            $changedToo && $this->app->make(Parking::class)->wake(afinaIssuerIdentity()->issuerSubject());
+        }
+
+        return $park();
+    }));
+    ($this->pay)();
+    DB::table('afina_deliveries')->where('consumer_id', '!=', 'fakturoid-advances')->update(['next_at' => Carbon::now()->addDay()]);
+    ($this->work)();
+
+    if ($parkedBefore) {
+        $claims = true;
+        Carbon::setTestNow(Carbon::now()->addSeconds(61));
+        ($this->work)();
+    }
+
+    $runs = $own->runs;
+    $claims = false;
+    ($this->work)();
+
+    expect($this->issuers->assignment(afinaIssuerIdentity())->provider)->toBe('fakturoid')
+        ->and(($this->statuses)()['fakturoid-advances'])->toBe('parked')
+        ->and($own->runs - $runs)->toBe($changedToo ? 1 : 0);
+})->with(['first decision' => false, 'decided after a wait' => true], ['new park' => false, 'parked before' => true], ['own change only' => false, 'another change too' => true]);
+
+it('lets a delivery wait for a job that met an order of nobody or of another service', function () {
+    $jobs = new JobHandlerRegistry();
+    $issued = 0;
+    // As docs/integration/document-issuer.md describes it.
+    $publish = function () {
+        $now = Timestamp::format(Carbon::now());
+        $this->app->make(EventPublisher::class)->publish(new IntegrationEvent(event_id: IntegrationEvent::newId(), event_type: 'ExampleFinalInvoiceDue',
+            schema_version: 1, source: 'example', source_entity_type: 'final_invoice', source_entity_id: 'test:42', connection_id: null, occurred_at: $now,
+            recorded_at: $now, correlation_id: IntegrationEvent::newId(), causation_id: null, payload: ['environment' => 'test', 'order_id' => '42']));
+    };
+    $jobs->register('example.final', new class ($this->issuers, $publish, $issued) implements JobHandlerInterface {
+        public function __construct(private DocumentIssuers $issuers, private Closure $publish, private int &$issued)
+        {
+        }
+
+        public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
+        {
+            if (!$this->issuers->claim(afinaIssuerOrder(), 'zoho')->isMine()) {
+                ($this->publish)();
+
+                return JobOutcome::succeeded(['waits_in' => 'delivery']);
+            }
+
+            $this->issued++;
+
+            return JobOutcome::succeeded();
+        }
+    });
+    $queue = new DatabaseTaskQueue($jobs);
+    $enqueue = fn () => $queue->enqueue(new JobRequest('example.final', 1, ['order_id' => '42'], new ExecutionContext('example', 'conn-1', 'test'), 'final:42'));
+    $subscriptions = new SubscriptionRegistry();
+    $subscriptions->register($final = new AfinaAnsweringSubscriber('zoho-final', function () use ($enqueue) {
+        $outcome = $this->issuers->claim(afinaIssuerOrder(), 'zoho')->outcome();
+        $outcome === null && $enqueue();
+
+        return $outcome ?? DeliveryOutcome::succeeded();
+    }), environment: 'test');
+    $this->app->instance(SubscriptionRegistry::class, $subscriptions);
+    $this->app->instance(EventPublisher::class, new OutboxPublisher($subscriptions, 'EU'));
+    $work = function () use ($subscriptions, $jobs) {
+        (new JobWorker($jobs, new Heartbeat()))->run();
+        (new DeliveryWorker($subscriptions, new EventStore(), new Backoff(), new Heartbeat(), 60, 10))->run();
+        (new JobWorker($jobs, new Heartbeat()))->run();
+    };
+    $seen = [];
+    $enqueue();
+
+    foreach ([null, 'fakturoid', 'zoho'] as $owner) {
+        Carbon::setTestNow(Carbon::now()->addSeconds(5));
+        $owner !== null && $this->issuers->assign(afinaIssuerIdentity(), $owner, 'manager:5', 'why');
+        $work();
+        $seen[] = [($this->statuses)()['zoho-final'], $issued];
+    }
+
+    expect($seen)->toBe([['parked', 0], ['succeeded', 0], ['succeeded', 1]])
+        ->and($final->runs)->toBe(3)
+        ->and(DB::table('afina_events')->count())->toBe(1);
 });
 
 it('decides waiting orders by new rules after the next check, once per change', function () {

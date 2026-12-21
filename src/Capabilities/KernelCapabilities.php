@@ -26,7 +26,7 @@ final class KernelCapabilities
             manualRoute: 'Check the period with your accountant and set documents.retention. Keep the documents of other systems there.');
         $end = 'aFina records the last day and deletes no document. It counts from the year of the legal issue date, so check it for a document issued in another year than its supply.';
 
-        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 1, [
+        return new CapabilityDeclaration(self::PROVIDER, 'elcreator/afina', 2, [
             new Capability(CapabilityArea::INVOICE, TransactionType::SALE, CapabilityLevel::EXTERNAL_ONLY,
                 evidence: $test('tests/Unit/DocumentRegistryTest.php::refuses other content for an issued document and changes nothing'), effectiveFrom: self::TESTED_ON,
                 limits: ['aFina keeps what the issuing service reported. It builds, numbers and validates no invoice.'],
@@ -63,15 +63,6 @@ final class KernelCapabilities
                 limits: ['aFina watches the deadlines packages record. It computes none and does not say that a date is legally right.'],
                 manualRoute: 'Act on the warning, and keep a calendar for every duty no package records.'),
             $unverified(CapabilityArea::READ_BACK, TransactionType::ANY, 'Reading back and comparing is up to each connector.', 'Compare the accounting service with the shop regularly.'),
-        ], [
-            new StatutoryRequirement('LB-SK-VAT-76', CapabilityArea::RETENTION, 'SK',
-                'A VAT payer keeps copies of issued invoices for ten years following the year they relate to.',
-                '222/2004 Z. z. § 76 ods. 1 písm. a)', 'text in force on 2026-01-01',
-                'https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.print.html', '2026-12-19', entity: 'vat_payer'),
-            new StatutoryRequirement('LB-CZ-VAT-35', CapabilityArea::RETENTION, 'CZ',
-                'Tax documents are kept for 10 years from the end of the tax period in which the supply took place.',
-                '235/2004 Sb. § 35 odst. 2', 'consolidated text read on 2026-12-19',
-                'https://www.zakonyprolidi.cz/cs/2004-235', '2026-12-19'),
-        ]);
+        ], KernelRequirements::all());
     }
 }

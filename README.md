@@ -43,6 +43,7 @@ A card payment on the demo shop: the signed webhook reaches aFina and the order 
 - [Document register](docs/legal-documents.md): one history per invoice, receipt or fiscal document; issued evidence never changes.
 - [Document deadlines](docs/legal-documents.md#deadlines): what is due, and when.
 - [Accounting capabilities](docs/accounting-capabilities.md): what a connection does for the books as it is set up, with evidence; unknown is never supported.
+- [Guidance by country and registration](docs/guidance.md): dates of invoices and corrections for Slovak and Czech VAT payers, with sources, beside the settings. Nobody has reviewed these texts yet.
 - [An address for every order](docs/scommerce-adapter.md#the-address-every-order-needs): the checkout, payments and invoices ask for the payer's country and address, also for digital goods.
 - [One invoicing service per order](docs/document-issuers.md): several invoicing packages on one shop, chosen by the buyer's country, never two invoices for one order.
 - [Foreign exchange](docs/foreign-exchange.md): the rate of every event as quoted, the realized difference apart from fees, reviews for what is missing.
@@ -123,6 +124,7 @@ are in [Scheduled tasks](docs/operations.md#scheduled-tasks).
 - [Development](docs/development.md): running the tests
 - [Wording](docs/wording.md): how to write about tax, law and money without claiming what the software cannot know
 - [Help beside settings](docs/settings-help.md): explaining a setting with worked examples
+- [Guidance by country and registration](docs/guidance.md): versions, sources, reviews and how to update them
 - [About examples and settings](docs/professional-advice.md): the notice that examples are not professional advice
 
 ## Videos

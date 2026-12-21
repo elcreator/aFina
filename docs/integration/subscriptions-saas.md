@@ -29,7 +29,11 @@ same status the stored state stays. Leave `SubscriptionState::$origin` at its de
 `SubscriptionState::ORIGIN_CALL` for answers and reads it receives and to `SubscriptionState::ORIGIN_WEBHOOK` for
 `normalize()` and replayed answers.
 
-A subscriptions package calls the provider through `RecurringPayments` and never directly. It consumes
+`SubscriptionCheckoutRequest::$billingAddress` is the payer's address when the caller gave one: use it to prefill the page
+or to work out tax, and never log or store it. `country` may be null with only `countryText` filled.
+
+A subscriptions package calls the provider through `RecurringPayments` and never directly. Pass the payer's address as the
+last argument of `checkout()` and catch `AddressRequiredException`, whose `$missing` names the fields to ask for. It consumes
 `SubscriptionChanged` by `revision`, and turns each `SubscriptionInvoicePaid` into an order of its own, so a refund
 covers one period only:
 

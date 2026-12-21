@@ -630,7 +630,10 @@ $registry->amend($documentId, deadlines: [
 // Met: no status says so, so report it with the time and a reference to the proof.
 $registry->fulfil($documentId, DocumentDeadline::ADVANCE_DOCUMENT_BY, $taxDocumentIssuedAt, evidence: $taxDocumentId);
 
-// Where they stand: open, warned, overdue, fulfilled or waived.
+// Not met, but the document is not bound by it any more: a code of your package, and the proof.
+$registry->noLongerApplies($documentId, DocumentDeadline::REPORT_BY, 'INVOICE_CANCELLED', evidence: $cancellingDocumentId);
+
+// Where they stand: open, warned, overdue, fulfilled, waived or not_applicable.
 foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
     $late = $watched->late();  // met after its last day ended
 }
@@ -638,7 +641,7 @@ foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
 
 - **Recording.** One deadline per kind and document; a later one of the same kind replaces it. The same deadline
   again changes nothing. A new last day reopens a deadline that is still watched (open, warned or overdue), so it
-  warns and can be missed again for that day; a fulfilled or waived deadline stays so. An end the deadline had
+  warns and can be missed again for that day; a fulfilled or waived deadline, or one that no longer applies, stays so. An end the deadline had
   before (a stale replay of your first report, say) comes back with its state and events: no end is announced twice. `$due` is the last day in `$timeZone`: the
   deadline is missed at the following midnight there.
 - **Fulfilling.** `fulfilledBy` maps dimensions to statuses: the first of them that becomes current on the document
@@ -646,8 +649,11 @@ foreach (app(DocumentQueries::class)->deadlines($documentId) as $watched) {
   the deadline was recorded. A report that arrives late (older than the current status of its dimension) fulfils
   nothing. Otherwise call `DocumentRegistry::fulfil()`; a second call changes nothing, and a deadline fulfilled after
   it was missed keeps its `DocumentDeadlineMissed` (`WatchedDeadline::late()` says so).
-- **Taking one off.** A package fulfils a deadline that no longer applies (with the evidence why, such as the id of the
-  cancelling document); only an operator with `afina_manage` waives one, with a reason, on the Documents tab.
+- **Taking one off.** When a deadline you set no longer applies, such as after a cancellation or a handover another way,
+  call `DocumentRegistry::noLongerApplies()` with a reason code (upper-case letters, digits and underscores; no text, no
+  personal data). Do not `fulfil()` it: that claims the report was made. A deadline already fulfilled, waived or taken off
+  stays as it is and nothing is thrown, so a retry is safe. It cannot be undone, also not by a new last day. Only an
+  operator with `afina_manage` waives one, with a reason, on the Documents tab.
 - **Events.** Subscribe to `DocumentContract::DEADLINE_TYPES` (`DocumentDeadlineApproaching`,
   `DocumentDeadlineMissed`) like any document event: the subject is the document and the payload carries its orders
   and statuses and `deadline_kind`, `due`, `time_zone`, `due_at` and `basis`. They are not in `DocumentContract::TYPES`,
