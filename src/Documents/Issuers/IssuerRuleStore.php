@@ -67,7 +67,15 @@ final class IssuerRuleStore
      */
     public function current(string $environment, bool $lock = false): SettingState
     {
-        $row = $this->installed() ? $this->db()->table(self::TABLE)->where('environment', $environment)->when($lock, static fn ($q) => $q->lockForUpdate())->first() : null;
+        $locked = fn () => $this->db()->table(self::TABLE)->where('environment', $environment)->lockForUpdate()->first();
+        $row = !$this->installed() ? null : ($lock ? $locked() : $this->row($environment));
+
+        // Without a row nothing serialises the first observation of the config file's rules: two would both record it.
+        if ($lock && $row === null && $this->installed()) {
+            $this->placeholder($environment);
+            $row = $locked();
+        }
+
         $version = (int) ($row->revision ?? 0);
         $label = "Who issues invoices ({$environment})";
 
@@ -185,7 +193,7 @@ final class IssuerRuleStore
         $db = $this->db();
         $now = Carbon::now();
         // A row to lock for the first change; a refusal rolls it back with the caller's transaction.
-        $db->table(self::TABLE)->insertOrIgnore(['environment' => $environment, 'revision' => 0, 'created_at' => $now, 'updated_at' => $now]);
+        $this->placeholder($environment);
         $row = $db->table(self::TABLE)->where('environment', $environment)->lockForUpdate()->first();
 
         if ((int) $row->revision !== $expectedRevision) {
@@ -289,6 +297,23 @@ final class IssuerRuleStore
     private static function encoded(mixed $value): string
     {
         return (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    }
+
+    /**
+     * A row to lock for an environment without one: it reads as no row (no own list, revision 0). Before a transaction,
+     * so concurrent first observations only wait for each other's row lock instead of racing to insert it.
+     */
+    public function ensureRow(string $environment): void
+    {
+        if ($this->installed() && $this->row($environment) === null) {
+            $this->placeholder($environment);
+        }
+    }
+
+    private function placeholder(string $environment): void
+    {
+        $now = Carbon::now();
+        $this->db()->table(self::TABLE)->insertOrIgnore(['environment' => $environment, 'revision' => 0, 'created_at' => $now, 'updated_at' => $now]);
     }
 
     private function row(string $environment): ?object

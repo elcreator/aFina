@@ -128,7 +128,9 @@ final class IssuerRuleSetting implements SettingKind, SettingImpactSource
 
         if ($record) {
             ($this->changes)()->activateDue();
-            DB::connection()->transaction(fn () => $this->recorder->observe($key, $this->store->current($environment, true)));
+            // The row first, outside the transaction: concurrent first claims then queue on its lock; a deadlock is retried.
+            $this->store->ensureRow($environment);
+            DB::connection()->transaction(fn () => $this->recorder->observe($key, $this->store->current($environment, true)), 3);
         }
 
         foreach ($this->history->open($key) as $change) {
