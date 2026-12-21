@@ -213,6 +213,60 @@ settings and for those of its connections. Name the consumer as the workflow: th
 A kind with a table of its own implements `SettingKind` and calls `SettingRecorder::record()` in the transaction of
 every write.
 
+## The manager and agent tools
+
+Everything above has a face for people and for agents. Both need `afina_manage`, the history included, and both answer
+only with previews, changes and versions, which hold no hidden value: a credential is no setting and never appears.
+Both go through `Admin\SettingAdmin`, so they share arguments, refusals and audit trail (`manager:5` or `mcp:5`).
+
+### The page
+
+*Modules > aFina > Setting history* shows
+
+- **Planned changes**: those that wait for their business day, and those whose day came without them being applied
+  (*Needs a decision*, also under *Reviews*). A plan is withdrawn there with a reason.
+- **Latest changes**: when, how it came (the origins above), who and why. A change opens to its difference, what it
+  affected when it was decided and the versions it made. *Review taking it back* previews the revert.
+
+The connection form (its public settings) and the mapping forms (change, new, remove, the quick save of a missing
+mapping) no longer save at once: **Review before saving** shows the preview first: the old and the new value by place,
+the scope, who manages the setting, a plan that already waits, and what is affected, each as *Take the new settings*,
+*Keep the settings they have*, *Need a decision* or *Not known*. Not known is never shown as none. Then:
+
+| Chosen | What the confirmation does |
+| --- | --- |
+| No date | Checks that nothing moved since the preview (otherwise the preview is shown again as it is now), then saves with the form's own save as before: the version has the origin `direct`, and work that stopped for a missing mapping runs again. |
+| A business day and a time zone | Stores the decision for that day (`decision`): it wakes nothing. The zone is never taken from the server: the date alone is refused. |
+| Taking back a change | Stores a new version by decision, also for a day if you give one; wakes nothing. |
+
+A value with a hidden part, such as a mapping with a token inside, is never put in the confirmation: the field is
+entered again there, and a change of such a value cannot wait for a later day. Credentials stay out of the settings form
+altogether: they are saved with their own button.
+
+### The tools
+
+| Tool | Does |
+| --- | --- |
+| `afina.setting.preview` | What a set of `settings` (or a `revert` of a change) would change and who is affected; writes nothing; returns the `token` of exactly this preview. |
+| `afina.setting.apply` | Applies the previewed set at once. |
+| `afina.setting.plan` | Applies it for `effective_on` in `time_zone`. |
+| `afina.setting.cancel` | Withdraws a planned change or closes one that needs a decision. |
+| `afina.setting.revert` | Takes a change back as a new version. |
+| `afina.setting.history` | The latest changes, one change with its versions, or the versions of one setting. |
+
+A set is a list of at most 20 of: a connection with its `config` (only what changes; `null` removes a setting;
+`replace: true` makes it the whole), a mapping (`connection`, `domain`, `key`, `value`, `json`, `source`, or `remove`),
+or a setting of a package (`kind`, `id`, `environment`, `connection_id`, `value` or `remove`). The same set and date go to
+the preview and to the change; the token binds them, so a stale preview is refused (`afina.conflict`, `setting_error:
+stale`). Refusals carry `setting_error` with the codes of `SettingException`, such as `managed_elsewhere`.
+
+The write tools follow the rule of the other agent tools: they need `confirm: true`, which the agent passes after the
+owner agreed to exactly this or told it to skip asking, and `reason` is the owner's own words or **absent**: when the
+owner skips it, none is recorded and no filler is made up. The page always asks for a reason. The tools wake nothing: to
+save one mapping and let its stopped deliveries run again, use `afina.mapping.save`.
+
+The audit log has one line per call (`aFina settings change`: actor, action, change, kinds, outcome), never a value.
+
 ## Limits
 
 - Writes straight to the database are found later.
@@ -225,5 +279,6 @@ every write.
   `ConnectionChange::$secrets` with the first.
 - The history is not shortened by a retention run. It holds manager ids and settings, no customer data, as long as
   nobody enters such data into a setting.
-- The manager has no page for previews and plans yet; they are for packages. Plans that need a decision are under
-  *Reviews*.
+- The page and the tools change connections, mappings and the settings of packages that name themselves; a package
+  with a form of its own (such as the rules of who issues invoices) shows its own preview with these classes.
+- A plan that needs a decision appears both on the page and under *Reviews*.

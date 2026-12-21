@@ -352,9 +352,10 @@ final class SettingChanges
         $open = $this->history->open($key);
         $problem = null;
         $value = null;
+        $submitted = SettingRedactor::stored($proposal->value);
 
         try {
-            $value = SettingRedactor::restore(SettingRedactor::stored($proposal->value), $current->value, $shown->hidden);
+            $value = SettingRedactor::restore($submitted, $current->value, $shown->hidden);
 
             if ($current->managedBy !== SettingState::MANAGER) {
                 throw new SettingException(SettingException::MANAGED, $current->managedBy === SettingState::FILE
@@ -367,8 +368,9 @@ final class SettingChanges
             $problem = $e;
         }
 
-        $proposed = SettingRedactor::redact($value, $current->secrets, $shown->hidden);
         $hiddenMask = $problem?->reason === SettingException::HIDDEN;
+        // A value that could not be filled in is still searched: a form must not carry the secret typed beside the mask.
+        $proposed = SettingRedactor::redact($value === null && $problem !== null ? $submitted : $value, $current->secrets, $shown->hidden);
         $diff = $hiddenMask ? [] : SettingRedactor::diff($current->value, $value, $shown, $proposed);
 
         if ($problem === null && $later) {

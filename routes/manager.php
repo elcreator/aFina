@@ -39,6 +39,9 @@ Route::post('/reviews/act', [ModuleController::class, 'reviewAct'])->name('afina
 Route::post('/reviews/personal', [ModuleController::class, 'reviewPersonal'])->name('afina.manager.review_personal');
 Route::post('/setup/check', [ModuleController::class, 'setupCheck'])->name('afina.manager.setup_check');
 Route::post('/issuers/rules', [ModuleController::class, 'issuerRules'])->name('afina.manager.issuer_rules');
+Route::post('/settings/preview', [ModuleController::class, 'settingPreview'])->name('afina.manager.setting_preview');
+Route::post('/settings/confirm', [ModuleController::class, 'settingConfirm'])->name('afina.manager.setting_confirm');
+Route::post('/settings/cancel', [ModuleController::class, 'settingCancel'])->name('afina.manager.setting_cancel');
 Route::post('/issuers/plan-cancel', [ModuleController::class, 'issuerPlanCancel'])->name('afina.manager.issuer_plan_cancel');
 Route::post('/issuers/assign', [ModuleController::class, 'issuerAssign'])->name('afina.manager.issuer_assign');
 Route::post('/connections/oauth/connect', [ModuleController::class, 'oauthConnect'])->name('afina.manager.oauth_connect');

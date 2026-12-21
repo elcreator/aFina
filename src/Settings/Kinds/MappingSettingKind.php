@@ -38,6 +38,16 @@ final class MappingSettingKind implements SettingKind
         return new SettingKey(self::KIND, $id, $environment, $connectionId);
     }
 
+    /** The order source a mapping key names; null when the key does not name a mapping. */
+    public static function sourceOf(SettingKey $key): ?string
+    {
+        try {
+            return self::query($key)->source;
+        } catch (SettingException) {
+            return null;
+        }
+    }
+
     /** The state of a mapping row for the settings history; null for one that was never saved. */
     public static function state(?MappingValue $mapping): SettingState
     {

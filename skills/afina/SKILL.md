@@ -176,6 +176,15 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
    `reason` and `confirm=true`. It runs in the background; check progress with
    `afina.scommerce.backfill.get`, stop it with `cancel=true` and a `reason`.
 
+## Changing settings with a preview
+
+A change of connection settings, a mapping or a package's setting can be previewed, dated and taken back. Preview it
+with `afina.setting.preview` and tell the owner the old and the new value, who is affected (`unknown` is not none) and
+from when. Only after the owner agrees, or says to skip asking: `afina.setting.apply` (at once) or `afina.setting.plan`
+(a business day and the owner's time zone, never guessed) with the same settings and the token, `confirm=true`, and the
+owner's reason when they gave one; omit `reason` otherwise, never invent one. These wake no stopped work: to save one
+mapping so its deliveries run again, use `afina.mapping.save`. Never put a secret in `settings`.
+
 ## Tools
 
 | Tool | Kind | Key arguments |
@@ -199,6 +208,12 @@ but secrets (API keys, webhook secrets) are entered by the owner in the manager
 | `afina.delivery.retry_by_code` | write | `code`*, `consumer`, `environment`, `subject`, `reason`* |
 | `afina.delivery.wake` | write | `subject` (`source:entity_type:entity_id`) with optional `consumer`, or `consumer` with optional `connection`; `reason`* |
 | `afina.mapping.save` | write | `connection`*, `domain`*, `key`*, `value`*, `json`, `source`, `expected_revision`, `reason`* |
+| `afina.setting.preview` | read | `settings` (or `revert`), `effective_on`, `time_zone` |
+| `afina.setting.history` | read | `change`, `connection` (+ `domain`, `key`), `status`, `before`, `limit` |
+| `afina.setting.apply` | write | `settings`*, `token`*, `reason`, `confirm`* |
+| `afina.setting.plan` | write | `settings`*, `effective_on`*, `time_zone`*, `token`*, `reason`, `confirm`* |
+| `afina.setting.cancel` | write | `change`*, `reason`, `confirm`* |
+| `afina.setting.revert` | write | `change`*, `token`*, `effective_on`, `time_zone`, `reason`, `confirm`* |
 | `afina.operation.run` | write | `connector`, `operation`*, `scope`, `arguments`, `reason`* |
 | `afina.scommerce.payment_method.add` | write | `connection`*, `method`*, `active`, `reason`* (sCommerce only) |
 | `afina.connection.save` | write (delete, secrets: destructive) | `action`* (create, update, credentials, disable, enable, delete), `connection`, `provider`, `environment`, `account`, `config`, `expected_revision`, `reason`*, `confirm` |

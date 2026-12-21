@@ -54,6 +54,11 @@ checked by its one-time state instead). `manager.enabled = false` removes it. Ta
   and the last changes; "Check an order" says who issues for it and why, and gives it to another service. The tab and
   the overview warn while new orders get no invoice because rules are missing or wrong. See
   [One invoicing service per order](document-issuers.md).
+- **Setting history**: the changes of connection settings and mappings that wait for their business day or for a
+  decision, and the latest ones with who made them and why; a change opens to its difference and versions and can be
+  taken back. The connection and mapping forms show a preview of what changes and who is affected before they save,
+  and can plan the change for a day in a named time zone (afina_manage). See
+  [Versions of accounting settings](settings-history.md#the-manager-and-agent-tools).
 - **Reviews**: the open cases packages hand over through `Review\ReviewSource` (a possible duplicate refund, say),
   by source and code, with the remedy and a few safe facts; the tab shows how many are open. Resolve and Dismiss
   need `afina_manage`, a reason and a confirmation; so do a review's own decision buttons, and a review marked

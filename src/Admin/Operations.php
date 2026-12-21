@@ -495,6 +495,12 @@ final class Operations
         return new IssuerAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Previewing, dating, applying and taking back changes of settings, and their history, with this manager, channel and gate. */
+    public function settingAdmin(): SettingAdmin
+    {
+        return new SettingAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** The setup checks, with this manager, channel and gate. */
     public function setupAdmin(): SetupAdmin
     {
@@ -2817,7 +2823,7 @@ final class Operations
 
         $sources = $this->app->make(OrderSources::class);
 
-        if ($sources->names() !== [] && !$sources->has($source)) {
+        if ($sources->isUnknown($source)) {
             throw AdminFailure::invalid('source', 'Unknown order source "' . $source . '"; known: ' . implode(', ', $sources->names()) . '.');
         }
     }
