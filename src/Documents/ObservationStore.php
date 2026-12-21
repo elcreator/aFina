@@ -50,8 +50,17 @@ final class ObservationStore
                 return null; // nothing was set against what was issued
             }
 
-            $marks = $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect])->whereIn('subject', $read)->lockForUpdate()->pluck('seen_at', 'subject')->all();
-            $stale = array_values(array_filter($read, static fn (string $field) => isset($marks[$field]) && $at < self::column((string) self::time($marks[$field]))));
+            $content = static fn () => $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect]);
+
+            if ($latest !== null && !$content()->exists()) {
+                // Stored before each field had its own time, when content was ordered as a whole: that time, under no field's name, orders each field not read since.
+                $content()->insert(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => '', 'seen_at' => self::column((string) self::time($latest->confirmed_at ?? $latest->seen_at))]);
+            }
+
+            $marks = $content()->whereIn('subject', [...$read, ''])->lockForUpdate()->pluck('seen_at', 'subject')->all();
+            $whole = $marks[''] ?? null;
+            unset($marks['']);
+            $stale = array_values(array_filter($read, static fn (string $field) => ($marks[$field] ?? $whole) !== null && $at < self::column((string) self::time($marks[$field] ?? $whole))));
 
             foreach (array_diff($read, $stale) as $field) {
                 $fieldMark = $db->table(self::MARKS)->where(['document_id' => $documentId, 'aspect' => $seen->aspect, 'subject' => $field]);

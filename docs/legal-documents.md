@@ -65,7 +65,9 @@ a first actor, time or proof. Even then its time is kept, so a reading delivered
 was taken before the latest one, stays in the history and never becomes the current state; this holds for a first
 reading that matched what was issued as well. Content is ordered field by field: a reading orders only the fields it
 read, so an older change of a field that later readings left out still becomes current, and of a reading of several
-fields only those read before their latest reading go to the history.
+fields only those read before their latest reading go to the history. Content an earlier build stored before fields had
+times of their own keeps that build's order for each field not read since: a reading older than its latest one goes to
+the history.
 
 | Observation | Means |
 |---|---|
