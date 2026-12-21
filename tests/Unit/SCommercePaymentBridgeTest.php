@@ -68,6 +68,10 @@ use Elcreator\aFina\SCommerce\Payments\SCommerceLedger;
 use Elcreator\aFina\SCommerce\Payments\ManualReceiptException;
 use Elcreator\aFina\SCommerce\Payments\LedgerMethods;
 use Elcreator\aFina\SCommerce\Payments\ManualReceipts;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\SCommerce\Payments\ManualMoney;
+use Elcreator\aFina\SCommerce\Payments\ManualMoneyReviews;
 use Elcreator\aFina\SCommerce\Payments\ShopPayments;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Container\Container;
@@ -2088,4 +2092,147 @@ it('shows no form while shop payments are off', function () {
     expect($late->getStatusCode())->toBeGreaterThanOrEqual(400)
         ->and($late->getContent())->toContain('switched off in aFina')
         ->and(DB::table('s_order_payments')->count())->toBe(0);
+});
+
+function afinaDaysAgo(int $days): string
+{
+    return Carbon::now()->utc()->subDays($days)->format('Y-m-d');
+}
+
+function afinaPaidFlags(): ManualMoneyReviews
+{
+    return Container::getInstance()->make(ReviewSources::class)->get(ManualMoneyReviews::KEY);
+}
+
+/** A row sCommerce writes when a manager sets the payment status: a new one, an existing one turned captured, or "Paid" for several. */
+function afinaPaidFlagRow(FakeOrder $order, string $how = 'status'): int
+{
+    return afinaShopRow($order, match ($how) {
+        'status' => ['metadata' => ['admin_override' => ['manager_user_id' => 5, 'changed_at' => '2026-12-20 10:00:00', 'note' => 'Created by manager via orderSave payment_status change']]],
+        'turned' => ['provider' => 'bank_invoice', 'kind' => 'final', 'metadata' => ['admin_override' => ['manager_user_id' => 5, 'from' => 'pending', 'to' => 'captured']]],
+        'bulk' => ['metadata' => ['source' => 'manager_bulk_paid', 'manager_user_id' => 5]],
+    });
+}
+
+it('holds an order marked paid until a person says how and when the money came', function (string $how) {
+    afinaShopMethod('bank_invoice');
+    afinaShopMethod('cash');
+    afinaShopScan();
+    $order = afinaBridgeOrder(extra: ['payment_info' => ['method' => 'bank_invoice']]);
+    $row = afinaPaidFlagRow($order, $how);
+    afinaShopScan();
+    $reviews = afinaPaidFlags();
+    $open = $reviews->open(1);
+
+    expect(afinaShopCaptures())->toBe([])
+        ->and($reviews->openCount())->toBe(1)
+        ->and($open[0]->code)->toBe(ManualMoney::CODE_PAID_FLAG)
+        ->and($open[0]->details)->toMatchArray(['amount' => '49.90 EUR', 'ledger_row' => (string) $row, 'marked_by' => 'manager:5'])
+        ->and(array_map(static fn ($a) => [$a->key, $a->permission], $open[0]->actions))->toBe([['received', 'afina_capture'], ['no_money', null]])
+        ->and($open[0]->actions[0]->inputs[0]->options)->toContain('cash', 'bank_invoice')
+        ->and(fn () => $reviews->resolve($open[0]->id, 'manager:1', ''))->toThrow(ReviewException::class);
+
+    $reviews->resolveWithInputs($open[0]->id, 'received', 'manager:1', 'cash in the till', ['method' => 'cash', 'paid_on' => afinaDaysAgo(3), 'transaction_ref' => 'Z-0042']);
+    afinaShopScan();
+    $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+    $captures = afinaShopCaptures();
+    $payment = DB::table('afina_payments')->where('provider', ShopPayments::SOURCE)->first();
+
+    expect($captures)->toHaveCount(1)
+        ->and($captures[0])->toMatchArray(['provider_ref' => 'ledger:' . $row, 'method_code' => 'cash', 'amount_minor' => 4990])
+        ->and(DB::table('afina_events')->where('event_type', 'PaymentCaptured')->value('occurred_at'))->toStartWith(afinaDaysAgo(3) . ' 12:00:00')
+        ->and(json_decode($payment->context, true)['actorId'])->toBe('manager:1')
+        ->and($reviews->openCount())->toBe(0)
+        ->and((array) DB::table(ManualMoney::TABLE)->first(['state', 'basis', 'transaction_ref', 'paid_on', 'decision', 'reason', 'payment_uuid']))
+        ->toBe(['state' => 'captured', 'basis' => 'paid_flag', 'transaction_ref' => 'Z-0042', 'paid_on' => afinaDaysAgo(3), 'decision' => 'received',
+            'reason' => 'cash in the till', 'payment_uuid' => $payment->uuid]);
+})->with(['status', 'turned', 'bulk']);
+
+it('keeps a paid status declined as no money out for good', function () {
+    afinaShopScan();
+    $order = afinaBridgeOrder();
+    afinaPaidFlagRow($order);
+    $reviews = afinaPaidFlags();
+    $id = $reviews->open(1)[0]->id;
+    $reviews->resolveWith($id, 'no_money', 'manager:1', '');
+    afinaShopScan();
+
+    expect(afinaShopCaptures())->toBe([])
+        ->and($reviews->openCount())->toBe(0)
+        ->and(DB::table(ManualMoney::TABLE)->value('state'))->toBe('declined')
+        ->and(DB::table(ManualMoney::TABLE)->value('reason'))->toBeNull()
+        // The page shown before the decision.
+        ->and(fn () => $reviews->resolveWith($id, 'no_money', 'manager:1', ''))->toThrow(ReviewException::class);
+});
+
+it('refuses money received without a method or a day, and closes the review when the shop takes the status back', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
+    afinaShopScan();
+    $order = afinaBridgeOrder();
+    $row = afinaPaidFlagRow($order);
+    $reviews = afinaPaidFlags();
+    $id = $reviews->open(1)[0]->id;
+    $refused = static function (array $inputs) use ($reviews, $id): ?string {
+        try {
+            $reviews->resolveWithInputs($id, 'received', 'manager:1', '', $inputs);
+        } catch (ReviewException $e) {
+            return $e->getMessage();
+        }
+
+        return null;
+    };
+
+    expect($refused(['method' => 'wire', 'paid_on' => afinaDaysAgo(3)]))->toBe('Choose how it was paid.')
+        ->and($refused(['method' => 'cash', 'paid_on' => Carbon::now()->addDays(3)->format('Y-m-d')]))->toContain('the day the money was received')
+        ->and($refused(['method' => 'cash', 'paid_on' => afinaDaysAgo(3), 'transaction_ref' => "a\nb"]))->toContain('one line')
+        ->and($reviews->openCount())->toBe(1);
+
+    // Marked unpaid again in the shop.
+    DB::table('s_order_payments')->where('id', $row)->update(['status' => 'pending']);
+    $this->app->make('events')->dispatch('sCommerce.PaymentStatusChanged', [['paymentId' => $row]]);
+
+    expect($reviews->openCount())->toBe(0)
+        ->and(DB::table(ManualMoney::TABLE)->value('state'))->toBe('withdrawn')
+        ->and(afinaShopCaptures())->toBe([]);
+});
+
+it('counts a paid status at once when the shop is set to', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.paid_status', 'capture');
+    afinaShopScan();
+    $order = afinaBridgeOrder();
+    afinaPaidFlagRow($order);
+
+    expect(afinaShopCaptures())->toHaveCount(1)
+        ->and(afinaPaidFlags()->openCount())->toBe(0);
+});
+
+it('records the day, the reference and who recorded a receipt, and refuses a wrong day or reference', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash', 'transfer']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(cost: '100.00');
+    $receipts = $this->app->make(ManualReceipts::class);
+    $cash = $receipts->record((int) $order->id, '40.00', 'cash', '', AFINA_RECEIPT_NONCE, 7);
+    $wire = $receipts->record((int) $order->id, '60.00', 'transfer', '', str_repeat('b', 32), 7, afinaDaysAgo(4), 'SK31 1200 0000 ref 77');
+
+    foreach ([$cash, $wire] as $recorded) {
+        $this->app->make('events')->dispatch('sCommerce.PaymentRecorded', [['paymentId' => $recorded['payment'], 'orderId' => $order->id]]);
+    }
+
+    $events = DB::table('afina_events')->where('event_type', 'PaymentCaptured')->orderBy('stream_seq')->pluck('occurred_at')->all();
+    $manual = DB::table(ManualMoney::TABLE)->orderBy('id')->get(['ledger_row_id', 'basis', 'method_code', 'transaction_ref', 'paid_on', 'actor', 'state'])
+        ->map(static fn ($r) => (array) $r)->all();
+
+    expect(json_decode(DB::table('s_order_payments')->where('id', $wire['payment'])->value('metadata'), true))
+        ->toMatchArray(['method_code' => 'transfer', 'paid_on' => afinaDaysAgo(4), 'transaction_ref' => 'SK31 1200 0000 ref 77', 'recorded_by' => 7])
+        ->and($events[1])->toStartWith(afinaDaysAgo(4) . ' 12:00:00')
+        ->and(substr($events[0], 0, 10))->toBe(Carbon::now()->utc()->format('Y-m-d'))
+        ->and($manual)->toBe([
+            ['ledger_row_id' => $cash['payment'], 'basis' => 'recorded', 'method_code' => 'cash', 'transaction_ref' => null, 'paid_on' => Carbon::now()->format('Y-m-d'), 'actor' => 'manager:7', 'state' => 'captured'],
+            ['ledger_row_id' => $wire['payment'], 'basis' => 'recorded', 'method_code' => 'transfer', 'transaction_ref' => 'SK31 1200 0000 ref 77', 'paid_on' => afinaDaysAgo(4), 'actor' => 'manager:7', 'state' => 'captured'],
+        ])
+        // The same form again with another day or reference: the first answer may have been lost.
+        ->and(afinaReceiptRefusal(fn () => $receipts->record((int) $order->id, '60.00', 'transfer', '', str_repeat('b', 32), 7, afinaDaysAgo(5), 'SK31 1200 0000 ref 77')))->toBe('repeated')
+        ->and(afinaReceiptRefusal(fn () => $receipts->record((int) $order->id, '1.00', 'cash', '', str_repeat('c', 32), 7, Carbon::now()->addDays(3)->format('Y-m-d'))))->toBe('date')
+        ->and(afinaReceiptRefusal(fn () => $receipts->record((int) $order->id, '1.00', 'cash', '', str_repeat('c', 32), 7, '2026-02-30')))->toBe('date')
+        ->and(afinaReceiptRefusal(fn () => $receipts->record((int) $order->id, '1.00', 'cash', '', str_repeat('c', 32), 7, '', str_repeat('x', 192))))->toBe('reference');
 });

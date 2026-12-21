@@ -549,7 +549,7 @@ connectors see every paid order. It needs no setup; `scommerce.shop_payments` in
 
 | In sCommerce | The ledger row |
 | --- | --- |
-| The order's payment status set to Paid, or "Paid" for several orders | provider `manual` |
+| The order's payment status set to Paid, or "Paid" for several orders | provider `manual`, or the row it turned captured; see [A paid status](#a-paid-status) |
 | "Record payment" on the order, also for a part of the total | provider is the method's name |
 | A method that settles the order on a status (`settle_on_statuses`) | provider is the method's name |
 | A gateway of sCommerce | provider is the gateway's key |
@@ -561,8 +561,8 @@ packaging (`container_deposit`) make no event; the order's new payment status st
 **How it was paid.** `method_code` is the checkout key sCommerce has, the same as `payment_method.code` of the order
 snapshot, so one mapping serves both:
 
-- An order marked paid has the method the customer chose, because sCommerce stores nothing else. When a customer who
-  chose a transfer paid in cash, record the money with the form below instead of setting the status.
+- An order marked paid has the method the person chose when they confirmed it (see [A paid status](#a-paid-status)).
+  When a customer who chose a transfer paid in cash, record the money with the form below instead of setting the status.
 - A row of another sCommerce method than the order's has that method.
 - An order without a method, or with an aFina method but paid past aFina, has the code `manual`. Map it, or the
   connectors that need a mapping wait for it.
@@ -570,13 +570,33 @@ snapshot, so one mapping serves both:
   may act on the order itself, as aZoho does with the trigger `on_order` for the method.
 
 **Choosing how it was paid.** On an order with something left to pay (with sCommerce after 1.4.2 never a closed one), aFina adds the form *How was it paid?* below the
-payments: an amount (the balance due at first), *Paid with* and a note. It is for managers with sCommerce's permission
+payments: an amount (the balance due at first), *Paid with*, *Received on* (today at first, never later), a reference
+(the bank statement line, terminal receipt or cash slip number, optional) and a note. The ledger row keeps the day, the
+reference and the manager (`paid_on`, `transaction_ref`, `recorded_by`); the capture takes the day as its time (noon
+UTC of an earlier day) and the manager as its actor, and aFina keeps the receipt in `afina_shop_manual_money` so an
+accounting service's copy of it can be matched. It is for managers with sCommerce's permission
 `scommerce_payment_record`. The list has the order's own method first, then the other active methods of the shop, then
 `scommerce.manual_methods` from `config/aFina.php` (`cash`, `card`, `cheque`). aFina's methods and gift cards are not in
 it, because they record their money themselves. The payment gets the chosen code as `method_code`; map `cheque` and the
 others in your connectors like any method. The money becomes a normal row of the sCommerce ledger, with the method's name
 as its provider. Known limits: how money already recorded was paid cannot be changed, and sCommerce's own
 "Record return" counts only money received by the order's own method.
+
+### A paid status
+
+A payment status set to Paid by hand, on the order or for several orders, says nothing of how, when or whether the money
+came. sCommerce marks such a row with `admin_override` or `source: manager_bulk_paid`. aFina does not count it as money:
+it waits in the Reviews tab under *Orders marked paid in the shop* (`shop_manual_money`, code
+`SHOP_PAID_WITHOUT_RECEIPT`) and nothing reaches the connectors until someone decides:
+
+- *Money received* asks how it was paid, the day and an optional reference, needs `afina_capture` and a confirmation,
+  and records one capture (`ledger:<row id>`, as before) with that method and day and the person as its actor.
+- *No money* keeps it out for good. Set the status back in the shop as well.
+
+Resolve and Dismiss are refused. The review id carries a revision, so a page shown before a decision is refused. When the
+shop takes the status back, the review closes by itself and nothing was counted. `scommerce.paid_status` set to
+`capture` in `config/aFina.php` counts a paid status at once with the order's method, as earlier versions did. Captures
+made from a paid status before this change stay as they were.
 
 **When.** Right after sCommerce stored the payment. `afina:scommerce:scan` finds rows no event reported. Its first
 run marks where to start: payments from before it are never sent. Run the command once after updating aFina, so a

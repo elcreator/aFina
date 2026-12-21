@@ -7,7 +7,6 @@ use Elcreator\aFina\Checkpoints\Checkpoint;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Events\MoneyException;
-use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
@@ -51,6 +50,8 @@ final class ShopPayments
         private CheckpointRepository $checkpoints,
         private LoggerInterface $logger = new NullLogger(),
         private bool $enabled = true,
+        private ?ManualMoney $manual = null,
+        private bool $holdPaidFlags = true,
     ) {
     }
 
@@ -73,6 +74,11 @@ final class ShopPayments
 
         if ($row === null) {
             return;
+        }
+
+        if ($row->status !== 'captured') {
+            // Marked unpaid again: a paid status still waiting for a decision is gone.
+            $this->manual?->withdraw((int) $row->id);
         }
 
         if ($cursor === []) {
@@ -163,24 +169,37 @@ final class ShopPayments
         $reference = 'ledger:' . $row->id;
 
         // Asked first: the order's payment method may have changed since, which a repeat would refuse.
-        if ($order === null || DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => '', 'remote_payment_id' => $reference])->exists()) {
+        if ($order === null || DB::table('afina_payments')->where(['provider' => self::SOURCE, 'connection_id' => '', 'remote_payment_id' => $reference])->exists()
+            || $this->manual?->keepsOut((int) $row->id)) {
+            return false;
+        }
+
+        $environment = CheckoutPayments::context($order)[0];
+        $method = self::chosen($row) ?? $this->methodCode($order, strtolower(trim((string) $row->provider)));
+
+        // A paid status is no money until a person says it was received.
+        if ($this->manual !== null && $this->holdPaidFlags && ManualMoney::paidFlag($row)) {
+            $this->manual->hold($row, $order, $environment, $method);
+
             return false;
         }
 
         $now = Carbon::now();
         $capturedAt = $row->captured_at === null ? $now : Carbon::parse($row->captured_at)->min($now);
+        $metadata = OrderMapper::json($row->metadata ?? null);
 
         try {
             $capture = new InternalCapture(
                 source: self::SOURCE,
                 reference: $reference,
                 money: SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency)),
-                environment: CheckoutPayments::context($order)[0],
+                environment: $environment,
                 ledgerKind: $row->kind,
                 commerceSource: OrderMapper::SOURCE,
                 orderLocalId: (string) $order->getKey(),
-                methodCode: self::chosen($row) ?? $this->methodCode($order, strtolower(trim((string) $row->provider))),
-                occurredAt: Timestamp::format($capturedAt),
+                methodCode: $method,
+                occurredAt: ManualMoney::occurredAt(is_string($metadata[ManualMoney::PAID_ON] ?? null) ? $metadata[ManualMoney::PAID_ON] : null, $capturedAt),
+                actorId: ManualMoney::recordedBy($row),
                 shopRecorded: true,
             );
         } catch (FinanceException|MoneyException $e) {
@@ -190,7 +209,12 @@ final class ShopPayments
             return false;
         }
 
-        return !DB::transaction(fn () => $this->payments->capture($capture))->duplicate();
+        return DB::transaction(function () use ($capture, $row, $order, $environment, $method): bool {
+            $result = $this->payments->capture($capture);
+            $this->manual?->recorded($row, $order, $environment, $method, $result->paymentId);
+
+            return !$result->duplicate();
+        });
     }
 
     /**

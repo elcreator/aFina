@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentInitiator;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
 use Elcreator\aFina\SCommerce\SCommerceBootstrap;
 use Illuminate\Console\Application as Artisan;
@@ -83,7 +84,23 @@ final class PaymentBridge
             $app->make(CheckpointRepository::class),
             self::logger($app),
             (bool) $app->make('config')->get('cms.settings.aFina.scommerce.shop_payments', true),
+            $app->make(ManualMoney::class),
+            $app->make('config')->get('cms.settings.aFina.scommerce.paid_status', 'review') !== 'capture',
         ));
+
+        $app->singleton(ManualMoney::class, static fn ($app) => new ManualMoney(
+            $app->make(SCommerceAdapter::class),
+            $app->make(InternalPayments::class),
+            $app->make(ManualReceipts::class),
+        ));
+        $reviews = static fn (ReviewSources $sources) => $sources->get(ManualMoneyReviews::KEY) === null
+            && $sources->add(new ManualMoneyReviews($app->make(ManualMoney::class), $app->bound('translator') ? $app->make('translator') : null));
+
+        if ($app->resolved(ReviewSources::class)) {
+            $reviews($app->make(ReviewSources::class));
+        }
+
+        $app->afterResolving(ReviewSources::class, $reviews);
 
         $app->singleton(ManualReceipts::class, static fn ($app) => new ManualReceipts(
             $app->make(SCommerceAdapter::class),

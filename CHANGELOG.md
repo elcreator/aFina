@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changed: [an order marked paid](docs/scommerce-adapter.md#a-paid-status) in sCommerce, by its payment status or "Paid"
+  for several orders, is no money by itself any more. It waits in the Reviews tab (*Orders marked paid in the shop*)
+  until a person says it was received, with the method, the day and an optional reference (`afina_capture`), or that
+  no money came. `scommerce.paid_status: capture` keeps the old behaviour. The receipt form on the order page asks for the
+  day and a reference too, and keeps them with the manager who recorded it. Upgrade note: run the migrations (one new
+  table).
+
 - Added: [money recorded in an accounting service](docs/external-money.md). A package that reads payments, credits and
   write-offs from its service reports each with `ExternalMoneyLedger::observe()`. aFina adopts one once when it fits
   exactly one order bound to the invoice it was applied to, in the same organization, environment and currency, for what

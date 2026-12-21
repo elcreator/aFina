@@ -156,6 +156,10 @@ return [
         // Payments sCommerce records itself (an order marked paid, cash, a transfer, its own gateways) reach the
         // accounting and ERP connectors like payments taken through aFina.
         'shop_payments' => true,
+        // An order marked paid (its payment status set to Paid, or "Paid" for several orders) records no method, day or
+        // reference. `review`: it waits in Reviews until a person says how and when the money came, or that none did.
+        // `capture`: it counts as paid at once with the order's method, as earlier versions did.
+        'paid_status' => 'review',
         // Methods a manager can choose for money received on an order, besides the active methods of sCommerce: codes,
         // or code => label. Map them in the connectors like any other method code. One the shop has is not repeated.
         'manual_methods' => ['cash', 'card', 'cheque'],
