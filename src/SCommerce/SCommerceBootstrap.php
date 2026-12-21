@@ -21,6 +21,7 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\SCommerce\Console\BackfillCommand;
 use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\Payments\PaymentBridge;
+use Elcreator\aFina\SCommerce\Payments\RecordedCaptures;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
@@ -92,7 +93,7 @@ final class SCommerceBootstrap
             $app->singleton(OrderSources::class);
         }
 
-        $app->make(OrderSources::class)->register(OrderMapper::SOURCE);
+        $app->make(OrderSources::class)->registerCaptureRecords(OrderMapper::SOURCE, new RecordedCaptures());
 
         $app->singleton(OrderIngest::class, static fn ($app) => new OrderIngest($app->make(EventPublisher::class), $app->make(OrderMapper::class),
             addresses: $app->make(AddressRequests::class)));

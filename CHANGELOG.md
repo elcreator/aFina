@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: `PaymentQueries::onItsWay()` tells a package that is about to take other money for an order (a gift card) what is
+  already coming: payments the customer submitted and captures the shop's ledger does not show yet, with their ids and
+  sum. It locks the order's money until the caller's transaction ends, and everything that records a submitted or
+  captured payment takes the same lock, so neither can miss the other. What aFina cannot tell is unknown, never zero. See
+  [Money of an order on its way](docs/finance.md#money-of-an-order-on-its-way). Upgrade note: run the migrations (one new
+  table). A shop adapter other than sCommerce registers `Commerce\CaptureRecordsInterface`, otherwise it stays unknown
+  which captures its shop has recorded.
 - Fixed: on MySQL, attaching a reference again with the same metadata raised its revision, because MySQL returns the keys
   of a JSON object in its own order. Only metadata that differs does now, on every database.
 - Fixed: the conditions of an invoicing rule are read in one order on every database. On MySQL a rule saved again without
