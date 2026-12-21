@@ -31,11 +31,12 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class ModuleController
 {
-    public const TABS = ['overview', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'reviews', 'consumers', 'scommerce'];
+    public const TABS = ['overview', 'setup', 'connections', 'deliveries', 'mappings', 'payments', 'documents', 'issuers', 'reviews', 'consumers', 'scommerce'];
 
     /** Query parameters each tab keeps in its links and after a change. */
     public const FILTERS = [
         'overview' => [],
+        'setup' => ['environment', 'connection', 'status'],
         'connections' => ['add', 'edit'],
         'deliveries' => ['consumer', 'status', 'code', 'order', 'page', 'delivery'],
         'mappings' => ['connection'],
@@ -47,11 +48,14 @@ final class ModuleController
         'scommerce' => ['from', 'to', 'status', 'ids', 'preview'],
     ];
 
+    /** A change on these tabs may settle a finding of the setup checks. */
+    private const SETTING_TABS = ['connections', 'mappings', 'issuers', 'reviews', 'consumers'];
+
     /** What a successful change may report; anything else in the query is ignored. */
     public const NOTICES = ['redelivered', 'ignored', 'mapping_saved', 'mapping_deleted', 'paused', 'resumed', 'method_added', 'method_exists',
         'retried_now', 'already_due', 'retried', 'woken', 'backfill_started', 'backfill_cancelled', 'backfill_retry_started',
         'connection_create', 'connection_update', 'connection_credentials', 'connection_disable', 'connection_enable', 'connection_delete', 'connection_test',
-        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
+        'deadline_waived', 'review_resolved', 'review_dismissed', 'review_acted', 'issuer_rules_saved', 'setup_checked', 'issuer_assigned', 'refund_request_approved', 'refund_request_refunded', 'refund_request_failed', 'refund_request_rejected',
         'payment_cancel_canceled', 'payment_cancel_captured', 'payment_cancel_failed', 'payment_cancel_unknown', 'payment_cancel_busy'];
 
     public function index(Request $request): HttpResponse
@@ -252,6 +256,12 @@ final class ModuleController
         });
     }
 
+    /** Runs the setup checks on request; after a change of a setting they run by themselves. */
+    public function setupCheck(Request $request): HttpResponse
+    {
+        return $this->change($request, 'setup', static fn (Operations $o, array $in) => [$o->setupAdmin()->recheck(), 'setup_checked']);
+    }
+
     public function issuerAssign(Request $request): HttpResponse
     {
         return $this->change($request, 'issuers', static fn (Operations $o, array $in) => [
@@ -310,6 +320,8 @@ final class ModuleController
         } catch (AdminFailure $e) {
             return self::oauthBack($request, null, $e->error === 'forbidden' ? 'forbidden' : 'failed');
         }
+
+        $this->operations()->setupAdmin()->settingChanged();
 
         return self::oauthBack($request, $done['connection'], $done['outcome']);
     }
@@ -386,6 +398,10 @@ final class ModuleController
             $result = $call($this->operations(), $request->request->all());
         } catch (AdminFailure $e) {
             return $this->page($request, $query, $e, $request->request->all());
+        }
+
+        if (in_array($tab, self::SETTING_TABS, true)) {
+            $this->operations()->setupAdmin()->settingChanged();
         }
 
         $notice = ['notice' => $result[1]] + (isset($result[2]) ? ['n' => $result[2]] : []);

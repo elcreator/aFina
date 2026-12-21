@@ -688,27 +688,11 @@ it('is wired into the review inbox with a text for every code, decision and fiel
 it('reads under its locks with locking reads only', function () {
     $invoice = $this->fx->record(afinaFxInvoice());
     $this->fx->record(afinaFxSettlement($invoice->id));
-    $db = DB::connection();
-    // The grammar of a server database shows the locks SQLite leaves out.
-    $grammar = new class($db) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
-        public array $unlocked = [];
-
-        public function compileSelect(Illuminate\Database\Query\Builder $query): string
-        {
-            $sql = parent::compileSelect($query);
-
-            if ($query->lock === null) {
-                $this->unlocked[] = $sql;
-            }
-
-            return $sql;
-        }
-    };
-    $db->setQueryGrammar($grammar);
+    $grammar = afinaUnlockedReads();
     $this->fx->record(afinaFxSettlement($invoice->id, ['eventKey' => 'txn:2']));
 
     // Only the first look, which finds out what to lock, and the walk against circles may use the snapshot.
-    expect(array_values(array_filter($grammar->unlocked, static fn (string $sql) => !str_contains($sql, '"event_key" = ?'))))->toBe([]);
+    expect(array_values(array_filter($grammar->unlocked, static fn (string $sql) => !str_contains($sql, 'event_key = ?'))))->toBe([]);
 });
 
 it('lets the accounting package split a payout only the provider knows over two invoices', function () {

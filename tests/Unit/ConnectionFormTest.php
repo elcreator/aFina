@@ -111,7 +111,7 @@ afterEach(function () {
 /** @return array<string, string> the markup of each label of the form, by its text */
 function afinaFormLabels(string $html): array
 {
-    preg_match_all('~<label>(.*?)</label>~s', $html, $m);
+    preg_match_all('~<label[^>]*>(.*?)</label>~s', $html, $m);
     $out = [];
 
     foreach ($m[1] as $label) {

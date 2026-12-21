@@ -312,8 +312,11 @@ final class Reconciliation
             return false; // the full reading records what is wrong
         }
 
+        $same = static fn () => $query()->where('local_observation_id', $known);
+
+        // MySQL counts changed rows only, and none changes when the last check was in the same millisecond.
         return $this->db()->table(ReconciliationQueries::OBSERVATIONS)->where('id', $known)->value('content_hash') === $hash
-            && $query()->where('local_observation_id', $known)->update(['checked_at' => self::now()]) === 1;
+            && ($same()->update(['checked_at' => self::now()]) === 1 || $same()->exists());
     }
 
     /**
