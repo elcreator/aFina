@@ -2394,6 +2394,33 @@ it('refuses money received for an order marked paid once the accounting service 
         ->and($reviews->openCount())->toBe(0);
 });
 
+it('refuses money received when the shop changed the payment\'s amount since the review was shown, and asks on the new one', function () {
+    $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['transfer']);
+    afinaShopScan();
+    $order = afinaBridgeOrder(cost: '100.00');
+    afinaShopRow($order, ['amount' => 60.00, 'metadata' => ['admin_override' => ['manager_user_id' => 5]]]);
+    $reviews = afinaPaidFlags();
+    $shown = $reviews->open(1)[0]->id;
+    DB::table('s_order_payments')->update(['amount' => 150.00]);
+    // Each attempt reads the review again, as the manager does after a refusal.
+    $received = static fn () => $reviews->resolveWithInputs($reviews->open(1)[0]->id, 'received', 'manager:1', '', ['method' => 'transfer', 'paid_on' => afinaDaysAgo(1)]);
+
+    expect($received)->toThrow(ReviewException::class, 'changed the amount')
+        ->and(DB::table('afina_payments')->count())->toBe(0)
+        ->and(DB::table(ManualMoney::TABLE)->value('amount_minor'))->toBe(15000)
+        ->and($reviews->open(1)[0]->id)->not->toBe($shown)
+        // The new amount is more than the order costs: the balance check sees it now.
+        ->and($received)->toThrow(ReviewException::class, 'more than it costs');
+
+    DB::table('s_order_payments')->update(['amount' => 100.00]);
+
+    expect($received)->toThrow(ReviewException::class, 'changed the amount');
+
+    $received();
+
+    expect(DB::table('afina_payments')->value('captured_minor'))->toBe(10000);
+});
+
 it('never dates a payment ahead of now', function () {
     $now = Carbon::now();
 

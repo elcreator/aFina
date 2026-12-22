@@ -313,6 +313,17 @@ final class ManualMoney
                 return self::DECLINED;
             }
 
+            $money = SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency));
+
+            // Changed in the shop since it was shown: the person decides on the new amount, never on the old one.
+            if ($money->currency !== (string) $entry->currency || $money->amount_minor !== (int) $entry->amount_minor) {
+                DB::table(self::TABLE)->where('id', $id)->update(['currency' => $money->currency, 'amount_minor' => $money->amount_minor,
+                    'revision' => (int) $entry->revision + 1, 'updated_at' => Carbon::now()]);
+                $refused = 'The shop changed the amount of this payment since the review was shown; nothing was recorded. Read it again.';
+
+                return null;
+            }
+
             $method = is_string($inputs['method'] ?? null) ? trim($inputs['method']) : '';
             $paidOn = is_string($inputs['paid_on'] ?? null) ? trim($inputs['paid_on']) : '';
             $ref = is_string($inputs['transaction_ref'] ?? null) ? trim($inputs['transaction_ref']) : '';
@@ -345,7 +356,7 @@ final class ManualMoney
             $capture = $this->payments->capture(new InternalCapture(
                 source: ShopPayments::SOURCE,
                 reference: 'ledger:' . $row->id,
-                money: SCommerceLedger::money((string) $row->amount, strtoupper((string) $row->currency)),
+                money: $money,
                 environment: (string) $entry->environment,
                 ledgerKind: (string) $row->kind,
                 commerceSource: OrderMapper::SOURCE,
