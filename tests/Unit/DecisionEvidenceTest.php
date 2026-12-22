@@ -24,6 +24,7 @@ use Elcreator\aFina\Setup\SetupServices;
 use Elcreator\aFina\Support\AdviceNotice;
 use Elcreator\aFina\Support\WordingCheck;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /** Each act about a decision is its own record: who did it, as whom, on what, and what it relies on. */
 
@@ -506,4 +507,27 @@ it('fits every value it writes into its columns', function () {
             expect(strlen($value))->toBeLessThanOrEqual($width);
         }
     }
+});
+
+it('refuses a withdrawal that names no decision, and a preview before the migration ran', function () {
+    $draft = ['connection' => $this->live->id(), 'subject' => AFINA_E_MODE, 'outcome' => 'withdrawn'];
+    $first = ($this->decide)(['outcome' => 'decided', 'choice' => 'orders']);
+
+    // A standing decision: a bare withdrawal is refused, as is one without the relation.
+    expect(($this->refused)(fn () => ($this->evidence)()->previewDecision($draft))->error)->toBe('invalid')
+        ->and(($this->refused)(fn () => ($this->evidence)()->previewDecision($draft + ['prior' => $first]))->error)->toBe('invalid');
+
+    ($this->evidence)()->withdraw(['id' => $first, 'connection' => $this->live->id()]);
+    $withdrawal = ($this->evidence)()->withdraw(['id' => $first, 'connection' => $this->live->id()]);
+    ($this->evidence)()->withdraw(['id' => $first, 'connection' => $this->live->id(), 'hash' => $withdrawal['hash']]);
+
+    // Nothing stands now: a withdrawal without a prior record would withdraw nothing.
+    expect(($this->refused)(fn () => ($this->evidence)()->previewDecision($draft))->error)->toBe('invalid')
+        ->and(($this->refused)(fn () => ($this->evidence)()->decide($draft + ['hash' => str_repeat('a', 64)]))->error)->toBe('invalid');
+
+    Schema::dropIfExists(DecisionEvidence::TABLE);
+
+    $failure = ($this->refused)(fn () => ($this->evidence)()->previewDecision(['connection' => $this->live->id(), 'subject' => AFINA_E_MODE, 'outcome' => 'pending']));
+
+    expect($failure->error)->toBe('invalid')->and($failure->getMessage())->toContain('migrations');
 });

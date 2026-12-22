@@ -156,6 +156,8 @@ final class DecisionEvidence
     public function previewDecision(string $connectionId, string $subject, string $outcome, mixed $choice = null, ?string $referral = null, ?string $reason = null,
         ?int $prior = null, ?string $relation = null, array $guidance = []): array
     {
+        $this->require();
+
         return $this->decisionDraft($connectionId, $subject, $outcome, $choice, $referral, $reason, $prior, $relation, $guidance)['view'];
     }
 
@@ -457,6 +459,10 @@ final class DecisionEvidence
 
         if ($outcome !== self::WITHDRAWN && !in_array($outcome, self::DECISION_OUTCOMES, true)) {
             throw new EvidenceException(EvidenceException::INVALID, 'The outcome is one of ' . implode(', ', self::DECISION_OUTCOMES) . '.');
+        }
+
+        if ($outcome === self::WITHDRAWN && $priorRow === null) {
+            throw new EvidenceException(EvidenceException::INVALID, 'A withdrawal names the decision it withdraws.');
         }
 
         if ($priorRow !== null) {
