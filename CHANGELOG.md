@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: [refunds of internal payments](docs/finance.md#refunds-of-internal-payments). `InternalPayments::refund()`
+  records money of an internal capture that went back to its source as a confirmed `afina_refunds` row, a journal
+  refund row naming the capture and a `PaymentRefunded` with the gateway shape and no connection, in the caller's
+  transaction (`InternalRefund`, `InternalRefundResult`). One refund per source and reference; more than the capture
+  holds is refused. The sCommerce ledger writes it against the capture row.
+- Added: [*Take it out of Finance*](docs/external-money.md#later-changes) on `EXTERNAL_MONEY_CASH_REVERSED` and
+  `_DEALLOCATED` reviews (`ExternalMoneyLedger::TAKE_OUT`, needs `afina_capture` and a confirmation): it refunds what
+  Finance still holds of the adopted capture, once, so `cashMinor` and `cashWithdrawnMinor` drop; the movement then
+  counts for no order and is new money if it comes back on its invoice. `ExternalMoneyLedger::actionsFor()` tells the
+  decisions a review offers; `actionsOf()` takes an optional third argument.
 - Added: [ledger calls for packages](docs/external-money.md#payments-the-package-captured-before).
   `ExternalMoneyLedger::adoptExisting()` adopts a payment movement for a Finance payment the package captured before,
   without a new capture, and refuses one that does not fit with an `EXTERNAL_MONEY_EXISTING_*` code
