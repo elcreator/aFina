@@ -267,9 +267,9 @@ final class Questionnaires
         $this->db()->transaction(function (DbConnection $db) use ($row, $actor, $reason) {
             $db->table(self::TABLE)->where('id', $row->id)->update(['state' => self::REVOKED, 'updated_at' => Carbon::now()->utc()]);
             $this->event($db, (int) $row->id, null, 'revoked', (int) $row->revision, $actor, $reason);
+            // With the revocation, or a stop in between would leave the questions waiting for good.
+            $this->closeAsked($row, $actor, 'The request to the accountant was revoked.');
         });
-
-        $this->closeAsked($row, $actor, 'The request to the accountant was revoked.');
     }
 
     /**
@@ -301,14 +301,12 @@ final class Questionnaires
                 }
 
                 $this->event($db, (int) $row->id, null, self::EXPIRED, (int) $current->revision, $actor);
+                $this->closeAsked($current, $actor, 'The request to the accountant expired.');
 
-                return $current;
+                return true;
             });
 
-            if ($now !== null) {
-                $this->closeAsked($now, $actor, 'The request to the accountant expired.');
-                $closed++;
-            }
+            $closed += $now === true ? 1 : 0;
         }
 
         return $closed;
@@ -731,7 +729,7 @@ final class Questionnaires
             return ['mode' => self::UNDO_CANCEL, 'token' => self::undoToken(self::UNDO_CANCEL, $change)] + $plan;
         }
 
-        if (($later = $this->laterEdit($row, $answer, $change)) !== null) {
+        if (($later = $this->laterEdit($change)) !== null) {
             return ['mode' => self::UNDO_REVERT, 'later' => $later] + $plan;
         }
 
@@ -739,16 +737,21 @@ final class Questionnaires
         $proposals = $changes->revert($change->id);
         $preview = $changes->preview($proposals);
 
+        // Changed past aFina and not recorded yet: reverting would overwrite that too.
+        if (array_filter($preview->items, static fn ($item) => $item->outside) !== []) {
+            return ['mode' => self::UNDO_REVERT, 'later' => ['change' => null, 'revision' => null, 'actor' => null, 'at' => null]] + $plan;
+        }
+
         return ['mode' => self::UNDO_REVERT, 'token' => $preview->token, 'preview' => $preview, 'proposals' => $proposals] + $plan;
     }
 
     /**
-     * A change of a setting the acceptance changed that came after it, recorded or seen in the value: reverting would
-     * overwrite it. Reverting restores a whole connection setting, so an edit of any of its fields counts.
+     * A recorded change of a setting the acceptance changed that came after it: reverting would overwrite it. Reverting
+     * restores a whole connection setting, so an edit of any of its fields counts.
      *
      * @return ?array{change: ?int, revision: ?int, actor: ?string, at: ?string}
      */
-    private function laterEdit(object $row, object $answer, SettingChange $change): ?array
+    private function laterEdit(SettingChange $change): ?array
     {
         $history = $this->history();
 
@@ -759,15 +762,6 @@ final class Questionnaires
                 return ['change' => $latest->changeId, 'revision' => $latest->revision, 'actor' => $history->change($latest->changeId)?->actor,
                     'at' => $latest->inForceAt->format(DATE_ATOM)];
             }
-        }
-
-        // Changed past aFina and not recorded yet.
-        $live = $this->liveConnection($row);
-        $id = SettingId::parse((string) $answer->subject);
-
-        if ($live !== null && $answer->proposed !== null && $id->kind === SettingId::CONNECTION
-            && json_encode(Arr::get($live->config(), $id->key)) !== json_encode(json_decode((string) $answer->proposed, true)['value'] ?? null)) {
-            return ['change' => null, 'revision' => null, 'actor' => null, 'at' => null];
         }
 
         return null;
@@ -782,10 +776,10 @@ final class Questionnaires
             'questionnaire_undo_edited_later', ['which' => $which]);
     }
 
-    /** The change that took back a change, made by an undo or in the settings history. */
+    /** The change in force that took back a change, made by an undo or in the settings history. */
     private function revertOf(int $changeId): ?SettingChange
     {
-        $found = $this->db()->table('afina_setting_changes')->where('reverts_id', $changeId)->where('status', '!=', SettingChange::CANCELLED)->orderByDesc('id')->first();
+        $found = $this->db()->table('afina_setting_changes')->where('reverts_id', $changeId)->where('status', SettingChange::APPLIED)->orderByDesc('id')->first();
 
         return $found === null ? null : SettingChange::fromRow($found);
     }
