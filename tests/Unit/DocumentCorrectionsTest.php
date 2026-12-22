@@ -871,6 +871,22 @@ it('counts what an earlier credit refunded, and two applied credits together nev
         ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1620]]);
 });
 
+it('counts an earlier credit kept for the customer or offset elsewhere, but not an offset debit, against what is open', function () {
+    afinaCorrectionPaid($this, 5000);
+    $other = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id;
+    $first = $this->ledger->record(($this->credit)('ef-cn-1', 4000, 920));
+    $this->ledger->settle($first->id, new Settlement(Settlement::RETAINED, 'balance-42', 2000, 'EUR'));
+    $this->ledger->settle($first->id, new Settlement(Settlement::OFFSET, $other, 2920, 'EUR'));
+    // A debit offset elsewhere raised what is owed, it lowers nothing here.
+    $debit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-dn-1', 'EUR', [new CorrectionLine('23', 1000, 230, 'S')]));
+    $this->ledger->settle($debit->id, new Settlement(Settlement::OFFSET, $other, 1230, 'EUR'));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 6000, 1380));
+
+    // 12300, less 5000 paid, less the 4920 credit settled without money: 2380.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 2381, 'EUR'))))->toBe('exceeds_open')
+        ->and($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 2380, 'EUR'))->amountMinor)->toBe(2380);
+});
+
 it('asks a person when the invoice is paid after a credit was applied, and changes no amount', function () {
     afinaCorrectionPaid($this, 0, 'pending');
     $credit = $this->ledger->record(($this->credit)('ef-cn-1', 10000, 2300));

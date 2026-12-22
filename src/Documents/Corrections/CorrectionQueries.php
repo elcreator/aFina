@@ -188,7 +188,8 @@ final class CorrectionQueries
     /**
      * What the original still has open for credits applied to it: its total, less what was paid for it or its orders
      * net of refunds, less refunds that settled its corrections (that money is no longer paid for it, yet its credit
-     * lowered the total), less credits applied to it before. Below zero when it was paid after a credit was applied.
+     * lowered the total), less credits kept for the customer or offset against another document, less credits applied
+     * to it before. Below zero when it was paid after a credit was applied.
      * Null when that cannot be told: no total or currency, or a related payment in another currency or of unknown status.
      * A withdrawn correction's settlements no longer count: its credit is gone, `withdrawn_settled` asks a person about them.
      *
@@ -219,7 +220,9 @@ final class CorrectionQueries
         foreach ($records as $r) {
             foreach ($r->status === CorrectionRecord::WITHDRAWN ? [] : $r->settlements as $s) {
                 $refunded = $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED;
-                $open -= $refunded || $s->kind === Settlement::APPLIED ? $s->amountMinor : 0;
+                // A credit kept or offset elsewhere lowered the total with no money returned; a debit's offset lowers nothing here.
+                $noMoney = $r->direction === CorrectionRecord::CREDIT && in_array($s->kind, [Settlement::OFFSET, Settlement::RETAINED], true);
+                $open -= $refunded || $noMoney || $s->kind === Settlement::APPLIED ? $s->amountMinor : 0;
             }
         }
 
