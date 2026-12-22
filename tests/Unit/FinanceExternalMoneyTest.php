@@ -1151,7 +1151,7 @@ it('replaces the allocations when a failed export is retried, and keeps two equa
     $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 5000)]);
 
     expect(DB::table(ExternalOrigins::ALLOCATIONS)->count())->toBe(0)
-        ->and(DB::table(ExternalOrigins::TABLE)->value('order_local_id'))->toBe('813')
+        ->and(DB::table(ExternalOrigins::TABLE)->where('origin', ExternalOrigins::AFINA)->value('order_local_id'))->toBe('813')
         ->and(afinaExtLedger()->observe(afinaExtAllocated('901', 5000, 5000))->status)->toBe(AdoptionResult::ADOPTED);
 });
 
@@ -1209,7 +1209,8 @@ it('reads the last event of a movement with a locking read, so an adoption after
     expect($result->status)->toBe(AdoptionResult::ADOPTED)
         ->and($result->movementId)->toBe($held->movementId)
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('seq')->all())->toBe([1, 2])
-        ->and(in_array([ExternalMoneyLedger::EVENTS, true], $locked, true))->toBeTrue();
+        ->and($lastEvent)->not->toBe([])
+        ->and(array_filter($lastEvent, static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([]);
 });
 
 it('keeps the currency of a movement another worker recorded while the adoption of an existing payment inserted it', function () {
