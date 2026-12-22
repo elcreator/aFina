@@ -325,7 +325,16 @@ final class SettingProfiles
             return 0;
         }
 
-        $rows = $ref === null ? $this->db()->table('afina_setting_profile_versions')->where('state', self::APPROVED)->orderBy('id')->get()->all() : [$this->versionRow($ref)];
+        return $this->refresh($ref === null ? $this->db()->table('afina_setting_profile_versions')->where('state', self::APPROVED)->orderBy('id')->get()->all()
+            : [$this->versionRow($ref)]);
+    }
+
+    /**
+     * @param list<object> $rows versions
+     * @return int flags found now
+     */
+    private function refresh(array $rows): int
+    {
         $found = 0;
 
         foreach ($rows as $row) {
@@ -481,6 +490,9 @@ final class SettingProfiles
             return [];
         }
 
+        // Findings since the last scheduled check count now, as on every other read.
+        $this->refresh($this->db()->table('afina_setting_profile_versions')->where('state', self::APPROVED)
+            ->whereIn('id', $this->db()->table('afina_setting_profile_bindings')->where('target', $key->hash)->select('version_id'))->orderBy('id')->get()->all());
         $out = [];
         $rows = $this->db()->table('afina_setting_profile_bindings as b')->join('afina_setting_profile_versions as v', 'v.id', '=', 'b.version_id')
             ->where('b.target', $key->hash)->where('b.revision', '<=', $revision)->whereNotNull('v.approved_at')
