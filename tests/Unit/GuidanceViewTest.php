@@ -227,7 +227,7 @@ it('changes no setting and writes nothing while it shows, judges and reports out
     $command->setInput($input);
     $command->setOutput(new Illuminate\Console\OutputStyle($input, $output));
     // As the console runs it: the container supplies the library, the translator and the probe.
-    $this->app->alias('translator', Illuminate\Translation\Translator::class);
+    $command->setLaravel($this->app);
     $this->app->bind(LinkProbe::class, StreamLinkProbe::class);
     $code = $this->app->call([$command, 'handle']);
     $report = json_decode(trim($output->fetch()), true);

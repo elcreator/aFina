@@ -27,8 +27,11 @@ class GuidanceReportCommand extends Command
 
     protected $description = 'Report guidance that is overdue, withdrawn, unverified or lagging in translation, offline.';
 
-    public function handle(GuidanceLibrary $library, Translator $translator, LinkProbe $links): int
+    /** The translator is the application's registered `translator` service; a test may pass its own. */
+    public function handle(GuidanceLibrary $library, LinkProbe $links, mixed $translator = null): int
     {
+        /** @var Translator $translator */
+        $translator ??= $this->laravel->make('translator');
         $on = (string) ($this->option('on') ?: Carbon::now()->format('Y-m-d'));
 
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $on) !== 1 || Carbon::createFromFormat('Y-m-d', $on)->format('Y-m-d') !== $on) {
