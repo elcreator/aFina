@@ -1198,36 +1198,19 @@ it('refuses an export to several orders before the allocations table exists, and
 });
 
 it('reads the last event of a movement with a locking read, so an adoption after a wait never reuses a sequence number', function () {
-    $locked = [];
-    $connection = DB::connection();
-    $original = $connection->getQueryGrammar();
-    // SQLite ignores locks; the grammar records which tables are read with one.
-    $connection->setQueryGrammar(new class($connection) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
-        public array $locks = [];
-
-        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
-        {
-            $this->locks[] = [$query->from, $value];
-
-            return parent::compileLock($query, $value);
-        }
-    });
-    $grammar = $connection->getQueryGrammar();
-
-    try {
-        $captured = afinaExtCapturedBefore();
-        $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
-        afinaExtLedger()->observe(afinaExtMovement());
-        $result = afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured);
-        $locked = $grammar->locks;
-    } finally {
-        $connection->setQueryGrammar($original);
-    }
+    $captured = afinaExtCapturedBefore();
+    $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    afinaExtLedger()->observe(afinaExtMovement());
+    $statements = afinaLockedStatements();
+    $result = afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured);
+    $lastEvent = array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
+        && str_contains($sql, 'from ' . ExternalMoneyLedger::EVENTS . ' ') && str_contains($sql, 'order by seq desc')));
 
     expect($result->status)->toBe(AdoptionResult::ADOPTED)
         ->and($result->movementId)->toBe($held->movementId)
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('seq')->all())->toBe([1, 2])
-        ->and(in_array([ExternalMoneyLedger::EVENTS, true], $locked, true))->toBeTrue();
+        ->and($lastEvent)->not->toBe([])
+        ->and(array_filter($lastEvent, static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([]);
 });
 
 it('keeps the currency of a movement another worker recorded while the adoption of an existing payment inserted it', function () {
