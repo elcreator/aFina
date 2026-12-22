@@ -115,7 +115,8 @@ final class DecisionEvidence
             'standing' => $this->standingAcknowledgment($scope, $actor)?->id, 'latest' => $this->latestAcknowledgment($scope['connection_id'], $actor),
             'does_not' => $this->doesNot()];
 
-        return $view + ['hash' => self::hash($view)];
+        // The account is confirmed with the preview but not shown.
+        return $view + ['hash' => self::hash($view + ['account' => $scope['row']['account_key']])];
     }
 
     /**
@@ -528,9 +529,10 @@ final class DecisionEvidence
             'scope' => $scope['view'] + ['setting_revision' => $setting['setting_revision']],
             'prior' => $priorRow === null ? null : ['id' => (int) $priorRow->id, 'relation' => $relation, 'outcome' => (string) $priorRow->outcome],
             'notice_version' => AdviceNotice::VERSION, 'latest' => $latest, 'fingerprint' => $setting['fingerprint'], 'does_not' => $this->doesNot(),
+            'account' => $scope['row']['account_key'],
         ];
         $view['hash'] = self::hash($view);
-        unset($view['fingerprint']);
+        unset($view['fingerprint'], $view['account']);
 
         return ['view' => $view, 'row' => $scope['row'] + $setting + [
             'kind' => self::DECISION, 'outcome' => $outcome, 'subject' => $subject, 'choice' => $shownChoice === null ? null : ['value' => $shownChoice['value']],

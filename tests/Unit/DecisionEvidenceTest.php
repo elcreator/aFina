@@ -343,6 +343,19 @@ it('asks the business a connection moved to for its own acknowledgment, and keep
         ->and(($this->evidence)()->withdraw(['id' => $old, 'connection' => $this->live->id(), 'hash' => $withdrawal['hash']])['id'])->toBeGreaterThan($new);
 });
 
+it('refuses a decision or an acknowledgment previewed for the account the connection had before', function () {
+    $draft = ['connection' => $this->live->id(), 'subject' => AFINA_E_MODE, 'outcome' => 'decided', 'choice' => 'orders'];
+    $decision = ($this->evidence)()->previewDecision($draft);
+    $acknowledgment = ($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()]);
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'initech']);
+
+    expect(($this->refused)(fn () => ($this->evidence)()->decide($draft + ['hash' => $decision['hash']]))->extra['evidence_error'])->toBe('stale')
+        ->and(($this->refused)(fn () => ($this->evidence)()->acknowledge(['connection' => $this->live->id(), 'hash' => $acknowledgment['hash']]))->extra['evidence_error'])
+        ->toBe('stale')
+        ->and(json_encode([$decision, $acknowledgment]))->not->toContain('acme')
+        ->and(DB::table(DecisionEvidence::TABLE)->count())->toBe(0);
+});
+
 it('exports the history without actors, reasons, accounts or names', function () {
     ($this->decide)(['outcome' => 'decided', 'choice' => 'orders', 'reason' => 'Jana Novakova said so on the phone']);
     $id = ($this->shared)([AFINA_E_MODE]);
