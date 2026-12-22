@@ -264,6 +264,44 @@ it('does not lower the revision of a row that was revived and detached again bef
 
     $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
 
+    // The revival read the row again and revived the current version: still one row, never a duplicate.
     expect($raced)->toBeTrue()
-        ->and((int) DB::table('afina_external_refs')->where('id', $live->id)->value('revision'))->toBe($live->revision + 4);
+        ->and(DB::table('afina_external_refs')->count())->toBe(1)
+        ->and((int) DB::table('afina_external_refs')->where('id', $live->id)->value('revision'))->toBe($live->revision + 5)
+        ->and($this->refs->find(afinaDetachRef())?->id)->toBe($live->id);
+});
+
+it('survives a detach between the live read and the metadata update of an attach', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
+    $raced = false;
+
+    DB::listen(function ($query) use (&$raced, $live) {
+        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" = ?')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->where('id', $live->id)->update(['detached_key' => $live->id, 'detached_at' => '2026-01-01 00:00:00.000', 'detach_reason' => 'unlinked', 'revision' => $live->revision + 1]);
+    });
+
+    $attached = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2]));
+
+    expect($raced)->toBeTrue()
+        ->and($attached->isLive())->toBeTrue()
+        ->and($attached->metadata)->toBe(['a' => 2])
+        ->and($attached->id)->toBe($live->id)
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+});
+
+it('gives up with a reference error when other workers keep changing the binding', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 1]));
+
+    DB::listen(function ($query) use ($live) {
+        if (str_contains($query->sql, 'select') && str_contains($query->sql, '"detached_key" = ?')) {
+            DB::table('afina_external_refs')->where('id', $live->id)->increment('revision');
+        }
+    });
+
+    expect(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2])))
+        ->toThrow(ReferenceException::class);
 });
