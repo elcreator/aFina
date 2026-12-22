@@ -21,7 +21,7 @@ final readonly class CorrectionDuty
     /**
      * A person looks: a correcting document whose effect aFina cannot tell (`effect_unknown`), one the service shows and
      * aFina has not recorded (`followed_unrecorded`), a correcting document cancelled later (`correcting_document_cancelled`),
-     * or remaining amounts below zero (`over_corrected`).
+     * a withdrawn correction that holds settlements (`withdrawn_settled`), or remaining amounts below zero (`over_corrected`).
      */
     public const REVIEW = 'review';
     public const KINDS = [self::ISSUE, self::SETTLE, self::PAY, self::CORRECT, self::RECORD, self::REVIEW];

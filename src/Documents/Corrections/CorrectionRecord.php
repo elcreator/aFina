@@ -3,14 +3,17 @@
 namespace Elcreator\aFina\Documents\Corrections;
 
 /**
- * A correction as aFina holds it. Its status (`pending` while reserved and not issued yet, `issued`, `abandoned`) is
- * its own, apart from the correcting document's statuses and from how it was settled.
+ * A correction as aFina holds it. Its status (`pending` while reserved and not issued yet, `issued`, `abandoned`, or
+ * `withdrawn` once taken back after the issuer voided its correcting document) is its own, apart from the correcting
+ * document's statuses and from how it was settled.
  */
 final readonly class CorrectionRecord
 {
     public const PENDING = 'pending';
     public const ISSUED = 'issued';
     public const ABANDONED = 'abandoned';
+    /** Issued, then taken back because the issuer voided its correcting document: no longer counted, nothing deleted. */
+    public const WITHDRAWN = 'withdrawn';
 
     public const CREDIT = 'credit';
     public const DEBIT = 'debit';
@@ -40,6 +43,8 @@ final readonly class CorrectionRecord
         public string $statusAt,
         public array $lines,
         public array $settlements,
+        public ?string $withdrawnReason = null,
+        public ?string $withdrawnBy = null,
     ) {
     }
 

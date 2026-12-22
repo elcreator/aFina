@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Reads the corrections of issued documents and where each document stands after them. What is left to correct counts
- * reserved and issued corrections, and correcting documents recorded without one (an older package's credit note
+ * reserved and issued corrections (never abandoned or withdrawn ones), and correcting documents recorded without one (an older package's credit note
  * linked by `corrects`), from their own totals. What cannot be told stays unknown.
  */
 final class CorrectionQueries
@@ -58,6 +58,11 @@ final class CorrectionQueries
             if ($r->status === CorrectionRecord::ISSUED && in_array($r->documentId, $cancelled, true)) {
                 // Still counted: whether the cancelled correction is in force again is for a person to tell.
                 $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, abs($r->netMinor), $r->currency, $r->id, $r->documentId, code: 'correcting_document_cancelled');
+            }
+
+            if ($r->status === CorrectionRecord::WITHDRAWN && $r->settledMinor() > 0) {
+                // Its settlements are kept: where that money belongs now is for a person to tell.
+                $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $r->settledMinor(), $r->currency, $r->id, $r->documentId, code: 'withdrawn_settled');
             }
 
             if ($r->status === CorrectionRecord::PENDING) {
@@ -114,7 +119,7 @@ final class CorrectionQueries
 
         $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'unrecorded' => [],
             'followers' => [], 'originals' => []];
-        $counted = array_values(array_filter($records, static fn (CorrectionRecord $r) => $r->status !== CorrectionRecord::ABANDONED));
+        $counted = array_values(array_filter($records, static fn (CorrectionRecord $r) => !in_array($r->status, [CorrectionRecord::ABANDONED, CorrectionRecord::WITHDRAWN], true)));
         $effects = array_map(static fn (CorrectionRecord $r) => [$r->lines, $r->netMinor, $r->relation !== Correction::CORRECTS], $counted);
 
         if ($candidate !== null) {
@@ -441,6 +446,8 @@ final class CorrectionQueries
             (string) self::time($r->status_at),
             $lines[(int) $r->id] ?? [],
             $settlements[(int) $r->id] ?? [],
+            $r->withdrawn_reason ?? null,
+            $r->withdrawn_by ?? null,
         ), $rows);
     }
 
