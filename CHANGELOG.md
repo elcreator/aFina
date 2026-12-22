@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added: a credit [applied to the corrected document itself](docs/legal-documents.md#corrections). `Settlement::APPLIED`
+  (ref: the original's aFina id; credits only) settles a credit with no money moved, capped at what the original still
+  had open: its total less aFina payments for it or its orders net of refunds, less refunds that settled its
+  corrections, credits retained or offset elsewhere, and credits applied before (`exceeds_open`; `open_unknown` when that cannot be told, also when an external refund is told while the payments show refunds beyond those settled through aFina;
+  `applied_not_original` for another ref). The rest of a credit is applied later under the ref `<original id>#<tag>` (tag of up to 64 of `A-Za-z0-9._:-`). It is never cash or a refund. A payment recorded later that leaves the
+  original paid above its open amount opens a `review` duty `applied_then_paid`; nothing is reversed. Additive: existing
+  kinds, stored settlements and events do not change.
 - Added: [withdrawing a correction](docs/legal-documents.md#corrections) whose correcting document the issuer voided.
   `CorrectionLedger::withdraw()` takes back an issued correction once its correcting document is cancelled in aFina
   (`not_issued`, `document_not_cancelled`); it becomes `withdrawn`, keeps its lines, document link and settlements, and

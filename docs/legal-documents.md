@@ -135,8 +135,15 @@ any order. aFina keeps what a correction changes apart from the money that settl
   on top of it too large: that shows as `over_corrected`.
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
   or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
-  keeps, or the payment of a debit. A refund settles at most its own amount, across all corrections; one that fails no
-  longer settles anything. Two refunds of the same amount stay two.
+  keeps, a credit applied to the corrected document's own open amount, or the payment of a debit. A refund settles at
+  most its own amount, across all corrections; one that fails no longer settles anything. Two refunds of the same amount
+  stay two.
+- **A credit applied to the corrected document** (`applied`, ref: that document's aFina id; for a credit only) moves no
+  money and is never cash or a refund. It is capped, when recorded, at what the document still had open: its total less
+  the aFina payments linked to it or made for its orders net of refunds, less refunds that settled its corrections, less
+  credits kept for the customer or offset against another document, less credits applied to it before (`exceeds_open`). When that cannot be told, it is refused (`open_unknown`). The cap sees
+  only payments aFina holds. The settlements of a withdrawn correction no longer count: its credit is gone, and its
+  `withdrawn_settled` duty asks a person about them.
 - **A document never moves money.** No correction, credit note or settlement starts a refund or asks for one. A manager
   refunds as before (see [Refunds](finance.md#refunds)).
 - **Duties**, each on its own with an amount never below zero (unknown: null), from `CorrectionQueries::position($documentId)`: `issue_due` (reserved, not issued; with
@@ -145,8 +152,9 @@ any order. aFina keeps what a correction changes apart from the money that settl
   went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose
   settlement cannot be tracked) and `review` (a correction whose effect is unknown, one the service shows that aFina does
   not hold, a correction whose correcting document was cancelled later and still counts, a withdrawn correction that
-  holds settlements (`withdrawn_settled`: where that money belongs now is for a person to tell; no money moves), or
-  remaining amounts below zero).
+  holds settlements (`withdrawn_settled`: where that money belongs now is for a person to tell; no money moves), a
+  payment recorded after a credit was applied to the document that leaves it paid above its open amount
+  (`applied_then_paid`, by that much; nothing is reversed), or remaining amounts below zero).
 
 Not covered yet: the Documents tab, agents and events do not show corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never

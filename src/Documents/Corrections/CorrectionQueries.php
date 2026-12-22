@@ -88,6 +88,14 @@ final class CorrectionQueries
             $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, $state['total'] === null ? null : max(0, -$state['total']), $currency, code: 'over_corrected');
         }
 
+        $applied = array_filter($records, static fn (CorrectionRecord $r) => $r->status !== CorrectionRecord::WITHDRAWN && self::appliedMinor($r) > 0);
+        $open = $applied === [] ? null : $this->openMinor($db, $original, $records);
+
+        if ($open !== null && $open < 0) {
+            // A payment recorded after a credit was applied: nothing is reversed, a person decides.
+            $duties[] = new CorrectionDuty(CorrectionDuty::REVIEW, -$open, $currency, end($applied)->id, end($applied)->documentId, code: 'applied_then_paid');
+        }
+
         foreach ($this->unallocatedRefunds($db, $original) as $refund) {
             $duties[] = new CorrectionDuty(CorrectionDuty::CORRECT, $refund['open'], $refund['currency'], refundId: $refund['uuid']);
         }
@@ -107,15 +115,7 @@ final class CorrectionQueries
      */
     public function state(DbConnection $db, object $original, array $records, ?array $candidate = null, ?Correction $for = null): array
     {
-        $totals = $original->totals === null ? null : json_decode((string) $original->totals, true);
-        $buckets = null;
-        $total = null;
-
-        if (is_array($totals)) {
-            $breakdown = $totals['vat_breakdown'] ?? [];
-            $buckets = $breakdown === [] ? null : self::buckets($breakdown, 1);
-            $total = $buckets !== null ? array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $buckets)) : self::amountOf($totals);
-        }
+        [$total, $buckets] = self::originalAmounts($original);
 
         $state = ['original' => $total, 'total' => $total, 'buckets' => $buckets, 'lines' => [], 'closed' => false, 'unknown' => [], 'unrecorded' => [],
             'followers' => [], 'originals' => []];
@@ -168,6 +168,84 @@ final class CorrectionQueries
         }
 
         return $state;
+    }
+
+    /** @return array{0: ?int, 1: ?array} the original's total (tax base and VAT) and its buckets per tax treatment */
+    private static function originalAmounts(object $original): array
+    {
+        $totals = $original->totals === null ? null : json_decode((string) $original->totals, true);
+
+        if (!is_array($totals)) {
+            return [null, null];
+        }
+
+        $breakdown = $totals['vat_breakdown'] ?? [];
+        $buckets = $breakdown === [] ? null : self::buckets($breakdown, 1);
+
+        return [$buckets !== null ? array_sum(array_map(static fn (array $b) => $b['base_minor'] + $b['vat_minor'], $buckets)) : self::amountOf($totals), $buckets];
+    }
+
+    /**
+     * What the original still has open for credits applied to it: its total, less what was paid for it or its orders
+     * net of refunds, less refunds that settled its corrections (that money is no longer paid for it, yet its credit
+     * lowered the total), less credits kept for the customer or offset against another document, less credits applied
+     * to it before. Below zero when it was paid after a credit was applied.
+     * Null when that cannot be told: no total or currency, a related payment in another currency or of unknown status,
+     * or an external refund told while the payments show refunds beyond those settled through aFina.
+     * A withdrawn correction's settlements no longer count: its credit is gone, `withdrawn_settled` asks a person about them.
+     *
+     * @internal for the ledger
+     * @param list<CorrectionRecord>|null $records the original's corrections, read when not given
+     */
+    public function openMinor(DbConnection $db, object $original, ?array $records = null): ?int
+    {
+        $total = self::originalAmounts($original)[0];
+
+        if ($total === null || $original->currency === null) {
+            return null;
+        }
+
+        $records ??= $this->records($db, $db->table('afina_document_corrections')->where('original_id', $original->id)->orderBy('id')->get()->all());
+        $ids = $this->relatedPayments($db, $original);
+        $payments = $ids === [] ? [] : $db->table('afina_payments')->whereIn('id', $ids)->get(['status', 'currency', 'captured_minor', 'refunded_minor'])->all();
+        $open = $total;
+        $refundedInTotals = 0;
+
+        foreach ($payments as $p) {
+            if ($p->status === 'unknown' || $p->currency !== $original->currency) {
+                return null;
+            }
+
+            $open -= (int) $p->captured_minor - (int) $p->refunded_minor;
+            $refundedInTotals += (int) $p->refunded_minor;
+        }
+
+        $viaAfina = 0;
+        $external = 0;
+
+        foreach ($records as $r) {
+            foreach ($r->settlements as $s) {
+                // Money refunded for a withdrawn correction is in the payment totals too.
+                $viaAfina += $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED ? $s->amountMinor : 0;
+                $external += $r->status !== CorrectionRecord::WITHDRAWN && $s->kind === Settlement::EXTERNAL_REFUND ? $s->amountMinor : 0;
+            }
+
+            foreach ($r->status === CorrectionRecord::WITHDRAWN ? [] : $r->settlements as $s) {
+                $refunded = $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED;
+                // A credit kept or offset elsewhere lowered the total with no money returned; a debit's offset lowers nothing here.
+                $noMoney = $r->direction === CorrectionRecord::CREDIT && in_array($s->kind, [Settlement::OFFSET, Settlement::RETAINED], true);
+                $open -= $refunded || $noMoney || $s->kind === Settlement::APPLIED ? $s->amountMinor : 0;
+            }
+        }
+
+        // An external refund carries no id of a payment refund, so a refund the totals show beyond those settled through aFina
+        // may be it or another one: the open amount is then not known, rather than guessed from the totals.
+        return $external > 0 && $refundedInTotals > $viaAfina ? null : $open;
+    }
+
+    private static function appliedMinor(CorrectionRecord $r): int
+    {
+        return array_sum(array_map(static fn (SettlementRecord $s) => $s->kind === Settlement::APPLIED ? $s->amountMinor : 0, $r->settlements));
     }
 
     /** Whether a known remaining amount is below zero. */
