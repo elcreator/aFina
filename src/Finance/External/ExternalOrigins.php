@@ -32,15 +32,17 @@ final class ExternalOrigins
      * Records that aFina is about to export a local movement to a connection; call it before calling the service.
      * Repeats are no-ops while the outcome is open; a retry of a failed attempt opens it again, a confirmed one stays.
      *
+     * @param string $organization the service's organization or company it goes to, as ExternalMovement names it; '' when it has none
      * @param string $localKind such as `payment` or `refund`
      * @param string $localRef aFina's id of it, such as the payment uuid
      * @param string $remoteKind the kind it becomes in the service, as ExternalMovement names it (`payment`)
      */
-    public function exporting(string $environment, string $connectionId, string $localKind, string $localRef, string $remoteKind, OrderIdentity $order, Money $money): void
+    public function exporting(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind,
+        OrderIdentity $order, Money $money): void
     {
-        $this->check($localKind, $localRef, $remoteKind);
+        $this->check($organization, $localKind, $localRef, $remoteKind);
         $now = Carbon::now();
-        $attempt = ['state' => self::ATTEMPT, 'remote_kind' => $remoteKind, 'commerce_source' => $order->source, 'order_local_type' => $order->localType,
+        $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $order->source, 'order_local_type' => $order->localType,
             'order_local_id' => $order->localId, 'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'updated_at' => $now];
         $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
 
@@ -49,17 +51,17 @@ final class ExternalOrigins
         }
     }
 
-    /** The service made it with this id: its money is aFina's own from now on and never adopted back. */
-    public function exported(string $environment, string $connectionId, string $localKind, string $localRef, string $remoteKind, string $remoteId): void
+    /** The service made it with this id in this organization: its money is aFina's own from now on and never adopted back. */
+    public function exported(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind, string $remoteId): void
     {
-        $this->check($localKind, $localRef, $remoteKind);
+        $this->check($organization, $localKind, $localRef, $remoteKind);
 
         if ($remoteId === '' || strlen($remoteId) > 191) {
             throw new FinanceException('An exported movement names the remote id the service gave it, 1 to 191 bytes.');
         }
 
         $now = Carbon::now();
-        $confirmed = ['state' => self::CONFIRMED, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => $now];
+        $confirmed = ['state' => self::CONFIRMED, 'organization' => $organization, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => $now];
         $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
 
         // Without an attempt recorded before (a package that did not call exporting()), the export is recorded as made.
@@ -75,10 +77,10 @@ final class ExternalOrigins
             ->update(['state' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
 
-    /** Whether aFina exported this remote movement to the connection. */
-    public function isOwnExport(string $environment, string $connectionId, string $remoteKind, string $remoteId): bool
+    /** Whether aFina exported this remote movement to the organization of the connection; another organization may use the same ids. */
+    public function isOwnExport(string $environment, string $connectionId, string $organization, string $remoteKind, string $remoteId): bool
     {
-        return $this->installed() && DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)
+        return $this->installed() && DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)->where('organization', $organization)
             ->where('remote_kind', $remoteKind)->where('remote_id', $remoteId)->where('origin', self::AFINA)->where('state', self::CONFIRMED)->exists();
     }
 
@@ -122,7 +124,6 @@ final class ExternalOrigins
             ->where('connection_id', $connectionId)->exists();
     }
 
-    /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
     /** Whether the payment crossed to or from the connection already, either way. */
     public function crossed(string $connectionId, string $paymentId): bool
     {
@@ -130,11 +131,12 @@ final class ExternalOrigins
             ->where('connection_id', $connectionId)->exists();
     }
 
-    public function adopted(string $environment, string $connectionId, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
+    /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
+    public function adopted(string $environment, string $connectionId, string $organization, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
     {
         $now = Carbon::now();
         DB::table(self::TABLE)->insertOrIgnore([
-            'environment' => $environment, 'connection_id' => $connectionId, 'origin' => self::EXTERNAL, 'state' => self::CONFIRMED,
+            'environment' => $environment, 'connection_id' => $connectionId, 'organization' => $organization, 'origin' => self::EXTERNAL, 'state' => self::CONFIRMED,
             'local_kind' => 'payment', 'local_ref' => $paymentId, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId,
             'commerce_source' => $order->source, 'order_local_type' => $order->localType, 'order_local_id' => $order->localId,
             'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'created_at' => $now, 'updated_at' => $now,
@@ -147,8 +149,12 @@ final class ExternalOrigins
         return ['environment' => $environment, 'connection_id' => $connectionId, 'origin' => $origin, 'local_kind' => $localKind, 'local_ref' => $localRef];
     }
 
-    private function check(string $localKind, string $localRef, string $remoteKind): void
+    private function check(string $organization, string $localKind, string $localRef, string $remoteKind): void
     {
+        if (strlen($organization) > 191) {
+            throw new FinanceException('An origin names the service\'s organization in at most 191 bytes.');
+        }
+
         foreach ([$localKind, $remoteKind] as $kind) {
             if (preg_match('/^[a-z][a-z0-9_]{1,31}$/D', $kind) !== 1) {
                 throw new FinanceException('An origin kind is 2 to 32 lowercase letters, digits and underscores.');

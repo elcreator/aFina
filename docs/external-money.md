@@ -86,9 +86,11 @@ The decisions are *Count it for the order*, which names one of the listed orders
 permission and a confirmation, and *Does not count*. Resolve and Dismiss are refused: a generic close never records
 money. The reason is optional. The actor, the decision and the reason are kept with the movement's events.
 
-The review id carries a revision. A recheck that changes the code, the candidates or the amount raises it, so a page
-shown before and a form sent twice are refused. When the order's money changed since the review was shown (the order
-was paid meanwhile), *Count it* is refused and the review shows the new numbers. A recheck that finds the binding
+The review shows what each candidate order still has open (less payments the customer submitted) next to its total.
+The review id carries a revision. A recheck that changes the code, the candidates, what they have open or the amount
+raises it, so a page shown before and a form sent twice are refused. When the chosen order's open amount changed since
+the review was shown (the order was paid meanwhile), *Count it* is refused once and the review shows the new numbers,
+also when the kind of review stays the same or the money now fits exactly. A recheck that finds the binding
 adopts the movement by itself and closes the review.
 
 ## Later changes
@@ -105,7 +107,8 @@ Each change is an event linked to the one before it, with the amount after it an
 - An adopted **payment** is never rewritten here: Finance keeps the capture. A reversal, a deallocation or another
   amount opens `EXTERNAL_MONEY_CASH_REVERSED`, `EXTERNAL_MONEY_CASH_DEALLOCATED` or `EXTERNAL_MONEY_CASH_CHANGED`. The
   accountant records the refund or correction where it belongs and the decision *Settled by the accountant* closes it. A
-  payment that comes back on its invoice counts again.
+  payment that comes back on its invoice counts again; back at another amount than Finance captured, it opens
+  `EXTERNAL_MONEY_CASH_CHANGED`.
 
 ## What an order has received
 
@@ -125,8 +128,9 @@ Money received, credit applied and written off are never added into one paid fig
 `ExternalOrigins` records where money that crosses between aFina and a service came from:
 
 - An exporter calls `exporting()` before it sends a payment, then `exported()` with the service's id, or `failed()`
-  when the service made nothing. A movement aFina exported is never adopted back, also when its webhook comes late, and
-  one that may be an export with an open outcome waits.
+  when the service made nothing, each with the organization it sends to. A movement aFina exported is never adopted back,
+  also when its webhook comes late, and one that may be an export with an open outcome waits. An export counts as its
+  own only in its organization: another organization of the same connection may use the same ids.
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.
