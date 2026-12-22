@@ -1318,6 +1318,16 @@ return [
     'evidence_does_not_no_money' => 'It is no permission to move money.',
     'evidence_does_not_no_waiver' => 'It is no waiver of anybody\'s responsibility.',
 
+    // Reviewing and undoing an accountant's answer (Admin\QuestionnaireAdmin). :time is UTC, H:i.
+    'questionnaire_held_changed' => 'Somebody is accepting this answer now, and the setting has changed already. Accept it again after :time UTC: that only finishes the existing acceptance with the change already made and applies nothing new.',
+    'questionnaire_held' => 'Somebody is accepting this answer now, and the setting has not changed yet. Accept it again after :time UTC: if that acceptance changed the setting by then, accepting again only finishes it; otherwise it starts anew.',
+    'questionnaire_reject_applied' => 'Accepting this answer changed the setting already, so it cannot be turned down: accept it again to finish the review, which only records the existing acceptance and applies nothing new. Undoing the setting is a separate setting change: undo the answer once it is accepted.',
+    'questionnaire_undo_revert' => 'Undoing puts the values from before the acceptance back as a new version in the settings history. The accepted version stays in the history.',
+    'questionnaire_undo_cancel' => 'The value is planned and not applied yet: undoing cancels the planned change, and nothing is applied.',
+    'questionnaire_undo_record' => 'The change is taken back already: undoing only records that the answer is undone.',
+    'questionnaire_undo_edited_later' => 'The setting was changed again after this acceptance (:which). Undoing would overwrite that edit, so nothing changes: the later value is kept. Change the setting itself in the settings history if needed, or flag that you disagree with the answer.',
+    'questionnaire_disagree_not_reversal' => 'Recorded that you disagree. This is not a reversal: no setting changed and the answer stays accepted. To take the value back, undo the answer.',
+
     // Obligations: what still has to happen on the accounting side (Obligations tab, digest reminder).
     'tab_obligations' => 'Obligations',
     'ui_tab_badge_obligations' => 'Outstanding obligations: :n',

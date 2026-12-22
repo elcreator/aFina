@@ -13,11 +13,11 @@ It is not proof that a setting suits the business: that is the adviser's part.
 | Kind | What a person did | Recorded by |
 | --- | --- | --- |
 | `acknowledgment` | Read the [notice about examples and settings](professional-advice.md) and said so, for the site or one connection | `DecisionEvidence::acknowledge()` |
-| `owner_decision` | Decided a question (`decided`, with the exact choice), left it open (`pending`), referred it to an `accountant`, a `tax_adviser` or a `tax_lawyer` (`referred`), or turned down an answer (`declined`) | `DecisionEvidence::decide()`, and turning down an answer |
+| `owner_decision` | Decided a question (`decided`, with the exact choice), left it open (`pending`), referred it to an `accountant`, a `tax_adviser` or a `tax_lawyer` (`referred`), turned down an answer (`declined`), or flagged an accepted answer as one they disagree with (`disagreed`, relying on the acceptance and withdrawing nothing: it is no reversal) | `DecisionEvidence::decide()`, turning down an answer, flagging a disagreement |
 | `offline_advice` | Entered advice received away from the site, as the owner | [Offline review](setup-checks.md#asking-an-accountant) |
 | `adviser_response` | Answered with their own manager account, signed in with `afina_advice_answer`. A new answer to the same question `replaces` the one before | [Asking an accountant](setup-checks.md#asking-an-accountant) |
 | `confirmation` | Accepted an answer, approved a [settings profile](setting-profiles.md) in aFina (`approved`), recorded an approval given elsewhere (`recorded`) or withdrew one | Accepting an answer, approving or withdrawing a profile |
-| `activation` | Put the confirmed values in force: `applied`, `planned` for a later date, or `bound` when they were in force already | Accepting an answer with its settings token, activating a profile |
+| `activation` | Put the confirmed values in force: `applied`, `planned` for a later date, or `bound` when they were in force already; or took them back (`withdrawn`, which `withdraws` the activation, with the reverting change, or the cancelled plan) | Accepting an answer with its settings token, activating a profile, [undoing an answer](setup-checks.md#asking-an-accountant) |
 
 Each record keeps:
 

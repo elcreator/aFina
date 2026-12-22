@@ -125,21 +125,49 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    unanswered questions stay *Awaiting response*.
    An answer is reviewed once: of two managers deciding at the same time, the second is refused. The review and the
    advice record are written together. While an acceptance applies a setting it holds the answer, and other reviews are
-   refused; if applying fails the answer is let go. If the acceptance stops after the setting changed, the answer is
-   held for 10 minutes and then accepting it again records the decision with that change; it can no longer be turned down. The manager view shows when accepting again is possible and that it finishes the acceptance with the change
-   already made; undoing the setting is a separate setting change.
+   refused; if applying fails the answer is let go at once. An acceptance that stops half way holds the answer for 10
+   minutes (600 seconds) from its start. The refusal says when accepting again is possible (`retry_at`, UTC) and what
+   it does then: when the setting changed already, accepting again only finishes the existing acceptance with that
+   change and applies nothing new, and the answer can no longer be turned down; when it did not change, accepting
+   again starts anew. Nothing retries by itself: somebody accepts again.
+5. **Undo.** `undoPreview()` shows what undoing an accepted answer would do, with a token; `undo()` with that token
+   and a reason does it:
+   - a value in force is **reverted**: the values from before the acceptance come back as a new version in the
+     [settings history](settings-history.md) (`reverts` names the acceptance's change), and the accepted version stays
+     in the history;
+   - a value **planned** for a later date is **cancelled** in the settings history: nothing is applied, then or on
+     its date;
+   - when the setting was changed again after the acceptance (by a later change, or outside aFina), the preview names
+     that change and the undo is refused: the later value is kept and never overwritten. Change the setting itself in
+     the settings history if needed. A revert restores the whole connection setting, so an edit of any of its fields
+     counts.
+
+   The answer then shows *undone*, its advice record is withdrawn (the decision is open again, unless a later
+   statement about it stands) and the [decision evidence](decision-evidence.md) records an activation `withdrawn`
+   that withdraws the one before. These are written in one transaction after the setting change. Undoing again
+   changes nothing; an undo that stopped after the setting changed is finished by undoing again, without a second
+   change. An undone answer cannot be accepted again: ask again instead.
+
+   An acceptance whose own worker outlived its hold can land its change after somebody else reviewed the answer. The
+   answer then lists that change as `late_change`, and undo takes it back the same way.
+6. **Disagree.** A manager can flag an accepted answer as one they disagree with, with a reason (`disagree()`). The
+   flag is **not a reversal**: no setting, review or advice record changes and the answer stays accepted; the reply
+   says so. To take a value back, undo the answer.
 
 **Offline review.** A shared request can be exported for the accountant to read away from the site. Advice received that
 way is entered by the owner with who gave it, the day and a reference, and is marked as entered by the owner, never as the
 accountant's own answer.
 
 **What closes or outdates it.** Revoking (with a reason) or the last day passing closes the request to the accountant at
-once; answers received before stay for review. When the owner changes the questions of a shared request it goes back to a
+once; answers received before stay for review. Questions nobody answered stop showing *Awaiting response* for that
+accountant: at once on revoking, and for an expired request at the next `afina:settings:activate` run (every minute
+through the scheduler, `Questionnaires::closeExpired()`). A question another open request still asks keeps waiting. When the owner changes the questions of a shared request it goes back to a
 draft with a new revision, hidden from the accountant until shared again; an answer to the revision read before is refused,
 and answers to questions that changed are outdated. An answer is outdated, too, when the setting moved or the question
 changed since it was asked, when the checks no longer list the question, or when the connection is no longer in the same
 environment and business; an outdated answer cannot be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepting,
-accept_failed, accepted, applied, planned, rejected, revoked) are kept: answers and steps are never changed.
+accept_failed, accepted, applied, planned, rejected, undone, disagreed, revoked, expired) are kept: answers and steps are
+never changed.
 
 Each answer, acceptance, refusal and applied value is also recorded as [decision evidence](decision-evidence.md): the
 accountant's own answer apart from advice the owner entered, and the acceptance apart from the value put in force.
@@ -148,7 +176,7 @@ The manager screens for these steps, and a tool for agents, are not there yet: t
 
 | Who | Needs |
 | --- | --- |
-| Drafts, previews, shares, exports, revokes, enters offline advice, reviews, applies | `afina_manage` |
+| Drafts, previews, shares, exports, revokes, enters offline advice, reviews, applies, undoes, flags a disagreement | `afina_manage` |
 | Reads and answers | `afina_advice_answer` and being the named account |
 
 ## For packages

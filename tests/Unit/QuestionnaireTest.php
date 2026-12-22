@@ -9,6 +9,7 @@ use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\QuestionnaireAdmin;
 use Elcreator\aFina\Advice\AdviceBoard;
+use Elcreator\aFina\Advice\AdviceNotes;
 use Elcreator\aFina\Advice\Questionnaires;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\Connection;
@@ -593,3 +594,422 @@ it('closes a request whose connection moved to another environment or business, 
         ->and(($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview'])->toBeNull()
         ->and(DB::table('afina_connections')->where('id', $this->live->id())->value('config'))->toBe($before);
 })->with([['environment', 'staging'], ['account_key', 'initech']]);
+
+/* ACC-24u: undoing, cancelling or flagging an accepted answer, the hold and closed requests. */
+
+it('undoes an applied answer with a previewed revert, records it once and withdraws the advice', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+
+    expect($plan)->toMatchArray(['mode' => 'revert', 'change' => $accepted['change'], 'status' => 'applied', 'blocked' => false, 'later' => null])
+        ->and($plan['preview']['applicable'])->toBeTrue()->and($plan['notice'])->toContain('new version')
+        ->and(($this->refused)(fn () => ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => '']))->error)->toBe('invalid');
+
+    $undone = ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'The accountant meant orders']);
+    $revert = DB::table('afina_setting_changes')->where('id', $undone['revert'])->first();
+    $counts = fn () => [DB::table('afina_setting_changes')->count(), DB::table('afina_advice_notes')->count(), DB::table('afina_decision_evidence')->count(),
+        DB::table(Questionnaires::EVENTS)->count()];
+    $before = $counts();
+    $again = ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'The accountant meant orders']);
+    $withdrawal = DB::table('afina_decision_evidence')->where('source_id', (string) $done['answer'])->orderByDesc('id')->first();
+    $activation = DB::table('afina_decision_evidence')->where('source_id', (string) $done['answer'])->where('kind', 'activation')->where('outcome', 'applied')->value('id');
+    $answer = ($this->owner)()->preview(['id' => $id])['answers'][0];
+
+    expect($undone)->toMatchArray(['status' => 'undone', 'mode' => 'revert', 'change' => $accepted['change'], 'duplicate' => false])
+        ->and((int) $revert->reverts_id)->toBe($accepted['change'])->and($revert->status)->toBe('applied')->and($revert->reason)->toContain("Advice undo {$id}#")
+        ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode')
+        ->and($again['duplicate'])->toBeTrue()->and($counts())->toBe($before)
+        ->and($answer['status'])->toBe('undone')->and($answer['undone'])->toMatchArray(['mode' => 'revert', 'revert' => $undone['revert']])
+        ->and($answer['review']['status'])->toBe('applied')
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('suggested')
+        ->and([$withdrawal->kind, $withdrawal->outcome, (int) $withdrawal->prior_id, $withdrawal->relation, (int) $withdrawal->change_id])
+        ->toBe(['activation', 'withdrawn', (int) $activation, 'withdraws', $undone['revert']])
+        // Undone is final: no second preview, no new review.
+        ->and(($this->refused)(fn () => ($this->owner)()->undoPreview(['answer' => $done['answer']]))->error)->toBe('invalid')
+        ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'again']))->error)->toBe('invalid');
+});
+
+it('undoes a planned answer by cancelling the plan, so nothing is applied on its date', function () {
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE],
+        'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'])['id'];
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Invoices from the new year.', 'value' => 'invoices']);
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'From the new year',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $history = DB::table('afina_setting_changes')->count();
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+
+    expect($accepted['status'])->toBe('planned')->and($plan)->toMatchArray(['mode' => 'cancel', 'status' => 'scheduled', 'preview' => null])
+        ->and($plan['notice'])->toContain('nothing is applied')
+        ->and(($this->refused)(fn () => ($this->owner)()->undo(['answer' => $done['answer'], 'token' => 'other', 'reason' => 'Not yet']))->extra['questionnaire_error'])->toBe('stale');
+
+    $undone = ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'We stay with orders']);
+    Carbon::setTestNow('2027-01-02 10:00:00');
+    $this->app->make(SettingChanges::class)->activateDue();
+
+    expect($undone)->toMatchArray(['mode' => 'cancel', 'revert' => null])
+        ->and(DB::table('afina_setting_changes')->where('id', $accepted['change'])->value('status'))->toBe('cancelled')
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode')
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('undone')
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('suggested');
+});
+
+it('only records the undo of a planned change that was cancelled in the settings history', function () {
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE],
+        'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'])['id'];
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Invoices from the new year.', 'value' => 'invoices']);
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'From the new year',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $this->app->make(SettingChanges::class)->cancel($accepted['change'], 'manager:5', 'Not this year');
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+
+    expect($plan)->toMatchArray(['mode' => 'record', 'status' => 'cancelled'])
+        ->and(($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'Cancelled already']))->toMatchArray(['mode' => 'cancel', 'duplicate' => false])
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('undone');
+});
+
+it('never overwrites a later edit of the setting: the undo is shown blocked and the edit is kept', function (array $edit) {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $later = afinaDecide([new SettingProposal(ConnectionSettingKind::key($this->live), $edit + ($this->connection)($this->live)->config())]);
+    $config = ($this->connection)($this->live)->config();
+    $history = DB::table('afina_setting_changes')->count();
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    $refused = ($this->refused)(fn () => ($this->owner)()->undo(['answer' => $done['answer'], 'token' => 'any', 'reason' => 'Take it back']));
+
+    expect($plan)->toMatchArray(['mode' => 'revert', 'blocked' => true, 'token' => null, 'preview' => null])
+        ->and($plan['later'])->toMatchArray(['change' => $later->id, 'actor' => 'manager:5'])->and($plan['notice'])->toContain("by change {$later->id}")->toContain('later value is kept')
+        ->and($refused->status)->toBe(409)->and($refused->extra['questionnaire_error'])->toBe('edited_later')
+        ->and(($this->connection)($this->live)->config())->toBe($config)
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('applied');
+})->with(['the same field' => [['mode' => 'orders']], 'another field of the connection' => [['base_url' => 'https://erp2.example.test']]]);
+
+it('never overwrites an edit made past aFina after the acceptance', function (array $edit) {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $stored = json_decode((string) DB::table('afina_connections')->where('id', $this->live->id())->value('config'), true, 64, JSON_THROW_ON_ERROR);
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['config' => json_encode($edit + $stored)]);
+    $history = DB::table('afina_setting_changes')->count();
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    $refused = ($this->refused)(fn () => ($this->owner)()->undo(['answer' => $done['answer'], 'token' => 'any', 'reason' => 'Take it back']));
+
+    expect($plan)->toMatchArray(['blocked' => true, 'token' => null])->and($plan['later']['change'])->toBeNull()->and($plan['notice'])->toContain('outside aFina')
+        ->and($refused->extra['questionnaire_error'])->toBe('edited_later')
+        ->and(($this->connection)($this->live)->config())->toMatchArray($edit)
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history);
+})->with(['the same field' => [['mode' => 'orders']], 'another field of the connection' => [['base_url' => 'https://erp2.example.test']]]);
+
+it('reverts a planned answer once its plan was applied on its date', function () {
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE],
+        'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'])['id'];
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Invoices from the new year.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'From the new year',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    Carbon::setTestNow('2027-01-02 10:00:00');
+    $this->app->make(SettingChanges::class)->activateDue();
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+
+    expect(($this->connection)($this->live)->config()['mode'])->toBe('invoices')->and($plan)->toMatchArray(['mode' => 'revert', 'status' => 'applied', 'blocked' => false])
+        ->and(($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'Back to orders'])['mode'])->toBe('revert')
+        ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode');
+});
+
+it('keeps the undo reason within the 500 characters the settings history stores', function (bool $planned) {
+    $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE]]
+        + ($planned ? ['effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'] : []))['id'];
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Fine',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    $undone = ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => str_repeat('Ž', 250)]);
+    $stored = $planned ? DB::table('afina_setting_changes')->where('id', $accepted['change'])->value('closed_reason')
+        : DB::table('afina_setting_changes')->where('id', $undone['revert'])->value('reason');
+
+    expect($undone['mode'])->toBe($planned ? 'cancel' : 'revert')->and(mb_strlen((string) $stored))->toBeLessThanOrEqual(500)->and($stored)->toStartWith("Advice undo {$id}#");
+})->with(['in force' => false, 'planned' => true]);
+
+it('records one acceptance when two managers accept with the token at the same moment', function (int $at) {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    $history = DB::table('afina_setting_changes')->count();
+    [$starts, $other] = [0, null];
+    // 1: the other acceptance runs whole before this one claims the answer; 2: it comes while this one applies.
+    DB::connection()->beforeStartingTransaction(function () use ($done, $token, $at, &$starts, &$other) {
+        if (++$starts === $at) {
+            try {
+                $other = ($this->as)(2, [Permissions::VIEW, Permissions::MANAGE], 1)->accept(['answer' => $done['answer'], 'reason' => 'Same advice', 'token' => $token]);
+            } catch (AdminFailure $e) {
+                $other = $e;
+            }
+        }
+    });
+
+    try {
+        $mine = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]);
+    } catch (AdminFailure $e) {
+        $mine = $e;
+    }
+
+    $reviews = DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->whereIn('event', ['accepted', 'applied', 'planned', 'rejected'])->count();
+
+    expect([$mine instanceof AdminFailure, $other instanceof AdminFailure])->toBe($at === 1 ? [true, false] : [false, true])
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history + 1)->and($reviews)->toBe(1)
+        ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->where('state', 'confirmed')->count())->toBe(1);
+})->with(['before the claim' => 1, 'while applying' => 2]);
+
+it('finishes an undo that stopped after the setting was reverted, without a second change', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    $failed = false;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$failed) {
+        if (!$failed && str_contains($sql, 'afina_advice_notes') && str_starts_with(strtolower(ltrim($sql)), 'insert')) {
+            $failed = true;
+
+            throw new RuntimeException('The database went away.');
+        }
+    });
+
+    try {
+        ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'The accountant meant orders']);
+    } catch (RuntimeException) {
+    }
+
+    $history = DB::table('afina_setting_changes')->count();
+
+    expect($failed)->toBeTrue()->and(($this->connection)($this->live)->config())->not->toHaveKey('mode')
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('applied')
+        ->and(($this->owner)()->undoPreview(['answer' => $done['answer']])['mode'])->toBe('record')
+        ->and(($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'The accountant meant orders']))->toMatchArray(['mode' => 'revert', 'duplicate' => false])
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'undone')->count())->toBe(1)
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('suggested');
+});
+
+it('refuses to undo an answer whose acceptance changed no setting or is not finished', function () {
+    $id = ($this->shared)();
+    $advice = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax when the card is used.']);
+    $open = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $advice['answer'], 'reason' => 'Fine']);
+
+    expect(($this->refused)(fn () => ($this->owner)()->undoPreview(['answer' => $advice['answer']]))->getMessage())->toContain('changed no setting')
+        ->and(($this->refused)(fn () => ($this->owner)()->undo(['answer' => $advice['answer'], 'token' => 'x', 'reason' => 'No']))->getMessage())->toContain('changed no setting')
+        ->and(($this->refused)(fn () => ($this->owner)()->undoPreview(['answer' => $open['answer']]))->error)->toBe('invalid');
+});
+
+it('records a disagreement that changes no setting and is no reversal', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $open = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax when the card is used.']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    $history = DB::table('afina_setting_changes')->count();
+    $flag = ($this->owner)()->disagree(['answer' => $done['answer'], 'reason' => 'I think orders fit us better']);
+    $row = DB::table('afina_decision_evidence')->where('source_id', (string) $done['answer'])->where('outcome', 'disagreed')->first();
+    $answer = array_column(($this->owner)()->preview(['id' => $id])['answers'], null, 'id')[$done['answer']];
+
+    expect($flag)->toMatchArray(['status' => 'disagreed', 'duplicate' => false])->and($flag['notice'])->toContain('not a reversal')->toContain('no setting changed')
+        ->and(($this->owner)()->disagree(['answer' => $done['answer'], 'reason' => 'Again'])['duplicate'])->toBeTrue()
+        ->and(($this->connection)($this->live)->config()['mode'])->toBe('invoices')->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and($answer['status'])->toBe('applied')->and($answer['disagreed'])->toBeTrue()
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('confirmed')
+        ->and($row->kind)->toBe('owner_decision')->and($row->prior_id)->toBeNull()->and($row->relation)->toBeNull()
+        ->and(($this->refused)(fn () => ($this->owner)()->disagree(['answer' => $open['answer'], 'reason' => 'No']))->error)->toBe('invalid')
+        // A flag does not stand in the way of an undo.
+        ->and(($this->owner)()->undoPreview(['answer' => $done['answer']])['mode'])->toBe('revert');
+});
+
+it('holds an answer for exactly ten minutes after an acceptance that stopped before applying, then accepts it once', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    $history = DB::table('afina_setting_changes')->count();
+    // A crash right after the claim: no change was made.
+    DB::table(Questionnaires::EVENTS)->insert(['questionnaire_id' => DB::table(Questionnaires::TABLE)->value('id'), 'answer_id' => $done['answer'], 'event' => 'accepting',
+        'revision' => 1, 'actor' => 'manager:9', 'created_at' => '2026-12-21 09:50:01']);
+    $held = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]));
+    $rejected = ($this->refused)(fn () => ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'No']));
+
+    expect($held->getMessage())->toContain('10:00 UTC')->toContain('has not changed yet')->toContain('starts anew')
+        ->and($held->extra['retry_at'])->toBe('2026-12-21T10:00:01+00:00')->and($rejected->extra['retry_at'])->toBe('2026-12-21T10:00:01+00:00');
+
+    Carbon::setTestNow('2026-12-21 10:00:01');
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]);
+
+    expect($accepted['status'])->toBe('applied')->and(DB::table('afina_setting_changes')->count())->toBe($history + 1)
+        ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Again', 'token' => $token]))->getMessage())->toContain('reviewed already')
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history + 1);
+});
+
+it('recovers an acceptance that stopped after applying once, without a second change or advice record', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    $failed = false;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$failed) {
+        if (!$failed && str_contains($sql, 'afina_advice_notes') && str_starts_with(strtolower(ltrim($sql)), 'insert')) {
+            $failed = true;
+
+            throw new RuntimeException('The database went away.');
+        }
+    });
+
+    try {
+        ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]);
+    } catch (RuntimeException) {
+    }
+
+    $reject = ($this->refused)(fn () => ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'No']));
+    Carbon::setTestNow('2026-12-21 10:10:01');
+    $counts = fn () => [DB::table('afina_setting_changes')->count(), DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->count()];
+    $first = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Finish it']);
+    $after = $counts();
+    $second = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Finish it', 'token' => $token]));
+
+    expect($reject->getMessage())->toContain('has changed already')->toContain('applies nothing new')
+        ->and($first['status'])->toBe('applied')->and($second->getMessage())->toContain('reviewed already')->and($counts())->toBe($after)
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->whereIn('event', ['applied', 'accepted'])->count())->toBe(1);
+});
+
+it('shows and undoes a change that a worker made after its hold ran out and the answer was turned down', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    // The worker claimed the answer at 09:45 and is still applying at 10:00.
+    DB::table(Questionnaires::EVENTS)->insert(['questionnaire_id' => DB::table(Questionnaires::TABLE)->value('id'), 'answer_id' => $done['answer'], 'event' => 'accepting',
+        'revision' => 1, 'actor' => 'manager:9', 'created_at' => '2026-12-21 09:45:00']);
+    ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Ask the tax adviser first']);
+    $late = $this->app->make(SettingChanges::class)->apply([new SettingProposal(ConnectionSettingKind::key(($this->connection)($this->live)),
+        ['mode' => 'invoices'] + ($this->connection)($this->live)->config())], $token, 'manager:9', "Advice {$id}#{$done['answer']}: Slow");
+    $answer = ($this->owner)()->preview(['id' => $id])['answers'][0];
+
+    expect($answer['status'])->toBe('rejected')->and($answer['late_change'])->toBe($late->id);
+
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    $undone = ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'It was turned down']);
+
+    expect($plan)->toMatchArray(['mode' => 'revert', 'change' => $late->id])->and($undone['mode'])->toBe('revert')
+        ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode')
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'undone')->value('data'))->toContain('"advice":"kept"');
+});
+
+it('keeps a later advice statement of the same day when an acceptance is undone', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    Carbon::setTestNow('2026-12-21 10:05:00');
+    $this->app->make(AdviceNotes::class)->record(AFINA_Q_MODE, $this->live->id(), AdviceNotes::ADVISED, 'owner', '2026-12-21', 'Petr Novak', 'Later advice, same day.');
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'Changed my mind']);
+    $last = DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->orderByDesc('id')->first();
+
+    expect($last->state)->toBe('owner_reported')->and($last->note)->toBe('Later advice, same day.')
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'undone')->value('data'))->toContain('"advice":"kept"');
+});
+
+it('stops waiting when overlapping requests to different accountants close in the order they were opened', function (bool $newestFirst) {
+    $first = ($this->shared)([AFINA_Q_GIFT]);
+    Carbon::setTestNow('2026-12-21 10:01:00');
+    $draft = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_OTHER, 'recipient' => 'Petr Novak', 'subjects' => [AFINA_Q_GIFT]])['id'];
+    ($this->owner)()->share(['id' => $draft, 'hash' => ($this->owner)()->preview(['id' => $draft])['hash'], 'expires_on' => '2027-01-10']);
+
+    foreach ($newestFirst ? [$draft, $first] : [$first, $draft] as $request) {
+        expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('awaiting_response');
+        ($this->owner)()->revoke(['id' => $request, 'reason' => 'Not needed']);
+    }
+
+    expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('suggested');
+})->with([true, false]);
+
+it('withdraws on undo the advice of an acceptance recorded before review events named their advice record', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    // Earlier review events kept only the change.
+    DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'applied')->update(['data' => json_encode(['change' => $accepted['change']])]);
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'Changed my mind']);
+
+    expect(DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->orderByDesc('id')->value('state'))->toBe('withdrawn')
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('suggested');
+});
+
+it('keeps a later statement on undo of an acceptance recorded before review events named their advice record', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'applied')->update(['data' => json_encode(['change' => $accepted['change']])]);
+    Carbon::setTestNow('2026-12-21 10:05:00');
+    $this->app->make(AdviceNotes::class)->record(AFINA_Q_MODE, $this->live->id(), AdviceNotes::ADVISED, 'owner', '2026-12-21', 'Petr Novak', 'Later advice, same day.');
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'Changed my mind']);
+
+    expect(DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->orderByDesc('id')->value('note'))->toBe('Later advice, same day.');
+});
+
+it('lets unanswered questions of a revoked request stop waiting for the accountant', function () {
+    $id = ($this->shared)();
+    ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->revoke(['id' => $id, 'reason' => 'Asked the wrong person']);
+
+    expect(($this->board)($this->live->id()))->toBe([AFINA_Q_MODE => 'awaiting_response', AFINA_Q_GIFT => 'suggested'])
+        ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_GIFT)->orderByDesc('id')->value('note'))->toContain('revoked');
+});
+
+it('keeps a question waiting while another open request asks it', function () {
+    $first = ($this->shared)([AFINA_Q_GIFT]);
+    ($this->shared)([AFINA_Q_GIFT]);
+    ($this->owner)()->revoke(['id' => $first, 'reason' => 'Sent twice']);
+
+    expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('awaiting_response');
+});
+
+it('closes the unanswered questions of an expired request once, from the periodic run', function () {
+    $id = ($this->shared)([AFINA_Q_MODE, AFINA_Q_GIFT], null, '2026-12-25');
+    $questionnaires = $this->app->make(Questionnaires::class);
+
+    expect($questionnaires->closeExpired())->toBe(0);
+
+    Carbon::setTestNow('2026-12-26 00:00:00');
+
+    expect($questionnaires->closeExpired())->toBe(1)->and($questionnaires->closeExpired())->toBe(0)
+        ->and(($this->board)($this->live->id()))->toBe([AFINA_Q_MODE => 'suggested', AFINA_Q_GIFT => 'suggested'])
+        ->and(array_count_values(array_column($questionnaires->events($id), 'event'))['expired'])->toBe(1);
+});
+
+it('closes expired requests in the scheduled settings run', function () {
+    $id = ($this->shared)([AFINA_Q_GIFT], null, '2026-12-25');
+    Carbon::setTestNow('2026-12-26 00:00:00');
+    [$code] = afinaRunCommand(new \Elcreator\aFina\Console\SettingsActivateCommand(), [], afinaSettings(), afinaSettingHistory());
+
+    expect($code)->toBe(0)->and(array_column($this->app->make(Questionnaires::class)->events($id), 'event'))->toContain('expired')
+        ->and(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('suggested');
+});
+
+it('keeps waiting a question the manager recorded separately after the request, when the request closes', function () {
+    $id = ($this->shared)([AFINA_Q_GIFT]);
+    Carbon::setTestNow('2026-12-21 10:05:00');
+    $this->app->make(AdviceNotes::class)->record(AFINA_Q_GIFT, $this->live->id(), AdviceNotes::ASKED, 'owner', adviser: 'Jana Novakova', note: 'Asked again by phone.');
+    ($this->owner)()->revoke(['id' => $id, 'reason' => 'Not needed']);
+
+    expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('awaiting_response')
+        ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_GIFT)->orderByDesc('id')->value('note'))->toBe('Asked again by phone.');
+});

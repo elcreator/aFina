@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [undoing an accepted answer](docs/setup-checks.md#asking-an-accountant). `Questionnaires::undoPreview()` and
+  `undo()` take back the setting change an acceptance made: a value in force is reverted (`reverts`), a planned one is
+  cancelled, and a later edit of the setting blocks the undo (`edited_later`) and is kept. The answer becomes `undone`,
+  its advice record is withdrawn and the decision evidence records an activation `withdrawn`, in one transaction; a
+  repeat changes nothing. `disagree()` flags an accepted answer with a reason and changes nothing (`owner_decision`
+  `disagreed`; no reversal). The hold of an unfinished acceptance now says when accepting again is possible
+  (`retry_at`) and whether that only finishes the existing acceptance. Revoked and expired requests no longer leave
+  unanswered questions awaiting a response (`closeExpired()`, run by `afina:settings:activate`). Additive: no
+  migration, no event or payload change.
 - Added: a credit [applied to the corrected document itself](docs/legal-documents.md#corrections). `Settlement::APPLIED`
   (ref: the original's aFina id; credits only) settles a credit with no money moved, capped at what the original still
   had open: its total less aFina payments for it or its orders net of refunds, less refunds that settled its
