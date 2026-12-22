@@ -25,6 +25,8 @@
   The ledger reads the last event of a movement it did not insert itself with a locking read, so an adoption that waited
   for the order lock never reuses the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable
   read); the first event of a movement it inserted takes no lock, so two first writers never deadlock on InnoDB gap locks. A movement row another
+  The ledger reads a movement's last event with a locking read, so an adoption that waited for the order lock never reuses
+  the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable read). A movement row another
   worker inserted first keeps its currency: `adoptExisting()` throws `FinanceException` for a payment in another one.
 - Added: [detached external references](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
