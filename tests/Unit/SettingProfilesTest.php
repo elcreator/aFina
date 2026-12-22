@@ -308,6 +308,41 @@ it('keeps a secret inside a reviewed setting out of the profile and fills it fro
         ->and($this->profiles->preview($ref))->toMatchArray(['applicable' => true, 'settings' => null, 'problems' => []]);
 });
 
+it('keeps a filled value at a secret or hidden place masked, with its hidden mark', function () {
+    $key = MappingSettingKind::key('webhook', 'orders', $this->live->id(), 'live');
+    afinaDecide([new SettingProposal($key, ['url' => 'https://hooks.example.test', 'token' => 'abcd' . bin2hex(random_bytes(12)), 'ref' => 'abcd' . bin2hex(random_bytes(16))])]);
+    $ref = $this->profiles->draft($this->live->id(), 'Webhook', [['key' => $key, 'places' => ['/ref', '/token', '/url']]], [], 'manager:1');
+
+    expect($this->profiles->version($ref)['items'][0]['hidden'])->toEqualCanonicalizing(['/ref', '/token']);
+
+    // Neither value looks like a credential by itself: one sits under a secret name, the other at a place hidden before.
+    $this->profiles->fill($ref, $key->hash, ['/token' => 'plain1', '/ref' => 'plain2', '/url' => 'https://hooks.example.test/v2'], 'manager:1');
+    $item = $this->profiles->version($ref)['items'][0];
+
+    expect($item['values'])->toBe(['/ref' => '********', '/token' => '********', '/url' => 'https://hooks.example.test/v2'])
+        ->and($item['hidden'])->toEqualCanonicalizing(['/ref', '/token'])
+        ->and(json_encode($this->profiles->version($ref)))->not->toContain('plain1')->not->toContain('plain2');
+});
+
+it('masks a filled value whose place lies under a secret name', function () {
+    $key = MappingSettingKind::key('webhook', 'orders', $this->live->id(), 'live');
+    afinaDecide([new SettingProposal($key, ['url' => 'https://hooks.example.test', 'mode' => 'all'])]);
+    $ref = $this->profiles->draft($this->live->id(), 'Webhook', [['key' => $key, 'places' => ['/credentials/key']]], [], 'manager:1');
+    $this->profiles->fill($ref, $key->hash, ['/credentials/key' => 'plain3'], 'manager:1');
+    $item = $this->profiles->version($ref)['items'][0];
+
+    expect($item['values'])->toBe(['/credentials/key' => '********'])
+        ->and($item['hidden'])->toBe(['/credentials/key']);
+});
+
+it('refuses an approval recorded by the owner without saying where it is written down', function () {
+    foreach ([null, '', '   '] as $evidence) {
+        expect(($this->refusal)(fn () => new ProfileApprover(ProfileApprover::OWNER, 'Jana Novakova', '2026-12-20', null, $evidence)))->toBe(ProfileException::INVALID);
+    }
+
+    expect((new ProfileApprover(ProfileApprover::ACCOUNTANT, 'J. N.', '2026-12-20', 7))->evidence)->toBeNull();
+});
+
 it('lets only the accountant named as reviewer approve in aFina, and a manager record an approval given elsewhere', function () {
     $as = function (int $user, array $permissions, string $channel = Access::MANAGER): ProfileAdmin {
         afinaMcpAs($user, $permissions);
