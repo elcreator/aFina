@@ -151,7 +151,10 @@ final class SettingProfiles
                     continue;
                 }
 
-                if (array_keys($values) != $item['places']) {
+                $given = array_map('strval', array_keys($values));
+                sort($given);
+
+                if ($given !== $item['places']) {
                     throw new ProfileException(ProfileException::INVALID, 'Give a value for each reviewed place of the setting: ' . implode(', ', $item['places']) . '.');
                 }
 

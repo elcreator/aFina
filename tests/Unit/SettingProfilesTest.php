@@ -385,3 +385,15 @@ it('shows agents the profiles, one version and the approvals of a setting withou
     afinaMcpAs(9, [Permissions::VIEW]);
     expect(afinaMcpCall(Elcreator\aFina\Mcp\Tools\ProfileListTool::class, [])['ok'])->toBeFalse();
 });
+
+it('fills a draft with a value for each reviewed place, in any order, and nothing else', function () {
+    $ref = $this->profiles->draft($this->live->id(), 'Modes', [['key' => ($this->erp)($this->live), 'places' => ['/notes', '/mode']]], [], 'manager:1');
+    $target = ($this->erp)($this->live)->hash;
+
+    expect(($this->refusal)(fn () => $this->profiles->fill($ref, $target, ['/mode' => 'orders'], 'manager:1')))->toBe(ProfileException::INVALID);
+
+    $this->profiles->fill($ref, $target, ['/notes' => 'Checked', '/mode' => 'orders'], 'manager:1');
+
+    expect($this->profiles->version($ref)['items'][0]['values'])->toBe(['/mode' => 'orders', '/notes' => 'Checked'])
+        ->and(($this->refusal)(fn () => $this->profiles->fill($ref, str_repeat('a', 64), ['' => 1], 'manager:1')))->toBe(ProfileException::NOT_FOUND);
+});
