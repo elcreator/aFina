@@ -1422,6 +1422,63 @@ it('adopts a first payment without a locking read of the movement events it is a
         ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, ExternalMoneyLedger::EVENTS) && str_contains($sql, 'for update')))->toBe([]);
 });
 
+it('adopts an existing payment for a movement it inserts without a locking read of the movement events', function () {
+    $captured = afinaExtCapturedBefore();
+    $statements = afinaLockedStatements();
+
+    expect(afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured)->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, ExternalMoneyLedger::EVENTS) && str_contains($sql, 'for update')))->toBe([]);
+});
+
+/**
+ * Plants the movement `pay-1` as another worker's row held for review, with one event of its own, right after the next
+ * call saw no row; returns the event reads of the movement and whether the row was planted.
+ *
+ * @return array{0: ArrayObject, 1: Closure(): bool}
+ */
+function afinaExtInsertedByPeer(): array
+{
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+    $template = (array) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $held->movementId)->first();
+    DB::table(ExternalMoneyLedger::TABLE)->delete();
+    $statements = afinaLockedStatements();
+    $armed = true;
+    DB::listen(static function ($query) use (&$armed, $template) {
+        if ($armed && str_contains($query->sql, 'exists') && str_contains($query->sql, ExternalMoneyLedger::TABLE)) {
+            $armed = false;
+            DB::table(ExternalMoneyLedger::TABLE)->insert($template);
+            DB::table(ExternalMoneyLedger::EVENTS)->insert(['money_id' => $template['id'], 'seq' => 1, 'kind' => 'corrected',
+                'amount_minor' => 10000, 'applied_delta_minor' => 0, 'created_at' => Carbon\Carbon::now()]);
+        }
+    });
+
+    return [$statements, static function () use (&$armed): bool {
+        return !$armed;
+    }];
+}
+
+function afinaExtEventReads(ArrayObject $statements): array
+{
+    return array_values(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_starts_with($sql, 'select')
+        && str_contains($sql, 'from ' . ExternalMoneyLedger::EVENTS . ' ') && str_contains($sql, 'order by seq desc')));
+}
+
+it('reads the events of a movement another worker inserted first with a locking read, so it appends after them', function (string $call) {
+    // A payment captured before would be a person's record of the order to observe().
+    $captured = $call === 'adoptExisting' ? afinaExtCapturedBefore() : '';
+    [$statements, $planted] = afinaExtInsertedByPeer();
+
+    $result = $call === 'observe' ? afinaExtLedger()->observe(afinaExtMovement()) : afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured);
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->get(['id', 'seq', 'follows_id'])->all();
+
+    expect($planted())->toBeTrue()
+        ->and($result->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(array_map(static fn (object $e) => (int) $e->seq, $events))->toBe([1, 2])
+        ->and((int) $events[1]->follows_id)->toBe((int) $events[0]->id)
+        ->and(afinaExtEventReads($statements))->not->toBe([])
+        ->and(array_filter(afinaExtEventReads($statements), static fn (string $sql) => !str_contains($sql, 'for update')))->toBe([]);
+})->with(['observe', 'adoptExisting']);
+
 it('refuses to adopt a returned payment again for the capture taken out, as a read that missed the take-out would', function () {
     $adopted = afinaExtLedger()->observe(afinaExtMovement());
     afinaExtWithdraw(ExternalMoneyLedger::REVERSED);

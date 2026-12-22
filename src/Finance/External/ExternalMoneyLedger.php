@@ -946,7 +946,10 @@ final class ExternalMoneyLedger
             return null;
         }
 
-        return $this->lock($movement->identityKey());
+        $row = $this->lock($movement->identityKey());
+        $row->insertedHere = true;
+
+        return $row;
     }
 
     /** The movement's row, locked: inserted now, or the one another worker inserted first. */
@@ -1006,7 +1009,10 @@ final class ExternalMoneyLedger
 
     private function reload(object $row): object
     {
-        return DB::table(self::TABLE)->where('id', $row->id)->first();
+        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first();
+        $fresh->insertedHere = $row->insertedHere ?? false;
+
+        return $fresh;
     }
 
     /** @param array<string, mixed> $values */
@@ -1019,8 +1025,11 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
-        // A current read: a snapshot taken before the movement lock may miss an event a concurrent call appended meanwhile.
-        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['id', 'seq']);
+        // A row this transaction inserted has no events of other transactions, so a plain read sees them all; a locking
+        // read of events not there yet would take a gap lock that deadlocks two first writers on InnoDB. Any other row
+        // needs a current read: a snapshot taken before the movement lock may miss an event a concurrent call appended.
+        $query = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq');
+        $last = (($row->insertedHere ?? false) ? $query : $query->lockForUpdate())->first(['id', 'seq']);
         DB::table(self::EVENTS)->insert([
             'money_id' => $row->id,
             'seq' => $last === null ? 1 : (int) $last->seq + 1,
