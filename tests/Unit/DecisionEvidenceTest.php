@@ -343,6 +343,39 @@ it('asks the business a connection moved to for its own acknowledgment, and keep
         ->and(($this->evidence)()->withdraw(['id' => $old, 'connection' => $this->live->id(), 'hash' => $withdrawal['hash']])['id'])->toBeGreaterThan($new);
 });
 
+it('keeps what was recorded before the account was bound with the business bound first, not with one the connection moves to', function () {
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => Connection::provisionalAccountKey($this->live->id()), 'account_key_bound_at' => null]);
+    $acknowledge = fn (): int => ($this->evidence)()->acknowledge(['connection' => $this->live->id(),
+        'hash' => ($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['hash']])['id'];
+    $acknowledged = $acknowledge();
+    $decided = ($this->decide)(['outcome' => 'decided', 'choice' => 'orders']);
+    // A source that keeps no provisional key, such as an answer to a questionnaire sent before the binding.
+    $appended = (new DecisionEvidence($this->app))->append(DB::connection(), ['kind' => DecisionEvidence::DECISION, 'outcome' => DecisionEvidence::PENDING,
+        'role' => DecisionEvidence::OWNER, 'actor' => 'manager:1', 'connection_id' => $this->live->id(), 'environment' => 'live', 'account_key' => '',
+        'subject' => AFINA_E_GIFT], 'test:provisional');
+    $repository = $this->app->make(ConnectionRepository::class);
+
+    expect($repository->bindAccountKey($repository->get($this->live->id()), 'acme'))->toBeTrue()
+        ->and(DB::table(DecisionEvidence::TABLE)->whereIn('id', [$acknowledged, $decided, $appended])->pluck('account_key')->unique()->all())->toBe(['acme'])
+        ->and(($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['standing'])->toBe($acknowledged)
+        ->and(($this->refused)(fn () => ($this->decide)(['outcome' => 'pending']))->error)->toBe('invalid');
+
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'initech']);
+    $records = array_column(($this->evidence)()->history(['connection' => $this->live->id()])['records'], null, 'id');
+
+    expect(($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['standing'])->toBeNull()
+        ->and($records[$acknowledged]['flags'])->toBe(['scope_changed'])->and($records[$decided]['flags'])->toBe(['scope_changed'])
+        ->and(($this->refused)(fn () => ($this->evidence)()->withdraw(['id' => $acknowledged, 'connection' => $this->live->id()]))->error)->toBe('not_found')
+        ->and(($this->refused)(fn () => ($this->decide)(['outcome' => 'pending', 'prior' => $decided, 'relation' => 'amends']))->error)->toBe('not_found')
+        ->and(($this->decide)(['outcome' => 'decided', 'choice' => 'invoices']))->toBeGreaterThan($appended)
+        ->and($acknowledge())->toBeGreaterThan($decided)
+        ->and(json_encode(($this->evidence)()->history(['connection' => $this->live->id()])))->not->toContain(Connection::PROVISIONAL_ACCOUNT_PREFIX);
+
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'acme']);
+
+    expect(($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['standing'])->toBe($acknowledged);
+});
+
 it('refuses a decision or an acknowledgment previewed for the account the connection had before', function () {
     $draft = ['connection' => $this->live->id(), 'subject' => AFINA_E_MODE, 'outcome' => 'decided', 'choice' => 'orders'];
     $decision = ($this->evidence)()->previewDecision($draft);

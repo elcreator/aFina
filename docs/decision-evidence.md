@@ -106,6 +106,8 @@ stay readable, flagged `scope_changed`. Leave the connection out for the acknowl
 another connection is not found, and nothing new (a withdrawal, an amendment) is recorded on a record whose connection is
 now another business. Its decisions and acknowledgments do not stand for the new business, which decides and acknowledges
 afresh.
+A record made while the connection waits for its provider to name the account belongs to the account bound first: the
+binding moves it there, and it does not stand for an account the connection moves to later.
 
 ## Keeping it
 

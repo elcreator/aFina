@@ -239,7 +239,7 @@ final class DecisionEvidence
             return (int) $existing;
         }
 
-        return (int) $db->table(self::TABLE)->insertGetId(self::normal($row) + ['submission_key' => $key, 'created_at' => Carbon::now()->utc()]);
+        return (int) $db->table(self::TABLE)->insertGetId(self::normal(self::bound($db, $row)) + ['submission_key' => $key, 'created_at' => Carbon::now()->utc()]);
     }
 
     /** The newest row of a kind recorded for a source, such as the answer an acceptance relies on. */
@@ -567,7 +567,8 @@ final class DecisionEvidence
     private function insert(array $row, string $key): int
     {
         try {
-            return (int) $this->db()->table(self::TABLE)->insertGetId(self::normal($row) + ['submission_key' => $key, 'created_at' => Carbon::now()->utc()]);
+            return (int) $this->db()->transaction(fn (DbConnection $db) => $db->table(self::TABLE)
+                ->insertGetId(self::normal(self::bound($db, $row)) + ['submission_key' => $key, 'created_at' => Carbon::now()->utc()]));
         } catch (UniqueConstraintViolationException) {
             $existing = $this->db()->table(self::TABLE)->where('submission_key', $key)->first(['id', 'shown_hash']);
 
@@ -575,6 +576,27 @@ final class DecisionEvidence
                 ? new EvidenceException(EvidenceException::DUPLICATE, 'This was recorded already.', (int) $existing->id)
                 : new EvidenceException(EvidenceException::STALE, 'Somebody recorded another decision meanwhile. Preview it again.');
         }
+    }
+
+    /**
+     * The account a record of a connection is kept under, resolved under the connection's row lock as
+     * ConnectionRepository::bindAccountKey() moves records: a provisional key bound meanwhile becomes the real one. An
+     * empty one, from a source that keeps no provisional key, is the connection's key now.
+     *
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function bound(ConnectionInterface $db, array $row): array
+    {
+        if ((string) ($row['connection_id'] ?? '') === '') {
+            return $row;
+        }
+
+        $key = (string) ($row['account_key'] ?? '');
+        $key = $key !== '' ? $key : (string) $db->table('afina_connections')->where('id', $row['connection_id'])->value('account_key');
+        $row['account_key'] = $db instanceof DbConnection ? ConnectionRepository::currentAccountKey($db, $key) : $key;
+
+        return $row;
     }
 
     /**
@@ -612,17 +634,18 @@ final class DecisionEvidence
             throw new EvidenceException(EvidenceException::NOT_FOUND, 'No such connection.');
         }
 
-        $account = $connection->accountKeyProvisional() ? '' : $connection->accountKey();
+        // A provisional key keeps a record with this connection until binding moves it to the business bound first.
+        $account = $connection->accountKey();
 
         return ['connection_id' => $connection->id(), 'live' => $connection,
             'view' => ['connection' => $connection->id(), 'provider' => $connection->provider(), 'environment' => $connection->environment()],
             'row' => ['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'account_key' => $account]];
     }
 
-    /** Records of the business $scope names, as connectionOf() reads them: one kept before the account was known belongs to it too. */
+    /** Records of the business $scope names, as connectionOf() reads them. */
     private function inScope(Builder $query, array $scope): Builder
     {
-        return $query->where('environment', $scope['environment'])->whereIn('account_key', array_values(array_unique(['', $scope['account_key']])));
+        return $query->where('environment', $scope['environment'])->where('account_key', $scope['account_key']);
     }
 
     private function connectionOf(string $connectionId, string $environment, string $account): ?Connection
@@ -633,9 +656,7 @@ final class DecisionEvidence
             return null;
         }
 
-        $now = $connection->accountKeyProvisional() ? '' : $connection->accountKey();
-
-        return $connection->environment() !== $environment || ($account !== '' && $now !== $account) ? null : $connection;
+        return $connection->environment() !== $environment || $connection->accountKey() !== $account ? null : $connection;
     }
 
     /** A record of this connection; one of another connection or business is not found. */
