@@ -216,3 +216,149 @@ it('locks the recorded payment of a repeated internal capture', function () {
         ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_transactions') && str_contains($sql, 'for update')))->not->toBe([])
         ->and(afinaInternalCounts())->toMatchArray(['payments' => 1, 'transactions' => 1]);
 });
+
+/** Money of the gift card capture of order 813 going back to the card. */
+function afinaInternalRefund(array $overrides = []): Elcreator\aFina\Finance\Internal\InternalRefund
+{
+    return new Elcreator\aFina\Finance\Internal\InternalRefund(...array_replace([
+        'source' => 'giftcard',
+        'reference' => 'reload-1',
+        'captureReference' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e51',
+        'money' => new Money(1000, 'EUR'),
+    ], $overrides));
+}
+
+function afinaInternalReturn(array $overrides = []): Elcreator\aFina\Finance\Internal\InternalRefundResult
+{
+    return DB::transaction(static fn () => app(InternalPayments::class)->refund(afinaInternalRefund($overrides)));
+}
+
+it('records an internal refund as one PaymentRefunded with the gateway shape, naming the capture and no connection', function () {
+    $this->app->make(SubscriptionRegistry::class)->subscribe('tests/refunds', ['PaymentRefunded'], '', SubscriptionRegistry::ALL);
+    $capture = afinaInternalRecord();
+    $result = afinaInternalReturn(['reason' => 'payment deleted in the accounting service', 'actorId' => 'manager:7', 'occurredAt' => '2026-12-06T09:59:40.000Z']);
+
+    // A gateway refund, for the shape.
+    $gateway = afinaFinancePay();
+    afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $gateway));
+    afinaFinanceDeliver(afinaFinanceBody('evt_2', 'refund.succeeded', $gateway, ['refund_id' => 're_1', 'amount_minor' => 1000]));
+
+    [$internal, $provider] = DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('id')->pluck('event_id')
+        ->map(static fn (string $id) => (new EventStore())->find($id)->event)->all();
+    $p = $internal->payload;
+    $payment = afinaFinancePayment($capture->paymentId);
+    $journal = DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', 'refund')->first();
+    $row = DB::table('afina_refunds')->where('uuid', $result->refundId)->first();
+
+    expect($result->status)->toBe(InternalPayments::APPLIED)
+        ->and(array_keys($p))->toBe(array_keys($provider->payload))
+        ->and($internal->event_id)->toBe($result->eventId)
+        ->and($internal->connection_id)->toBeNull()
+        ->and($internal->source_entity_id)->toBe($capture->paymentId)
+        ->and($internal->occurred_at)->toBe('2026-12-06T09:59:40.000Z')
+        ->and($p['provider'])->toBe('giftcard')
+        ->and($p['provider_ref'])->toBe('reload-1')
+        ->and($p['parent_fact_id'])->toBe($capture->factId)
+        ->and($p['parent_provider_ref'])->toBe('0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e51')
+        ->and($p['refund_id'])->toBe($result->refundId)
+        ->and($p['amount_minor'])->toBe(1000)
+        ->and($p['reason'])->toBe('payment deleted in the accounting service')
+        ->and($p['context']['actorId'])->toBe('manager:7')
+        ->and($p['context']['causationId'])->toBe('giftcard:reload-1')
+        ->and($p['allocations'][0])->toMatchArray(['commerce_source' => 'scommerce', 'order_local_id' => '813', 'amount_minor' => 1000])
+        ->and($journal->parent_fact_id)->toBe($capture->factId)
+        ->and($journal->fact_id)->toBe($result->factId)
+        ->and($journal->connection_id)->toBe('')
+        ->and([$row->status, $row->provider_refund_id, $row->fact_id, $row->actor, (int) $row->amount_minor])->toBe(['confirmed', 'reload-1', $result->factId, 'manager:7', 1000])
+        ->and([(int) $payment->captured_minor, (int) $payment->refunded_minor, $payment->status])->toBe([2500, 1000, 'captured'])
+        ->and(DB::table('afina_deliveries')->where('event_id', $result->eventId)->pluck('consumer_id')->all())->toBe(['tests/refunds']);
+});
+
+it('records a repeated internal refund of the same reference once, and refuses it with other arguments', function (array $overrides) {
+    afinaInternalRecord();
+    $first = afinaInternalReturn();
+    $before = afinaInternalCounts();
+    $second = afinaInternalReturn();
+
+    expect($second->duplicate())->toBeTrue()
+        ->and([$second->paymentId, $second->refundId, $second->transactionId, $second->factId, $second->eventId])
+        ->toBe([$first->paymentId, $first->refundId, $first->transactionId, $first->factId, $first->eventId])
+        ->and(fn () => afinaInternalReturn($overrides))->toThrow(FinanceException::class, 'different arguments')
+        ->and(afinaInternalCounts())->toBe($before)
+        ->and(DB::table('afina_refunds')->count())->toBe(1);
+})->with([
+    'amount' => [['money' => new Money(900, 'EUR')]],
+    'currency' => [['money' => new Money(1000, 'USD')]],
+    'capture' => [['captureReference' => 'gc-other']],
+]);
+
+it('refunds a capture in parts up to what it holds, and refuses more', function () {
+    afinaInternalRecord();
+    afinaInternalReturn(['money' => new Money(2000, 'EUR')]);
+
+    expect(fn () => afinaInternalReturn(['reference' => 'reload-2', 'money' => new Money(501, 'EUR')]))->toThrow(FinanceException::class, 'still holds')
+        ->and(afinaInternalReturn(['reference' => 'reload-2', 'money' => new Money(500, 'EUR')])->status)->toBe(InternalPayments::APPLIED)
+        ->and(fn () => afinaInternalReturn(['reference' => 'reload-3', 'money' => new Money(1, 'EUR')]))->toThrow(FinanceException::class, 'still holds')
+        ->and((int) DB::table('afina_payments')->value('refunded_minor'))->toBe(2500)
+        ->and(DB::table('afina_transactions')->where('type', 'refund')->count())->toBe(2);
+});
+
+it('counts a reserved provider refund of the payment against what an internal refund may take', function () {
+    $capture = afinaInternalRecord();
+    $payment = afinaFinancePayment($capture->paymentId);
+    DB::table('afina_refunds')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'payment_id' => $payment->id, 'parent_fact_id' => $capture->factId,
+        'amount_minor' => 2000, 'currency' => 'EUR', 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
+
+    expect(fn () => afinaInternalReturn())->toThrow(FinanceException::class, 'still holds')
+        ->and(afinaInternalReturn(['money' => new Money(500, 'EUR')])->status)->toBe(InternalPayments::APPLIED);
+});
+
+it('refuses an internal refund outside a transaction, of an unknown capture or source, or in another currency', function () {
+    afinaInternalRecord();
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('storecredit');
+
+    expect(fn () => app(InternalPayments::class)->refund(afinaInternalRefund()))->toThrow(FinanceException::class, 'inside the transaction')
+        ->and(fn () => afinaInternalReturn(['source' => 'voucher']))->toThrow(FinanceException::class, 'not registered')
+        ->and(fn () => afinaInternalReturn(['source' => 'storecredit']))->toThrow(FinanceException::class, 'No internal capture')
+        ->and(fn () => afinaInternalReturn(['captureReference' => 'gc-unknown']))->toThrow(FinanceException::class, 'No internal capture')
+        ->and(fn () => afinaInternalReturn(['money' => new Money(1000, 'USD')]))->toThrow(FinanceException::class, 'currency')
+        ->and(DB::table('afina_refunds')->count())->toBe(0)
+        ->and(afinaInternalCounts()['events'])->toBe(1);
+});
+
+it('leaves no internal refund when the caller rolls its transaction back', function () {
+    afinaInternalRecord();
+
+    try {
+        DB::transaction(function () {
+            app(InternalPayments::class)->refund(afinaInternalRefund());
+
+            throw new RuntimeException('the card reload failed');
+        });
+    } catch (RuntimeException) {
+    }
+
+    expect(DB::table('afina_refunds')->count())->toBe(0)
+        ->and((int) DB::table('afina_payments')->value('refunded_minor'))->toBe(0)
+        ->and(afinaInternalReturn()->status)->toBe(InternalPayments::APPLIED);
+});
+
+it('refuses an internal refund when the outbox writes through another database connection', function () {
+    afinaInternalRecord();
+    DB::connectUsing('other', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+    $payments = new InternalPayments($this->app->make(ProviderRegistry::class), new OutboxPublisher($this->app->make(SubscriptionRegistry::class), 'local', 'other'));
+
+    expect(fn () => DB::transaction(fn () => $payments->refund(afinaInternalRefund())))->toThrow(FinanceException::class, 'another database connection')
+        ->and(DB::table('afina_refunds')->count())->toBe(0);
+});
+
+it('validates the internal refund', function (array $overrides) {
+    expect(fn () => afinaInternalRefund($overrides))->toThrow(FinanceException::class);
+})->with([
+    'empty reference' => [['reference' => '']],
+    'long reference' => [['reference' => str_repeat('r', 192)]],
+    'empty capture' => [['captureReference' => '']],
+    'zero amount' => [['money' => new Money(0, 'EUR')]],
+    'long reason' => [['reason' => str_repeat('r', 256)]],
+    'time' => [['occurredAt' => '2026-12-07 08:00:00']],
+]);

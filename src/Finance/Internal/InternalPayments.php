@@ -11,10 +11,12 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Finance\Events\PaymentRefunded;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
 use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Finance\Payments\TransactionJournal;
+use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -31,8 +33,9 @@ use Illuminate\Support\Str;
  * reference, `provider_account` empty and the envelope has no connection. One capture per
  * source and reference: a repeat with the same arguments returns the first, other arguments throw.
  *
- * Refunds back to a source are not recorded yet: Finance has no refund event. The result's
- * fact id is the parent a future refund fact will name.
+ * refund() records money of such a capture that went back to its source, or that the source took back, as a confirmed
+ * afina_refunds row, a journal refund row naming the capture and a canonical `PaymentRefunded` with the gateway shape
+ * and no connection, inside the caller's transaction as well. One refund per source and reference, as for captures.
  */
 final class InternalPayments
 {
@@ -75,18 +78,64 @@ final class InternalPayments
         }
     }
 
+    /**
+     * Records money of an internal capture that went back to its source or that the source took back. A repeat with the
+     * same arguments returns the first refund; other arguments, an unknown capture and more than it still holds throw.
+     *
+     * @throws FinanceException
+     */
+    public function refund(InternalRefund $refund): InternalRefundResult
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new FinanceException('An internal refund is recorded inside the transaction that returns its money.');
+        }
+
+        if (!$this->providers->hasInternalSource($refund->source)) {
+            throw new FinanceException("Internal payment source {$refund->source} is not registered.");
+        }
+
+        if ($this->publisher instanceof OutboxPublisher && !$this->publisher->joins(DB::connection())) {
+            throw new FinanceException('The outbox uses another database connection, so the refund could not commit with the caller.');
+        }
+
+        $key = 'afina.internal.refund:' . $refund->source . ':' . hash('sha256', $refund->reference);
+
+        // A plain read first, as for a capture.
+        if (DB::table('afina_refunds')->where('idempotency_key', $key)->exists()) {
+            return $this->existingRefund(DB::table('afina_refunds')->where('idempotency_key', $key)->lockForUpdate()->first(), $refund);
+        }
+
+        try {
+            return DB::transaction(fn () => $this->recordRefund($refund, $key));
+        } catch (UniqueConstraintViolationException $e) {
+            $existing = DB::table('afina_refunds')->where('idempotency_key', $key)->lockForUpdate()->first();
+
+            return $existing !== null ? $this->existingRefund($existing, $refund) : throw $e;
+        }
+    }
+
     /** Payment intent key: source and reference only, so a reference never captures twice, whatever the environment. */
     private static function key(InternalCapture $capture): string
     {
-        return 'afina.internal.capture:' . $capture->source . ':' . hash('sha256', $capture->reference);
+        return self::captureKey($capture->source, $capture->reference);
+    }
+
+    private static function captureKey(string $source, string $reference): string
+    {
+        return 'afina.internal.capture:' . $source . ':' . hash('sha256', $reference);
     }
 
     /** By default the source movement caused the capture; a long reference is hashed to fit 64 bytes. */
     private static function causation(InternalCapture $capture): string
     {
-        $causation = $capture->source . ':' . $capture->reference;
+        return self::causationOf($capture->source, $capture->reference);
+    }
 
-        return strlen($causation) <= 64 ? $causation : $capture->source . ':sha256:' . substr(hash('sha256', $capture->reference), 0, 32);
+    private static function causationOf(string $source, string $reference): string
+    {
+        $causation = $source . ':' . $reference;
+
+        return strlen($causation) <= 64 ? $causation : $source . ':sha256:' . substr(hash('sha256', $reference), 0, 32);
     }
 
     private static function methodCode(InternalCapture $capture): string
@@ -187,5 +236,123 @@ final class InternalPayments
         $transaction = TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE, true);
 
         return new InternalCaptureResult(self::DUPLICATE, $payment->uuid, $transaction->uuid, $transaction->fact_id, (string) $transaction->event_id);
+    }
+
+    private function recordRefund(InternalRefund $refund, string $key): InternalRefundResult
+    {
+        $seen = DB::table('afina_payments')->where('create_operation_key', self::captureKey($refund->source, $refund->captureReference))->first();
+
+        if ($seen === null || $seen->provider !== $refund->source || $seen->connection_id !== '') {
+            throw new FinanceException("No internal capture {$refund->source}/{$refund->captureReference} is recorded.");
+        }
+
+        // The order's money before the payment row, as every writer of it.
+        OrderMoneyLock::ofPayment($seen);
+        $payment = DB::table('afina_payments')->where('id', $seen->id)->lockForUpdate()->first();
+        $capture = TransactionJournal::findFor($payment, (string) $payment->remote_payment_id, FactKind::CAPTURE, true);
+        $money = $refund->money;
+
+        if ($capture === null || (int) $capture->payment_id !== (int) $payment->id) {
+            throw new FinanceException("No internal capture {$refund->source}/{$refund->captureReference} is recorded.");
+        }
+
+        if ($money->currency !== $payment->currency) {
+            throw new FinanceException('An internal refund is in the currency of its capture.');
+        }
+
+        // Locking reads: a refund another transaction committed while this one waited counts too.
+        $held = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereIn('status', RefundStatus::RESERVING)->lockForUpdate()
+            ->get(['parent_fact_id', 'amount_minor']);
+        $ofCapture = (int) $held->where('parent_fact_id', $capture->fact_id)->sum('amount_minor');
+
+        if ($money->amount_minor > (int) $capture->amount_minor - $ofCapture || $money->amount_minor > (int) $payment->captured_minor - (int) $held->sum('amount_minor')
+            || (int) $payment->refunded_minor + $money->amount_minor > (int) $payment->captured_minor) {
+            throw new FinanceException("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
+        }
+
+        $now = Carbon::now();
+        $recordedAt = Timestamp::format($now);
+        $occurredAt = $refund->occurredAt ?? $recordedAt;
+        $frozen = ExecutionContext::fromArray(json_decode((string) $payment->context, true, 512, JSON_THROW_ON_ERROR));
+        $context = new ExecutionContext($frozen->environment, $frozen->connectionId, $frozen->accountKey, $refund->correlationId ?? $frozen->correlationId,
+            $refund->actorId, $refund->causationId ?? self::causationOf($refund->source, $refund->reference), $frozen->collectionOwner);
+        $refundId = (string) Str::uuid();
+        $transaction = (object) [
+            'uuid' => (string) Str::uuid(),
+            'fact_id' => IntegrationEvent::newId(),
+            'parent_fact_id' => $capture->fact_id,
+            'provider_fact_id' => $refund->reference,
+            'parent_provider_ref' => $capture->provider_fact_id,
+            'amount_minor' => $money->amount_minor,
+            'currency' => $money->currency,
+            'method_code' => $payment->method_code,
+            'refund_id' => $refundId,
+            'reason' => $refund->reason,
+        ];
+        $eventId = IntegrationEvent::newId();
+
+        try {
+            $event = PaymentRefunded::event($payment, $transaction, $context, $eventId, $occurredAt, $recordedAt);
+        } catch (InvalidEventException $e) {
+            throw new FinanceException('The internal refund does not make a valid event, e.g. its time is far ahead: ' . $e->getMessage());
+        }
+
+        DB::table('afina_refunds')->insert([
+            'uuid' => $refundId,
+            'payment_id' => $payment->id,
+            'parent_fact_id' => $capture->fact_id,
+            'amount_minor' => $money->amount_minor,
+            'currency' => $money->currency,
+            'status' => RefundStatus::CONFIRMED,
+            'provider_refund_id' => $refund->reference,
+            'fact_id' => $transaction->fact_id,
+            'reason' => $refund->reason,
+            'actor' => $refund->actorId,
+            'idempotency_key' => $key,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        TransactionJournal::insert($payment, '', FactKind::REFUND, [
+            'uuid' => $transaction->uuid,
+            'fact_id' => $transaction->fact_id,
+            'amount_minor' => $money->amount_minor,
+            'currency' => $money->currency,
+            'provider_fact_id' => $refund->reference,
+            'parent_fact_id' => $capture->fact_id,
+            'effect_code' => 'refunded',
+            'occurred_at' => Timestamp::parse($occurredAt)->format('Y-m-d H:i:s.v'),
+            'recorded_at' => $now->copy()->setTimezone('UTC')->format('Y-m-d H:i:s.v'),
+            'evidence_hash' => Jcs::hash(['reference' => $refund->reference, 'source' => $refund->source]),
+            'metadata' => Jcs::encode(['refund_id' => $refundId]),
+            'correlation_id' => $context->correlationId,
+            'causation_id' => $context->causationId,
+            'event_id' => $eventId,
+        ]);
+
+        DB::table('afina_payments')->where('id', $payment->id)->update([
+            'refunded_minor' => (int) $payment->refunded_minor + $money->amount_minor,
+            'version' => (int) $payment->version + 1,
+            'updated_at' => $now,
+        ]);
+
+        $this->publisher->publish($event);
+
+        return new InternalRefundResult(self::APPLIED, $payment->uuid, $refundId, $transaction->uuid, $transaction->fact_id, $eventId);
+    }
+
+    private function existingRefund(object $row, InternalRefund $refund): InternalRefundResult
+    {
+        $payment = DB::table('afina_payments')->where('id', $row->payment_id)->first();
+
+        if ($payment === null || $payment->create_operation_key !== self::captureKey($refund->source, $refund->captureReference)
+            || (int) $row->amount_minor !== $refund->money->amount_minor || $row->currency !== $refund->money->currency) {
+            throw new FinanceException("Internal refund {$refund->source}/{$refund->reference} was already recorded with different arguments.");
+        }
+
+        // A locking read, as for a repeated capture.
+        $transaction = DB::table('afina_transactions')->where('fact_id', $row->fact_id)->sharedLock()->first();
+
+        return new InternalRefundResult(self::DUPLICATE, $payment->uuid, $row->uuid, $transaction->uuid, $transaction->fact_id, (string) $transaction->event_id);
     }
 }
