@@ -872,7 +872,14 @@ final class ExternalMoneyLedger
     /** The movement's row, locked: inserted now, or the one another worker inserted first. */
     private function insertOrLock(ExternalMovement $movement): object
     {
-        return $this->insert($movement) ?? DB::table(self::TABLE)->where('identity_key', $movement->identityKey())->lockForUpdate()->first();
+        $row = $this->insert($movement) ?? DB::table(self::TABLE)->where('identity_key', $movement->identityKey())->lockForUpdate()->first();
+
+        // After a lost race the row is another worker's: the currency invariant holds for it too.
+        if ($row->currency !== $movement->money->currency) {
+            throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
+        }
+
+        return $row;
     }
 
     private function lock(string $key): ?object

@@ -13,7 +13,8 @@
   `ExternalOrigins` call does nothing before its migration, except an export to several orders before the allocations
   table exists and an adoption before the origins table exists, which throw `FinanceException`.
   The ledger reads a movement's last event with a locking read, so an adoption that waited for the order lock never reuses
-  the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable read).
+  the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable read). A movement row another
+  worker inserted first keeps its currency: `adoptExisting()` throws `FinanceException` for a payment in another one.
 - Added: [detached external references](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
   the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns

@@ -1229,3 +1229,30 @@ it('reads the last event of a movement with a locking read, so an adoption after
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('seq')->all())->toBe([1, 2])
         ->and(in_array([ExternalMoneyLedger::EVENTS, true], $locked, true))->toBeTrue();
 });
+
+it('keeps the currency of a movement another worker recorded while the adoption of an existing payment inserted it', function () {
+    afinaExtRace($this, function () {
+        $captured = afinaExtCapturedBefore('A');
+        $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(10000, 'USD'), 'candidates' => []]));
+        $template = (array) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $held->movementId)->first();
+        DB::table(ExternalMoneyLedger::TABLE)->delete();
+
+        // The other worker's insert lands right after this call saw no row.
+        $armed = true;
+        DB::listen(static function ($query) use (&$armed, $template) {
+            if ($armed && str_contains($query->sql, 'exists') && str_contains($query->sql, ExternalMoneyLedger::TABLE)) {
+                $armed = false;
+                DB::table(ExternalMoneyLedger::TABLE)->insert($template);
+            }
+        });
+
+        $call = fn () => afinaExtLedger()->adoptExisting(afinaExtOnInvoice('pay-1', 10000), $captured);
+
+        expect($call)->toThrow(FinanceException::class, 'keeps its currency');
+
+        // The simulated peer shares the session, so the refusal rolled its row back too: nothing is linked.
+        expect($armed)->toBeFalse()
+            ->and(DB::table(ExternalMoneyLedger::TABLE)->where('state', ExternalMoneyLedger::ADOPTED)->count())->toBe(0)
+            ->and(afinaExtCounts()['payments'])->toBe(1);
+    });
+});
