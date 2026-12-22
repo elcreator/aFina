@@ -670,6 +670,26 @@ it('keeps the settlements of a withdrawn correction, moves no money and asks a p
         ->and(DB::table('afina_events')->count())->toBe($events);
 });
 
+it('stores a withdrawal reason and actor of the widest size', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    [$reason, $actor] = ['w' . str_repeat('x', 63), str_repeat('m', 64)];
+    $this->ledger->withdraw($credit->id, $reason, $actor);
+    $stored = (new CorrectionQueries())->find($credit->id);
+
+    expect([$stored->withdrawnReason, $stored->withdrawnBy])->toBe([$reason, $actor]);
+});
+
+it('reopens a cancelled invoice when the cancelling document is voided and its correction withdrawn', function () {
+    $storno = afinaCreditNote($this->invoice, 'ef-st-1', 10000, 2300, 'cancels');
+    $cancel = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-1', 'EUR', relation: Correction::CANCELS, documentId: $storno));
+    expect([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([true, 0]);
+
+    afinaDocRegistry()->transition($storno, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $this->ledger->withdraw($cancel->id, 'issuer_voided');
+
+    expect([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([false, 12300]);
+});
+
 it('marks a correction withdrawn with nothing settled, or only a failed refund, without a duty', function () {
     $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
     $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 2460, 'pending'), 2460, 'EUR'));
@@ -752,7 +772,8 @@ it('lets only one of a swap and a reserve in another database session take the r
         [$withdrawn, $replacement] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 8000, 1840));
         $counted = DB::connection('peer')->table('afina_document_corrections')->whereIn('status', [CorrectionRecord::PENDING, CorrectionRecord::ISSUED])->pluck('correction_key')->all();
 
-        expect($raced)->toBeIn(['exceeds_correctable', 'lock_timeout'])
+        // SQLite takes no row lock: the peer reads the voided correction still counted. A server makes it wait on the original.
+        expect($raced)->toBe(DB::connection()->getDriverName() === 'sqlite' ? 'exceeds_correctable' : 'lock_timeout')
             ->and([$withdrawn->status, $replacement->status])->toBe([CorrectionRecord::WITHDRAWN, CorrectionRecord::PENDING])
             ->and($counted)->toBe(['ef-cn-2'])
             // Once the swap committed, the room is taken.

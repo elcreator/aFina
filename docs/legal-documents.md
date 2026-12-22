@@ -131,7 +131,8 @@ any order. aFina keeps what a correction changes apart from the money that settl
   lines, document link, settlements and history, and no longer counts against what is left. Anything else is refused
   (`not_issued`, `document_not_cancelled`, among them a correction issued by the external route without a correcting
   document). A replacement can be reserved in the same call, under the same lock, so the room is never free in between.
-  A withdrawn debit may leave a credit recorded on top of it too large: that shows as `over_corrected`.
+  A withdrawn cancellation or replacement leaves the original open again. A withdrawn debit may leave a credit recorded
+  on top of it too large: that shows as `over_corrected`.
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
   or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
   keeps, or the payment of a debit. A refund settles at most its own amount, across all corrections; one that fails no
