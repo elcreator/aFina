@@ -1167,6 +1167,23 @@ it('refuses an export with no allocation, a list with an amount, or one order wi
         ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(0);
 });
 
+it('adopts nothing before the origins table exists, and adopts once it does', function () {
+    $schema = DB::connection()->getSchemaBuilder();
+    $schema->drop(ExternalOrigins::ALLOCATIONS);
+    $schema->drop(ExternalOrigins::TABLE);
+    $before = afinaExtCounts();
+
+    expect(fn () => afinaExtLedger()->observe(afinaExtMovement()))->toThrow(FinanceException::class)
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->count())->toBe(0);
+
+    (require dirname(__DIR__, 2) . '/database/migrations/2027_01_04_000001_create_afina_finance_external_money.php')->up();
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(app(ExternalOrigins::class)->mayExport(AFINA_EXT_CONNECTION, $adopted->paymentId))->toBeFalse();
+});
+
 it('refuses an export to several orders before the allocations table exists, and holds a list of one', function () {
     DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::ALLOCATIONS);
     $origins = app(ExternalOrigins::class);

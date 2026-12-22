@@ -208,8 +208,9 @@ final class ExternalOrigins
     /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
     public function adopted(string $environment, string $connectionId, string $organization, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
     {
+        // Thrown inside the ledger's transaction: an adoption without its origin could be exported back and count twice.
         if (!$this->installed()) {
-            return;
+            throw new FinanceException('An adopted payment needs the external origins table; run the aFina migrations first.');
         }
 
         $now = Carbon::now();
