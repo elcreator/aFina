@@ -1167,10 +1167,15 @@ it('refuses an export with no allocation, a list with an amount, or one order wi
         ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(0);
 });
 
-it('holds the first allocation of a list before the allocations table exists', function () {
+it('refuses an export to several orders before the allocations table exists, and holds a list of one', function () {
     DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::ALLOCATIONS);
-    app(ExternalOrigins::class)->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 6000), afinaExtPart('900', 4000)]);
+    $origins = app(ExternalOrigins::class);
 
-    expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
-        ->and(afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000))->status)->toBe(AdoptionResult::ADOPTED);
+    expect(fn () => $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 6000), afinaExtPart('900', 4000)]))
+        ->toThrow(FinanceException::class)
+        ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(0);
+
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-2', 'payment', [afinaExtPart('813', 6000)]);
+
+    expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR);
 });

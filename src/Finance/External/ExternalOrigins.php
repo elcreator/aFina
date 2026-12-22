@@ -49,13 +49,19 @@ final class ExternalOrigins
     {
         $this->check($organization, $localKind, $localRef, $remoteKind);
         $allocations = self::allocations($order, $money);
+        $listed = DB::connection()->getSchemaBuilder()->hasTable(self::ALLOCATIONS);
+
+        // Parts after the first would hold no money while the outcome is open, and adopting them would count them twice.
+        if (count($allocations) > 1 && !$listed) {
+            throw new FinanceException('An export to several orders needs the allocations table; run the aFina migrations first.');
+        }
 
         if (!$this->installed()) {
             return;
         }
 
         // One transaction: an attempt open with only some of its parts would hold too little money, and a repeat never heals it.
-        DB::transaction(function () use ($environment, $connectionId, $organization, $localKind, $localRef, $remoteKind, $allocations) {
+        DB::transaction(function () use ($environment, $connectionId, $organization, $localKind, $localRef, $remoteKind, $allocations, $listed) {
             $now = Carbon::now();
             $first = $allocations[0];
             $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $first->order->source,
@@ -65,7 +71,7 @@ final class ExternalOrigins
             $opened = DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) > 0
                 || DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]) > 0;
 
-            if ($opened && DB::connection()->getSchemaBuilder()->hasTable(self::ALLOCATIONS)) {
+            if ($opened && $listed) {
                 $id = DB::table(self::TABLE)->where($local)->value('id');
                 DB::table(self::ALLOCATIONS)->where('origin_id', $id)->delete();
 
