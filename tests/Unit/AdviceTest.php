@@ -453,3 +453,27 @@ it('shows the outside link of a decision in the manager', function () {
 
     expect((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('href="https://erp.example.test/help"');
 });
+
+it('keeps the question text and adviser role when a record is updated after the checks stopped listing it', function () {
+    afinaFakeConnection();
+    afinaSetupHealth()->run('console');
+    ($this->record)(['answer' => 'asked', 'on' => '2026-12-12']);
+    DB::table('afina_setup_results')->where('check_key', 'decisions')->delete();
+
+    expect(($this->record)(['answer' => 'advised', 'on' => '2026-12-13', 'adviser' => 'Jana Novak', 'evidence' => 'mail'])['data']['recorded'])->toBe('confirmed');
+
+    $last = DB::table('afina_advice_notes')->orderByDesc('id')->first();
+    expect($last->role)->toBe('tax_adviser')->and($last->topic)->toBe('When is tax recorded for gift cards?');
+});
+
+it('updates and withdraws a record whose connection was deleted, but records nothing new for a missing connection', function () {
+    $connection = afinaFakeConnection();
+    afinaSetupHealth()->run('console');
+    ($this->record)(['answer' => 'asked', 'on' => '2026-12-12']);
+    DB::table('afina_connections')->delete();
+    $gone = ['connection' => $connection->id()];
+
+    expect(($this->record)($gone + ['answer' => 'advised', 'on' => '2026-12-13', 'adviser' => 'Jana Novak', 'evidence' => 'mail'])['data']['recorded'])->toBe('confirmed')
+        ->and(($this->record)($gone + ['answer' => 'withdraw'])['data']['recorded'])->toBe('withdrawn')
+        ->and(($this->record)(['connection' => 'no-such-connection', 'answer' => 'asked', 'on' => '2026-12-12'])['data']['error'])->toBe('not_found');
+});

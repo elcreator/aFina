@@ -338,3 +338,27 @@ it('fingerprints the plain-text wording of guidance, so a changed English text m
     expect($report('Rule one', 'Rule one'))->not->toContain('translation_')
         ->and($report('Rule two', 'Rule one'))->toContain('translation_lagging  sk: translated from an older revision');
 });
+
+it('finds the recorded revision of a version whose title is plain text or an unnamespaced key', function (string $title, string $file) {
+    $record = static fn (string $rule) => afinaFresh(1, ['title' => $title, 'limits' => ['Advances'], 'statements' => [Says::law(afinaFreshLaw(), $rule)]]);
+    $english = static fn (string $k): string => $k === 'guidance_own.title' ? 'Invoices' : $k;
+    $report = function (string $rule, string $revisionOf) use ($title, $file, $record, $english) {
+        $loader = new ArrayLoader();
+        $loader->addMessages('en', 'guidance_own', ['title' => 'Invoices']);
+        $loader->addMessages('sk', $file === 'guidance_own' ? 'guidance_own' : 'guidance_revisions', ['_revisions' => ['books.sk_vat_payer.invoice@1' => GuidanceCheck::fingerprint($record($revisionOf), $english)]] + ($file === 'guidance_own' ? ['title' => 'Faktury'] : []), $file === 'guidance_own' ? null : 'aFina');
+        $loader->addMessages('sk', '*', ['Invoices' => 'Faktury', 'Which day counts?' => 'Ktory den', 'Advances' => 'Zalohy', $revisionOf => 'Pravidlo', $rule => 'Pravidlo']);
+
+        return afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk']], afinaFreshLibrary($record($rule)), new class () implements LinkProbe {
+            public function reachable(string $url): bool
+            {
+                return true;
+            }
+        }, new Translator($loader, 'en'))[1];
+    };
+
+    expect($report('Rule one', 'Rule one'))->not->toContain('translation_')
+        ->and($report('Rule two', 'Rule one'))->toContain('translation_lagging  sk: translated from an older revision');
+})->with([
+    'plain text' => ['Invoices', 'guidance_revisions'],
+    'an unnamespaced key' => ['guidance_own.title', 'guidance_own'],
+]);

@@ -107,7 +107,10 @@ final class SetupAdmin
             throw AdminFailure::invalid('subject', 'subject is required: the setting id the question is about, as the setup list shows it.');
         }
 
-        if ($connection !== '') {
+        $history = $notes->history($subject, $connection);
+
+        // A record outlives its connection: it can still be updated or withdrawn, a new one needs the connection.
+        if ($connection !== '' && $history === []) {
             try {
                 $this->app->make(ConnectionRepository::class)->get($connection);
             } catch (\Throwable) {
@@ -120,7 +123,7 @@ final class SetupAdmin
         $question = $board->questions()[$scope] ?? null;
 
         // Every decision belongs to a connection: a record for a scope nobody lists would never meet its question.
-        if ($question === null && $notes->history($subject, $connection) === []) {
+        if ($question === null && $history === []) {
             $listed = array_map(static fn (array $q) => $q['subject'] . ($q['connection'] === '' ? '' : ' (connection ' . $q['connection'] . ')'), array_slice(array_values($board->questions()), 0, 10));
 
             throw AdminFailure::invalid('subject', 'No decision with this subject and connection is listed or recorded. Use them exactly as afina.setup.list shows them'
@@ -129,8 +132,8 @@ final class SetupAdmin
 
         try {
             $state = $notes->record($subject, $connection, $text('answer'), $this->access->actorId(), $text('on') ?: null, $text('adviser') ?: null, $text('note') ?: null,
-                $text('evidence') ?: null, $text('review_by') ?: null, $question === null ? '' : $question['role']->value,
-                $question === null ? null : $this->text($question['topic'], '', $question['params']), $board->fingerprint($subject, $connection));
+                $text('evidence') ?: null, $text('review_by') ?: null, $question === null ? (string) ($history[0]->role ?? '') : $question['role']->value,
+                $question === null ? ($history[0]->topic ?? null) : $this->text($question['topic'], '', $question['params']), $board->fingerprint($subject, $connection));
         } catch (SetupException $e) {
             throw AdminFailure::invalid('advice', $e->getMessage());
         }
