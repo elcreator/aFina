@@ -637,3 +637,18 @@ it('does not take an order of another shop named under a plain order_id key', fu
     expect($ids)->toContain(afinaRowId('o1'))->and($ids)->not->toContain(afinaRowId('o2'))
         ->and(SubjectData::namesLocal(['commerce_source' => 'shop_b', 'order_id' => '77'], [['order', '77', 'shop_a']]))->toBeFalse();
 });
+
+it('exports and erases a detached reference of the subject like a live one', function () {
+    $refs = new ExternalReferenceRepository();
+    $refs->detach(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'unlinked');
+    $refs->attach(new ReferenceBinding(new ReferenceQuery('stripe', 'customer', 'customer', '42'), 'cus_JANA2'));
+
+    $export = $this->data->export($this->jana);
+    $byId = array_column($export['locations']['external_refs'], 'detach_reason', 'external_id');
+
+    expect($byId)->toEqual(['cus_JANA' => 'unlinked', 'cus_JANA2' => null])
+        ->and($this->data->counts(new SubjectSelector([], ['cus_JANA']))['external_refs'])->toBe(2)
+        ->and($this->data->erase($this->jana, 'dpo', 'subject request')['summary']['external_refs'])->toBe(2)
+        ->and(DB::table('afina_external_refs')->whereIn('external_id', ['cus_JANA', 'cus_JANA2'])->count())->toBe(0)
+        ->and(DB::table('afina_external_refs')->where('external_id', 'cus_PETR')->count())->toBe(1);
+});
