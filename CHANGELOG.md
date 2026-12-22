@@ -39,6 +39,30 @@
   so a unique violation cannot abort an enclosing PostgreSQL transaction. An attach re-reads the binding when another
   worker detaches, revives or changes it in between (it never adds a second row for a revived remote id, also when that row only appears between the read and the insert), and gives up
   with a `ReferenceException` after five lost races.
+- Added: [undoing an accepted answer](docs/setup-checks.md#asking-an-accountant). `Questionnaires::undoPreview()` and
+  `undo()` take back the setting change an acceptance made: a value in force is reverted (`reverts`), a planned one is
+  cancelled, and a later edit of the setting blocks the undo (`edited_later`) and is kept. The answer becomes `undone`,
+  its advice record is withdrawn and the decision evidence records an activation `withdrawn`, in one transaction; a
+  repeat changes nothing. `disagree()` flags an accepted answer with a reason and changes nothing (`owner_decision`
+  `disagreed`; no reversal). The hold of an unfinished acceptance now says when accepting again is possible
+  (`retry_at`) and whether that only finishes the existing acceptance. Revoked and expired requests no longer leave
+  unanswered questions awaiting a response (`closeExpired()`, run by `afina:settings:activate`). Additive: no
+  migration, no event or payload change.
+- Added: a credit [applied to the corrected document itself](docs/legal-documents.md#corrections). `Settlement::APPLIED`
+  (ref: the original's aFina id; credits only) settles a credit with no money moved, capped at what the original still
+  had open: its total less aFina payments for it or its orders net of refunds, less refunds that settled its
+  corrections, credits retained or offset elsewhere, and credits applied before (`exceeds_open`; `open_unknown` when that cannot be told, also when an external refund is told while the payments show refunds beyond those settled through aFina;
+  `applied_not_original` for another ref). The rest of a credit is applied later under the ref `<original id>#<tag>` (tag of up to 64 of `A-Za-z0-9._:-`). It is never cash or a refund. A payment recorded later that leaves the
+  original paid above its open amount opens a `review` duty `applied_then_paid`; nothing is reversed. Additive: existing
+  kinds, stored settlements and events do not change.
+- Added: [withdrawing a correction](docs/legal-documents.md#corrections) whose correcting document the issuer voided.
+  `CorrectionLedger::withdraw()` takes back an issued correction once its correcting document is cancelled in aFina
+  (`not_issued`, `document_not_cancelled`); it becomes `withdrawn`, keeps its lines, document link and settlements, and
+  no longer counts against what is left. Settlements kept on it open a `review` duty `withdrawn_settled`; no money moves.
+  `withdrawAndReserve()` reserves the replacement under the same lock, both or neither. `CorrectionRecord` gets
+  `withdrawnReason` and `withdrawnBy`; reserving or recording the key of a withdrawn correction is refused
+  (`not_pending`), as for an abandoned one. Optional: packages that never call it see no change. Upgrade note: run the
+  migrations (two new nullable columns of `afina_document_corrections`).
 - Added: [who decided what](docs/decision-evidence.md). Acknowledging the notice, an owner decision (decided, pending,
   referred to an accountant, tax adviser or tax lawyer, or an answer turned down), advice the owner entered, the
   accountant's own answer, a confirmation (an accepted answer, a profile approved in aFina or recorded by the owner, a

@@ -14,8 +14,14 @@ final class QuestionnaireException extends \RuntimeException
     /** The setting or the question changed since it was asked: the answer no longer fits. */
     public const OUTDATED = 'outdated';
     public const INVALID = 'invalid';
+    /** Undoing would overwrite a later edit of the setting: the edit is kept and nothing changes. */
+    public const EDITED_LATER = 'edited_later';
 
-    public function __construct(public readonly string $reason, string $message)
+    /**
+     * @param ?string $key lang key of the message, for screens that translate it
+     * @param array<string, scalar> $params of that message, such as the time a retry is possible
+     */
+    public function __construct(public readonly string $reason, string $message, public readonly ?string $key = null, public readonly array $params = [])
     {
         parent::__construct($message);
     }
