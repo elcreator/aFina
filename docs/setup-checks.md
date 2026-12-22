@@ -123,6 +123,10 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    does not change before. Accepting without the token records the advice only.
    Either way the decision shows *Confirmation recorded* with the accountant's name and the request as its reference;
    unanswered questions stay *Awaiting response*.
+   An answer is reviewed once: of two managers deciding at the same time, the second is refused. The review and the
+   advice record are written together. While an acceptance applies a setting it holds the answer, and other reviews are
+   refused; if applying fails the answer is let go. If the acceptance stops after the setting changed, the answer is
+   held for 10 minutes and then accepting it again records the decision with that change; it can no longer be turned down.
 
 **Offline review.** A shared request can be exported for the accountant to read away from the site. Advice received that
 way is entered by the owner with who gave it, the day and a reference, and is marked as entered by the owner, never as the
@@ -133,8 +137,8 @@ once; answers received before stay for review. When the owner changes the questi
 draft with a new revision, hidden from the accountant until shared again; an answer to the revision read before is refused,
 and answers to questions that changed are outdated. An answer is outdated, too, when the setting moved or the question
 changed since it was asked, when the checks no longer list the question, or when the connection is no longer in the same
-environment and business; an outdated answer cannot be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepted,
-applied, planned, rejected, revoked) are kept: answers and steps are never changed.
+environment and business; an outdated answer cannot be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepting,
+accept_failed, accepted, applied, planned, rejected, revoked) are kept: answers and steps are never changed.
 
 The manager screens for these steps, and a tool for agents, are not there yet: the kernel calls are.
 

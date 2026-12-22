@@ -357,6 +357,94 @@ it('changes no setting on an answer and progresses only the answered question af
         ->and(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'again']))->error)->toBe('invalid');
 });
 
+it('records one review when two managers decide on an answer at once', function (bool $applies) {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = $applies ? ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'] : null;
+    $history = DB::table('afina_setting_changes')->count();
+    $fired = false;
+    // The rejection lands after the acceptance checked the answer and before it writes anything.
+    DB::connection()->beforeStartingTransaction(function () use ($done, &$fired) {
+        if (!$fired) {
+            $fired = true;
+            ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Ask the tax adviser first']);
+        }
+    });
+    $refused = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]));
+    $reviews = array_values(array_intersect(array_column($this->app->make(Questionnaires::class)->events($id), 'event'), ['accepted', 'applied', 'planned', 'rejected']));
+
+    expect($fired)->toBeTrue()->and($refused->error)->toBe('invalid')->and($reviews)->toBe(['rejected'])
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode')
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('awaiting_response');
+})->with(['advice only' => false, 'with the setting' => true]);
+
+it('keeps other reviews out while an acceptance changes the setting', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    [$starts, $rejected] = [0, null];
+    // The first transaction claims the answer; the rejection comes while the setting changes.
+    DB::connection()->beforeStartingTransaction(function () use ($done, &$starts, &$rejected) {
+        if (++$starts === 2) {
+            $rejected = ($this->refused)(fn () => ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Ask the tax adviser first']));
+        }
+    });
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]);
+
+    expect($rejected?->error)->toBe('invalid')->and($rejected->getMessage())->toContain('accepting this answer now')
+        ->and($accepted['status'])->toBe('applied')->and(($this->connection)($this->live)->config()['mode'])->toBe('invoices')
+        ->and(array_values(array_intersect(array_column($this->app->make(Questionnaires::class)->events($id), 'event'), ['accepted', 'applied', 'rejected'])))->toBe(['applied']);
+});
+
+it('lets a failed setting change go, so the answer can be reviewed again', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+
+    expect(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => 'not-a-token']))->status)->toBe(409)
+        ->and(array_column($this->app->make(Questionnaires::class)->events($id), 'event'))->toContain('accepting')->toContain('accept_failed')
+        ->and(($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Ask the tax adviser first']))->toBeArray()
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('rejected');
+});
+
+it('records an acceptance whole or not at all when the advice note cannot be written', function (bool $applies) {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = $applies ? ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'] : null;
+    $history = DB::table('afina_setting_changes')->count();
+    $failed = false;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$failed) {
+        if (!$failed && str_contains($sql, 'afina_advice_notes') && str_starts_with(strtolower(ltrim($sql)), 'insert')) {
+            $failed = true;
+
+            throw new RuntimeException('The database went away.');
+        }
+    });
+
+    try {
+        ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]);
+    } catch (RuntimeException $e) {
+    }
+
+    $events = fn () => array_column($this->app->make(Questionnaires::class)->events($id), 'event');
+    expect($failed)->toBeTrue()->and($events())->not->toContain('accepted')->not->toContain('applied')
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('submitted');
+
+    if ($applies) {
+        // The setting changed already: the claim holds the answer for a while, then accepting it again records the decision.
+        expect(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Again']))->getMessage())->toContain('accepting this answer now');
+        Carbon::setTestNow('2026-12-21 10:11:00');
+        expect(($this->refused)(fn () => ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Changed my mind']))->getMessage())->toContain('changed the setting already');
+    }
+
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices']);
+
+    expect($accepted['status'])->toBe($applies ? 'applied' : 'accepted')
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history + ($applies ? 1 : 0))
+        ->and($accepted['change'])->toBe($applies ? (int) DB::table('afina_setting_changes')->max('id') : null)
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('confirmed');
+})->with(['advice only' => false, 'with the setting' => true]);
+
 it('outdates an answer whose setting moved before review, with a record of it', function () {
     $id = ($this->shared)([AFINA_Q_MODE]);
     $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);

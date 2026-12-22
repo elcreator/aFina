@@ -64,6 +64,11 @@ final class Questionnaires
     public const MAX_DAYS = 90;
 
     private const REVIEWS = [self::ACCEPTED, self::APPLIED, self::PLANNED, self::REJECTED];
+    /** An acceptance that changes a setting holds the answer while it does, and lets it go when the change fails. */
+    private const CLAIM = 'accepting';
+    private const RELEASE = 'accept_failed';
+    /** After this, a claim is taken for one whose acceptance stopped half way, and can be finished or reviewed anew. */
+    private const CLAIM_SECONDS = 600;
     private const MAX_VALUE_BYTES = 4000;
 
     public function __construct(private Container $app, private ?string $connection = null)
@@ -350,7 +355,7 @@ final class Questionnaires
         $out = [];
 
         foreach ($this->answerRows((int) $row->id) as $answer) {
-            $status = $this->status($answer, $items, $connection, $newest);
+            $status = $this->status($row, $answer, $items, $connection, $newest);
             $newest[$answer->subject] ??= true;
             $out[] = [
                 'id' => (int) $answer->id,
@@ -405,38 +410,53 @@ final class Questionnaires
      */
     public function accept(int $answerId, string $actor, string $reason, ?string $token = null): array
     {
-        [$row, $answer] = $this->reviewable($answerId, $actor);
+        [$row, $answer, $claim, $change] = $this->reviewable($answerId, $actor);
         $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is accepted.');
-        [$change, $status] = [null, self::ACCEPTED];
 
-        if ($token !== null) {
+        if ($change === null && $token !== null) {
             $proposal = $this->proposal($row, $answer) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'This answer proposes no value of a setting to apply.');
-            $applied = $this->app->make(SettingChanges::class)->apply([$proposal], $token, $actor, 'Advice ' . $row->public_id . '#' . $answer->id . ': ' . $reason,
-                $this->effectiveOf($row));
-            [$change, $status] = [$applied->id, $applied->status === SettingChange::APPLIED ? self::APPLIED : self::PLANNED];
+            // Settings change outside transactions: the claim keeps other reviews out until the decision is recorded.
+            $claim = $this->claim($row, $answerId, $actor, $claim);
+
+            try {
+                $change = $this->app->make(SettingChanges::class)->apply([$proposal], $token, $actor, self::changeReason($row, $answerId) . $reason, $this->effectiveOf($row));
+            } catch (\Throwable $e) {
+                $this->release($row, $answerId, $actor, $claim);
+
+                throw $e;
+            }
         }
 
-        $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $row->revision, $actor, $reason,
-            $change === null ? [] : ['change' => $change]));
-
+        $status = $change === null ? self::ACCEPTED : ($change->status === SettingChange::APPLIED ? self::APPLIED : self::PLANNED);
         $item = array_column(json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR), null, 'subject')[$answer->subject];
-        $board = $this->board();
-        $this->app->make(AdviceNotes::class)->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
-            (string) $answer->respondent, (string) $answer->explanation,
-            $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
-            role: (string) $item['role'], topic: (string) $item['topic'],
-            // A planned value is not the setting yet: pinning today's value would call the advice due once the plan applies.
-            fingerprint: $status === self::PLANNED ? null : $board->fingerprint((string) $answer->subject, (string) $row->connection_id));
+        // A planned value is not the setting yet: pinning today's value would call the advice due once the plan applies.
+        $fingerprint = $status === self::PLANNED ? null : $this->board()->fingerprint((string) $answer->subject, (string) $row->connection_id);
+        $notes = $this->app->make(AdviceNotes::class);
 
-        return ['status' => $status, 'change' => $change];
+        // The review and the advice note are recorded together, or neither is and the answer can be accepted again.
+        $this->review($row, $answerId, $claim, function (DbConnection $db, object $current) use ($row, $answer, $item, $status, $change, $actor, $reason, $fingerprint, $notes) {
+            $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $current->revision, $actor, $reason, $change === null ? [] : ['change' => $change->id]);
+            $notes->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
+                (string) $answer->respondent, (string) $answer->explanation,
+                $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
+                role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $fingerprint);
+        });
+
+        return ['status' => $status, 'change' => $change?->id];
     }
 
     /** Turns an answer down. The question stays open. */
     public function reject(int $answerId, string $actor, string $reason): void
     {
-        [$row, $answer] = $this->reviewable($answerId, $actor);
+        [$row, $answer, $claim, $change] = $this->reviewable($answerId, $actor);
+
+        if ($change !== null) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Accepting this answer changed the setting already: accept it again to finish the review.');
+        }
+
         $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is turned down.');
-        $this->db()->transaction(fn (DbConnection $db) => $this->event($db, (int) $row->id, (int) $answer->id, self::REJECTED, (int) $row->revision, $actor, $reason));
+        $this->review($row, $answerId, $claim, fn (DbConnection $db, object $current) => $this->event($db, (int) $row->id, (int) $answer->id, self::REJECTED,
+            (int) $current->revision, $actor, $reason));
     }
 
     /** @return list<array<string, mixed>> the requests, the newest first, without their questions */
@@ -542,10 +562,26 @@ final class Questionnaires
         return ['answer' => $answerId, 'duplicate' => false];
     }
 
-    /** @return array{0: object, 1: object} the request and an answer that can be reviewed now */
+    /**
+     * @return array{0: object, 1: object, 2: ?object, 3: ?SettingChange} the request, an answer that can be reviewed now,
+     *         the claim of an acceptance that stopped half way and the setting change it made
+     */
     private function reviewable(int $answerId, string $actor): array
     {
         [$row, $answer] = $this->answerOf($answerId);
+        $claim = $this->reviewOf($answerId) === null ? $this->pendingClaim($answerId) : null;
+
+        if ($claim !== null) {
+            if (Carbon::parse((string) $claim->created_at, 'UTC')->addSeconds(self::CLAIM_SECONDS)->isFuture()) {
+                throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: read it again in a few minutes.');
+            }
+
+            // The change moved the value the answer is checked against: what is left is recording the decision.
+            if (($change = $this->changeOf($row, $answerId)) !== null) {
+                return [$row, $answer, $claim, $change];
+            }
+        }
+
         $status = null;
 
         foreach ($this->answers((string) $row->public_id) as $a) {
@@ -565,7 +601,87 @@ final class Questionnaires
             throw new QuestionnaireException(QuestionnaireException::INVALID, $status === self::SUPERSEDED ? 'A newer answer to this question replaces this one.' : 'This answer was reviewed already.');
         }
 
-        return [$row, $answer];
+        return [$row, $answer, $claim, null];
+    }
+
+    /**
+     * Records a review once: under the lock of the request, no other review and no acceptance in progress but the one
+     * held may stand.
+     *
+     * @param callable(DbConnection, object): void $write gets the request as it is now
+     */
+    private function review(object $row, int $answerId, ?object $held, callable $write): void
+    {
+        $this->db()->transaction(function (DbConnection $db) use ($row, $answerId, $held, $write) {
+            $current = $this->recheck($db, $row, $answerId, $held);
+            $write($db, $current);
+        });
+    }
+
+    /** @return object the claim, see {@see CLAIM} */
+    private function claim(object $row, int $answerId, string $actor, ?object $held): object
+    {
+        return $this->db()->transaction(function (DbConnection $db) use ($row, $answerId, $actor, $held) {
+            $current = $this->recheck($db, $row, $answerId, $held);
+            $id = $this->event($db, (int) $row->id, $answerId, self::CLAIM, (int) $current->revision, $actor);
+
+            return $db->table(self::EVENTS)->where('id', $id)->first();
+        });
+    }
+
+    /** Lets the answer go after the setting change failed, unless somebody took it over meanwhile. Best effort. */
+    private function release(object $row, int $answerId, string $actor, object $claim): void
+    {
+        try {
+            $this->db()->transaction(function (DbConnection $db) use ($row, $answerId, $actor, $claim) {
+                $this->locked($db, (int) $row->id);
+
+                if ($this->pendingClaim($answerId)?->id == $claim->id) {
+                    $this->event($db, (int) $row->id, $answerId, self::RELEASE, (int) $row->revision, $actor);
+                }
+            });
+        } catch (\Throwable) {
+            // The claim then runs out by itself.
+        }
+    }
+
+    private function recheck(DbConnection $db, object $row, int $answerId, ?object $held): object
+    {
+        $current = $this->locked($db, (int) $row->id);
+
+        if ($this->reviewOf($answerId) !== null) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'This answer was reviewed already.');
+        }
+
+        $pending = $this->pendingClaim($answerId);
+
+        if ($pending !== null && $pending->id != $held?->id) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: read it again in a few minutes.');
+        }
+
+        return $current;
+    }
+
+    /** The newest claim of an answer when it was not let go. */
+    private function pendingClaim(int $answerId): ?object
+    {
+        $e = $this->db()->table(self::EVENTS)->where('answer_id', $answerId)->whereIn('event', [self::CLAIM, self::RELEASE])->orderByDesc('id')->first();
+
+        return $e !== null && $e->event === self::CLAIM ? $e : null;
+    }
+
+    /** The setting change an acceptance of the answer made, found by the reason it was given. */
+    private function changeOf(object $row, int $answerId): ?SettingChange
+    {
+        $found = $this->db()->table('afina_setting_changes')->where('reason', 'like', self::changeReason($row, $answerId) . '%')
+            ->where('status', '!=', SettingChange::CANCELLED)->orderByDesc('id')->first();
+
+        return $found === null ? null : SettingChange::fromRow($found);
+    }
+
+    private static function changeReason(object $row, int $answerId): string
+    {
+        return 'Advice ' . $row->public_id . '#' . $answerId . ': ';
     }
 
     /** @return array{0: object, 1: object} */
@@ -588,10 +704,15 @@ final class Questionnaires
      * @param array<string, array<string, mixed>> $items of the current revision, by subject
      * @param array<string, true> $newest subjects with a newer answer that counts
      */
-    private function status(object $answer, array $items, ?Connection $connection, array $newest): string
+    private function status(object $row, object $answer, array $items, ?Connection $connection, array $newest): string
     {
         if (($review = $this->reviewOf((int) $answer->id)) !== null) {
             return $review['status'];
+        }
+
+        // An acceptance stopped after it changed the setting: accepting the answer again finishes it.
+        if ($this->pendingClaim((int) $answer->id) !== null && $this->changeOf($row, (int) $answer->id) !== null) {
+            return self::SUBMITTED;
         }
 
         $item = $items[$answer->subject] ?? null;
@@ -842,9 +963,9 @@ final class Questionnaires
     }
 
     /** @param array<string, mixed> $data */
-    private function event(DbConnection $db, int $pk, ?int $answerId, string $event, int $revision, string $actor, ?string $reason = null, array $data = []): void
+    private function event(DbConnection $db, int $pk, ?int $answerId, string $event, int $revision, string $actor, ?string $reason = null, array $data = []): int
     {
-        $db->table(self::EVENTS)->insert(['questionnaire_id' => $pk, 'answer_id' => $answerId, 'event' => $event, 'revision' => $revision, 'actor' => mb_substr($actor, 0, 64),
+        return (int) $db->table(self::EVENTS)->insertGetId(['questionnaire_id' => $pk, 'answer_id' => $answerId, 'event' => $event, 'revision' => $revision, 'actor' => mb_substr($actor, 0, 64),
             'reason' => $reason, 'data' => $data === [] ? null : json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'created_at' => Carbon::now()->utc()]);
     }
 
