@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added: [withdrawing a correction](docs/legal-documents.md#corrections) whose correcting document the issuer voided.
+  `CorrectionLedger::withdraw()` takes back an issued correction once its correcting document is cancelled in aFina
+  (`not_issued`, `document_not_cancelled`); it becomes `withdrawn`, keeps its lines, document link and settlements, and
+  no longer counts against what is left. Settlements kept on it open a `review` duty `withdrawn_settled`; no money moves.
+  `withdrawAndReserve()` reserves the replacement under the same lock, both or neither. `CorrectionRecord` gets
+  `withdrawnReason` and `withdrawnBy`; reserving or recording the key of a withdrawn correction is refused
+  (`not_pending`), as for an abandoned one. Optional: packages that never call it see no change. Upgrade note: run the
+  migrations (two new nullable columns of `afina_document_corrections`).
 - Added: [who decided what](docs/decision-evidence.md). Acknowledging the notice, an owner decision (decided, pending,
   referred to an accountant, tax adviser or tax lawyer, or an answer turned down), advice the owner entered, the
   accountant's own answer, a confirmation (an accepted answer, a profile approved in aFina or recorded by the owner, a

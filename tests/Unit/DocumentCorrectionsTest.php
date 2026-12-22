@@ -588,3 +588,212 @@ it('cannot tell what a credit note of several invoices took from each', function
 
     expect([($this->position)()->remainingMinor, (new CorrectionQueries())->position($other)->remainingMinor])->toBe([10455, 11685]);
 });
+
+/** An issued credit note correction of the invoice whose credit note the issuer voided afterwards. */
+function afinaVoidedCredit(object $test, string $key, int $base, int $vat): CorrectionRecord
+{
+    $note = afinaCreditNote($test->invoice, $key, $base, $vat);
+    $credit = $test->ledger->record(new Correction($test->invoice, 'efaktura', $key, 'EUR', documentId: $note, issuedOn: '2027-01-20', reasonCode: 'return'));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+
+    return $credit;
+}
+
+it('withdraws a correction whose credit note was voided, and counts its replacement only', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    Carbon::setTestNow('2027-01-23 10:00:00');
+    $withdrawn = $this->ledger->withdraw($credit->id, 'issuer_voided', 'manager:7');
+    $position = ($this->position)();
+
+    // Nothing is deleted: its lines, document, issue reason and actor stay; only its status says it no longer counts.
+    expect([$withdrawn->status, $withdrawn->withdrawnReason, $withdrawn->withdrawnBy, $withdrawn->reasonCode, $withdrawn->documentId, $withdrawn->statusAt])
+        ->toBe([CorrectionRecord::WITHDRAWN, 'issuer_voided', 'manager:7', 'return', $credit->documentId, '2027-01-23T10:00:00.000Z'])
+        ->and($withdrawn->lines)->toEqual($credit->lines)
+        ->and([$position->remainingMinor, $position->duties, count($position->corrections)])->toBe([12300, [], 1]);
+
+    $note = afinaCreditNote($this->invoice, 'ef-cn-2', 2000, 460);
+    $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', $credit->lines));
+    $replacement = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', $credit->lines, documentId: $note));
+    $position = ($this->position)();
+
+    expect($position->remainingMinor)->toBe(9840)
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->correctionId], $position->duties))
+        ->toBe([[CorrectionDuty::SETTLE, 2460, null, $replacement->id]]);
+
+    Carbon::setTestNow('2027-01-24 10:00:00');
+    $again = $this->ledger->withdraw($credit->id, 'issuer_voided', 'manager:8');
+
+    expect($again)->toEqual($withdrawn)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->withdraw($credit->id, 'duplicate')))->toBe('conflict')
+        // A withdrawn correction is not settled, and its key is not reported again.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::RETAINED, 'balance-42', 1, 'EUR'))))->toBe('not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', $credit->lines))))->toBe('not_pending')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->reserve(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', $credit->lines))))->toBe('not_pending')
+        ->and(($this->position)()->remainingMinor)->toBe(9840);
+});
+
+it('withdraws only an issued correction whose correcting document was cancelled', function () {
+    $standing = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: afinaCreditNote($this->invoice, 'ef-cn-1', 1000, 230)));
+    $external = $this->ledger->record(($this->credit)('ef-cn-2', 1000, 230, route: Correction::EXTERNAL, evidence: 'DB-2027-0007', actor: 'manager:7'));
+    $pending = $this->ledger->reserve(($this->credit)('ef-cn-3', 1000, 230));
+    $abandoned = $this->ledger->abandon($this->ledger->reserve(($this->credit)('ef-cn-4', 1000, 230))->id, 'issuer_refused');
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->withdraw($standing->id, 'issuer_voided')))->toBe('document_not_cancelled')
+        // Issued by hand without a correcting document in aFina: nothing tells that it was voided.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->withdraw($external->id, 'issuer_voided')))->toBe('document_not_cancelled')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->withdraw($pending->id, 'issuer_voided')))->toBe('not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->withdraw($abandoned->id, 'issuer_voided')))->toBe('not_issued')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->withdraw((string) Str::uuid(), 'issuer_voided')))->toBe('correction_unknown')
+        ->and(fn () => $this->ledger->withdraw($standing->id, 'Issuer voided'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => $this->ledger->withdraw($standing->id, 'issuer_voided', str_repeat('m', 65)))->toThrow(InvalidArgumentException::class)
+        ->and(array_map(static fn (CorrectionRecord $r) => $r->status, ($this->position)()->corrections))
+        ->toBe([CorrectionRecord::ISSUED, CorrectionRecord::ISSUED, CorrectionRecord::PENDING, CorrectionRecord::ABANDONED]);
+});
+
+it('keeps the settlements of a withdrawn correction, moves no money and asks a person where it belongs', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    $refund = afinaCorrectionRefund($this->payment, 2000);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 2000, 'EUR'));
+    $this->ledger->settle($credit->id, new Settlement(Settlement::RETAINED, 'balance-42', 460, 'EUR', actor: 'manager:7'));
+    $money = ($this->money)();
+    $events = DB::table('afina_events')->count();
+
+    $withdrawn = $this->ledger->withdraw($credit->id, 'issuer_voided');
+    $position = ($this->position)();
+
+    expect(array_map(static fn (SettlementRecord $s) => [$s->kind, $s->amountMinor, $s->status], $withdrawn->settlements))
+        ->toBe([[Settlement::REFUND, 2000, SettlementRecord::SETTLED], [Settlement::RETAINED, 460, SettlementRecord::SETTLED]])
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->correctionId, $d->documentId], $position->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 2460, 'withdrawn_settled', $credit->id, $credit->documentId]])
+        ->and($position->remainingMinor)->toBe(12300)
+        ->and(($this->money)())->toBe($money)
+        ->and(DB::table('afina_events')->count())->toBe($events);
+});
+
+it('stores a withdrawal reason and actor of the widest size', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    [$reason, $actor] = ['w' . str_repeat('x', 63), str_repeat('m', 64)];
+    $this->ledger->withdraw($credit->id, $reason, $actor);
+    $stored = (new CorrectionQueries())->find($credit->id);
+
+    expect([$stored->withdrawnReason, $stored->withdrawnBy])->toBe([$reason, $actor]);
+});
+
+it('reopens a cancelled invoice when the cancelling document is voided and its correction withdrawn', function () {
+    $storno = afinaCreditNote($this->invoice, 'ef-st-1', 10000, 2300, 'cancels');
+    $cancel = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-1', 'EUR', relation: Correction::CANCELS, documentId: $storno));
+    expect([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([true, 0]);
+
+    afinaDocRegistry()->transition($storno, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $this->ledger->withdraw($cancel->id, 'issuer_voided');
+
+    expect([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([false, 12300]);
+});
+
+it('marks a correction withdrawn with nothing settled, or only a failed refund, without a duty', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2000, 460);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 2460, 'pending'), 2460, 'EUR'));
+    DB::table('afina_refunds')->update(['status' => 'failed']);
+    $this->ledger->withdraw($credit->id, 'issuer_voided');
+
+    expect(($this->position)()->duties)->toBe([]);
+});
+
+it('keeps the original amounts a withdrawn correction told, so a replacement cannot tell other ones', function () {
+    $line = static fn (int $base, int $vat, int $original): CorrectionLine => new CorrectionLine('23', -$base, -$vat, 'S', 'line-2', $original, $original * 23 / 100);
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 3000, 690);
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [$line(3000, 690, 4000)], documentId: $note, issuedOn: '2027-01-20'));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $this->ledger->withdraw(($this->position)()->corrections[0]->id, 'issuer_voided');
+
+    // The line was told as 4000: a replacement telling 8000 would credit more than the line ever held.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', [$line(5000, 1150, 8000)]))))->toBe('line_mismatch')
+        ->and(($this->position)()->lines['line-2|23|S'])->toMatchArray(['base_minor' => 4000, 'vat_minor' => 920])
+        ->and($this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-3', 'EUR', [$line(4000, 920, 4000)]))->status)->toBe(CorrectionRecord::ISSUED);
+});
+
+it('counts a withdrawn debit as gone, and asks a person when what was credited on top of it is now too much', function () {
+    $debitNote = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-dn-1', number: 'FA-2027-0002',
+        links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'corrects')]))->document->id;
+    $debit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-dn-1', 'EUR', [new CorrectionLine('23', 1000, 230, 'S')], documentId: $debitNote));
+    $this->ledger->record(($this->credit)('ef-cn-1', 11000, 2530));
+    afinaDocRegistry()->transition($debitNote, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $this->ledger->withdraw($debit->id, 'issuer_voided');
+    $position = ($this->position)();
+
+    // The issuer voided it already: aFina records that and shows what it leaves, it does not refuse the fact.
+    expect($position->remainingMinor)->toBe(-1230)
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code], $position->duties))
+        ->toBe([[CorrectionDuty::SETTLE, 13530, null], [CorrectionDuty::REVIEW, 1230, 'over_corrected']]);
+});
+
+it('swaps a voided credit note for its replacement in one call, or does neither', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 8000, 1840);
+    $reserved = fn () => array_map(static fn (CorrectionRecord $r) => [$r->key, $r->status], ($this->position)()->corrections);
+
+    // A replacement that does not fit leaves the voided correction issued.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 10000, 2301))))->toBe('exceeds_correctable')
+        ->and(fn () => $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided',
+            new Correction(afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-7782', number: 'FA-2027-0002'))->document->id, 'efaktura', 'ef-cn-2', 'EUR', $credit->lines)))
+        ->toThrow(InvalidArgumentException::class)
+        ->and($reserved())->toBe([['ef-cn-1', CorrectionRecord::ISSUED]]);
+
+    [$withdrawn, $replacement] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 8000, 1840), 'aZoho');
+    [$withdrawnAgain, $replacementAgain] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 8000, 1840), 'aZoho');
+
+    expect([$withdrawn->status, $withdrawn->withdrawnBy, $replacement->status])->toBe([CorrectionRecord::WITHDRAWN, 'aZoho', CorrectionRecord::PENDING])
+        ->and([$withdrawnAgain->id, $replacementAgain->id])->toBe([$withdrawn->id, $replacement->id])
+        ->and($reserved())->toBe([['ef-cn-1', CorrectionRecord::WITHDRAWN], ['ef-cn-2', CorrectionRecord::PENDING]])
+        ->and(($this->position)()->remainingMinor)->toBe(2460)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::ISSUE, 9840]]);
+});
+
+it('lets a reserve that took the room first refuse the swap, and keeps the withdrawal already made', function () {
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 8000, 1840);
+    $this->ledger->withdraw($credit->id, 'issuer_voided');
+    // Another source reserves the room the voided credit note gave back.
+    $this->ledger->reserve(new Correction($this->invoice, 'manager', 'refund-42', 'EUR', $credit->lines));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 8000, 1840))))->toBe('exceeds_correctable')
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->key, $r->status], ($this->position)()->corrections))
+        ->toBe([['ef-cn-1', CorrectionRecord::WITHDRAWN], ['refund-42', CorrectionRecord::PENDING]]);
+});
+
+it('lets only one of a swap and a reserve in another database session take the room', function () {
+    $file = tempnam(sys_get_temp_dir(), 'afina-corrections');
+    afinaDocumentsWire(afinaBoot($file));
+
+    try {
+        $this->invoice = afinaDocRegistry()->record(afinaDocInvoice())->document->id;
+        $credit = afinaVoidedCredit($this, 'ef-cn-1', 8000, 1840);
+        $competing = new Correction($this->invoice, 'manager', 'refund-42', 'EUR', $credit->lines);
+        $peer = new CorrectionLedger(new CorrectionQueries('peer'), 'peer');
+        $raced = null;
+
+        // The peer tries while the swap holds the original's lock.
+        DB::listen(function ($query) use (&$raced, $peer, $competing) {
+            if ($raced === null && $query->connectionName === 'default' && str_starts_with(strtolower(afinaPlainSql($query->sql)), 'select * from afina_documents where id')) {
+                try {
+                    $raced = $peer->reserve($competing)->status;
+                } catch (Throwable $e) {
+                    // SQLite: the peer still sees the voided correction counted. A server: the peer waits on the lock and gives up.
+                    $raced = $e instanceof CorrectionException ? $e->reason : (afinaIsLockTimeout($e) ? 'lock_timeout' : get_class($e) . ': ' . $e->getMessage());
+                }
+            }
+        });
+
+        [$withdrawn, $replacement] = $this->ledger->withdrawAndReserve($credit->id, 'issuer_voided', ($this->credit)('ef-cn-2', 8000, 1840));
+        $counted = DB::connection('peer')->table('afina_document_corrections')->whereIn('status', [CorrectionRecord::PENDING, CorrectionRecord::ISSUED])->pluck('correction_key')->all();
+
+        // SQLite takes no row lock: the peer reads the voided correction still counted. A server makes it wait on the original.
+        expect($raced)->toBe(DB::connection()->getDriverName() === 'sqlite' ? 'exceeds_correctable' : 'lock_timeout')
+            ->and([$withdrawn->status, $replacement->status])->toBe([CorrectionRecord::WITHDRAWN, CorrectionRecord::PENDING])
+            ->and($counted)->toBe(['ef-cn-2'])
+            // Once the swap committed, the room is taken.
+            ->and(afinaCorrectionRefused(fn () => $peer->reserve($competing)))->toBe('exceeds_correctable');
+    } finally {
+        DB::disconnect('peer');
+        DB::disconnect();
+        @unlink($file);
+    }
+});
