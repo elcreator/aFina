@@ -81,7 +81,8 @@ Each change is an event linked to the one before it, with the amount after it an
 - An adopted **payment** is never rewritten here: Finance keeps the capture. A reversal, a deallocation or another
   amount opens `EXTERNAL_MONEY_CASH_REVERSED`, `EXTERNAL_MONEY_CASH_DEALLOCATED` or `EXTERNAL_MONEY_CASH_CHANGED`. The
   accountant records the refund or correction where it belongs and the decision *Settled by the accountant* closes it. A
-  payment that comes back on its invoice counts again.
+  payment that comes back on its invoice counts again; back at another amount than Finance captured, it opens
+  `EXTERNAL_MONEY_CASH_CHANGED`.
 
 ## What an order has received
 

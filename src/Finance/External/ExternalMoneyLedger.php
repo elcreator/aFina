@@ -472,15 +472,17 @@ final class ExternalMoneyLedger
 
         $this->lockOrder($row);
 
-        if ($row->kind === ExternalMovement::PAYMENT) {
-            $this->event($row, 'restored', (int) $row->amount_minor, 0, $movement->evidence);
-            $this->update($row, ['state' => self::ADOPTED] + $this->closed());
-            $row = $this->reload($row);
+        $amount = $movement->money->amount_minor;
 
-            return (int) $row->amount_minor === $movement->money->amount_minor ? $this->result(AdoptionResult::ADOPTED, $row) : $this->corrected($row, $movement);
+        if ($row->kind === ExternalMovement::PAYMENT) {
+            // Finance holds the capture: back at any other amount, the payment still differs from it.
+            $captured = $amount === (int) $row->applied_minor;
+            $this->event($row, 'restored', $amount, 0, $movement->evidence);
+            $this->update($row, ['state' => self::ADOPTED, 'amount_minor' => $amount] + ($captured ? $this->closed() : $this->opened($row, self::CASH_CHANGED)));
+
+            return $this->result($captured ? AdoptionResult::ADOPTED : AdoptionResult::REVIEW, $this->reload($row));
         }
 
-        $amount = $movement->money->amount_minor;
         $this->event($row, 'restored', $amount, $amount, $movement->evidence);
         $this->update($row, ['state' => self::ADOPTED, 'amount_minor' => $amount, 'applied_minor' => $amount]);
 

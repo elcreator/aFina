@@ -387,6 +387,27 @@ it('records a later change of an adopted payment as a correction without rewriti
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toBe(['adopted', 'corrected']);
 });
 
+it('keeps the change of an adopted payment under review when it comes back at the changed amount, and closes it at the captured one', function () {
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+    $changed = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+
+    expect($changed->state)->toBe(ExternalMoneyLedger::ADOPTED)
+        ->and($changed->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(afinaExtReview($first->movementId)->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(afinaExtPosition()->cashWithdrawnMinor)->toBe(0);
+
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+    $captured = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($captured->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($captured->code)->toBeNull()
+        ->and(afinaExtReview($first->movementId))->toBeNull()
+        ->and((int) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $first->movementId)->value('amount_minor'))->toBe(10000)
+        ->and((int) DB::table('afina_payments')->where('uuid', $first->paymentId)->value('captured_minor'))->toBe(10000);
+});
+
 it('restores a deallocated credit when it is applied again, and corrects its amount', function () {
     $credit = afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2500, 'EUR'), 'partialAllowed' => true]);
     afinaExtLedger()->observe($credit);
