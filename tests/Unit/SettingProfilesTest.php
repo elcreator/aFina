@@ -491,3 +491,28 @@ it('records each approval, its replacement, withdrawal and activation as evidenc
         ->and($activation['flags'])->toContain('basis_changed')
         ->and(array_column($evidence->trace($activation['id'], $this->live->id()), 'id'))->toBe([$activation['id'], $second['id'], $first['id']]);
 });
+
+it('stops counting an approval as cover for its other settings once one reviewed setting changed', function () {
+    $ref = ($this->approved)();
+    $tax = ($this->tax)($this->live);
+
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    ($this->setConfig)($this->live, ['mode' => 'orders']);
+    $this->profiles->check();
+
+    expect(array_column($this->profiles->version($ref)['flags'], 'subject'))->toBe([($this->erp)($this->live)->hash])
+        // The tax code itself did not change, but the approval needs review as a whole.
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-22 12:00:00 UTC')))->toBe([])
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1);
+});
+
+it('checks the approvals of a setting before answering its coverage, without waiting for the scheduled check', function () {
+    ($this->approved)();
+    $tax = ($this->tax)($this->live);
+
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    DB::table('afina_connections')->where('id', $this->live->id())->delete();
+
+    expect($this->profiles->coverage($tax))->toBe([])
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1);
+});

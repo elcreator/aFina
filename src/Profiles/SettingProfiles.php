@@ -345,7 +345,16 @@ final class SettingProfiles
             return 0;
         }
 
-        $rows = $ref === null ? $this->db()->table('afina_setting_profile_versions')->where('state', self::APPROVED)->orderBy('id')->get()->all() : [$this->versionRow($ref)];
+        return $this->refresh($ref === null ? $this->db()->table('afina_setting_profile_versions')->where('state', self::APPROVED)->orderBy('id')->get()->all()
+            : [$this->versionRow($ref)]);
+    }
+
+    /**
+     * @param list<object> $rows versions
+     * @return int flags found now
+     */
+    private function refresh(array $rows): int
+    {
         $found = 0;
 
         foreach ($rows as $row) {
@@ -509,6 +518,9 @@ final class SettingProfiles
             return [];
         }
 
+        // Findings since the last scheduled check count now, as on every other read.
+        $this->refresh($this->db()->table('afina_setting_profile_versions')->where('state', self::APPROVED)
+            ->whereIn('id', $this->db()->table('afina_setting_profile_bindings')->where('target', $key->hash)->select('version_id'))->orderBy('id')->get()->all());
         $out = [];
         $rows = $this->db()->table('afina_setting_profile_bindings as b')->join('afina_setting_profile_versions as v', 'v.id', '=', 'b.version_id')
             ->where('b.target', $key->hash)->where('b.revision', '<=', $revision)->whereNotNull('v.approved_at')
@@ -523,13 +535,14 @@ final class SettingProfiles
 
             $seen[$row->id] = true;
             $item = $this->itemOf($row, $key->hash);
-            $flagged = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)->where('reason', '!=', self::FLAG_SETTINGS)
+            // A change of this setting counts from the version that made it (the drift below); any other finding from when it was found.
+            $flagged = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)
+                ->where(static fn ($q) => $q->where('reason', '!=', self::FLAG_SETTINGS)->orWhere('subject', '!=', $key->hash))
                 ->where('found_at', '<=', SettingClock::write($at))->exists();
 
             if ($flagged) {
                 continue;
             }
-
 
             if ($item === null || $this->drift($item, (int) $row->bound_revision, $revision, []) !== null) {
                 continue;
