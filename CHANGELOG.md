@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [ledger calls for packages](docs/external-money.md#payments-the-package-captured-before).
+  `ExternalMoneyLedger::adoptExisting()` adopts a payment movement for a Finance payment the package captured before,
+  without a new capture, and refuses one that does not fit with an `EXTERNAL_MONEY_EXISTING_*` code
+  (`AdoptionResult::REFUSED`). `ExternalMoneyLedger::find()` reads a movement's state, review code, order and payment
+  as a `MovementState` without a lock. `AdoptionResult` has the `ledgerKind` of the adopted or linked payment. A
+  reference typed `<source>.order` binds that source's order. `ExternalOrigins::exporting()` takes a list of
+  `OriginAllocation` for a payment applied to several invoices (new table
+  `afina_finance_external_origin_allocations`), `exportedTo()` tells an export to a connection, and every
+  `ExternalOrigins` call does nothing before its migration.
 - Added: [detached external references](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
   the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns
