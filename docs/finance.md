@@ -468,10 +468,41 @@ DB::transaction(function () use ($redemption, $order) {
   `giftcard`.
 - The sCommerce ledger consumer writes the row as provider `<source>-<environment>` (e.g. `giftcard-live`) with the
   reference as `providerRef`. A source that already wrote that row in its own transaction gets no second row.
-- Refunds back to a source are not recorded through Finance: `PaymentRefunder` refuses internal payments, and the
-  source refunds through its own package.
+- `PaymentRefunder` refuses internal payments: no provider takes the money back. The source returns the money itself
+  and records it with `InternalPayments::refund()`, in the same transaction (see below).
 - A source whose money is already in the order source's own ledger passes `shopRecorded: true`: the capture then does
   not wait for the lock of the next section. Only for a row the shop wrote itself before the capture.
+
+### Refunds of internal payments
+
+Money of an internal capture that went back to its source, or that the source took back, is recorded as a refund
+inside the transaction that returns it, e.g. the card reload:
+
+```php
+DB::transaction(function () use ($reload, $redemption) {
+    // ... reload the card ...
+    app(InternalPayments::class)->refund(new InternalRefund(
+        source: 'giftcard',
+        reference: $reload->uuid,               // the source's id of this refund
+        captureReference: $redemption->uuid,    // the reference the capture was recorded with
+        money: new Money(1000, 'EUR'),          // minor units, at most what the capture still holds
+        reason: 'card reloaded',                // optional, at most 255 bytes; consumers see it
+    ));
+});
+```
+
+- The refund is a confirmed `afina_refunds` row, a journal `refund` row whose parent is the capture, `refunded_minor`
+  raised on the payment and a `PaymentRefunded`, all in the caller's transaction. The same rules as for a capture
+  apply to the transaction and the outbox connection.
+- The event has the shape of a gateway refund: `provider` is the source id, `provider_ref` the refund reference,
+  `parent_fact_id` and `parent_provider_ref` name the capture, `refund_id` is the `afina_refunds` row, and the envelope
+  has no `connection_id`. The sCommerce ledger consumer writes a `refund` row against the capture row, as for a gateway
+  refund.
+- One refund per source and reference. A repeat with the same arguments returns the first refund (`duplicate`); a
+  repeat with another capture, amount or currency throws. A refund in parts is allowed; more than the capture still
+  holds, counting refunds that are still on their way, is refused.
+- The [external money ledger](external-money.md#later-changes) uses it to take a payment the accounting service
+  reversed out of Finance.
 
 ### Money of an order on its way
 

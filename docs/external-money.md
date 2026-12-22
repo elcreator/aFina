@@ -163,11 +163,30 @@ Each change is an event linked to the one before it, with the amount after it an
 
 - A **credit or write-off** stops counting when it is withdrawn, counts again when it is applied again, and follows a
   new amount.
-- An adopted **payment** is never rewritten here: Finance keeps the capture. A reversal, a deallocation or another
-  amount opens `EXTERNAL_MONEY_CASH_REVERSED`, `EXTERNAL_MONEY_CASH_DEALLOCATED` or `EXTERNAL_MONEY_CASH_CHANGED`. The
-  accountant records the refund or correction where it belongs and the decision *Settled by the accountant* closes it. A
-  payment that comes back on its invoice counts again; back at another amount than Finance captured, it opens
-  `EXTERNAL_MONEY_CASH_CHANGED`.
+- An adopted **payment** is not rewritten by the report itself: Finance keeps the capture. A reversal, a deallocation or
+  another amount opens `EXTERNAL_MONEY_CASH_REVERSED`, `EXTERNAL_MONEY_CASH_DEALLOCATED` or
+  `EXTERNAL_MONEY_CASH_CHANGED`. A payment that comes back on its invoice counts again; back at another amount than
+  Finance captured, it opens `EXTERNAL_MONEY_CASH_CHANGED`.
+
+A person closes such a review with one of these decisions:
+
+| Decision | When it is offered | What it does |
+|---|---|---|
+| *Take it out of Finance* (`take_out`) | `EXTERNAL_MONEY_CASH_REVERSED` and `_DEALLOCATED`, when the payment is a capture of the movement's source and Finance still holds some of it | refunds what Finance still holds of the capture (at most what was adopted) through [`InternalPayments::refund()`](finance.md#refunds-of-internal-payments), once |
+| *Settled by the accountant* (`settled`) | every `EXTERNAL_MONEY_CASH_*` review | closes the review; Finance keeps the payment as recorded |
+
+*Take it out of Finance* needs the `afina_capture` permission and a confirmation; the reason is optional and stays with
+the movement's events (event `taken_out`), as do the actor and the time. The refund is one `PaymentRefunded` with the
+source as provider, no connection, the capture as parent and the reason `external_money_reversed` or
+`external_money_deallocated`, so the sCommerce ledger and connectors map it like a gateway refund. Afterwards
+`cashMinor` no longer has the money and `cashWithdrawnMinor` no longer counts it, so `openMinor` is what the order still
+owes. The movement then counts for no order: a second withdrawal opens nothing, a decision on the old review is refused,
+and when the service applies the money to an invoice again, it is classified as new money with a capture of its own.
+The refunded capture is never counted again. A payment linked to a receipt of the shop (*Same as the recorded payment*)
+is not offered for take-out: it is refunded as a shop receipt.
+
+Two people deciding the same review at once wait for each other on the order's money; the second decision is refused
+because the review has closed or changed.
 
 ## What an order has received
 
@@ -206,7 +225,8 @@ Money received, credit applied and written off are never added into one paid fig
   packages for Zoho Books and Fakturoid report them; Dolibarr and efaktura.sk do not yet.
 - The correcting document of a credit note is recorded with the [corrections](legal-documents.md#corrections); here only
   its effect on what the order owes is counted.
-- A reversed or changed payment is not taken out of Finance: an internal payment source has no refund fact yet. The
-  position shows it as withdrawn, and a person settles it.
+- A payment whose amount changed (`EXTERNAL_MONEY_CASH_CHANGED`) is not corrected in Finance: a person settles it.
+- A payment linked to a receipt of the shop that the service reversed is only settled here; refunding a shop receipt is
+  another workflow.
 - The manager has no form yet to report a movement with evidence for a service no package reads; a package or a tool
   calls `observe()` with the evidence basis.

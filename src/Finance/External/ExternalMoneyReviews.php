@@ -121,7 +121,7 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             $details['candidate.' . ($i + 1) . '.open'] = $left === null ? null : (new Money($left, $candidate->currency))->toDecimalString() . ' ' . $candidate->currency;
         }
 
-        $actions = array_map(fn (string $action) => $this->action($action, $candidates), ExternalMoneyLedger::actionsOf($code, $candidates !== []));
+        $actions = array_map(fn (string $action) => $this->action($action, $candidates), $this->ledger->actionsFor($row));
 
         return new ReviewItem(
             "{$row->id}.{$row->revision}",
@@ -141,6 +141,11 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
     private function action(string $action, array $candidates): ReviewAction
     {
         $label = 'aFina::global.review_external_money_' . $action;
+
+        // Taking a payment out of Finance refunds its capture: the capture permission and a confirmation.
+        if ($action === ExternalMoneyLedger::TAKE_OUT) {
+            return new ReviewAction($action, $label, $label . '_confirm', true, [], 'afina_capture');
+        }
 
         if ($action !== ExternalMoneyLedger::ADOPT) {
             return new ReviewAction($action, $label, $label . '_confirm');
