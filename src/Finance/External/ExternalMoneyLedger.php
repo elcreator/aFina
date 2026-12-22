@@ -542,14 +542,17 @@ final class ExternalMoneyLedger
         return $this->result(AdoptionResult::OWN_EXPORT, $this->reload($row));
     }
 
-    /** Whether aFina's references bind the invoice the movement was applied to to this order. */
+    /**
+     * Whether aFina's live references bind the invoice the movement was applied to to this order. The shared lock makes
+     * a detach running meanwhile wait for this transaction: it lands after an adoption, which stays, or before the read.
+     */
     private function bound(AdoptionTarget $target, ExternalMovement $movement): bool
     {
         if ($target->binding === null || $target->binding->connectionId !== $movement->connectionId || $target->binding->environment !== $movement->environment) {
             return false;
         }
 
-        foreach ($this->references->reverse($target->binding) as $reference) {
+        foreach ($this->references->reverse($target->binding, true) as $reference) {
             $local = $reference->local;
 
             if ($local->localId === $target->order->localId && $local->localType === $target->order->localType

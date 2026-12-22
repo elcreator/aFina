@@ -1451,7 +1451,7 @@ final class Operations
 
     /**
      * What external services hold for the orders of these payments (an ERP order id, for
-     * example): identity columns only, never the binding's metadata.
+     * example): live bindings, identity columns only, never the binding's metadata.
      *
      * @param list<object> $payments
      * @return array<string, list<array<string, string>>> by `type:id` of the order
@@ -1469,7 +1469,7 @@ final class Operations
         $out = [];
 
         foreach ($orders as $type => $ids) {
-            foreach ($this->db()->table('afina_external_refs')->where('local_type', $type)->whereIn('local_id', array_values(array_unique($ids)))
+            foreach ($this->db()->table('afina_external_refs')->where('detached_key', '')->where('local_type', $type)->whereIn('local_id', array_values(array_unique($ids)))
                 ->orderBy('provider')->orderBy('entity_type')->limit(200)
                 ->get(['provider', 'connection_id', 'environment', 'entity_type', 'local_type', 'local_id', 'external_id', 'role']) as $r) {
                 $out[$r->local_type . ':' . $r->local_id][] = [

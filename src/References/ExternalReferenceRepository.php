@@ -14,23 +14,32 @@ use Illuminate\Support\Str;
  * Storage for `afina_external_refs`.
  *
  * A complete local binding (scope, entity type, local identity, role) holds exactly
- * one remote id, and attaching never replaces it. Several local bindings may point
+ * one live remote id, and attaching never replaces it. Several local bindings may point
  * at one remote id (verified aliases), so reverse lookup returns all of them.
+ *
+ * detach() ends a binding: the row stays, with its time and reason, for history and
+ * subject exports, but find(), reverse(), reverseMany() and page() no longer return it.
+ * existsForConnection() still counts it.
  */
 final class ExternalReferenceRepository
 {
     private const TABLE = 'afina_external_refs';
 
+    /** Most rows page() returns at once. */
+    public const PAGE_LIMIT = 500;
+
+    /** The live binding, or null. */
     public function find(ReferenceQuery $query): ?ExternalReference
     {
-        $row = $this->localScope($query)->first();
+        $row = $this->localScope($query)->where('detached_key', '')->first();
 
         return $row ? $this->hydrate($row) : null;
     }
 
     /**
-     * Idempotent for the same remote id; a different remote id on an existing
-     * binding is a conflict that needs explicit resolution.
+     * Idempotent for the same remote id; a different remote id on a live binding is a
+     * conflict that needs explicit resolution. A detached binding attached to the same
+     * remote id again is revived (one row); to another remote id it is a new row.
      */
     public function attach(ReferenceBinding $binding): ExternalReference
     {
@@ -49,7 +58,7 @@ final class ExternalReferenceRepository
             throw new ReferenceException('The subject was erased; the binding is refused.');
         }
 
-        $existing = $this->find($local);
+        $existing = $this->find($local) ?? $this->revive($binding);
 
         if ($existing === null) {
             $id = (string) Str::uuid();
@@ -99,13 +108,80 @@ final class ExternalReferenceRepository
     }
 
     /**
-     * Every local binding that points at the remote entity, oldest first.
+     * Ends the live binding: the row is kept with the time and $reasonCode (at most 64
+     * characters). Idempotent: an already detached binding answers its latest stored row
+     * unchanged, an unknown one null.
+     */
+    public function detach(ReferenceQuery $binding, string $reasonCode): ?ExternalReference
+    {
+        if (trim($reasonCode) === '' || mb_strlen($reasonCode) > 64) {
+            throw new ReferenceException('A detach needs a reason code of at most 64 characters.');
+        }
+
+        $live = $this->find($binding);
+
+        if ($live !== null) {
+            // Only the live row: a concurrent detach that won keeps its own time and reason.
+            $this->db()->table(self::TABLE)->where('id', $live->id)->where('detached_key', '')->update([
+                'detached_key' => $live->id,
+                'detached_at' => Carbon::now()->format('Y-m-d H:i:s.v'),
+                'detach_reason' => $reasonCode,
+                'revision' => $live->revision + 1,
+                'updated_at' => Carbon::now(),
+            ]);
+
+            $row = $this->db()->table(self::TABLE)->where('id', $live->id)->first();
+
+            return $row ? $this->hydrate($row) : null;
+        }
+
+        $row = $this->localScope($binding)->where('detached_key', '<>', '')
+            ->orderByDesc('detached_at')->orderByDesc('id')->first();
+
+        return $row ? $this->hydrate($row) : null;
+    }
+
+    /**
+     * Every row of the local binding, the live one and the detached ones, newest first.
      *
      * @return list<ExternalReference>
      */
-    public function reverse(ExternalIdentity $identity): array
+    public function history(ReferenceQuery $binding): array
+    {
+        return $this->localScope($binding)->orderByDesc('created_at')->orderByDesc('id')->get()
+            ->map(fn ($row) => $this->hydrate($row))->all();
+    }
+
+    /**
+     * The live references of one scope, any source, local type and role, in a stable order by
+     * id: pass the last id of a page as $afterId for the next one. At most PAGE_LIMIT a page.
+     *
+     * @return list<ExternalReference>
+     */
+    public function page(string $provider, string $entityType, string $connectionId = '', string $environment = '', string $afterId = '', int $limit = self::PAGE_LIMIT): array
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('connection_id', $connectionId)
+            ->where('environment', $environment)
+            ->where('entity_type', $entityType)
+            ->where('provider', $provider)
+            ->where('detached_key', '')
+            ->when($afterId !== '', static fn ($q) => $q->where('id', '>', $afterId))
+            ->orderBy('id')
+            ->limit(max(1, min(self::PAGE_LIMIT, $limit)))
+            ->get()->map(fn ($row) => $this->hydrate($row))->all();
+    }
+
+    /**
+     * Every live local binding that points at the remote entity, oldest first. $lock takes a
+     * shared lock on them, so a detach running meanwhile waits for the caller's transaction.
+     *
+     * @return list<ExternalReference>
+     */
+    public function reverse(ExternalIdentity $identity, bool $lock = false): array
     {
         $query = $this->db()->table(self::TABLE)
+            ->where('detached_key', '')
             ->where('provider', $identity->provider)
             ->where('connection_id', $identity->connectionId)
             ->where('environment', $identity->environment)
@@ -116,11 +192,15 @@ final class ExternalReferenceRepository
             $query->where('role', $identity->role);
         }
 
+        if ($lock) {
+            $query->sharedLock();
+        }
+
         return $query->orderBy('created_at')->orderBy('id')->get()->map(fn ($row) => $this->hydrate($row))->all();
     }
 
     /**
-     * reverse() for many remote ids of one scope at once: every local binding that points at one of them, oldest
+     * reverse() for many remote ids of one scope at once: every live local binding that points at one of them, oldest
      * first. A null role matches every role.
      *
      * @param list<string> $externalIds
@@ -136,6 +216,7 @@ final class ExternalReferenceRepository
                 ->where('connection_id', $connectionId)
                 ->where('environment', $environment)
                 ->where('entity_type', $entityType)
+                ->where('detached_key', '')
                 ->whereIn('external_id', $chunk);
 
             if ($role !== null) {
@@ -152,13 +233,39 @@ final class ExternalReferenceRepository
         return array_map(fn (object $row) => $this->hydrate($row), $found);
     }
 
-    /** Whether any binding belongs to the connection, such as before deleting it; optionally of one provider only. */
+    /** Whether any binding, detached ones too, belongs to the connection, such as before deleting it; optionally of one provider only. */
     public function existsForConnection(string $connectionId, ?string $provider = null): bool
     {
         return $this->db()->table(self::TABLE)
             ->where('connection_id', $connectionId)
             ->when($provider !== null, static fn ($q) => $q->where('provider', $provider))
             ->exists();
+    }
+
+    /** The detached row of the binding with the same remote id made live again, or null when there is none. */
+    private function revive(ReferenceBinding $binding): ?ExternalReference
+    {
+        $row = $this->localScope($binding->local)->where('detached_key', '<>', '')->where('external_id', $binding->externalId)
+            ->orderByDesc('detached_at')->orderByDesc('id')->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        try {
+            // The metadata check in attach() then applies to the revived row as to any live one.
+            $this->db()->table(self::TABLE)->where('id', $row->id)->where('detached_key', '<>', '')->update([
+                'detached_key' => '',
+                'detached_at' => null,
+                'detach_reason' => null,
+                'revision' => (int) $row->revision + 1,
+                'updated_at' => Carbon::now(),
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            // A concurrent attach made another row live first: judge that one.
+        }
+
+        return $this->find($binding->local);
     }
 
     private function localScope(ReferenceQuery $q): \Illuminate\Database\Query\Builder
@@ -191,6 +298,8 @@ final class ExternalReferenceRepository
             $row->external_id,
             $row->metadata === null ? null : json_decode($row->metadata, true, 512, JSON_THROW_ON_ERROR),
             (int) $row->revision,
+            $row->detached_at === null ? null : Carbon::parse($row->detached_at)->format('Y-m-d H:i:s.v'),
+            $row->detach_reason === null ? null : (string) $row->detach_reason,
         );
     }
 

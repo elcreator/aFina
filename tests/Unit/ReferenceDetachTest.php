@@ -1,0 +1,203 @@
+<?php
+
+use Elcreator\aFina\References\ExternalIdentity;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFina\References\ReferenceQuery;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+
+beforeEach(function () {
+    $this->app = afinaBoot();
+    $this->refs = new ExternalReferenceRepository();
+    Carbon::setTestNow('2026-12-06 10:00:00.250');
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+function afinaDetachRef(string $order = 'A', string $connection = 'conn-1', string $environment = 'live'): ReferenceQuery
+{
+    return new ReferenceQuery('dolibarr', 'invoice', 'order', $order, $connection, $environment, 'shop');
+}
+
+function afinaDetachMigration(): object
+{
+    return require afinaPath('database/migrations/2027_01_09_000009_add_afina_external_refs_detach.php');
+}
+
+it('keeps a detached binding with its time and reason, and no lookup returns it any more', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['via' => 'export']));
+    Carbon::setTestNow('2026-12-07 08:30:00.125');
+    $detached = $this->refs->detach(afinaDetachRef(), 'unlinked_in_service');
+    $invoice = new ExternalIdentity('dolibarr', 'invoice', '7', 'conn-1', 'live');
+
+    expect($live->isLive())->toBeTrue()
+        ->and($detached->id)->toBe($live->id)
+        ->and($detached->isLive())->toBeFalse()
+        ->and($detached->detachedAt)->toBe('2026-12-07 08:30:00.125')
+        ->and($detached->detachReason)->toBe('unlinked_in_service')
+        ->and($detached->revision)->toBe($live->revision + 1)
+        ->and($detached->externalId)->toBe('7')
+        ->and($detached->metadata)->toBe(['via' => 'export'])
+        ->and($this->refs->find(afinaDetachRef()))->toBeNull()
+        ->and($this->refs->reverse($invoice))->toBe([])
+        ->and($this->refs->reverse($invoice, true))->toBe([])
+        ->and($this->refs->reverseMany('dolibarr', 'invoice', ['7'], 'conn-1', 'live'))->toBe([])
+        ->and($this->refs->page('dolibarr', 'invoice', 'conn-1', 'live'))->toBe([])
+        ->and($this->refs->existsForConnection('conn-1'))->toBeTrue()
+        ->and(array_map(static fn ($r) => [$r->id, $r->isLive()], $this->refs->history(afinaDetachRef())))->toBe([[$live->id, false]])
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+});
+
+it('detaches idempotently: a repeat answers the stored row unchanged, an unknown binding null', function () {
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $first = $this->refs->detach(afinaDetachRef(), 'unlinked');
+    Carbon::setTestNow('2026-12-08 09:00:00');
+    $again = $this->refs->detach(afinaDetachRef(), 'another_reason');
+
+    expect($again)->toEqual($first)
+        ->and($again->detachReason)->toBe('unlinked')
+        ->and($this->refs->detach(afinaDetachRef('B'), 'unlinked'))->toBeNull()
+        ->and($this->refs->detach(afinaDetachRef('A', 'conn-2'), 'unlinked'))->toBeNull()
+        ->and($this->refs->detach(afinaDetachRef('A', 'conn-1', 'test'), 'unlinked'))->toBeNull();
+});
+
+it('takes a reason code of up to 64 characters and refuses an empty or longer one', function () {
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+
+    expect(fn () => $this->refs->detach(afinaDetachRef(), ' '))->toThrow(ReferenceException::class)
+        ->and(fn () => $this->refs->detach(afinaDetachRef(), str_repeat('r', 65)))->toThrow(ReferenceException::class)
+        ->and($this->refs->find(afinaDetachRef()))->not->toBeNull()
+        ->and($this->refs->detach(afinaDetachRef(), str_repeat('r', 64))->detachReason)->toBe(str_repeat('r', 64));
+});
+
+it('revives a detached binding attached to the same remote id again, in one row', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['link' => 'linked']));
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    $revived = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $again = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+
+    expect($revived->id)->toBe($live->id)
+        ->and($revived->isLive())->toBeTrue()
+        ->and($revived->detachReason)->toBeNull()
+        ->and($revived->metadata)->toBe(['link' => 'linked'])
+        ->and($revived->revision)->toBe($live->revision + 2)
+        ->and($again)->toEqual($revived)
+        ->and($this->refs->reverse(new ExternalIdentity('dolibarr', 'invoice', '7', 'conn-1', 'live')))->toHaveCount(1)
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+
+    // New metadata on a revival is revised like on any live binding.
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    expect($this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['link' => 'relinked']))->metadata)->toBe(['link' => 'relinked']);
+});
+
+it('binds a detached binding to another remote id in a new row, and never changes the remote id of a live one', function () {
+    $first = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    $second = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '8'));
+
+    expect($second->id)->not->toBe($first->id)
+        ->and($this->refs->find(afinaDetachRef())->externalId)->toBe('8')
+        ->and(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')))->toThrow(ReferenceException::class, 'resolve explicitly')
+        ->and(array_map(static fn ($r) => [$r->externalId, $r->isLive()], $this->refs->history(afinaDetachRef())))->toBe([['8', true], ['7', false]]);
+
+    // Back to the first remote id: its own row comes back, the second stays in history.
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    $back = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+
+    expect($back->id)->toBe($first->id)
+        ->and(DB::table('afina_external_refs')->count())->toBe(2)
+        ->and($this->refs->find(afinaDetachRef())->externalId)->toBe('7')
+        ->and($this->refs->reverse(new ExternalIdentity('dolibarr', 'invoice', '8', 'conn-1', 'live')))->toBe([]);
+});
+
+it('refuses to bind an erased subject again after a detach', function () {
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef('42'), 'cus_JANA'));
+    $this->refs->detach(afinaDetachRef('42'), 'unlinked');
+    (new Elcreator\aFina\Privacy\Erasures())->remember((string) Str::uuid(), ['cus_JANA']);
+
+    expect(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef('42'), 'cus_JANA')))->toThrow(ReferenceException::class, 'erased')
+        ->and($this->refs->find(afinaDetachRef('42')))->toBeNull();
+});
+
+it('pages through the live references of one scope by id, every one once', function () {
+    $now = Carbon::now();
+    $row = static fn (string $local, string $connection = 'conn-1', string $environment = 'live', string $entity = 'invoice', string $provider = 'dolibarr', string $detached = '') => [
+        'id' => $id = (string) Str::uuid(), 'provider' => $provider, 'connection_id' => $connection, 'environment' => $environment, 'source' => 'shop',
+        'entity_type' => $entity, 'local_type' => 'order', 'local_id' => $local, 'external_id' => 'inv-' . $local, 'role' => '', 'metadata' => null,
+        'revision' => 1, 'created_at' => $now, 'updated_at' => $now, 'detached_key' => $detached === '' ? '' : $id, 'detached_at' => $detached === '' ? null : $now,
+        'detach_reason' => $detached === '' ? null : $detached,
+    ];
+    $rows = array_map(static fn (int $i) => $row((string) $i), range(1, 1200));
+    $rows[] = $row('9001', connection: 'conn-2');
+    $rows[] = $row('9002', environment: 'test');
+    $rows[] = $row('9003', entity: 'order');
+    $rows[] = $row('9004', provider: 'zoho');
+    $rows[] = $row('9005', detached: 'unlinked');
+
+    foreach (array_chunk($rows, 100) as $chunk) {
+        DB::table('afina_external_refs')->insert($chunk);
+    }
+
+    $pages = [];
+    $after = '';
+
+    do {
+        $page = $this->refs->page('dolibarr', 'invoice', 'conn-1', 'live', $after);
+        $pages[] = $page;
+        $after = $page === [] ? $after : end($page)->id;
+    } while ($page !== []);
+
+    $seen = array_map(static fn ($r) => $r->id, array_merge(...$pages));
+    $expected = DB::table('afina_external_refs')->where('connection_id', 'conn-1')->where('environment', 'live')->where('entity_type', 'invoice')
+        ->where('provider', 'dolibarr')->where('detached_key', '')->orderBy('id')->pluck('id')->all();
+
+    expect(array_map('count', $pages))->toBe([500, 500, 200, 0])
+        ->and($seen)->toBe($expected)
+        ->and(count(array_unique($seen)))->toBe(1200)
+        ->and($this->refs->page('dolibarr', 'invoice', 'conn-1', 'live', '', 2000))->toHaveCount(500)
+        ->and($this->refs->page('dolibarr', 'invoice', 'conn-1', 'live', '', 0))->toHaveCount(1)
+        ->and($this->refs->page('dolibarr', 'invoice', 'conn-1', 'live', $expected[1198], 10))->toHaveCount(1)
+        ->and($this->refs->page('dolibarr', 'invoice', 'conn-2', 'live')[0]->local->localId)->toBe('9001');
+});
+
+it('adds the detach columns with existing rows live, repeats, and rolls back only without detached rows', function () {
+    $migration = afinaDetachMigration();
+    $migration->down();
+    $migration->down();
+
+    expect(Schema::hasColumn('afina_external_refs', 'detached_key'))->toBeFalse()
+        ->and(Schema::hasIndex('afina_external_refs', 'afina_external_refs_local_unique'))->toBeTrue();
+
+    $now = Carbon::now();
+    DB::table('afina_external_refs')->insert(['id' => (string) Str::uuid(), 'provider' => 'dolibarr', 'connection_id' => 'conn-1', 'environment' => 'live',
+        'source' => 'shop', 'entity_type' => 'invoice', 'local_type' => 'order', 'local_id' => 'A', 'external_id' => '7', 'role' => '', 'revision' => 1,
+        'created_at' => $now, 'updated_at' => $now]);
+
+    $migration->up();
+    $migration->up();
+
+    expect($this->refs->find(afinaDetachRef())?->isLive())->toBeTrue()
+        ->and(Schema::hasIndex('afina_external_refs', 'afina_external_refs_binding_unique'))->toBeTrue()
+        ->and(Schema::hasIndex('afina_external_refs', 'afina_external_refs_local_unique'))->toBeFalse()
+        ->and(Schema::hasIndex('afina_external_refs', 'afina_external_refs_page'))->toBeTrue();
+
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'Detached external references exist')
+        ->and(Schema::hasColumn('afina_external_refs', 'detached_key'))->toBeTrue();
+});
+
+it('allows one live row per binding next to detached ones at the database', function () {
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '8'));
+    $live = (array) DB::table('afina_external_refs')->where('detached_key', '')->first();
+
+    expect(fn () => DB::table('afina_external_refs')->insert(['id' => (string) Str::uuid(), 'external_id' => '9'] + $live))
+        ->toThrow(Illuminate\Database\UniqueConstraintViolationException::class);
+});
