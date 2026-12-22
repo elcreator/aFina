@@ -97,7 +97,7 @@ it('approves only the draft the reviewer saw, and only once', function () {
     expect(($this->refusal)(fn () => $this->profiles->approve($ref, str_repeat('0', 64), ($this->owner)(), 'manager:1')))->toBe(ProfileException::STALE)
         // An accountant approves with their own account only.
         ->and(($this->refusal)(fn () => $this->profiles->approve($ref, $hash, new ProfileApprover(ProfileApprover::ACCOUNTANT, 'J. N.', '2026-12-21', 7), 'manager:1')))->toBe(ProfileException::INVALID)
-        ->and(($this->refusal)(fn () => $this->profiles->approve($ref, $hash, ($this->owner)('2026-12-22'), 'manager:1')))->toBe(ProfileException::INVALID);
+        ->and(($this->refusal)(fn () => $this->profiles->approve($ref, $hash, ($this->owner)('2026-12-22'), 'manager:1')))->toBe(ProfileException::INVALID) ;
 
     $this->profiles->approve($ref, $hash, new ProfileApprover(ProfileApprover::ACCOUNTANT, 'J. N.', '2026-12-21', 7), 'manager:7');
 
@@ -275,7 +275,7 @@ it('keeps account ids within the same account and refuses a clone to another ser
         ->and(array_column($draft['items'], 'values'))->toContain(['' => 'S23']);
 
     DB::table('afina_connections')->where('id', $this->other->id())->update(['provider' => 'otherbooks']);
-    expect(($this->refusal)(fn () => $this->profiles->clone($source, $this->other->id(), 'manager:1')))->toBe(ProfileException::INVALID);
+    expect(($this->refusal)(fn () => $this->profiles->clone($source, $this->other->id(), 'manager:1')))->toBe(ProfileException::INVALID) ;
 });
 
 it('restores an older approved configuration only through an approved draft of it', function () {
@@ -337,7 +337,7 @@ it('masks a filled value whose place lies under a secret name', function () {
 
 it('refuses an approval recorded by the owner without saying where it is written down', function () {
     foreach ([null, '', '   '] as $evidence) {
-        expect(($this->refusal)(fn () => new ProfileApprover(ProfileApprover::OWNER, 'Jana Novakova', '2026-12-20', null, $evidence)))->toBe(ProfileException::INVALID);
+        expect(($this->refusal)(fn () => new ProfileApprover(ProfileApprover::OWNER, 'Jana Novakova', '2026-12-20', null, $evidence)))->toBe(ProfileException::INVALID) ;
     }
 
     expect((new ProfileApprover(ProfileApprover::ACCOUNTANT, 'J. N.', '2026-12-20', 7))->evidence)->toBeNull();
@@ -426,7 +426,7 @@ it('fills a draft with a value for each reviewed place, in any order, and nothin
     $ref = $this->profiles->draft($this->live->id(), 'Modes', [['key' => ($this->erp)($this->live), 'places' => ['/notes', '/mode']]], [], 'manager:1');
     $target = ($this->erp)($this->live)->hash;
 
-    expect(($this->refusal)(fn () => $this->profiles->fill($ref, $target, ['/mode' => 'orders'], 'manager:1')))->toBe(ProfileException::INVALID);
+    expect(($this->refusal)(fn () => $this->profiles->fill($ref, $target, ['/mode' => 'orders'], 'manager:1')))->toBe(ProfileException::INVALID) ;
 
     $this->profiles->fill($ref, $target, ['/notes' => 'Checked', '/mode' => 'orders'], 'manager:1');
 
@@ -442,7 +442,7 @@ it('leaves the organization the source account was connected to out of a clone, 
 
     $sources = new Elcreator\aFina\Connections\ConnectionSources();
     $this->app->instance(Elcreator\aFina\Connections\ConnectionSources::class, $sources);
-    expect(($this->refusal)(fn () => $this->profiles->clone($source, $this->other->id(), 'manager:1')))->toBe(ProfileException::INVALID);
+    expect(($this->refusal)(fn () => $this->profiles->clone($source, $this->other->id(), 'manager:1')))->toBe(ProfileException::INVALID) ;
 
     $sources->add(new class extends Elcreator\aFina\Connections\AbstractConnectionSource {
         public function schemas(): array
@@ -550,4 +550,28 @@ it('checks the approvals of a setting before answering its coverage, without wai
 
     expect($this->profiles->coverage($tax))->toBe([])
         ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1);
+});
+
+it('counts a change of another reviewed setting against the approval from the change, not from when it was found', function () {
+    ($this->approved)();
+    $tax = ($this->tax)($this->live);
+
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    ($this->setConfig)($this->live, ['mode' => 'orders']);
+    Carbon::setTestNow('2026-12-23 10:00:00');
+    $this->profiles->check();
+
+    expect($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-22 09:00:00 UTC')))->toHaveCount(1)
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-22 12:00:00 UTC')))->toBe([])
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-23 12:00:00 UTC')))->toBe([]);
+});
+
+it('refuses a setting of another environment even when it carries the connection id', function () {
+    // A test-environment mapping of a connection that is live now.
+    $moved = afinaFakeConnection('initech', 'test');
+    $stale = ($this->tax)($moved);
+    afinaDecide([new SettingProposal($stale, 'T23')]);
+    DB::table('afina_connections')->where('id', $moved->id())->update(['environment' => 'live']);
+
+    expect(($this->refusal)(fn () => $this->profiles->draft($moved->id(), 'Tax', [['key' => $stale]], [], 'manager:1')))->toBe(ProfileException::INVALID);
 });
