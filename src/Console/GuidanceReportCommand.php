@@ -8,6 +8,7 @@ use Elcreator\aFina\Guidance\GuidanceRecord;
 use Elcreator\aFina\Guidance\GuidanceReport;
 use Elcreator\aFina\Guidance\LinkProbe;
 use Elcreator\aFina\Support\Label;
+use Elcreator\aFina\aFinaServiceProvider;
 use Illuminate\Console\Command;
 use Illuminate\Translation\Translator;
 
@@ -84,7 +85,7 @@ class GuidanceReportCommand extends Command
 
     /**
      * The fingerprint of each ref a translation was made from, kept beside its texts under `_revisions` in the same file
-     * as the record's title: `'_revisions' => ['afina.sk_vat_payer.invoice_date@1' => '0123456789abcdef']`.
+     * as the record's title (a plain-text title: `aFina::guidance_revisions`): `'_revisions' => ['afina.sk_vat_payer.invoice_date@1' => '0123456789abcdef']`.
      *
      * @return array<string, string>
      */
@@ -104,8 +105,13 @@ class GuidanceReportCommand extends Command
         return $out;
     }
 
+    /** The language file of the title; for a plain-text title, the file `guidance_revisions` of aFina. */
     private function file(GuidanceRecord $r): string
     {
-        return str_contains($r->title, '::') ? (string) preg_replace('/\.[^.]*$/', '', $r->title) : '';
+        if (Label::keyShaped($r->title) && preg_match('/^(.+)\.[^.]+$/D', $r->title, $m) === 1) {
+            return $m[1];
+        }
+
+        return aFinaServiceProvider::NAME . '::guidance_revisions';
     }
 }

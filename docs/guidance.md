@@ -190,7 +190,8 @@ version was edited or is gone) and `legal_basis` (a source differs from `docs/le
 A translation records the revision it was made from beside its texts, in the same language file as the title of the
 version: `'_revisions' => ['afina.sk_vat_payer.invoice_date@1' => '0123456789abcdef']`, with the value of
 `GuidanceCheck::fingerprint($record, $english)` at the time. The report calls a translation lagging when the value differs
-from today's.
+from today's. A version with a plain-text title, which has no language file, keeps its revisions in `aFina::guidance_revisions` (a title
+like `group.key` without a namespace, in `group`).
 
 In your test suite, `GuidanceCheck` finds texts without English wording, sources that differ from
 `docs/legal-basis.md`, and released versions that were changed or removed. It opens no address:
