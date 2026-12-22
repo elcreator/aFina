@@ -586,7 +586,7 @@ final class ModuleController
         $ui = $this->ui($request, 'scommerce', []);
 
         try {
-            $recorded = $this->operations()->orderReceipt(self::pick($in, ['order', 'amount', 'method', 'note', 'nonce']));
+            $recorded = $this->operations()->orderReceipt(self::pick($in, ['order', 'amount', 'method', 'note', 'nonce', 'paid_on', 'reference']));
         } catch (AdminFailure $e) {
             return new JsonResponse(['success' => false, 'message' => $e->getMessage()], $e->status, ['Cache-Control' => 'no-store']);
         }
