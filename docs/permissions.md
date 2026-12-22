@@ -6,7 +6,8 @@ The migrations register the manager permissions `afina_view`, `afina_manage`, `a
 documents without them. It also shows the personal values of a [difference to the accounting system](reconciliation.md#who-sees-and-decides-what)
 on request. A review action may need a permission of its own besides manage. Refund and capture are not part of manage and are not assigned to any role by default.
 `afina_advice_answer` is for the manager account of an accountant: it reads and answers only the
-[questions shared with that account](setup-checks.md#asking-an-accountant) and grants nothing else of aFina. No role gets
+[questions shared with that account](setup-checks.md#asking-an-accountant), reads and approves the
+[settings profiles](setting-profiles.md#who-may-do-what) that name that account as reviewer, and grants nothing else of aFina. No role gets
 it by default, and managing aFina does not include it. The screen where the accountant answers is not there yet. A refund from the sCommerce order screen needs both sCommerce's
 `scommerce_payment_refund` and `afina_refund`.
 

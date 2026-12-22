@@ -2,10 +2,12 @@
 
 namespace Elcreator\aFina\Console;
 
+use Elcreator\aFina\Profiles\SettingProfiles;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingHistory;
 use Illuminate\Console\Command;
+use Illuminate\Container\Container;
 
 /**
  * Applies the planned changes of settings whose business date has come, and records settings that were changed past
@@ -30,6 +32,19 @@ class SettingsActivateCommand extends Command
         // Reading connections needs the key; Overview and health report a missing one.
         if (Crypt::isConfigured()) {
             $changes->observe();
+
+            // What changed since an approval; a failure here must not hold up the settings themselves.
+            try {
+                $app = Container::getInstance();
+                $flagged = ($app->bound(SettingProfiles::class) ? $app->make(SettingProfiles::class) : new SettingProfiles($app))->check();
+            } catch (\Throwable $e) {
+                $flagged = 0;
+                $this->warn('[afina:settings:activate] approved settings profiles were not checked: ' . (new \ReflectionClass($e))->getShortName() . '.');
+            }
+
+            if ($flagged > 0) {
+                $this->warn(sprintf('[afina:settings:activate] %d new findings on approved settings profiles.', $flagged));
+            }
         }
 
         $this->info(sprintf('[afina:settings:activate] applied %d, waiting for review %d.', count($report['applied']), count($report['review'])));

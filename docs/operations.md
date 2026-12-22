@@ -115,7 +115,7 @@ aFina adds these commands to the CMS scheduler, each every minute without overla
 | `afina:finance:recover` | with Finance | resolves refunds whose outcome is unknown or pending, looks up pending payments, runs owed captures and finds refunds no notification reported |
 | `afina:setup:check --due` | always | checks the accounting setup after a setting changed, and every `setup.every_minutes` minutes (see [Setup checks](setup-checks.md)) |
 | `afina:documents:issuers` | always | checks the rules for who issues invoices and decides waiting orders again after a change (see [One invoicing service per order](document-issuers.md)) |
-| `afina:settings:activate` | always | applies planned changes of settings that are due and records settings changed outside aFina (see [Versions of accounting settings](settings-history.md)) |
+| `afina:settings:activate` | always | applies planned changes of settings that are due, records settings changed outside aFina (see [Versions of accounting settings](settings-history.md)) and what changed since each [approved settings profile](setting-profiles.md) |
 | `afina:webhooks:purge-bodies` | always, hourly | drops stored connector webhook bodies older than `webhooks.body_retention_hours` |
 
 Run by hand, for those who keep guidance: `php artisan afina:guidance:report` lists guidance that is overdue, withdrawn or

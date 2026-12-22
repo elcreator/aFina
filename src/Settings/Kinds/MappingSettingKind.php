@@ -123,7 +123,8 @@ final class MappingSettingKind implements SettingKind
         return [];
     }
 
-    private static function query(SettingKey $key): MappingQuery
+    /** The mapping a key names. */
+    public static function query(SettingKey $key): MappingQuery
     {
         $parts = json_decode($key->id, true);
 

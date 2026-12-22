@@ -37,6 +37,11 @@ adviser, follow no data subject and are shown only to those who manage aFina, an
 or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
 customers or orders.
 
+[Approved settings profiles](setting-profiles.md) (`afina_setting_profile_versions`) hold the name of the approver and the
+evidence the owner recorded. They are about the owner's adviser, follow no data subject and are shown only on the manager
+pages, never to agents; anything that looks like a secret is masked. The values are settings with secrets masked, never
+credentials, customers or orders.
+
 Reviewing the rows:
 
 - `afina:subject:review --local=customer:42 --location=webhook_receipts [--after=<next>] [--limit=200]` pages through
