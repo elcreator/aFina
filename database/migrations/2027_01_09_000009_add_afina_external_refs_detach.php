@@ -23,7 +23,7 @@ return new class extends Migration {
         }
 
         foreach ([
-            'detached_key' => static fn (Blueprint $t) => $t->char('detached_key', 36)->default(''),
+            'detached_key' => static fn (Blueprint $t) => $t->string('detached_key', 36)->default(''),
             'detached_at' => static fn (Blueprint $t) => $t->timestamp('detached_at', 3)->nullable(),
             'detach_reason' => static fn (Blueprint $t) => $t->string('detach_reason', 64)->nullable(),
         ] as $column => $add) {
