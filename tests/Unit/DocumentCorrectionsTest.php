@@ -887,21 +887,21 @@ it('counts an earlier credit kept for the customer or offset elsewhere, but not 
         ->and($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 2380, 'EUR'))->amountMinor)->toBe(2380);
 });
 
-it('counts an external refund also recorded against the payment once, and one the payment does not show not at all', function () {
-    // Paid in full; 1230 credited and returned by bank transfer, which the payment records as refunded too.
+it('does not tell the open amount when an external refund and another payment refund cannot be told apart', function () {
     $first = $this->ledger->record(($this->credit)('ef-cn-1', 1000, 230));
-    afinaCorrectionRefund($this->payment, 1230);
     $this->ledger->settle($first->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 1230, 'EUR', evidence: 'statement 2027-01'));
-    $second = $this->ledger->record(($this->credit)('ef-cn-2', 1000, 230));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 3000, 690));
+    afinaCorrectionPaid($this, 11000);
+    $original = DB::table('afina_documents')->where('uuid', $this->invoice)->first();
 
-    // 12300, less 11070 paid net of the refund, less the 1230 refunded for the credit: nothing.
-    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1, 'EUR'))))->toBe('exceeds_open');
+    // 12300 less 11000 paid: 1300 open while no payment refund is shown.
+    expect((new CorrectionQueries())->openMinor(DB::connection(), $original))->toBe(1300);
 
-    // Another refund of the payment, of no correction, does reopen the invoice.
+    // A refund of 500 shown by the payment may be the transfer or another one: the totals cannot say.
     afinaCorrectionRefund($this->payment, 500);
 
-    expect($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 500, 'EUR'))->amountMinor)->toBe(500)
-        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice . '#2', 1, 'EUR'))))->toBe('exceeds_open');
+    expect((new CorrectionQueries())->openMinor(DB::connection(), $original))->toBeNull()
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1, 'EUR'))))->toBe('open_unknown');
 });
 
 it('leaves an external refund the payment does not show out of the open amount twice', function () {

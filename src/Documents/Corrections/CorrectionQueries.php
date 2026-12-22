@@ -190,7 +190,8 @@ final class CorrectionQueries
      * net of refunds, less refunds that settled its corrections (that money is no longer paid for it, yet its credit
      * lowered the total), less credits kept for the customer or offset against another document, less credits applied
      * to it before. Below zero when it was paid after a credit was applied.
-     * Null when that cannot be told: no total or currency, or a related payment in another currency or of unknown status.
+     * Null when that cannot be told: no total or currency, a related payment in another currency or of unknown status,
+     * or an external refund told while the payments show refunds beyond those settled through aFina.
      * A withdrawn correction's settlements no longer count: its credit is gone, `withdrawn_settled` asks a person about them.
      *
      * @internal for the ledger
@@ -237,9 +238,9 @@ final class CorrectionQueries
             }
         }
 
-        // An external refund also recorded against a payment is in its refunded amount already, which reopened the total;
-        // what the totals show beyond the refunds settled through aFina is taken to be that money, never more than was told.
-        return $open - min($external, max(0, $refundedInTotals - $viaAfina));
+        // An external refund carries no id of a payment refund, so a refund the totals show beyond those settled through aFina
+        // may be it or another one: the open amount is then not known, rather than guessed from the totals.
+        return $external > 0 && $refundedInTotals > $viaAfina ? null : $open;
     }
 
     private static function appliedMinor(CorrectionRecord $r): int
