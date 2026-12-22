@@ -207,3 +207,63 @@ it('allows one live row per binding next to detached ones at the database', func
     expect(fn () => DB::table('afina_external_refs')->insert(['id' => (string) Str::uuid(), 'external_id' => '9'] + $live))
         ->toThrow(Illuminate\Database\UniqueConstraintViolationException::class);
 });
+
+it('does not end a binding that another worker detached and revived between the read and the update', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $raced = false;
+
+    // The first read of the live row is followed by a detach and a revive from another worker.
+    DB::listen(function ($query) use (&$raced, $live) {
+        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" = ?')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->where('id', $live->id)->update(['revision' => $live->revision + 2]);
+    });
+
+    $answered = $this->refs->detach(afinaDetachRef(), 'unlinked');
+
+    expect($raced)->toBeTrue()
+        ->and($answered->isLive())->toBeTrue()
+        ->and($answered->revision)->toBe($live->revision + 2)
+        ->and($this->refs->find(afinaDetachRef())?->id)->toBe($live->id);
+});
+
+it('revives inside a savepoint so a unique violation cannot abort an enclosing transaction', function () {
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    $levels = [];
+    DB::listen(function ($query) use (&$levels) {
+        if (str_starts_with(strtolower($query->sql), 'update')) {
+            $levels[] = DB::transactionLevel();
+        }
+    });
+
+    DB::transaction(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')));
+
+    // Level 2 is a savepoint inside the caller's transaction.
+    expect($levels)->toBe([2])
+        ->and($this->refs->find(afinaDetachRef())?->isLive())->toBeTrue();
+});
+
+it('does not lower the revision of a row that was revived and detached again before the revival', function () {
+    $live = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+    $this->refs->detach(afinaDetachRef(), 'unlinked');
+    $raced = false;
+
+    // After the revival reads the detached row, another worker revives and detaches it again.
+    DB::listen(function ($query) use (&$raced, $live) {
+        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" <> ?')) {
+            return;
+        }
+
+        $raced = true;
+        DB::table('afina_external_refs')->where('id', $live->id)->update(['revision' => $live->revision + 4]);
+    });
+
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+
+    expect($raced)->toBeTrue()
+        ->and((int) DB::table('afina_external_refs')->where('id', $live->id)->value('revision'))->toBe($live->revision + 4);
+});

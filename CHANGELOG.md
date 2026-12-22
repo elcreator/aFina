@@ -11,7 +11,9 @@
   `detachedAt`, `detachReason` and `isLive()`; `reverse()` takes an optional shared lock, which the
   [money ledger](docs/external-money.md#bindings) uses so a detach waits for an adoption in flight. A migration adds
   `detached_key`, `detached_at` and `detach_reason` to `afina_external_refs` (existing rows stay live) and widens the
-  unique index of a binding by `detached_key`. The payments list in the manager shows live bindings only.
+  unique index of a binding by `detached_key`. The payments list in the manager shows live bindings only. A detach applies only to the live version it read
+  (a detach and revive by another worker in between leaves the new binding alone), and a revival runs in a savepoint
+  so a unique violation cannot abort an enclosing PostgreSQL transaction.
 - Added: [who decided what](docs/decision-evidence.md). Acknowledging the notice, an owner decision (decided, pending,
   referred to an accountant, tax adviser or tax lawyer, or an answer turned down), advice the owner entered, the
   accountant's own answer, a confirmation (an accepted answer, a profile approved in aFina or recorded by the owner, a
