@@ -159,10 +159,12 @@ final class SettingProfiles
                 }
 
                 foreach ($values as $place => $value) {
-                    $shown = SettingRedactor::redact($value);
-                    $item['values'][$place] = $shown->value;
-                    $item['hidden'] = array_values(array_unique([...array_filter($item['hidden'], fn (string $h) => !self::under($h, (string) $place)),
-                        ...array_map(static fn (string $h) => $place . $h, $shown->hidden)]));
+                    $place = (string) $place;
+                    // Redacted at its own place, so a secret name on the way to it counts and a place hidden before stays hidden.
+                    $shown = SettingRedactor::redact(SettingRedactor::with(null, $place, $value), [], $item['hidden']);
+                    $above = array_filter($shown->hidden, static fn (string $h) => $h !== $place && self::under($place, $h)) !== [];
+                    $item['values'][$place] = $above ? SecretMask::MASK : (SettingRedactor::at($shown->value, $place)[0] ?? null);
+                    $item['hidden'] = array_values(array_unique([...$item['hidden'], ...($above ? [$place] : $shown->hidden)]));
                 }
 
                 $item['left_out'] = null;
