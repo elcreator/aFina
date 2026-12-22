@@ -93,6 +93,22 @@ the review was shown (the order was paid meanwhile), *Count it* is refused once 
 also when the kind of review stays the same or the money now fits exactly. A recheck that finds the binding
 adopts the movement by itself and closes the review.
 
+## Bindings
+
+The binding of condition 3 is an [external reference](integration/accounting-erp.md#external-references) of the
+invoice to the order, attached by the package that exported the order or found the invoice. Only a live binding
+counts. When the service unlinks the invoice from the order, the package calls
+`ExternalReferenceRepository::detach()`:
+
+- a movement adopted before stays adopted; reported again it is unchanged;
+- a movement still in review is classified again on its next report, so one that lost its only binding becomes
+  *unmatched*, with a new revision of the review;
+- new money on that invoice goes to review as *unmatched*.
+
+Attaching the invoice to the order again binds it again, in the same row. The ledger reads the binding with a shared
+lock inside the transaction that adopts, so a detach running at the same time waits: it lands either before the
+read, and the money goes to review, or after the adoption, which stays.
+
 ## Later changes
 
 The service can change money after it was adopted. A package reports a removed or voided record, or an allocation taken

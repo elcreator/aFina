@@ -182,8 +182,9 @@ constructor; they return read-only objects and change nothing.
 | Your deliveries by status, event type, source, entity or error text | `DeliveryQueries::list(DeliveryFilter, $limit, $offset)` |
 | Whether your consumer is paused | `DeliveryQueries::pause($consumerId)`: a `ConsumerPauseState` |
 | A fact recorded earlier | `Facts\FactQueries::find(...)` or `findByAlias(...)`: a `StoredFact` or null |
-| The local side of many remote ids | `References\ExternalReferenceRepository::reverseMany(...)` |
-| Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)` |
+| The local side of many remote ids | `References\ExternalReferenceRepository::reverseMany(...)`: live bindings only |
+| The live references of one scope, page by page | `ExternalReferenceRepository::page($provider, $entityType, $connectionId, $environment, $afterId)`: by id, at most 500 a page. See [External references](accounting-erp.md#external-references) |
+| Whether a connection holds external references | `ExternalReferenceRepository::existsForConnection($connectionId)`: detached ones too |
 | The payments of an order (Finance) | `Finance\Payments\PaymentQueries::forOrder($orderId, $environment)`, optionally with `commerceSource`, `orderLocalType` and `offset` for paging: none without Finance. `PaymentRecord::$pendingStage` tells a pending payment the customer has finished (`processing`) from one only opened (`awaiting_customer`) |
 | The money of an order that was submitted or captured but is not in the shop's ledger yet (Finance) | `PaymentQueries::onItsWay(new OrderIdentity(...))`, inside the transaction that takes other money for the order: a `MoneyOnItsWay`. See [Money of an order on its way](../finance.md#money-of-an-order-on-its-way) |
 | The refunds of a payment (Finance) | `Finance\Refunds\RefundQueries::forPayment($paymentUuid)`: `RefundRecord`s oldest first, whatever their status; none without Finance |

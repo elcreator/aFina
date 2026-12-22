@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: [detached external references](docs/integration/accounting-erp.md#external-references).
+  `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
+  the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns
+  every row of a binding, and subject export and erasure cover detached rows. Attaching the same remote id again
+  revives the row; another remote id after a detach is a new row. `page()` lists the live references of one scope by
+  id, at most 500 a page, so packages need not walk id ranges with `reverseMany()`. `ExternalReference` has
+  `detachedAt`, `detachReason` and `isLive()`; `reverse()` takes an optional shared lock, which the
+  [money ledger](docs/external-money.md#bindings) uses so a detach waits for an adoption in flight. A migration adds
+  `detached_key`, `detached_at` and `detach_reason` to `afina_external_refs` (existing rows stay live) and widens the
+  unique index of a binding by `detached_key`. The payments list in the manager shows live bindings only.
 - Added: [who decided what](docs/decision-evidence.md). Acknowledging the notice, an owner decision (decided, pending,
   referred to an accountant, tax adviser or tax lawyer, or an answer turned down), advice the owner entered, the
   accountant's own answer, a confirmation (an accepted answer, a profile approved in aFina or recorded by the owner, a
