@@ -51,8 +51,8 @@ $preview = $evidence->previewDecision($connectionId, 'connection:fakeerp.mode', 
 $id = $evidence->decide($connectionId, 'connection:fakeerp.mode', DecisionEvidence::DECIDED, $preview['hash'], 'manager:1', 'invoices', reason: 'We invoice every order');
 ```
 
-- **Stale.** When the choice, the reason, the setting, the question or the newest record of the question changed since
-  the preview, the record is refused (`stale`): preview again.
+- **Stale.** When the choice, the reason, the setting, the question, the connection's account or environment, or the
+  newest record of the question changed since the preview, the record is refused (`stale`): preview again.
 - **Twice.** The same preview confirmed again is refused (`duplicate`) with the record that stands. Of two people
   confirming different decisions of a question at the same moment, the second is refused as `stale`.
 - **One decision at a time.** While a decision of a question stands, a new one says whether it `amends` or `replaces`
@@ -104,7 +104,8 @@ An accountant's account (`afina_advice_answer`) reads none of it; their answers 
 History, trace and export are by connection id: the records of a connection that was deleted or moved to another account
 stay readable, flagged `scope_changed`. Leave the connection out for the acknowledgments of the whole site. A record of
 another connection is not found, and nothing new (a withdrawal, an amendment) is recorded on a record whose connection is
-now another business.
+now another business. Its decisions and acknowledgments do not stand for the new business, which decides and acknowledges
+afresh.
 
 ## Keeping it
 
