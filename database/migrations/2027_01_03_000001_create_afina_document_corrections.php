@@ -27,7 +27,7 @@ return new class extends Migration {
                 $table->string('direction', 16); // credit|debit|reclassification
                 $table->char('currency', 3);
                 $table->bigInteger('net_minor'); // signed: below zero lowers what is owed
-                $table->string('status', 16); // pending|issued|abandoned
+                $table->string('status', 16); // pending|issued|abandoned|withdrawn
                 $table->string('route', 16); // api|external
                 $table->string('blocked_code', 64)->nullable(); // why the issuer cannot issue it through the API
                 $table->date('issued_on')->nullable(); // legal issue date

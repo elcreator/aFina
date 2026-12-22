@@ -16,6 +16,12 @@ use Illuminate\Contracts\Container\Container;
  */
 final class QuestionnaireAdmin
 {
+    /** English of the lang/en texts below, used when no translation is loaded. */
+    private const UNDO_REVERT = 'Undoing puts the values from before the acceptance back as a new version in the settings history. The accepted version stays in the history.';
+    private const UNDO_CANCEL = 'The value is planned and not applied yet: undoing cancels the planned change, and nothing is applied.';
+    private const UNDO_RECORD = 'The change is taken back already: undoing only records that the answer is undone.';
+    private const NOT_REVERSAL = 'Recorded that you disagree. This is not a reversal: no setting changed and the answer stays accepted. To take the value back, undo the answer.';
+
     public function __construct(private Container $app, private Access $access, private ?WriteGate $gate = null)
     {
     }
@@ -112,6 +118,42 @@ final class QuestionnaireAdmin
         return ['rejected' => true];
     }
 
+    /**
+     * What undoing an accepted answer would do, with the token to undo it, and what it does in words. A later edit of
+     * the setting is shown and blocks the undo.
+     */
+    public function undoPreview(array $a): array
+    {
+        $this->manage(false);
+        $plan = $this->guard(fn (Questionnaires $q) => $q->undoPreview((int) ($a['answer'] ?? 0)));
+        $notice = match (true) {
+            $plan['blocked'] !== null => $this->t('questionnaire_undo_edited_later', $plan['blocked'], ['which' => $plan['later']['change'] === null ? 'outside aFina' : 'by change ' . $plan['later']['change']]),
+            $plan['mode'] === Questionnaires::UNDO_CANCEL => $this->t('questionnaire_undo_cancel', self::UNDO_CANCEL),
+            $plan['mode'] === Questionnaires::UNDO_RECORD => $this->t('questionnaire_undo_record', self::UNDO_RECORD),
+            default => $this->t('questionnaire_undo_revert', self::UNDO_REVERT),
+        };
+
+        return ['mode' => $plan['mode'], 'change' => $plan['change'], 'status' => $plan['status'], 'token' => $plan['token'], 'preview' => $plan['preview']?->toArray(),
+            'later' => $plan['later'], 'blocked' => $plan['blocked'] !== null, 'revert' => $plan['revert'], 'notice' => $notice];
+    }
+
+    /** @param array<string, mixed> $a answer, token (of undoPreview), reason */
+    public function undo(array $a): array
+    {
+        $this->manage(true);
+
+        return $this->guard(fn (Questionnaires $q) => $q->undo((int) ($a['answer'] ?? 0), self::text($a, 'token', 200), $this->access->actorId(), self::text($a, 'reason', 500)));
+    }
+
+    /** @param array<string, mixed> $a answer, reason. A flag that changes no setting and is no reversal; the notice says so. */
+    public function disagree(array $a): array
+    {
+        $this->manage(true);
+
+        return $this->guard(fn (Questionnaires $q) => $q->disagree((int) ($a['answer'] ?? 0), $this->access->actorId(), self::text($a, 'reason', 500)))
+            + ['notice' => $this->t('questionnaire_disagree_not_reversal', self::NOT_REVERSAL)];
+    }
+
     /** The request as its recipient reads it. */
     public function open(array $a): array
     {
@@ -152,17 +194,35 @@ final class QuestionnaireAdmin
         try {
             return $call($this->app->bound(Questionnaires::class) ? $this->app->make(Questionnaires::class) : new Questionnaires($this->app));
         } catch (QuestionnaireException $e) {
+            $message = $e->key === null ? $e->getMessage() : $this->t($e->key, $e->getMessage(), $e->params);
+            // When accepting again is possible, for the screen to show in the manager's time zone.
+            $retry = isset($e->params['until']) ? ['retry_at' => (string) $e->params['until']] : [];
+
             throw match ($e->reason) {
-                QuestionnaireException::NOT_FOUND => AdminFailure::notFound($e->getMessage()),
-                QuestionnaireException::CLOSED => AdminFailure::refused($e->getMessage(), 410),
-                QuestionnaireException::STALE, QuestionnaireException::OUTDATED => AdminFailure::conflict($e->getMessage(), ['questionnaire_error' => $e->reason]),
-                default => AdminFailure::invalid('questionnaire', $e->getMessage()),
+                QuestionnaireException::NOT_FOUND => AdminFailure::notFound($message),
+                QuestionnaireException::CLOSED => AdminFailure::refused($message, 410),
+                QuestionnaireException::STALE, QuestionnaireException::OUTDATED, QuestionnaireException::EDITED_LATER => AdminFailure::conflict($message, ['questionnaire_error' => $e->reason]),
+                default => new AdminFailure('invalid', $message, 422, ['errors' => ['questionnaire' => [$message]]] + $retry),
             };
         } catch (SettingException $e) {
             $message = SecretMask::redact($e->getMessage(), 500);
 
             throw $e->reason === SettingException::STALE ? AdminFailure::conflict($message, ['setting_error' => $e->reason]) : new AdminFailure('refused', $message, 409, ['setting_error' => $e->reason]);
         }
+    }
+
+    /**
+     * A lang/en text of aFina, or the English given when none is loaded.
+     *
+     * @param array<string, scalar> $replace
+     */
+    private function t(string $key, string $english, array $replace = []): string
+    {
+        $translator = $this->app->bound('translator') ? $this->app->make('translator') : null;
+        $full = 'aFina::global.' . $key;
+        $found = $translator?->get($full, $replace);
+
+        return is_string($found) && $found !== $full ? $found : $english;
     }
 
     /** @return list<string> */
