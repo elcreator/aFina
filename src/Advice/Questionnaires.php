@@ -14,8 +14,10 @@ use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
 use Elcreator\aFina\Settings\SettingChange;
 use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingException;
+use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Settings\SettingPreview;
 use Elcreator\aFina\Settings\SettingProposal;
+use Elcreator\aFina\Setup\SetupException;
 use Elcreator\aFina\Setup\SetupRole;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
@@ -59,6 +61,13 @@ final class Questionnaires
     /** Accepted, and the value is stored for the planned date: the setting has not changed yet. */
     public const PLANNED = 'planned';
     public const REJECTED = 'rejected';
+    /** Accepted, and the change it made was taken back by an undo: reverted, or cancelled while it was planned. */
+    public const UNDONE = 'undone';
+    /** How an undo takes the change back: a new version with the earlier value, or cancelling the plan. */
+    public const UNDO_REVERT = 'revert';
+    public const UNDO_CANCEL = 'cancel';
+    /** The change is taken back already (reverted elsewhere, cancelled, or by an undo that stopped): only the record is left. */
+    public const UNDO_RECORD = 'record';
 
     /** The longest a request stays open. */
     public const MAX_DAYS = 90;
@@ -69,6 +78,8 @@ final class Questionnaires
     private const RELEASE = 'accept_failed';
     /** After this, a claim is taken for one whose acceptance stopped half way, and can be finished or reviewed anew. */
     private const CLAIM_SECONDS = 600;
+    /** A manager's flag that they disagree with an accepted answer. It changes no setting and reverses nothing. */
+    private const DISAGREED = 'disagreed';
     private const MAX_VALUE_BYTES = 4000;
 
     public function __construct(private Container $app, private ?string $connection = null)
@@ -240,7 +251,10 @@ final class Questionnaires
         }
     }
 
-    /** Ends the access of the recipient at once. Answers received before stay for review. */
+    /**
+     * Ends the access of the recipient at once. Answers received before stay for review; questions nobody answered no
+     * longer wait for this accountant.
+     */
     public function revoke(string $id, string $actor, string $reason): void
     {
         $row = $this->row($id);
@@ -254,6 +268,50 @@ final class Questionnaires
             $db->table(self::TABLE)->where('id', $row->id)->update(['state' => self::REVOKED, 'updated_at' => Carbon::now()->utc()]);
             $this->event($db, (int) $row->id, null, 'revoked', (int) $row->revision, $actor, $reason);
         });
+
+        $this->closeAsked($row, $actor, 'The request to the accountant was revoked.');
+    }
+
+    /**
+     * Records that shared requests ran past their last day, once per revision, and lets their unanswered questions stop
+     * waiting for the accountant. Expiry itself is read from the date: this only moves the advice records. Safe to run
+     * twice at once.
+     *
+     * @return int how many requests it closed now
+     */
+    public function closeExpired(string $actor = 'console'): int
+    {
+        if (!$this->installed()) {
+            return 0;
+        }
+
+        $closed = 0;
+
+        $open = $this->db()->table(self::TABLE)->where('state', self::SHARED)->where('expires_at', '<', Carbon::now()->utc())
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from(self::EVENTS)->whereColumn(self::EVENTS . '.questionnaire_id', self::TABLE . '.id')
+                ->whereNull(self::EVENTS . '.answer_id')->where(self::EVENTS . '.event', self::EXPIRED)->whereColumn(self::EVENTS . '.revision', self::TABLE . '.revision'));
+
+        foreach ($open->orderBy('id')->limit(200)->get([self::TABLE . '.*']) as $row) {
+            $now = $this->db()->transaction(function (DbConnection $db) use ($row, $actor) {
+                $current = $this->locked($db, (int) $row->id);
+
+                if ($this->state($current) !== self::EXPIRED || $db->table(self::EVENTS)->where('questionnaire_id', $row->id)->whereNull('answer_id')->where('event', self::EXPIRED)
+                    ->where('revision', $current->revision)->exists()) {
+                    return null;
+                }
+
+                $this->event($db, (int) $row->id, null, self::EXPIRED, (int) $current->revision, $actor);
+
+                return $current;
+            });
+
+            if ($now !== null) {
+                $this->closeAsked($now, $actor, 'The request to the accountant expired.');
+                $closed++;
+            }
+        }
+
+        return $closed;
     }
 
     /**
@@ -371,8 +429,12 @@ final class Questionnaires
                 'evidence' => $answer->evidence === null ? null : (string) $answer->evidence,
                 'actor' => (string) $answer->actor,
                 'status' => $status,
-                'review' => $this->reviewOf((int) $answer->id),
+                'review' => $review = $this->reviewOf((int) $answer->id),
                 'hold' => $this->holdOf($row, $answer),
+                'undone' => $this->undoneOf((int) $answer->id),
+                'disagreed' => $this->hasEvent((int) $answer->id, self::DISAGREED),
+                // A change for the answer that landed after a review that applied nothing: it can be undone.
+                'late_change' => $review !== null && in_array($review['status'], [self::ACCEPTED, self::REJECTED], true) ? $this->changeOf($row, (int) $answer->id)?->id : null,
             ];
         }
 
@@ -485,7 +547,8 @@ final class Questionnaires
         [$row, $answer, $claim, $change] = $this->reviewable($answerId, $actor);
 
         if ($change !== null) {
-            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Accepting this answer changed the setting already, so it cannot be turned down here: accept it again to finish the review. Undoing the setting is a separate setting change.');
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Accepting this answer changed the setting already, so it cannot be turned down: accept it again to finish the review, which only records the existing acceptance and applies nothing new. Undoing the setting is a separate setting change: undo the answer once it is accepted.',
+                'questionnaire_reject_applied');
         }
 
         $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is turned down.');
@@ -497,6 +560,282 @@ final class Questionnaires
                 'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject, 'reason' => $reason, 'basis_id' => $basis,
                 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answer->id], DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':declined');
         });
+    }
+
+    /**
+     * What undoing an accepted answer would do, with the token that undo() takes. Writes nothing.
+     *
+     * - `revert`: the change is in force; the preview of {@see SettingChanges::revert()} gives the settings the values
+     *   they had before it, as a new version. When a setting was changed again since, `blocked` says so and `later`
+     *   names that change: there is no token then, because an undo never overwrites a later edit.
+     * - `cancel`: the change waits for its date or for a review; undoing cancels it and nothing is applied.
+     * - `record`: the change was taken back already (reverted elsewhere, cancelled, or by an undo that stopped half way);
+     *   undoing only records it.
+     *
+     * @return array{mode: string, change: int, status: string, token: ?string, preview: ?SettingPreview, proposals: list<SettingProposal>,
+     *         later: ?array{change: ?int, revision: ?int, actor: ?string, at: ?string}, blocked: ?string, revert: ?int}
+     * @throws QuestionnaireException INVALID when the answer changed no setting, is not reviewed yet or was undone already
+     */
+    public function undoPreview(int $answerId): array
+    {
+        if ($this->undoneOf($answerId) !== null) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'This answer was undone already.');
+        }
+
+        [$row, $answer, $change] = $this->undoable($answerId);
+        $plan = $this->undoPlan($row, $answer, $change);
+
+        return ['mode' => $plan['mode'], 'change' => $change->id, 'status' => $change->status, 'token' => $plan['token'], 'preview' => $plan['preview'],
+            'proposals' => $plan['proposals'], 'later' => $plan['later'], 'blocked' => $plan['later'] === null ? null : self::editedLater($plan['later'])->getMessage(),
+            'revert' => $plan['revert']?->id];
+    }
+
+    /**
+     * Takes back the setting change an accepted answer made, as previewed by undoPreview(): a change in force is
+     * reverted with `reverts`, a planned one is cancelled. Then the answer counts as undone, its advice record is
+     * withdrawn and the decision evidence withdraws the activation, all in one transaction. The same call again changes
+     * nothing; an undo that stopped after the setting changed is finished by calling it again.
+     *
+     * @return array{status: string, mode: string, change: int, revert: ?int, duplicate: bool}
+     * @throws QuestionnaireException EDITED_LATER, STALE, INVALID; SettingException from the settings history, nothing recorded then
+     */
+    public function undo(int $answerId, string $token, string $actor, string $reason): array
+    {
+        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is undone.');
+
+        if (($done = $this->undoneOf($answerId)) !== null) {
+            return $done + ['duplicate' => true];
+        }
+
+        [$row, $answer, $change] = $this->undoable($answerId);
+        $plan = $this->undoPlan($row, $answer, $change);
+        $revert = $plan['revert'];
+
+        if ($plan['later'] !== null) {
+            throw self::editedLater($plan['later']);
+        }
+
+        // Settings change outside transactions; what is left after a stop is found again by undoPlan().
+        if ($plan['mode'] === self::UNDO_CANCEL) {
+            if (!hash_equals((string) $plan['token'], $token)) {
+                throw new QuestionnaireException(QuestionnaireException::STALE, 'The planned change moved since the undo was previewed: preview it again.');
+            }
+
+            try {
+                $this->app->make(SettingChanges::class)->cancel($change->id, $actor, self::undoReason($row, $answerId) . $reason);
+            } catch (SettingException $e) {
+                throw $e->reason === SettingException::NOT_FOUND
+                    ? new QuestionnaireException(QuestionnaireException::STALE, 'The planned change was applied or closed meanwhile: preview the undo again.') : $e;
+            }
+        } elseif ($plan['mode'] === self::UNDO_REVERT) {
+            $revert = $this->app->make(SettingChanges::class)->apply($plan['proposals'], $token, $actor, self::undoReason($row, $answerId) . $reason, null, $change->id);
+        }
+
+        $how = $revert !== null ? self::UNDO_REVERT : self::UNDO_CANCEL;
+        $evidence = $this->evidence();
+        // Read before the withdrawal is appended: it is of the same kind.
+        $activation = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, DecisionEvidence::ACTIVATION);
+        $live = $this->liveConnection($row);
+        $setting = $live === null ? [] : $evidence->settingOf((string) $answer->subject, $live);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($row, $answer, $answerId, $change, $revert, $how, $actor, $reason, $evidence, $activation, $setting) {
+            $current = $this->locked($db, (int) $row->id);
+
+            if (($done = $this->undoneOf($answerId)) !== null) {
+                return $done + ['duplicate' => true];
+            }
+
+            $withdrawn = $this->withdrawAdvice($row, $answer, $actor, $reason);
+            $this->event($db, (int) $row->id, $answerId, self::UNDONE, (int) $current->revision, $actor, $reason,
+                ['change' => $change->id, 'revert' => $revert?->id, 'mode' => $how, 'advice' => $withdrawn ? 'withdrawn' : 'kept']);
+            $evidence->append($db, $this->scopeOf($row) + $setting + ['kind' => DecisionEvidence::ACTIVATION, 'outcome' => DecisionEvidence::WITHDRAWN,
+                'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject, 'reason' => $reason, 'change_id' => $revert?->id ?? $change->id,
+                'prior_id' => $activation, 'relation' => $activation === null ? null : DecisionEvidence::WITHDRAWS, 'source_type' => DecisionEvidence::SOURCE_ANSWER,
+                'source_id' => (string) $answer->id], DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':undone');
+
+            return ['status' => self::UNDONE, 'mode' => $how, 'change' => $change->id, 'revert' => $revert?->id, 'duplicate' => false];
+        });
+    }
+
+    /**
+     * Flags that a manager disagrees with an accepted answer, with the reason. It is no reversal: no setting, review or
+     * advice record changes and the answer stays accepted; undo() is what takes a value back.
+     *
+     * @return array{status: string, duplicate: bool}
+     */
+    public function disagree(int $answerId, string $actor, string $reason): array
+    {
+        [$row, $answer] = $this->answerOf($answerId);
+        $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why you disagree.');
+        $review = $this->reviewOf($answerId);
+
+        if ($review === null || !in_array($review['status'], [self::ACCEPTED, self::APPLIED, self::PLANNED], true)) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Only an accepted answer can be flagged as one you disagree with.');
+        }
+
+        $evidence = $this->evidence();
+        $basis = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, DecisionEvidence::CONFIRMATION);
+
+        return $this->db()->transaction(function (DbConnection $db) use ($row, $answer, $answerId, $actor, $reason, $evidence, $basis) {
+            $current = $this->locked($db, (int) $row->id);
+
+            if ($this->hasEvent($answerId, self::DISAGREED)) {
+                return ['status' => self::DISAGREED, 'duplicate' => true];
+            }
+
+            $this->event($db, (int) $row->id, $answerId, self::DISAGREED, (int) $current->revision, $actor, $reason);
+            // It relies on the acceptance and names no earlier record, so nothing reads as amended or withdrawn.
+            $evidence->append($db, $this->scopeOf($row) + ['kind' => DecisionEvidence::DECISION, 'outcome' => DecisionEvidence::DISAGREED, 'role' => DecisionEvidence::roleOf($actor),
+                'actor' => $actor, 'subject' => (string) $answer->subject, 'reason' => $reason, 'basis_id' => $basis, 'source_type' => DecisionEvidence::SOURCE_ANSWER,
+                'source_id' => (string) $answer->id], DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':disagreed');
+
+            return ['status' => self::DISAGREED, 'duplicate' => false];
+        });
+    }
+
+    /** @return array{0: object, 1: object, 2: SettingChange} the request, the answer and the change its acceptance made, read now */
+    private function undoable(int $answerId): array
+    {
+        [$row, $answer] = $this->answerOf($answerId);
+        $review = $this->reviewOf($answerId);
+
+        if ($review === null) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, $this->pendingClaim($answerId) !== null
+                ? 'This answer is still being accepted: accept it again to finish the review, then undo it.' : 'Only an accepted answer that changed a setting can be undone.');
+        }
+
+        // An acceptance records its change. One that landed after another review (a worker that outlived its hold) is
+        // found by its reason, so that it can be taken back too.
+        $id = $review['change'] ?? $this->changeOf($row, $answerId)?->id;
+        $change = $id === null ? null : $this->history()->change((int) $id);
+
+        if ($change === null) {
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Accepting this answer changed no setting, so there is nothing to undo. To record that you disagree with it, flag it instead.');
+        }
+
+        return [$row, $answer, $change];
+    }
+
+    /**
+     * @return array{mode: string, token: ?string, preview: ?SettingPreview, proposals: list<SettingProposal>, later: ?array, revert: ?SettingChange}
+     */
+    private function undoPlan(object $row, object $answer, SettingChange $change): array
+    {
+        $plan = ['token' => null, 'preview' => null, 'proposals' => [], 'later' => null, 'revert' => $this->revertOf($change->id)];
+
+        if ($plan['revert'] !== null || $change->status === SettingChange::CANCELLED) {
+            return ['mode' => self::UNDO_RECORD, 'token' => self::undoToken(self::UNDO_RECORD, $change)] + $plan;
+        }
+
+        if ($change->status !== SettingChange::APPLIED) {
+            return ['mode' => self::UNDO_CANCEL, 'token' => self::undoToken(self::UNDO_CANCEL, $change)] + $plan;
+        }
+
+        if (($later = $this->laterEdit($row, $answer, $change)) !== null) {
+            return ['mode' => self::UNDO_REVERT, 'later' => $later] + $plan;
+        }
+
+        $changes = $this->app->make(SettingChanges::class);
+        $proposals = $changes->revert($change->id);
+        $preview = $changes->preview($proposals);
+
+        return ['mode' => self::UNDO_REVERT, 'token' => $preview->token, 'preview' => $preview, 'proposals' => $proposals] + $plan;
+    }
+
+    /**
+     * A change of a setting the acceptance changed that came after it, recorded or seen in the value: reverting would
+     * overwrite it. Reverting restores a whole connection setting, so an edit of any of its fields counts.
+     *
+     * @return ?array{change: ?int, revision: ?int, actor: ?string, at: ?string}
+     */
+    private function laterEdit(object $row, object $answer, SettingChange $change): ?array
+    {
+        $history = $this->history();
+
+        foreach ($history->revisionsOf($change->id) as $revision) {
+            $latest = $history->latest($revision->key);
+
+            if ($latest !== null && $latest->changeId !== $change->id) {
+                return ['change' => $latest->changeId, 'revision' => $latest->revision, 'actor' => $history->change($latest->changeId)?->actor,
+                    'at' => $latest->inForceAt->format(DATE_ATOM)];
+            }
+        }
+
+        // Changed past aFina and not recorded yet.
+        $live = $this->liveConnection($row);
+        $id = SettingId::parse((string) $answer->subject);
+
+        if ($live !== null && $answer->proposed !== null && $id->kind === SettingId::CONNECTION
+            && json_encode(Arr::get($live->config(), $id->key)) !== json_encode(json_decode((string) $answer->proposed, true)['value'] ?? null)) {
+            return ['change' => null, 'revision' => null, 'actor' => null, 'at' => null];
+        }
+
+        return null;
+    }
+
+    /** @param array{change: ?int} $later */
+    private static function editedLater(array $later): QuestionnaireException
+    {
+        $which = $later['change'] === null ? 'outside aFina' : 'by change ' . $later['change'];
+
+        return new QuestionnaireException(QuestionnaireException::EDITED_LATER, "The setting was changed again after this acceptance ({$which}). Undoing would overwrite that edit, so nothing changes: the later value is kept. Change the setting itself in the settings history if needed, or flag that you disagree with the answer.",
+            'questionnaire_undo_edited_later', ['which' => $which]);
+    }
+
+    /** The change that took back a change, made by an undo or in the settings history. */
+    private function revertOf(int $changeId): ?SettingChange
+    {
+        $found = $this->db()->table('afina_setting_changes')->where('reverts_id', $changeId)->where('status', '!=', SettingChange::CANCELLED)->orderByDesc('id')->first();
+
+        return $found === null ? null : SettingChange::fromRow($found);
+    }
+
+    /**
+     * Withdraws the advice record of an acceptance that applied or planned the value, while it is still the newest
+     * statement about the decision: a later statement stands.
+     */
+    private function withdrawAdvice(object $row, object $answer, string $actor, string $reason): bool
+    {
+        $review = $this->reviewOf((int) $answer->id);
+        $notes = $this->app->make(AdviceNotes::class);
+        $last = $notes->history((string) $answer->subject, (string) $row->connection_id)[0] ?? null;
+
+        if ($review === null || !in_array($review['status'], [self::APPLIED, self::PLANNED], true) || $last === null || !in_array($last->state, ['owner_reported', 'confirmed'], true)
+            || (string) $last->on_date !== (string) $answer->answered_on || Carbon::parse((string) $last->created_at, 'UTC')->lt(Carbon::parse($review['at'], 'UTC'))) {
+            return false;
+        }
+
+        try {
+            return $notes->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::WITHDRAW, $actor, note: 'Undone: ' . $reason) !== null;
+        } catch (SetupException) {
+            return false;
+        }
+    }
+
+    /** @return ?array{status: string, mode: string, change: int, revert: ?int} */
+    private function undoneOf(int $answerId): ?array
+    {
+        $e = $this->installed() ? $this->db()->table(self::EVENTS)->where('answer_id', $answerId)->where('event', self::UNDONE)->orderBy('id')->first() : null;
+        $data = $e === null || $e->data === null ? [] : json_decode((string) $e->data, true);
+
+        return $e === null ? null : ['status' => self::UNDONE, 'mode' => (string) ($data['mode'] ?? ''), 'change' => (int) ($data['change'] ?? 0),
+            'revert' => isset($data['revert']) ? (int) $data['revert'] : null];
+    }
+
+    private static function undoToken(string $mode, SettingChange $change): string
+    {
+        return hash('sha256', $mode . ':' . $change->id . ':' . $change->status);
+    }
+
+    private static function undoReason(object $row, int $answerId): string
+    {
+        // Never the prefix of changeReason(): changeOf() would take the undo for the acceptance.
+        return 'Advice undo ' . $row->public_id . '#' . $answerId . ': ';
+    }
+
+    private function history(): SettingHistory
+    {
+        return $this->app->make(SettingHistory::class);
     }
 
     /** @return list<array<string, mixed>> the requests, the newest first, without their questions */
@@ -628,7 +967,7 @@ final class Questionnaires
             $until = Carbon::parse((string) $claim->created_at, 'UTC')->addSeconds(self::CLAIM_SECONDS);
 
             if ($until->isFuture()) {
-                throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: accept it again after ' . $until->utc()->format('H:i') . ' UTC, it then finishes that acceptance with the change already made.');
+                throw self::held($until, $this->changeOf($row, $answerId) !== null);
             }
 
             // The change moved the value the answer is checked against: what is left is recording the decision.
@@ -651,6 +990,18 @@ final class Questionnaires
         self::awaitingReview($status);
 
         return [$row, $answer, $claim, null];
+    }
+
+    /** Another acceptance holds the answer until $until: when accepting again is possible, and what it does then. */
+    private static function held(Carbon $until, bool $changed): QuestionnaireException
+    {
+        $time = $until->copy()->utc()->format('H:i');
+
+        return $changed
+            ? new QuestionnaireException(QuestionnaireException::INVALID, "Somebody is accepting this answer now, and the setting has changed already. Accept it again after {$time} UTC: that only finishes the existing acceptance with the change already made and applies nothing new.",
+                'questionnaire_held_changed', ['time' => $time, 'until' => $until->copy()->utc()->toIso8601String()])
+            : new QuestionnaireException(QuestionnaireException::INVALID, "Somebody is accepting this answer now, and the setting has not changed yet. Accept it again after {$time} UTC: if that acceptance changed the setting by then, accepting again only finishes it; otherwise it starts anew.",
+                'questionnaire_held', ['time' => $time, 'until' => $until->copy()->utc()->toIso8601String()]);
     }
 
     private function statusOf(object $row, int $answerId): ?string
@@ -728,7 +1079,7 @@ final class Questionnaires
         $pending = $this->pendingClaim($answerId);
 
         if ($pending !== null && $pending->id != $held?->id) {
-            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: read it again in a few minutes.');
+            throw self::held(Carbon::parse((string) $pending->created_at, 'UTC')->addSeconds(self::CLAIM_SECONDS), $this->changeOf($row, $answerId) !== null);
         }
 
         // An edit or a newer answer that landed since the answer was checked wins.
@@ -781,6 +1132,10 @@ final class Questionnaires
      */
     private function status(object $row, object $answer, array $items, ?Connection $connection, array $newest): string
     {
+        if ($this->hasEvent((int) $answer->id, self::UNDONE)) {
+            return self::UNDONE;
+        }
+
         if (($review = $this->reviewOf((int) $answer->id)) !== null) {
             return $review['status'];
         }
@@ -874,6 +1229,49 @@ final class Questionnaires
     private function locked(DbConnection $db, int $pk): object
     {
         return $db->table(self::TABLE)->where('id', $pk)->lockForUpdate()->first() ?? throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such request.');
+    }
+
+    /**
+     * Lets the questions of a closed request that nobody answered stop waiting for its accountant: their "asked" record
+     * is withdrawn while it is still the newest statement and no other open request asks them.
+     */
+    private function closeAsked(object $row, string $actor, string $why): void
+    {
+        if ($row->shared_at === null) {
+            return;
+        }
+
+        $notes = $this->app->make(AdviceNotes::class);
+        $answered = array_flip(array_map(static fn (object $a) => (string) $a->subject, $this->answerRows((int) $row->id)));
+        $shared = Carbon::parse((string) $row->shared_at, 'UTC');
+
+        foreach (json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR) as $item) {
+            $subject = (string) $item['subject'];
+            $last = isset($answered[$subject]) ? null : ($notes->history($subject, (string) $row->connection_id)[0] ?? null);
+
+            if ($last === null || $last->state !== 'awaiting_response' || (string) $last->adviser !== (string) $row->recipient_name
+                || Carbon::parse((string) $last->created_at, 'UTC')->lt($shared) || $this->askedElsewhere($row, $subject)) {
+                continue;
+            }
+
+            try {
+                $notes->record($subject, (string) $row->connection_id, AdviceNotes::WITHDRAW, $actor, note: $why);
+            } catch (SetupException) {
+                // Nothing left to withdraw.
+            }
+        }
+    }
+
+    /** Whether another request that is open now asks the same question of the same connection. */
+    private function askedElsewhere(object $row, string $subject): bool
+    {
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $row->connection_id)->where('id', '!=', $row->id)->where('state', self::SHARED)->get() as $other) {
+            if ($this->state($other) === self::SHARED && in_array($subject, array_column(json_decode((string) $other->items, true) ?: [], 'subject'), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function row(string $id): object
