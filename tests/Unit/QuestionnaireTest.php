@@ -858,3 +858,12 @@ it('closes the unanswered questions of an expired request once, from the periodi
         ->and(($this->board)($this->live->id()))->toBe([AFINA_Q_MODE => 'suggested', AFINA_Q_GIFT => 'suggested'])
         ->and(array_count_values(array_column($questionnaires->events($id), 'event'))['expired'])->toBe(1);
 });
+
+it('closes expired requests in the scheduled settings run', function () {
+    $id = ($this->shared)([AFINA_Q_GIFT], null, '2026-12-25');
+    Carbon::setTestNow('2026-12-26 00:00:00');
+    [$code] = afinaRunCommand(new \Elcreator\aFina\Console\SettingsActivateCommand(), [], afinaSettings(), afinaSettingHistory());
+
+    expect($code)->toBe(0)->and(array_column($this->app->make(Questionnaires::class)->events($id), 'event'))->toContain('expired')
+        ->and(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('suggested');
+});
