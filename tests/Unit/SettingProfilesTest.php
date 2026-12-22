@@ -334,6 +334,14 @@ it('masks a filled value whose place lies under a secret name', function () {
         ->and($item['hidden'])->toBe(['/credentials/key']);
 });
 
+it('refuses an approval recorded by the owner without saying where it is written down', function () {
+    foreach ([null, '', '   '] as $evidence) {
+        expect(($this->refusal)(fn () => new ProfileApprover(ProfileApprover::OWNER, 'Jana Novakova', '2026-12-20', null, $evidence)))->toBe(ProfileException::INVALID);
+    }
+
+    expect((new ProfileApprover(ProfileApprover::ACCOUNTANT, 'J. N.', '2026-12-20', 7))->evidence)->toBeNull();
+});
+
 it('lets only the accountant named as reviewer approve in aFina, and a manager record an approval given elsewhere', function () {
     $as = function (int $user, array $permissions, string $channel = Access::MANAGER): ProfileAdmin {
         afinaMcpAs($user, $permissions);
