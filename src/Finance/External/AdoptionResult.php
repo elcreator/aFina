@@ -21,11 +21,14 @@ final readonly class AdoptionResult
     public const CHANGED = 'changed';
     /** Nothing is known of this movement. */
     public const UNKNOWN = 'unknown';
+    /** ExternalMoneyLedger::adoptExisting() did not record it: see $code for why; nothing changed. */
+    public const REFUSED = 'refused';
 
     /**
      * @param string $movementId the uuid of aFina's row of the movement
      * @param string|null $code the open review's code, such as ExternalMoneyLedger::AMBIGUOUS
      * @param string|null $paymentId the Finance payment uuid of an adopted payment
+     * @param string|null $ledgerKind the ledger kind of that payment (InternalCapture::LEDGER_KINDS), also of one linked to; null without a payment
      */
     public function __construct(
         public string $status,
@@ -33,6 +36,7 @@ final readonly class AdoptionResult
         public string $state,
         public ?string $code = null,
         public ?string $paymentId = null,
+        public ?string $ledgerKind = null,
     ) {
     }
 }

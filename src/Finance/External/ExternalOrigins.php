@@ -41,6 +41,11 @@ final class ExternalOrigins
         OrderIdentity $order, Money $money): void
     {
         $this->check($organization, $localKind, $localRef, $remoteKind);
+
+        if (!$this->installed()) {
+            return;
+        }
+
         $now = Carbon::now();
         $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $order->source, 'order_local_type' => $order->localType,
             'order_local_id' => $order->localId, 'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'updated_at' => $now];
@@ -60,6 +65,10 @@ final class ExternalOrigins
             throw new FinanceException('An exported movement names the remote id the service gave it, 1 to 191 bytes.');
         }
 
+        if (!$this->installed()) {
+            return;
+        }
+
         $now = Carbon::now();
         $confirmed = ['state' => self::CONFIRMED, 'organization' => $organization, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => $now];
         $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
@@ -73,6 +82,10 @@ final class ExternalOrigins
     /** The service made nothing for this attempt (it refused, or a read showed it absent). */
     public function failed(string $environment, string $connectionId, string $localKind, string $localRef): void
     {
+        if (!$this->installed()) {
+            return;
+        }
+
         DB::table(self::TABLE)->where($this->local($environment, $connectionId, self::AFINA, $localKind, $localRef))->where('state', self::ATTEMPT)
             ->update(['state' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
@@ -124,6 +137,13 @@ final class ExternalOrigins
             ->where('connection_id', $connectionId)->exists();
     }
 
+    /** Whether aFina exported the payment to the connection, or tried to and the outcome is not known. */
+    public function exportedTo(string $connectionId, string $paymentId): bool
+    {
+        return $this->installed() && DB::table(self::TABLE)->where('origin', self::AFINA)->where('local_kind', 'payment')->where('local_ref', $paymentId)
+            ->where('connection_id', $connectionId)->where('state', '!=', self::FAILED)->exists();
+    }
+
     /** Whether the payment crossed to or from the connection already, either way. */
     public function crossed(string $connectionId, string $paymentId): bool
     {
@@ -134,6 +154,10 @@ final class ExternalOrigins
     /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
     public function adopted(string $environment, string $connectionId, string $organization, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
     {
+        if (!$this->installed()) {
+            return;
+        }
+
         $now = Carbon::now();
         DB::table(self::TABLE)->insertOrIgnore([
             'environment' => $environment, 'connection_id' => $connectionId, 'organization' => $organization, 'origin' => self::EXTERNAL, 'state' => self::CONFIRMED,
