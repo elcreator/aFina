@@ -952,7 +952,14 @@ final class ExternalMoneyLedger
     /** The movement's row, locked: inserted now, or the one another worker inserted first. */
     private function insertOrLock(ExternalMovement $movement): object
     {
-        return $this->insert($movement) ?? DB::table(self::TABLE)->where('identity_key', $movement->identityKey())->lockForUpdate()->first();
+        $row = $this->insert($movement) ?? DB::table(self::TABLE)->where('identity_key', $movement->identityKey())->lockForUpdate()->first();
+
+        // After a lost race the row is another worker's: the currency invariant holds for it too.
+        if ($row->currency !== $movement->money->currency) {
+            throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
+        }
+
+        return $row;
     }
 
     private function lock(string $key): ?object
@@ -1012,7 +1019,8 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
-        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->first(['id', 'seq']);
+        // A current read: a snapshot taken before the movement lock may miss an event a concurrent call appended meanwhile.
+        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['id', 'seq']);
         DB::table(self::EVENTS)->insert([
             'money_id' => $row->id,
             'seq' => $last === null ? 1 : (int) $last->seq + 1,

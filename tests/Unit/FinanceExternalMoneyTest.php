@@ -884,7 +884,7 @@ it('binds an invoice whose reference names the order type with the order\'s sour
         ->and(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-4']))->status)->toBe(AdoptionResult::ADOPTED);
 });
 
-it('does nothing with origins before their table exists', function () {
+it('exports nothing and refuses an adoption before the origins table exists', function () {
     DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::TABLE);
     $origins = app(ExternalOrigins::class);
     $order = new OrderIdentity('test', 'scommerce', '813');
@@ -892,11 +892,11 @@ it('does nothing with origins before their table exists', function () {
     $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
     $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-9');
     $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
-    $origins->adopted('test', AFINA_EXT_CONNECTION, 'org-1', 'local-pay-1', 'payment', 'pay-9', $order, new Money(10000, 'EUR'));
-    $adopted = afinaExtLedger()->observe(afinaExtMovement());
 
-    expect($adopted->status)->toBe(AdoptionResult::ADOPTED)
-        ->and($origins->mayExport(AFINA_EXT_CONNECTION, (string) $adopted->paymentId))->toBeTrue()
+    // An adoption is refused rather than made without its origin.
+    expect(fn () => $origins->adopted('test', AFINA_EXT_CONNECTION, 'org-1', 'local-pay-1', 'payment', 'pay-9', $order, new Money(10000, 'EUR')))->toThrow(FinanceException::class)
+        ->and($origins->mayExport(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeTrue()
+        ->and($origins->adoptedFrom('local-pay-1'))->toBeNull()
         ->and($origins->exportedTo(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeFalse()
         ->and($origins->openAttempt('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', [$order], new Money(10000, 'EUR')))->toBeFalse()
         // Arguments are still checked: a wrong call is a bug before and after the migration.
@@ -1167,12 +1167,94 @@ it('refuses an export with no allocation, a list with an amount, or one order wi
         ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(0);
 });
 
-it('holds the first allocation of a list before the allocations table exists', function () {
-    DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::ALLOCATIONS);
-    app(ExternalOrigins::class)->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 6000), afinaExtPart('900', 4000)]);
+it('adopts nothing before the origins table exists, and adopts once it does', function () {
+    $schema = DB::connection()->getSchemaBuilder();
+    $schema->drop(ExternalOrigins::ALLOCATIONS);
+    $schema->drop(ExternalOrigins::TABLE);
+    $before = afinaExtCounts();
 
-    expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
-        ->and(afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000))->status)->toBe(AdoptionResult::ADOPTED);
+    expect(fn () => afinaExtLedger()->observe(afinaExtMovement()))->toThrow(FinanceException::class)
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->count())->toBe(0);
+
+    (require dirname(__DIR__, 2) . '/database/migrations/2027_01_04_000001_create_afina_finance_external_money.php')->up();
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(app(ExternalOrigins::class)->mayExport(AFINA_EXT_CONNECTION, $adopted->paymentId))->toBeFalse();
+});
+
+it('refuses an export to several orders before the allocations table exists, and holds a list of one', function () {
+    DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::ALLOCATIONS);
+    $origins = app(ExternalOrigins::class);
+
+    expect(fn () => $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 6000), afinaExtPart('900', 4000)]))
+        ->toThrow(FinanceException::class)
+        ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(0);
+
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-2', 'payment', [afinaExtPart('813', 6000)]);
+
+    expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR);
+});
+
+it('reads the last event of a movement with a locking read, so an adoption after a wait never reuses a sequence number', function () {
+    $locked = [];
+    $connection = DB::connection();
+    $original = $connection->getQueryGrammar();
+    // SQLite ignores locks; the grammar records which tables are read with one.
+    $connection->setQueryGrammar(new class($connection) extends Illuminate\Database\Query\Grammars\SQLiteGrammar {
+        public array $locks = [];
+
+        protected function compileLock(Illuminate\Database\Query\Builder $query, $value)
+        {
+            $this->locks[] = [$query->from, $value];
+
+            return parent::compileLock($query, $value);
+        }
+    });
+    $grammar = $connection->getQueryGrammar();
+
+    try {
+        $captured = afinaExtCapturedBefore();
+        $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+        afinaExtLedger()->observe(afinaExtMovement());
+        $result = afinaExtLedger()->adoptExisting(afinaExtMovement(), $captured);
+        $locked = $grammar->locks;
+    } finally {
+        $connection->setQueryGrammar($original);
+    }
+
+    expect($result->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($result->movementId)->toBe($held->movementId)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->orderBy('seq')->pluck('seq')->all())->toBe([1, 2])
+        ->and(in_array([ExternalMoneyLedger::EVENTS, true], $locked, true))->toBeTrue();
+});
+
+it('keeps the currency of a movement another worker recorded while the adoption of an existing payment inserted it', function () {
+    afinaExtRace($this, function () {
+        $captured = afinaExtCapturedBefore('A');
+        $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(10000, 'USD'), 'candidates' => []]));
+        $template = (array) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $held->movementId)->first();
+        DB::table(ExternalMoneyLedger::TABLE)->delete();
+
+        // The other worker's insert lands right after this call saw no row.
+        $armed = true;
+        DB::listen(static function ($query) use (&$armed, $template) {
+            if ($armed && str_contains($query->sql, 'exists') && str_contains($query->sql, ExternalMoneyLedger::TABLE)) {
+                $armed = false;
+                DB::table(ExternalMoneyLedger::TABLE)->insert($template);
+            }
+        });
+
+        $call = fn () => afinaExtLedger()->adoptExisting(afinaExtOnInvoice('pay-1', 10000), $captured);
+
+        expect($call)->toThrow(FinanceException::class, 'keeps its currency');
+
+        // The simulated peer shares the session, so the refusal rolled its row back too: nothing is linked.
+        expect($armed)->toBeFalse()
+            ->and(DB::table(ExternalMoneyLedger::TABLE)->where('state', ExternalMoneyLedger::ADOPTED)->count())->toBe(0)
+            ->and(afinaExtCounts()['payments'])->toBe(1);
+    });
 });
 
 /** Withdraws the adopted payment `pay-1` (or one of its allocations) the way the service reported it. */

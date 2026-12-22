@@ -215,7 +215,9 @@ Money received, credit applied and written off are never added into one paid fig
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.
-- Before the migration, every call does nothing and the questions answer as if nothing crossed.
+- Before the migration, the export calls do nothing and the questions answer as if nothing crossed. Two calls refuse
+  instead, because what they record cannot wait: an export to several orders (`exporting()` with more than one
+  allocation) before the allocations table exists, and an adoption by the ledger before the origins table exists.
 
 ## What is not covered
 

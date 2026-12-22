@@ -20,7 +20,11 @@
   reference typed `<source>.order` binds that source's order. `ExternalOrigins::exporting()` takes a list of
   `OriginAllocation` for a payment applied to several invoices (new table
   `afina_finance_external_origin_allocations`), `exportedTo()` tells an export to a connection, and every
-  `ExternalOrigins` call does nothing before its migration.
+  `ExternalOrigins` call does nothing before its migration, except an export to several orders before the allocations
+  table exists and an adoption before the origins table exists, which throw `FinanceException`.
+  The ledger reads a movement's last event with a locking read, so an adoption that waited for the order lock never reuses
+  the sequence number of an event a concurrent call appended meanwhile (MySQL repeatable read). A movement row another
+  worker inserted first keeps its currency: `adoptExisting()` throws `FinanceException` for a payment in another one.
 - Added: [detached external references](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
   the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns
@@ -30,7 +34,11 @@
   `detachedAt`, `detachReason` and `isLive()`; `reverse()` takes an optional shared lock, which the
   [money ledger](docs/external-money.md#bindings) uses so a detach waits for an adoption in flight. A migration adds
   `detached_key`, `detached_at` and `detach_reason` to `afina_external_refs` (existing rows stay live) and widens the
-  unique index of a binding by `detached_key`. The payments list in the manager shows live bindings only.
+  unique index of a binding by `detached_key`. The payments list in the manager shows live bindings only. A detach applies only to the live version it read
+  (a detach and revive by another worker in between leaves the new binding alone), and a revival runs in a savepoint
+  so a unique violation cannot abort an enclosing PostgreSQL transaction. An attach re-reads the binding when another
+  worker detaches, revives or changes it in between (it never adds a second row for a revived remote id, also when that row only appears between the read and the insert), and gives up
+  with a `ReferenceException` after five lost races.
 - Added: [who decided what](docs/decision-evidence.md). Acknowledging the notice, an owner decision (decided, pending,
   referred to an accountant, tax adviser or tax lawyer, or an answer turned down), advice the owner entered, the
   accountant's own answer, a confirmation (an accepted answer, a profile approved in aFina or recorded by the owner, a
