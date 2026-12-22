@@ -787,14 +787,19 @@ final class ExternalMoneyLedger
         $paymentId = null;
 
         if ($row->kind === ExternalMovement::PAYMENT) {
-            // After a take-out the first capture is refunded: money back on the invoice is a capture of its own. A locking
-            // read, since MySQL's snapshot may predate the take-out this call waited for.
-            $takenOut = DB::table(self::EVENTS)->where('money_id', $row->id)->where('kind', 'taken_out')->lockForUpdate()->pluck('id')->count();
+            // After a take-out the first capture is refunded: money back on the invoice is a capture of its own. A plain
+            // read: a locking one takes a gap lock that deadlocks two first adoptions on InnoDB.
+            $takenOut = DB::table(self::EVENTS)->where('money_id', $row->id)->where('kind', 'taken_out')->count();
             $reference = 'external:' . $row->identity_key . ($takenOut === 0 ? '' : ':' . ($takenOut + 1));
             $capture = $this->payments->capture(new InternalCapture((string) $row->source, $reference, $money, (string) $row->environment,
                 (string) $row->ledger_kind, $order->source, $order->localId, (string) $row->method_code, $order->localType,
                 $row->occurred_at === null ? null : Timestamp::format(Carbon::parse((string) $row->occurred_at, 'UTC')), null, null,
                 'external:' . $row->uuid));
+
+            // Only an older snapshot (MySQL) that missed a take-out this call waited for finds the refunded capture again.
+            if ($capture->duplicate()) {
+                throw new FinanceException('The movement was taken out of Finance meanwhile; report it again.');
+            }
             $paymentId = $capture->paymentId;
             $this->origins->adopted((string) $row->environment, (string) $row->connection_id, (string) $row->organization, $paymentId, (string) $row->kind, (string) $row->remote_id, $order, $money);
         } else {

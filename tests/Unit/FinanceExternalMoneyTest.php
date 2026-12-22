@@ -1315,6 +1315,10 @@ it('lets only a manager with the capture permission take a payment out of Financ
         ->and(DB::table('afina_refunds')->count())->toBe(0);
 
     afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE, Elcreator\aFina\Security\Permissions::CAPTURE]);
+    $unconfirmed = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, ['confirm' => false] + $args);
+
+    expect($unconfirmed['ok'])->toBeFalse()->and(DB::table('afina_refunds')->count())->toBe(0);
+
     $done = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
 
     expect($done['ok'])->toBeTrue()
@@ -1344,4 +1348,24 @@ it('lets only one of two people deciding the same reversed payment at once take 
             ->and(DB::table(ExternalMoneyLedger::EVENTS)->whereIn('kind', ['taken_out', 'settled'])->pluck('actor')->all())->toBe(['manager:7'])
             ->and(afinaExtLedger()->position(new OrderIdentity('test', 'scommerce', 'A'), 'EUR', 10000)->openMinor)->toBe(10000);
     });
+});
+
+it('adopts a first payment without a locking read of the movement events it is about to write', function () {
+    $statements = afinaLockedStatements();
+
+    expect(afinaExtLedger()->observe(afinaExtMovement())->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, ExternalMoneyLedger::EVENTS) && str_contains($sql, 'for update')))->toBe([]);
+});
+
+it('refuses to adopt a returned payment again for the capture taken out, as a read that missed the take-out would', function () {
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtWithdraw(ExternalMoneyLedger::REVERSED);
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($adopted->movementId)->id, 'take_out', 'manager:7', '');
+    // What an older MySQL snapshot shows: no take-out event.
+    DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'taken_out')->delete();
+    $before = afinaExtCounts();
+
+    expect(fn () => afinaExtLedger()->observe(afinaExtMovement()))->toThrow(FinanceException::class, 'taken out of Finance meanwhile')
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(afinaExtLedger()->find('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1')->paymentId)->toBeNull();
 });

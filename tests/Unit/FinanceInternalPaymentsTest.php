@@ -362,3 +362,12 @@ it('validates the internal refund', function (array $overrides) {
     'long reason' => [['reason' => str_repeat('r', 256)]],
     'time' => [['occurredAt' => '2026-12-07 08:00:00']],
 ]);
+
+it('records a first internal refund without a locking read of the refunds it is about to insert', function () {
+    afinaInternalRecord();
+    $statements = afinaLockedStatements();
+
+    expect(afinaInternalReturn()->status)->toBe(InternalPayments::APPLIED)
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_refunds') && str_contains($sql, 'for update')))->toBe([])
+        ->and(array_filter($statements->getArrayCopy(), static fn (string $sql) => str_contains($sql, 'afina_payments') && str_contains($sql, 'for update')))->not->toBe([]);
+});

@@ -260,14 +260,18 @@ final class InternalPayments
             throw new FinanceException('An internal refund is in the currency of its capture.');
         }
 
-        // Locking reads: a refund another transaction committed while this one waited counts too.
-        $held = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereIn('status', RefundStatus::RESERVING)->lockForUpdate()
-            ->get(['parent_fact_id', 'amount_minor']);
+        // A plain read, as a locking one of no rows takes a gap lock that deadlocks two first refunds on InnoDB. The locked
+        // payment row's refunded_minor is current; reservations come only from PaymentRefunder, which refuses internal payments.
+        $held = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereIn('status', RefundStatus::RESERVING)->get(['parent_fact_id', 'amount_minor']);
         $ofCapture = (int) $held->where('parent_fact_id', $capture->fact_id)->sum('amount_minor');
 
         if ($money->amount_minor > (int) $capture->amount_minor - $ofCapture || $money->amount_minor > (int) $payment->captured_minor - (int) $held->sum('amount_minor')
             || (int) $payment->refunded_minor + $money->amount_minor > (int) $payment->captured_minor) {
-            throw new FinanceException("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
+            // A repeat whose first refund an older snapshot (MySQL) did not show: the first, not a refusal.
+            $existing = DB::table('afina_refunds')->where('idempotency_key', $key)->lockForUpdate()->first();
+
+            return $existing !== null ? $this->existingRefund($existing, $refund)
+                : throw new FinanceException("The internal refund {$refund->source}/{$refund->reference} is more than its capture still holds.");
         }
 
         $now = Carbon::now();
