@@ -17,7 +17,8 @@ use Illuminate\Support\Str;
  * original amounts are known, and in total, so two workers can never credit more than was issued between them. A
  * package reserves a correction before asking the issuer (reserve()) and confirms it once issued (record()); one that
  * cannot issue it says so (block()), and a manager then issues it outside and records it with the external route and
- * its evidence. Nothing here moves money or asks for a refund: a refund is made, and a payment received, elsewhere and
+ * its evidence. An issued correction whose correcting document the issuer voided is taken back (withdraw()), alone or
+ * with its replacement reserved in the same call. Nothing here moves money or asks for a refund: a refund is made, and a payment received, elsewhere and
  * only named by a settlement.
  *
  * Each call is one transaction that starts by locking the original, so what it reads next is what other workers

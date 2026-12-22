@@ -110,7 +110,7 @@ any order. aFina keeps what a correction changes apart from the money that settl
 - **What a correction changes.** Signed amounts per tax treatment (VAT rate and category, as in the VAT breakdown) and,
   optionally, per line of the original: below zero a credit, above zero a debit, both together with a net of zero a
   tax-only correction. A correction has its own status (`pending` while reserved and not issued yet, `issued`,
-  `abandoned`), its legal issue date, its route (`api`, or `external` with evidence and who issued it), and is linked to
+  `abandoned`, `withdrawn`), its legal issue date, its route (`api`, or `external` with evidence and who issued it), and is linked to
   the original and, once recorded, to the correcting document. It is issued only with that document issued: a draft or
   cancelled one is refused (`document_not_issued`), though a reservation may name a draft. A cancellation or
   replacement takes everything left: lines named for it that leave part of a known remaining amount open are refused
@@ -125,6 +125,13 @@ any order. aFina keeps what a correction changes apart from the money that settl
   cancellation or replacement, and a credit is then refused until a person looks. So does a document the service shows [following the original](#after-issue) that
   aFina holds neither as a document nor as a correction of that key, until it is recorded (by the external route when no
   package can). Lines that differ from what the correcting credit note says are refused (`document_mismatch`).
+- **A voided correcting document.** When the issuer voids or deletes a credit note after it was recorded, the correction
+  still counts and a `review` duty (`correcting_document_cancelled`) asks whether it is in force. Once its correcting
+  document is cancelled in aFina's documents, the issued correction can be taken back: it becomes `withdrawn`, keeps its
+  lines, document link, settlements and history, and no longer counts against what is left. Anything else is refused
+  (`not_issued`, `document_not_cancelled`, among them a correction issued by the external route without a correcting
+  document). A replacement can be reserved in the same call, under the same lock, so the room is never free in between.
+  A withdrawn debit may leave a credit recorded on top of it too large: that shows as `over_corrected`.
 - **Settlements.** What settled a correction is recorded beside it: an aFina refund of a payment linked to the document
   or made for its order, a refund outside aFina with evidence, a credit applied to another document, a credit the customer
   keeps, or the payment of a debit. A refund settles at most its own amount, across all corrections; one that fails no
@@ -136,12 +143,17 @@ any order. aFina keeps what a correction changes apart from the money that settl
   `settlement_due` (a credit not refunded, applied or kept yet), `payment_due` (a debit not paid), `correction_due` (money
   went back and no correction accounts for it), `record_due` (a correcting document without a correction, whose
   settlement cannot be tracked) and `review` (a correction whose effect is unknown, one the service shows that aFina does
-  not hold, a correction whose correcting document was cancelled later and still counts, or remaining amounts below zero).
+  not hold, a correction whose correcting document was cancelled later and still counts, a withdrawn correction that
+  holds settlements (`withdrawn_settled`: where that money belongs now is for a person to tell; no money moves), or
+  remaining amounts below zero).
 
 Not covered yet: the Documents tab, agents and events do not show corrections; a correction is not checked against
 locked [accounting periods](accounting-periods.md); amounts in another currency than the original's are refused, never
 converted; treatments are VAT rate and category only, so other [tax components](taxes.md) are not corrected apart; the
-external route takes any actor, so the manager action that checks a permission for it is still to come.
+external route takes any actor, so the manager action that checks a permission for it is still to come. The
+settlements of a withdrawn correction cannot be moved to its replacement yet, so a refund named there stays allocated to
+it and its `withdrawn_settled` duty stays open; a withdrawn correction is never put back in force; withdrawing needs no
+permission check yet.
 
 ## Deadlines
 
