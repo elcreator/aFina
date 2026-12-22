@@ -16,6 +16,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Guidance\SettingHelps;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\SettingChanges;
 use Elcreator\aFina\Settings\SettingProposal;
 use Elcreator\aFina\Setup\OpenQuestion;
 use Elcreator\aFina\Setup\PackageSetup;
@@ -405,6 +406,35 @@ it('lets a failed setting change go, so the answer can be reviewed again', funct
         ->and(array_column($this->app->make(Questionnaires::class)->events($id), 'event'))->toContain('accepting')->toContain('accept_failed')
         ->and(($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Ask the tax adviser first']))->toBeArray()
         ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('rejected');
+});
+
+it('keeps hold of an answer whose setting changed although its own apply failed', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    $questionnaires = $this->app->make(Questionnaires::class);
+    // An acceptance that stopped before its change landed; the change lands while another manager takes the answer over.
+    DB::table(Questionnaires::EVENTS)->insert(['questionnaire_id' => DB::table(Questionnaires::TABLE)->value('id'), 'answer_id' => $done['answer'], 'event' => 'accepting',
+        'revision' => 1, 'actor' => 'manager:9', 'created_at' => '2026-12-21 09:45:00']);
+    $landed = false;
+    DB::connection()->beforeStartingTransaction(function () use ($id, $done, $token, &$landed) {
+        if (!$landed) {
+            $landed = true;
+            $this->app->make(SettingChanges::class)->apply([new SettingProposal(ConnectionSettingKind::key(($this->connection)($this->live)),
+                ['mode' => 'invoices'] + ($this->connection)($this->live)->config())], $token, 'manager:9', "Advice {$id}#{$done['answer']}: Slow");
+        }
+    });
+    $stale = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]));
+
+    expect($landed)->toBeTrue()->and($stale->status)->toBe(409)
+        ->and(array_column($questionnaires->events($id), 'event'))->not->toContain('accept_failed')
+        ->and(($this->owner)()->preview(['id' => $id])['answers'][0]['status'])->toBe('submitted');
+
+    Carbon::setTestNow('2026-12-21 10:11:00');
+    $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices']);
+
+    expect($accepted['status'])->toBe('applied')->and($accepted['change'])->toBe((int) DB::table('afina_setting_changes')->max('id'))
+        ->and(($this->board)($this->live->id())[AFINA_Q_MODE])->toBe('confirmed');
 });
 
 it('records an acceptance whole or not at all when the advice note cannot be written', function (bool $applies) {

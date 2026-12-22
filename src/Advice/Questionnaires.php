@@ -629,14 +629,14 @@ final class Questionnaires
         });
     }
 
-    /** Lets the answer go after the setting change failed, unless somebody took it over meanwhile. Best effort. */
+    /** Lets the answer go after applying failed, unless somebody took it over or a change for it landed. Best effort. */
     private function release(object $row, int $answerId, string $actor, object $claim): void
     {
         try {
             $this->db()->transaction(function (DbConnection $db) use ($row, $answerId, $actor, $claim) {
                 $this->locked($db, (int) $row->id);
 
-                if ($this->pendingClaim($answerId)?->id == $claim->id) {
+                if ($this->pendingClaim($answerId)?->id == $claim->id && $this->changeOf($row, $answerId) === null) {
                     $this->event($db, (int) $row->id, $answerId, self::RELEASE, (int) $row->revision, $actor);
                 }
             });
