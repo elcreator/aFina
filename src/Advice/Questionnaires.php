@@ -520,11 +520,14 @@ final class Questionnaires
         // The review and the advice note are recorded together, or neither is and the answer can be accepted again.
         $this->review($row, $answerId, $claim, function (DbConnection $db, object $current) use ($row, $answer, $item, $status, $change, $actor, $reason, $fingerprint, $notes,
             $evidence, $setting, $basis) {
-            $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $current->revision, $actor, $reason, $change === null ? [] : ['change' => $change->id]);
+            $noteId = null;
             $notes->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
                 (string) $answer->respondent, (string) $answer->explanation,
                 $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
-                role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $fingerprint);
+                role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $fingerprint, id: $noteId);
+            // The undo withdraws exactly this statement, and only while it is still the newest.
+            $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $current->revision, $actor, $reason,
+                ($change === null ? [] : ['change' => $change->id]) + ($noteId === null ? [] : ['advice_note' => $noteId]));
             $common = $this->scopeOf($row) + $setting + ['role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject,
                 'reason' => $reason, 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answer->id];
             $confirmation = $evidence->append($db, $common + ['kind' => DecisionEvidence::CONFIRMATION, 'outcome' => self::ACCEPTED, 'basis_id' => $basis],
@@ -794,8 +797,8 @@ final class Questionnaires
         $notes = $this->app->make(AdviceNotes::class);
         $last = $notes->history((string) $answer->subject, (string) $row->connection_id)[0] ?? null;
 
-        if ($review === null || !in_array($review['status'], [self::APPLIED, self::PLANNED], true) || $last === null || !in_array($last->state, ['owner_reported', 'confirmed'], true)
-            || (string) $last->on_date !== (string) $answer->answered_on || Carbon::parse((string) $last->created_at, 'UTC')->lt(Carbon::parse($review['at'], 'UTC'))) {
+        if ($review === null || !in_array($review['status'], [self::APPLIED, self::PLANNED], true) || $review['advice_note'] === null || $last === null
+            || (int) $last->id !== $review['advice_note'] || !in_array($last->state, ['owner_reported', 'confirmed'], true)) {
             return false;
         }
 
@@ -1148,13 +1151,15 @@ final class Questionnaires
         return isset($newest[$answer->subject]) ? self::SUPERSEDED : self::SUBMITTED;
     }
 
-    /** @return ?array{status: string, actor: string, reason: ?string, change: ?int, at: string} */
+    /** @return ?array{status: string, actor: string, reason: ?string, change: ?int, advice_note: ?int, at: string} */
     private function reviewOf(int $answerId): ?array
     {
         $e = $this->db()->table(self::EVENTS)->where('answer_id', $answerId)->whereIn('event', self::REVIEWS)->orderBy('id')->first();
 
+        $data = $e === null || $e->data === null ? [] : json_decode((string) $e->data, true);
+
         return $e === null ? null : ['status' => (string) $e->event, 'actor' => (string) $e->actor, 'reason' => $e->reason === null ? null : (string) $e->reason,
-            'change' => $e->data === null ? null : (json_decode((string) $e->data, true)['change'] ?? null), 'at' => (string) $e->created_at];
+            'change' => $data['change'] ?? null, 'advice_note' => isset($data['advice_note']) ? (int) $data['advice_note'] : null, 'at' => (string) $e->created_at];
     }
 
     private function hasEvent(int $answerId, string $event): bool

@@ -9,6 +9,7 @@ use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\QuestionnaireAdmin;
 use Elcreator\aFina\Advice\AdviceBoard;
+use Elcreator\aFina\Advice\AdviceNotes;
 use Elcreator\aFina\Advice\Questionnaires;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\Connection;
@@ -904,6 +905,21 @@ it('shows and undoes a change that a worker made after its hold ran out and the 
 
     expect($plan)->toMatchArray(['mode' => 'revert', 'change' => $late->id])->and($undone['mode'])->toBe('revert')
         ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode')
+        ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'undone')->value('data'))->toContain('"advice":"kept"');
+});
+
+it('keeps a later advice statement of the same day when an acceptance is undone', function () {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices',
+        'token' => ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    Carbon::setTestNow('2026-12-21 10:05:00');
+    $this->app->make(AdviceNotes::class)->record(AFINA_Q_MODE, $this->live->id(), AdviceNotes::ADVISED, 'owner', '2026-12-21', 'Petr Novak', 'Later advice, same day.');
+    $plan = ($this->owner)()->undoPreview(['answer' => $done['answer']]);
+    ($this->owner)()->undo(['answer' => $done['answer'], 'token' => $plan['token'], 'reason' => 'Changed my mind']);
+    $last = DB::table('afina_advice_notes')->where('subject', AFINA_Q_MODE)->orderByDesc('id')->first();
+
+    expect($last->state)->toBe('owner_reported')->and($last->note)->toBe('Later advice, same day.')
         ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'undone')->value('data'))->toContain('"advice":"kept"');
 });
 
