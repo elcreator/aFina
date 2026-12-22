@@ -25,6 +25,9 @@ A package reads the service's own record of a payment, a credit or a write-off a
 - **Candidates**: the orders it may belong to, each an `AdoptionTarget` with its organization, currency, what the order
   owes in total (`dueMinor`, `null` when unknown) and the service's invoice the movement was applied to (`binding`).
 
+- **Reference** (optional): the payer's or bank's reference the service shows, such as a statement line or a variable
+  symbol. It recognises a payment a person recorded in the shop before (see [Recorded in the shop first](#recorded-in-the-shop-first)).
+
 A payment's `source` is the package's internal payment source (`ProviderRegistry::registerInternalSource()`), so the
 captured payment shows where it came from.
 
@@ -44,6 +47,26 @@ A payment is then recorded with `InternalPayments` as one capture and one `Payme
 transaction and under the lock of the order's money. A credit or a write-off is recorded only here. Reported again, the
 same movement is nothing; with another amount it is a correction (see [Later changes](#later-changes)).
 
+## Recorded in the shop first
+
+A cashier can record a transfer or cash in the shop, and the accountant can book the same money in the service later.
+Before anything else is decided for a payment, also a part of what the order owes, aFina looks for the payments of the
+order that captured that very amount (a refund since is a movement of its own) that a package recognises as recorded by a person (a receipt of the shop), which no
+movement of the connection stands for yet and which never crossed to or from it:
+
+- when exactly one of them has the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no
+  money is added (`AdoptionResult::MATCHED`), and the payment is recorded as coming from the connection, so an exporter
+  does not send it there again;
+- otherwise, also when two such payments were recorded, it waits as `EXTERNAL_MONEY_RECORDED`, where a person can say
+  *Same as the recorded payment* (with two of them, the earliest not linked yet stands for it), count it as another
+  payment, or decline it. It is never counted as new money by itself while such a payment exists.
+
+A package recognises such payments with `ExternalMoneyLedger::recognise()`, which answers the reference a person entered
+(`''` for none, `null` for a payment that is not one); the sCommerce adapter does so for the receipts of its form and
+for paid statuses a person confirmed (see [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself)).
+A gateway payment or a gift card of the same amount is not such a payment. Two recorded payments of the amount are never
+matched by guess.
+
 ## Chosen by a person
 
 Everything else waits in the Reviews tab under *Money recorded in an accounting service* (`external_money`) and does not
@@ -57,6 +80,7 @@ count for any order until someone decides:
 | `EXTERNAL_MONEY_EXCESS` | more than the order still owes: paid on the site and in the bank, or the same payment twice |
 | `EXTERNAL_MONEY_OPEN_UNKNOWN` | what the order owes, or a payment on its way, is not known |
 | `EXTERNAL_MONEY_EXPORT_UNCLEAR` | it may be a payment aFina sent there itself, whose outcome is not known yet |
+| `EXTERNAL_MONEY_RECORDED` | the order has a payment recorded in the shop of the same amount, without the same reference |
 
 The decisions are *Count it for the order*, which names one of the listed orders and needs the `afina_capture`
 permission and a confirmation, and *Does not count*. Resolve and Dismiss are refused: a generic close never records

@@ -7,6 +7,8 @@ final readonly class AdoptionResult
 {
     /** Counted for the order now; a payment was recorded in Finance once. */
     public const ADOPTED = 'adopted';
+    /** The payment Finance has already, such as a receipt recorded in the shop: linked to it, no new money. */
+    public const MATCHED = 'matched';
     /** Seen before with the same amount: nothing changed. */
     public const UNCHANGED = 'unchanged';
     /** Waits for a person: see $code. */

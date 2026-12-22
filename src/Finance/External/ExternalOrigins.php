@@ -124,6 +124,13 @@ final class ExternalOrigins
             ->where('connection_id', $connectionId)->exists();
     }
 
+    /** Whether the payment crossed to or from the connection already, either way. */
+    public function crossed(string $connectionId, string $paymentId): bool
+    {
+        return $this->installed() && DB::table(self::TABLE)->where('local_kind', 'payment')->where('local_ref', $paymentId)
+            ->where('connection_id', $connectionId)->exists();
+    }
+
     /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
     public function adopted(string $environment, string $connectionId, string $organization, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
     {

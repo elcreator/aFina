@@ -44,6 +44,8 @@ final readonly class ExternalMovement
      *        otherwise a person decides
      * @param string|null $occurredAt RFC 3339 UTC with milliseconds; null means unknown and the time of adoption is used
      * @param string|null $evidence where the proof is, such as a bank statement line; needed for the evidence basis
+     * @param string|null $reference the payer's or bank's reference the service shows, such as a statement line or a
+     *        variable symbol: it recognises a payment a person already recorded in the shop with the same reference
      */
     public function __construct(
         public string $source,
@@ -61,6 +63,7 @@ final readonly class ExternalMovement
         public ?string $occurredAt = null,
         public string $methodCode = 'bank_transfer',
         public string $ledgerKind = 'final',
+        public ?string $reference = null,
     ) {
         $ok = preg_match('/^[a-z][a-z0-9_]{1,26}$/D', $source) === 1
             && EventValidator::boundedString($connectionId, 1, 64)
@@ -75,7 +78,8 @@ final readonly class ExternalMovement
             && ($basis === self::REMOTE || $evidence !== null)
             && ($occurredAt === null || Timestamp::parse($occurredAt) !== null)
             && strlen($methodCode) <= 64
-            && in_array($ledgerKind, InternalCapture::LEDGER_KINDS, true);
+            && in_array($ledgerKind, InternalCapture::LEDGER_KINDS, true)
+            && ($reference === null || EventValidator::boundedString($reference, 1, 191));
 
         if (!$ok) {
             throw new FinanceException('An external movement names its source, connection, test or live, kind (' . implode(', ', self::KINDS)
