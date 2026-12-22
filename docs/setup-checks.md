@@ -141,6 +141,9 @@ changed since it was asked, when the checks no longer list the question, or when
 environment and business; an outdated answer cannot be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepting,
 accept_failed, accepted, applied, planned, rejected, revoked) are kept: answers and steps are never changed.
 
+Each answer, acceptance, refusal and applied value is also recorded as [decision evidence](decision-evidence.md): the
+accountant's own answer apart from advice the owner entered, and the acceptance apart from the value put in force.
+
 The manager screens for these steps, and a tool for agents, are not there yet: the kernel calls are.
 
 | Who | Needs |

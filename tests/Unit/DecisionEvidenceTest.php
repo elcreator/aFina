@@ -22,6 +22,7 @@ use Elcreator\aFina\Setup\PackageSetup;
 use Elcreator\aFina\Setup\SetupRole;
 use Elcreator\aFina\Setup\SetupServices;
 use Elcreator\aFina\Support\AdviceNotice;
+use Elcreator\aFina\Support\WordingCheck;
 use Illuminate\Support\Facades\DB;
 
 /** Each act about a decision is its own record: who did it, as whom, on what, and what it relies on. */
@@ -164,7 +165,8 @@ it('records nothing for reading the notice, the help or a request, and changes n
 
     expect(DB::table(DecisionEvidence::TABLE)->count())->toBe(0)
         ->and($preview['does_not'])->toContain(DecisionEvidence::DOES_NOT['no_waiver'])->toContain(DecisionEvidence::DOES_NOT['no_money'])
-        ->toContain(DecisionEvidence::DOES_NOT['no_approval']);
+        ->toContain(DecisionEvidence::DOES_NOT['no_approval'])
+        ->and(WordingCheck::text(implode("\n\n", DecisionEvidence::DOES_NOT)))->toBe([]);
 
     ($this->evidence)()->acknowledge(['connection' => $this->live->id(), 'hash' => $preview['hash']]);
 

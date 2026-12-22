@@ -128,7 +128,8 @@ to ask whether that version was covered. Withdrawn and superseded versions are l
 | Approve in aFina | `afina_advice_answer`, and being the reviewer the draft names. The account is read from the signed-in manager, never from the arguments. |
 | Record an approval given elsewhere | `afina_manage`. It is stored as recorded by the owner. |
 
-A manager cannot name their own account as reviewer. The log has one line per write (`aFina settings profile`: actor,
+A manager cannot name their own account as reviewer. Approving, recording, withdrawing and activating are also recorded as
+[decision evidence](decision-evidence.md), linked to the approval before. The log has one line per write (`aFina settings profile`: actor,
 action, profile version, change, outcome), never a value or a name.
 
 ## Tables
