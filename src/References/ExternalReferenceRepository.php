@@ -81,23 +81,31 @@ final class ExternalReferenceRepository
                 $now = Carbon::now();
 
                 try {
-                    $this->db()->table(self::TABLE)->insert([
-                        'id' => $id,
-                        'provider' => $local->provider,
-                        'connection_id' => $local->connectionId,
-                        'environment' => $local->environment,
-                        'source' => $local->source,
-                        'entity_type' => $local->entityType,
-                        'local_type' => $local->localType,
-                        'local_id' => $local->localId,
-                        'external_id' => $binding->externalId,
-                        'role' => $local->role,
-                        'metadata' => $this->encode($binding->metadata),
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ]);
-                } catch (UniqueConstraintViolationException) {
-                    // A concurrent attach won the binding: judge it like any existing one.
+                    $this->db()->transaction(function () use ($id, $local, $binding, $now) {
+                        $this->db()->table(self::TABLE)->insert([
+                            'id' => $id,
+                            'provider' => $local->provider,
+                            'connection_id' => $local->connectionId,
+                            'environment' => $local->environment,
+                            'source' => $local->source,
+                            'entity_type' => $local->entityType,
+                            'local_type' => $local->localType,
+                            'local_id' => $local->localId,
+                            'external_id' => $binding->externalId,
+                            'role' => $local->role,
+                            'metadata' => $this->encode($binding->metadata),
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+
+                        // The live row now blocks every other attach, so a detached row of this remote id that
+                        // exists now was made (attached and detached) after revive() looked: use it, not a second row.
+                        if ($this->localScope($local)->where('detached_key', '<>', '')->where('external_id', $binding->externalId)->exists()) {
+                            throw new \DomainException('A detached row of the remote id appeared.');
+                        }
+                    });
+                } catch (UniqueConstraintViolationException|\DomainException) {
+                    // A concurrent attach won the binding, or a detached row of the remote id appeared: judge again.
                     continue;
                 }
 
