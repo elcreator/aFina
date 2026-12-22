@@ -10,7 +10,8 @@
   reference typed `<source>.order` binds that source's order. `ExternalOrigins::exporting()` takes a list of
   `OriginAllocation` for a payment applied to several invoices (new table
   `afina_finance_external_origin_allocations`), `exportedTo()` tells an export to a connection, and every
-  `ExternalOrigins` call does nothing before its migration.
+  `ExternalOrigins` call does nothing before its migration, except an export to several orders before the allocations
+  table exists and an adoption before the origins table exists, which throw `FinanceException`.
 - Added: [detached external references](docs/integration/accounting-erp.md#external-references).
   `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
   the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns

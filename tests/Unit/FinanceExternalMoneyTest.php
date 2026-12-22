@@ -884,7 +884,7 @@ it('binds an invoice whose reference names the order type with the order\'s sour
         ->and(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-4']))->status)->toBe(AdoptionResult::ADOPTED);
 });
 
-it('does nothing with origins before their table exists', function () {
+it('exports nothing and refuses an adoption before the origins table exists', function () {
     DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::TABLE);
     $origins = app(ExternalOrigins::class);
     $order = new OrderIdentity('test', 'scommerce', '813');
@@ -892,11 +892,11 @@ it('does nothing with origins before their table exists', function () {
     $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
     $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-9');
     $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
-    $origins->adopted('test', AFINA_EXT_CONNECTION, 'org-1', 'local-pay-1', 'payment', 'pay-9', $order, new Money(10000, 'EUR'));
-    $adopted = afinaExtLedger()->observe(afinaExtMovement());
 
-    expect($adopted->status)->toBe(AdoptionResult::ADOPTED)
-        ->and($origins->mayExport(AFINA_EXT_CONNECTION, (string) $adopted->paymentId))->toBeTrue()
+    // An adoption is refused rather than made without its origin.
+    expect(fn () => $origins->adopted('test', AFINA_EXT_CONNECTION, 'org-1', 'local-pay-1', 'payment', 'pay-9', $order, new Money(10000, 'EUR')))->toThrow(FinanceException::class)
+        ->and($origins->mayExport(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeTrue()
+        ->and($origins->adoptedFrom('local-pay-1'))->toBeNull()
         ->and($origins->exportedTo(AFINA_EXT_CONNECTION, 'local-pay-1'))->toBeFalse()
         ->and($origins->openAttempt('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', [$order], new Money(10000, 'EUR')))->toBeFalse()
         // Arguments are still checked: a wrong call is a bug before and after the migration.
