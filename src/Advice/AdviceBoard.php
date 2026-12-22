@@ -8,7 +8,10 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Setup\SetupHealth;
 use Elcreator\aFina\Setup\SetupRole;
+use Elcreator\aFina\Setup\Checks\KernelCheck;
+use Elcreator\aFina\Setup\SetupChecks;
 use Elcreator\aFina\Setup\SetupStatus;
+use Elcreator\aFina\Setup\SetupTarget;
 use Illuminate\Contracts\Container\Container;
 
 /**
@@ -39,7 +42,7 @@ final class AdviceBoard
 
         foreach ($questions as $key => $question) {
             if (!isset($standing[$key])) {
-                $rows[$key] = new AdviceRow($question['subject'], $question['connection'], $question['topic'], $question['role'], AdviceState::SUGGESTED, true, topicParams: $question['params']);
+                $rows[$key] = new AdviceRow($question['subject'], $question['connection'], $question['topic'], $question['role'], AdviceState::SUGGESTED, true, topicParams: $question['params'], target: $question['target']);
             }
         }
 
@@ -65,6 +68,7 @@ final class AdviceBoard
                 (string) $note->actor,
                 Timestamp::format(new \DateTimeImmutable((string) $note->created_at, new \DateTimeZone('UTC'))),
                 $question['params'] ?? [],
+                $question['target'] ?? null,
             );
         }
 
@@ -105,7 +109,9 @@ final class AdviceBoard
                 return null;
             }
 
-            $value = $this->app->make(ConnectionRepository::class)->get($connectionId)->config()[explode('.', $id->key)[0]] ?? null;
+            [$field, $inner] = array_pad(explode('.', $id->key, 2), 2, null);
+            $value = $this->app->make(ConnectionRepository::class)->get($connectionId)->config()[$field] ?? null;
+            $value = $inner === null ? $value : self::inner($value, explode('.', $inner));
 
             return hash('sha256', json_encode([$subject, $connectionId, $value], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
         } catch (\Throwable) {
@@ -113,9 +119,28 @@ final class AdviceBoard
         }
     }
 
+    /** The field inside a structured setting; inside a list, that field of every item. */
+    private static function inner(mixed $value, array $path): mixed
+    {
+        if ($path === []) {
+            return $value;
+        }
+
+        if (!is_array($value)) {
+            return null;
+        }
+
+        if ($value !== [] && array_is_list($value)) {
+            return array_map(static fn ($item) => self::inner($item, $path), $value);
+        }
+
+        return array_key_exists($path[0], $value) ? self::inner($value[$path[0]], array_slice($path, 1)) : null;
+    }
+
     /**
-     * Whether the decisions that wait for an adviser are known: the checks ran, and none of the decisions checks is
-     * unknown (a package that does not say, a check that failed, an answer that is out of date). When not, the list is
+     * Whether the decisions that wait for an adviser are known: the checks ran, and none of the checks that can list a
+     * decision is unknown (aFina's decisions check, or a check of a package; a package that does not say, a check that
+     * failed, an answer that is out of date). When not, the list is
      * what is recorded and what the answers still list, and may be missing decisions.
      */
     public function known(): bool
@@ -126,7 +151,13 @@ final class AdviceBoard
 
         $rows = $this->app->make(SetupHealth::class)->rows();
 
-        return $rows !== [] && array_filter($rows, static fn ($row) => $row->check === 'decisions' && ($row->status() === SetupStatus::UNKNOWN || self::beforeSubjects($row))) === [];
+        return $rows !== [] && array_filter($rows, fn ($row) => $this->lists($row->check) && ($row->status() === SetupStatus::UNKNOWN || self::beforeSubjects($row))) === [];
+    }
+
+    /** Whether a check can list a decision: aFina's own decisions check, and any check that is not one of aFina's technical ones. */
+    private function lists(string $check): bool
+    {
+        return $check === 'decisions' || !($this->app->make(SetupChecks::class)->get($check) instanceof KernelCheck);
     }
 
     /** A decisions result stored before findings carried a subject lists decisions this board cannot read until the checks run again. */
@@ -141,7 +172,7 @@ final class AdviceBoard
         return false;
     }
 
-    /** @return array<string, array{subject: string, connection: string, topic: string, params: array<string, string>, role: SetupRole}> by scope key */
+    /** @return array<string, array{subject: string, connection: string, topic: string, params: array<string, string>, role: SetupRole, target: ?SetupTarget}> by scope key */
     public function questions(): array
     {
         if (!$this->app->bound(SetupHealth::class)) {
@@ -159,7 +190,7 @@ final class AdviceBoard
                 }
 
                 $out[AdviceNotes::key($finding->subject, $row->scope->connectionId)] ??= ['subject' => $finding->subject, 'connection' => $row->scope->connectionId,
-                    'topic' => $finding->message, 'params' => $finding->params, 'role' => $finding->who];
+                    'topic' => $finding->message, 'params' => $finding->params, 'role' => $finding->who, 'target' => $finding->target];
             }
         }
 

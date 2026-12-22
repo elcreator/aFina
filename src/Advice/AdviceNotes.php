@@ -50,7 +50,7 @@ final class AdviceNotes
     /** Whether a name names somebody: not empty, and not only the kind of adviser, with or without "my", "our" or "the". */
     public static function named(?string $adviser): bool
     {
-        $plain = strtolower((string) preg_replace('/[^a-z0-9]+/i', '', (string) preg_replace('/^\s*(my|our|the|a|an)\s+/i', '', (string) $adviser)));
+        $plain = mb_strtolower((string) preg_replace('/[^\p{L}\p{N}]+/u', '', (string) preg_replace('/^\s*(my|our|the|a|an)\s+/iu', '', (string) $adviser)));
 
         return $plain !== '' && !in_array($plain, self::ROLES, true) && preg_match('/\p{L}/u', (string) $adviser) === 1;
     }
