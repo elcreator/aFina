@@ -16,6 +16,7 @@ use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Support\AdviceNotice;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -215,7 +216,7 @@ final class DecisionEvidence
      * @param array<string, mixed> $row
      * @return ?int the new row, or the one stored before under the same key
      */
-    public function append(DbConnection $db, array $row, string $key): ?int
+    public function append(ConnectionInterface $db, array $row, string $key): ?int
     {
         if (!$this->installed()) {
             return null;
