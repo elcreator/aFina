@@ -243,7 +243,7 @@ it('records an internal refund as one PaymentRefunded with the gateway shape, na
     afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $gateway));
     afinaFinanceDeliver(afinaFinanceBody('evt_2', 'refund.succeeded', $gateway, ['refund_id' => 're_1', 'amount_minor' => 1000]));
 
-    [$internal, $provider] = DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('id')->pluck('event_id')
+    [$internal, $provider] = DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('stream_seq')->pluck('event_id')
         ->map(static fn (string $id) => (new EventStore())->find($id)->event)->all();
     $p = $internal->payload;
     $payment = afinaFinancePayment($capture->paymentId);

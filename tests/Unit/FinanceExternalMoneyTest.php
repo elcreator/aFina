@@ -1248,7 +1248,7 @@ function afinaExtWithdraw(string $how, string $allocationId = ''): AdoptionResul
 
 function afinaExtRefunds(): array
 {
-    return DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('id')->pluck('event_id')
+    return DB::table('afina_events')->where('event_type', 'PaymentRefunded')->orderBy('stream_seq')->pluck('event_id')
         ->map(static fn (string $id) => (new Elcreator\aFina\Outbox\EventStore())->find($id)->event)->all();
 }
 
