@@ -1,0 +1,702 @@
+<?php
+
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\AdoptionResult;
+use Elcreator\aFina\Finance\External\AdoptionTarget;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
+use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\References\ExternalIdentity;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewSources;
+use Illuminate\Support\Facades\DB;
+
+require_once __DIR__ . '/../finance.php';
+
+const AFINA_EXT_CONNECTION = 'zoho-conn-1';
+
+/** Binds the service's invoice $invoice to shop order $order, as an accounting package does when it exports the order. */
+function afinaExtBind(string $order, string $invoice, string $environment = 'test'): ExternalIdentity
+{
+    app(ExternalReferenceRepository::class)->attach(new ReferenceBinding(
+        new ReferenceQuery('zoho', 'invoice', 'order', $order, AFINA_EXT_CONNECTION, $environment, 'scommerce'), $invoice));
+
+    return new ExternalIdentity('zoho', 'invoice', $invoice, AFINA_EXT_CONNECTION, $environment);
+}
+
+function afinaExtTarget(string $order, ?int $due = 10000, bool $bound = true, string $environment = 'test', string $organization = 'org-1', string $currency = 'EUR'): AdoptionTarget
+{
+    return new AdoptionTarget(new OrderIdentity($environment, 'scommerce', $order), $organization, $currency, $due,
+        $bound ? afinaExtBind($order, 'inv-' . $order, $environment) : null, 'INV-' . $order);
+}
+
+function afinaExtMovement(array $overrides = []): ExternalMovement
+{
+    return new ExternalMovement(...array_replace([
+        'source' => 'zoho',
+        'connectionId' => AFINA_EXT_CONNECTION,
+        'environment' => 'test',
+        'organization' => 'org-1',
+        'kind' => ExternalMovement::PAYMENT,
+        'remoteId' => 'pay-1',
+        'money' => new Money(10000, 'EUR'),
+        'candidates' => [afinaExtTarget('813')],
+        'occurredAt' => '2026-12-05T12:00:00.000Z',
+    ], $overrides));
+}
+
+/** Money the shop took for an order itself, as a gift card redemption. */
+function afinaRecordGiftcard(string $order, int $amount): void
+{
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(new Elcreator\aFina\Finance\Internal\InternalCapture(
+        'giftcard', 'gc-' . $order, new Money($amount, 'EUR'), 'test', 'final', 'scommerce', $order)));
+}
+
+function afinaExtLedger(): ExternalMoneyLedger
+{
+    return app(ExternalMoneyLedger::class);
+}
+
+function afinaExtCounts(): array
+{
+    return array_map(static fn (string $table) => DB::table($table)->count(), [
+        'payments' => 'afina_payments', 'transactions' => 'afina_transactions', 'events' => 'afina_events', 'deliveries' => 'afina_deliveries']);
+}
+
+function afinaExtPosition(string $order = '813', ?int $due = 10000): Elcreator\aFina\Finance\External\MoneyPosition
+{
+    return afinaExtLedger()->position(new OrderIdentity('test', 'scommerce', $order), 'EUR', $due);
+}
+
+/** The open review of a movement, as the Reviews tab lists it. */
+function afinaExtReview(string $movementId): ?Elcreator\aFina\Review\ReviewItem
+{
+    foreach (app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->open(1) as $item) {
+        if ($item->subject === "external_money:{$movementId}") {
+            return $item;
+        }
+    }
+
+    return null;
+}
+
+beforeEach(function () {
+    $this->app = afinaFinanceBoot();
+    $this->app->instance('app', $this->app);
+    $this->app->singleton(ReviewSources::class);
+    $this->app->singleton(ExternalMoneyLedger::class);
+    $this->app->make(ReviewSources::class)->add(new ExternalMoneyReviews($this->app->make(ExternalMoneyLedger::class)));
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('zoho');
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('giftcard');
+    $this->app->make(SubscriptionRegistry::class)->subscribe('tests/payments', ['PaymentCaptured'], '', SubscriptionRegistry::ALL);
+});
+
+it('adopts a manual bank payment once: one capture, one event, the same answer on a late repeat', function () {
+    $before = afinaExtCounts();
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    $again = afinaExtLedger()->observe(afinaExtMovement());
+    $after = afinaExtCounts();
+    $payment = DB::table('afina_payments')->where('uuid', $first->paymentId)->first();
+
+    expect($first->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($again->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and($again->paymentId)->toBe($first->paymentId)
+        ->and($after['payments'] - $before['payments'])->toBe(1)
+        ->and($after['transactions'] - $before['transactions'])->toBe(1)
+        ->and($after['events'] - $before['events'])->toBe(1)
+        ->and($payment->provider)->toBe('zoho')
+        ->and($payment->order_local_id)->toBe('813')
+        ->and((int) $payment->captured_minor)->toBe(10000)
+        ->and($payment->method_code)->toBe('bank_transfer')
+        ->and(afinaExtPosition()->openMinor)->toBe(0)
+        ->and(afinaExtPosition()->cashMinor)->toBe(10000)
+        ->and(app(ExternalOrigins::class)->adoptedFrom($first->paymentId))->toBe(AFINA_EXT_CONNECTION)
+        ->and(app(ExternalOrigins::class)->mayExport(AFINA_EXT_CONNECTION, $first->paymentId))->toBeFalse()
+        ->and(app(ExternalOrigins::class)->mayExport('dolibarr-conn', $first->paymentId))->toBeTrue()
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toBe(['adopted']);
+});
+
+it('never adopts back a payment aFina exported, also when its webhook comes late', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+    $before = afinaExtCounts();
+
+    $result = afinaExtLedger()->observe(afinaExtMovement());
+    $late = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($result->status)->toBe(AdoptionResult::OWN_EXPORT)
+        ->and($late->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and($late->state)->toBe(ExternalMoneyLedger::OWN_EXPORT)
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(afinaExtReview($result->movementId))->toBeNull();
+});
+
+it('holds money that may be an export whose outcome is open, and adopts it after it failed', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+
+    $held = afinaExtLedger()->observe(afinaExtMovement());
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
+    $recheck = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($held->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
+        ->and(afinaExtCounts()['payments'])->toBe(1)
+        ->and($recheck->status)->toBe(AdoptionResult::ADOPTED);
+});
+
+it('holds money again while a retried export of a failed attempt is open, and never reopens a confirmed one', function () {
+    $origins = app(ExternalOrigins::class);
+    $order = new OrderIdentity('test', 'scommerce', '813');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
+    // The retry may reach the service while its answer is lost.
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+
+    $held = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($held->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
+        ->and(afinaExtCounts()['payments'])->toBe(0);
+
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+
+    expect($origins->isOwnExport('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'pay-1'))->toBeTrue()
+        ->and(afinaExtLedger()->observe(afinaExtMovement())->state)->toBe(ExternalMoneyLedger::OWN_EXPORT);
+});
+
+it('never adopts an export confirmed while its money waited, neither on a recheck nor by a person', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    $held = afinaExtLedger()->observe(afinaExtMovement());
+    $review = afinaExtReview($held->movementId);
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+
+    expect(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)
+        ->resolveWithInputs($review->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:813']))->toThrow(ReviewException::class)
+        ->and(afinaExtLedger()->observe(afinaExtMovement())->state)->toBe(ExternalMoneyLedger::OWN_EXPORT)
+        ->and(afinaExtReview($held->movementId))->toBeNull()
+        ->and(afinaExtCounts()['payments'])->toBe(0);
+
+    // A second pass after a recheck, without the person: the same.
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-2', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2']));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-2', 'payment', 'pay-2');
+
+    expect(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2']))->status)->toBe(AdoptionResult::OWN_EXPORT)
+        ->and(afinaExtCounts()['payments'])->toBe(0);
+});
+
+it('refuses once to count money for a chosen order that was paid meanwhile, and shows the excess', function () {
+    $result = afinaExtLedger()->observe(afinaExtMovement(['candidates' => [afinaExtTarget('813'), afinaExtTarget('814')]]));
+    $review = afinaExtReview($result->movementId);
+    afinaRecordGiftcard('814', 10000);
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+
+    expect(fn () => $source->resolveWithInputs($review->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:814']))->toThrow(ReviewException::class)
+        ->and(afinaExtReview($result->movementId)->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtCounts()['payments'])->toBe(1);
+
+    // Shown the excess, the person may still say both payments are real.
+    $source->resolveWithInputs(afinaExtReview($result->movementId)->id, 'adopt', 'manager:7', 'both real', ['target' => 'scommerce:order:814']);
+    expect(afinaExtPosition('814')->cashMinor)->toBe(20000)->and(afinaExtPosition('814')->openMinor)->toBe(-10000);
+});
+
+it('refuses a decision once when the order\'s open amount moved while the review stayed the same kind, and shows the new amount', function () {
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $more = static fn (string $order, string $ref, int $amount) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)
+        ->capture(new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $ref, new Money($amount, 'EUR'), 'test', 'final', 'scommerce', $order)));
+
+    // An excess that grows: the order was paid on the site, then paid again.
+    afinaRecordGiftcard('814', 10000);
+    $excess = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-x', 'candidates' => [afinaExtTarget('814')]]));
+    $shown = afinaExtReview($excess->movementId);
+    $more('814', 'gc-814-again', 3000);
+
+    expect($excess->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and($shown->details['candidate.1.open'])->toBe('0.00 EUR')
+        ->and(fn () => $source->resolveWithInputs($shown->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:814']))->toThrow(ReviewException::class)
+        ->and(afinaExtReview($excess->movementId)->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtReview($excess->movementId)->id)->not->toBe($shown->id)
+        ->and(afinaExtReview($excess->movementId)->details['candidate.1.open'])->toBe('-30.00 EUR')
+        ->and(afinaExtPosition('814')->cashMinor)->toBe(13000);
+
+    $source->resolveWithInputs(afinaExtReview($excess->movementId)->id, 'adopt', 'manager:7', 'all real', ['target' => 'scommerce:order:814']);
+    expect(afinaExtPosition('814')->cashMinor)->toBe(23000);
+
+    // A part that now happens to fit exactly: the person decided on other numbers.
+    $partial = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-y', 'candidates' => [afinaExtTarget('815', 15000)]]));
+    $seen = afinaExtReview($partial->movementId);
+    $more('815', 'gc-815', 5000);
+
+    expect($partial->code)->toBe(ExternalMoneyLedger::PARTIAL)
+        ->and(fn () => $source->resolveWithInputs($seen->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:815']))->toThrow(ReviewException::class)
+        ->and(afinaExtPosition('815', 15000)->cashMinor)->toBe(5000)
+        ->and(afinaExtReview($partial->movementId)->details['candidate.1.open'])->toBe('100.00 EUR');
+});
+
+it('lets only a manager with the capture permission count money for an order through the review tool', function () {
+    require_once __DIR__ . '/../mcp.php';
+    $this->app->instance(Psr\Log\LoggerInterface::class, new AfinaMcpLog());
+    $this->app->instance('translator', new Illuminate\Translation\Translator(new Illuminate\Translation\ArrayLoader(), 'en'));
+    $result = afinaExtLedger()->observe(afinaExtMovement(['candidates' => [afinaExtTarget('813'), afinaExtTarget('814')]]));
+    $args = ['source' => ExternalMoneyReviews::KEY, 'id' => afinaExtReview($result->movementId)->id, 'action' => 'adopt',
+        'inputs' => ['target' => 'scommerce:order:813'], 'reason' => 'bank line 14', 'confirm' => true];
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE]);
+    $refused = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
+
+    expect($refused['ok'])->toBeFalse()->and(json_encode($refused))->toContain('afina_capture')->and(afinaExtCounts()['payments'])->toBe(0);
+
+    afinaMcpAs(AFINA_MCP_MANAGER, [Elcreator\aFina\Security\Permissions::VIEW, Elcreator\aFina\Security\Permissions::MANAGE, Elcreator\aFina\Security\Permissions::CAPTURE]);
+    $done = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ReviewActTool::class, $args);
+
+    expect($done['ok'])->toBeTrue()
+        ->and(afinaExtPosition('813')->openMinor)->toBe(0)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'adopted')->value('reason'))->toBe('bank line 14')
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'adopted')->value('actor'))->toContain((string) AFINA_MCP_MANAGER);
+});
+
+it('sends two equal payments for two orders to the manager, and adopts the chosen one with the capture permission', function () {
+    $movement = afinaExtMovement(['candidates' => [afinaExtTarget('813'), afinaExtTarget('814')]]);
+    $result = afinaExtLedger()->observe($movement);
+    $review = afinaExtReview($result->movementId);
+    $adopt = $review->actions[0];
+
+    expect($result->code)->toBe(ExternalMoneyLedger::AMBIGUOUS)
+        ->and(afinaExtCounts()['payments'])->toBe(0)
+        ->and($review->closableBy)->toBe('actions_only')
+        ->and(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['adopt', 'decline'])
+        ->and($adopt->permission)->toBe('afina_capture')
+        ->and($adopt->needsConfirm)->toBeTrue()
+        ->and($adopt->inputs[0]->options)->toBe(['scommerce:order:813', 'scommerce:order:814']);
+
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    expect(fn () => $source->dismiss($review->id, 'manager:7', 'looks fine'))->toThrow(ReviewException::class);
+
+    $source->resolveWithInputs($review->id, 'adopt', 'manager:7', 'bank statement line 14', ['target' => 'scommerce:order:814']);
+
+    expect(afinaExtPosition('814')->openMinor)->toBe(0)
+        ->and(afinaExtPosition('813')->openMinor)->toBe(10000)
+        ->and(afinaExtReview($result->movementId))->toBeNull()
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'adopted')->value('actor'))->toBe('manager:7')
+        // A form sent twice is refused and changes nothing.
+        ->and(fn () => $source->resolveWithInputs($review->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:814']))->toThrow(ReviewException::class)
+        ->and(afinaExtCounts()['payments'])->toBe(1);
+});
+
+it('adopts the first of two equal payments for one order and holds the second as an excess', function () {
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    $second = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2']));
+
+    expect($first->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($second->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtCounts()['payments'])->toBe(1);
+
+    // The person declines it as a duplicate: it never counts.
+    $review = afinaExtReview($second->movementId);
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($review->id, 'decline', 'manager:7', 'same bank line twice');
+
+    expect(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2']))->state)->toBe(ExternalMoneyLedger::DECLINED)
+        ->and(afinaExtCounts()['payments'])->toBe(1)
+        ->and(afinaExtPosition()->openMinor)->toBe(0);
+});
+
+it('holds a bank payment for an order already paid on the site', function () {
+    $payment = afinaFinancePay('test', 10000, '813');
+    afinaFinanceDeliver(afinaFinanceBody('evt_1', 'payment.captured', $payment));
+
+    $result = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($result->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtPosition()->cashMinor)->toBe(10000);
+});
+
+it('holds a partial payment unless the package allows parts, then adds the parts up exactly', function () {
+    $held = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(4000, 'EUR')]));
+    $part = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'money' => new Money(4000, 'EUR'), 'partialAllowed' => true]));
+    $rest = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-3', 'money' => new Money(6000, 'EUR'), 'partialAllowed' => true]));
+
+    expect($held->code)->toBe(ExternalMoneyLedger::PARTIAL)
+        ->and($part->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($rest->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtPosition()->openMinor)->toBe(0);
+
+    // The order is paid now: adopting the held part would be an excess, so the stale decision is refused and the review shows it.
+    $review = afinaExtReview($held->movementId);
+    expect(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)
+        ->resolveWithInputs($review->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:813']))->toThrow(ReviewException::class)
+        ->and(afinaExtReview($held->movementId)->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtCounts()['payments'])->toBe(2);
+});
+
+it('keeps a partial credit apart from cash and never makes it a payment', function () {
+    $credit = afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2500, 'EUR'),
+        'partialAllowed' => true, 'source' => 'unregistered_pkg']));
+    $writeOff = afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::WRITE_OFF, 'remoteId' => 'wo-1', 'money' => new Money(500, 'EUR'), 'partialAllowed' => true]));
+    $cash = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(7000, 'EUR')]));
+    $position = afinaExtPosition();
+
+    expect($credit->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($credit->paymentId)->toBeNull()
+        ->and($writeOff->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($cash->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtCounts()['payments'])->toBe(1)
+        ->and($position->cashMinor)->toBe(7000)
+        ->and($position->creditMinor)->toBe(2500)
+        ->and($position->writeOffMinor)->toBe(500)
+        ->and($position->openMinor)->toBe(0);
+});
+
+it('adopts each part of a split allocation for its own order', function () {
+    $a = afinaExtLedger()->observe(afinaExtMovement(['allocationId' => 'alloc-a', 'money' => new Money(6000, 'EUR'), 'candidates' => [afinaExtTarget('813', 6000)]]));
+    $b = afinaExtLedger()->observe(afinaExtMovement(['allocationId' => 'alloc-b', 'money' => new Money(4000, 'EUR'), 'candidates' => [afinaExtTarget('814', 4000)]]));
+
+    expect($a->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($b->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($a->paymentId)->not->toBe($b->paymentId)
+        ->and(afinaExtPosition('813', 6000)->openMinor)->toBe(0)
+        ->and(afinaExtPosition('814', 4000)->openMinor)->toBe(0);
+});
+
+it('records a reversal as a linked event: a credit stops counting, a payment stays in Finance and waits for a person', function () {
+    afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2500, 'EUR'), 'partialAllowed' => true]));
+    $cash = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(7500, 'EUR')]));
+    $before = afinaExtCounts();
+
+    $credit = afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::CREDIT, 'cn-1', '', ExternalMoneyLedger::DEALLOCATED, 'credit removed from INV-813');
+    $reversed = afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+    $position = afinaExtPosition();
+    $events = DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->get();
+
+    expect($credit->status)->toBe(AdoptionResult::CHANGED)
+        ->and($reversed->code)->toBe(ExternalMoneyLedger::CASH_REVERSED)
+        ->and(afinaExtCounts())->toBe($before)
+        ->and((int) DB::table('afina_payments')->where('uuid', $cash->paymentId)->value('captured_minor'))->toBe(7500)
+        ->and($position->cashMinor)->toBe(7500)
+        ->and($position->cashWithdrawnMinor)->toBe(7500)
+        ->and($position->creditMinor)->toBe(0)
+        ->and($position->openMinor)->toBe(10000)
+        ->and($events->pluck('kind')->all())->toBe(['adopted', 'adopted', 'deallocated', 'reversed'])
+        ->and((int) $events[2]->follows_id)->toBe((int) $events[0]->id)
+        ->and((int) $events[2]->applied_delta_minor)->toBe(-2500)
+        ->and((int) $events[3]->applied_delta_minor)->toBe(0);
+
+    $review = afinaExtReview($cash->movementId);
+    expect(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['settled']);
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($review->id, 'settled', 'manager:7', 'refund booked by the accountant');
+
+    expect(afinaExtReview($cash->movementId))->toBeNull()
+        ->and(afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED)->status)
+        ->toBe(AdoptionResult::UNCHANGED);
+});
+
+it('counts a withdrawn payment refunded in Finance once: the refund takes it out of cash, not out of the open amount again', function () {
+    $cash = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+
+    DB::table('afina_payments')->where('uuid', $cash->paymentId)->update(['refunded_minor' => 3000]);
+    $partial = afinaExtPosition();
+    DB::table('afina_payments')->where('uuid', $cash->paymentId)->update(['refunded_minor' => 10000]);
+    $full = afinaExtPosition();
+
+    expect([$partial->cashMinor, $partial->cashWithdrawnMinor, $partial->openMinor])->toBe([7000, 7000, 10000])
+        ->and([$full->cashMinor, $full->cashWithdrawnMinor, $full->openMinor])->toBe([0, 0, 10000]);
+});
+
+it('records a later change of an adopted payment as a correction without rewriting Finance', function () {
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    $changed = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+
+    expect($changed->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and((int) DB::table('afina_payments')->where('uuid', $first->paymentId)->value('captured_minor'))->toBe(10000)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toBe(['adopted', 'corrected']);
+});
+
+it('keeps the change of an adopted payment under review when it comes back at the changed amount, and closes it at the captured one', function () {
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+    $changed = afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+
+    expect($changed->state)->toBe(ExternalMoneyLedger::ADOPTED)
+        ->and($changed->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(afinaExtReview($first->movementId)->code)->toBe(ExternalMoneyLedger::CASH_CHANGED)
+        ->and(afinaExtPosition()->cashWithdrawnMinor)->toBe(0);
+
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1', '', ExternalMoneyLedger::REVERSED, 'payment voided');
+    $captured = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($captured->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($captured->code)->toBeNull()
+        ->and(afinaExtReview($first->movementId))->toBeNull()
+        ->and((int) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $first->movementId)->value('amount_minor'))->toBe(10000)
+        ->and((int) DB::table('afina_payments')->where('uuid', $first->paymentId)->value('captured_minor'))->toBe(10000);
+});
+
+it('restores a deallocated credit when it is applied again, and corrects its amount', function () {
+    $credit = afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2500, 'EUR'), 'partialAllowed' => true]);
+    afinaExtLedger()->observe($credit);
+    afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::CREDIT, 'cn-1', '', ExternalMoneyLedger::DEALLOCATED);
+    $back = afinaExtLedger()->observe($credit);
+    $less = afinaExtLedger()->observe(afinaExtMovement(['kind' => ExternalMovement::CREDIT, 'remoteId' => 'cn-1', 'money' => new Money(2000, 'EUR')]));
+
+    expect($back->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($less->status)->toBe(AdoptionResult::CHANGED)
+        ->and(afinaExtPosition()->creditMinor)->toBe(2000)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->sum('applied_delta_minor'))->toEqual(2000);
+});
+
+it('matches by organization, environment, currency and binding', function () {
+    $otherOrg = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-a', 'candidates' => [afinaExtTarget('813', organization: 'org-2')]]));
+    $otherCurrency = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-b', 'candidates' => [afinaExtTarget('813', currency: 'CZK')]]));
+    $live = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-c', 'candidates' => [afinaExtTarget('813', environment: 'live')]]));
+    $unbound = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-d', 'candidates' => [afinaExtTarget('813', bound: false)]]));
+    $wrongBinding = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-e', 'candidates' => [
+        new AdoptionTarget(new OrderIdentity('test', 'scommerce', '813'), 'org-1', 'EUR', 10000, afinaExtBind('999', 'inv-999'))]]));
+    $unknownDue = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-f', 'candidates' => [afinaExtTarget('813', null)]]));
+    $liveBinding = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-g', 'candidates' => [
+        new AdoptionTarget(new OrderIdentity('test', 'scommerce', '820'), 'org-1', 'EUR', 10000, afinaExtBind('820', 'inv-820', 'live'))]]));
+
+    expect([$otherOrg->code, $otherCurrency->code, $live->code, $unbound->code, $wrongBinding->code, $unknownDue->code, $liveBinding->code])->toBe([
+        ExternalMoneyLedger::UNMATCHED, ExternalMoneyLedger::UNMATCHED, ExternalMoneyLedger::UNMATCHED, ExternalMoneyLedger::UNMATCHED,
+        ExternalMoneyLedger::UNMATCHED, ExternalMoneyLedger::OPEN_UNKNOWN, ExternalMoneyLedger::UNMATCHED])
+        ->and(afinaExtCounts()['payments'])->toBe(0)
+        ->and(afinaExtReview($otherOrg->movementId)->actions[0]->key)->toBe('decline')
+        // An unbound suggestion can be chosen by a person.
+        ->and(array_map(static fn ($a) => $a->key, afinaExtReview($unbound->movementId)->actions))->toBe(['adopt', 'decline']);
+});
+
+it('closes the change review when an adopted payment comes back at the captured amount', function () {
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $back = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($back->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($back->code)->toBeNull()
+        ->and(afinaExtReview($first->movementId))->toBeNull()
+        ->and((int) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $first->movementId)->value('amount_minor'))->toBe(10000);
+});
+
+it('does not hold money of one organization for an open export to another organization of the connection', function () {
+    app(ExternalOrigins::class)->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+
+    $other = afinaExtLedger()->observe(afinaExtMovement(['organization' => 'org-2', 'candidates' => [afinaExtTarget('813', organization: 'org-2')]]));
+    $same = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($other->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($same->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR);
+});
+
+it('keeps the same remote id in two organizations and environments apart', function () {
+    $a = afinaExtLedger()->observe(afinaExtMovement());
+    $b = afinaExtLedger()->observe(afinaExtMovement(['organization' => 'org-2', 'candidates' => [afinaExtTarget('814', organization: 'org-2')]]));
+    $c = afinaExtLedger()->observe(afinaExtMovement(['environment' => 'live', 'candidates' => [afinaExtTarget('815', environment: 'live')]]));
+
+    expect([$a->status, $b->status, $c->status])->toBe([AdoptionResult::ADOPTED, AdoptionResult::ADOPTED, AdoptionResult::ADOPTED])
+        ->and(count(array_unique([$a->paymentId, $b->paymentId, $c->paymentId])))->toBe(3);
+});
+
+it('tells an export to one organization from money with the same remote id in another organization of the connection', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '900'), new Money(10000, 'EUR'));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+
+    $other = afinaExtLedger()->observe(afinaExtMovement(['organization' => 'org-2', 'candidates' => [afinaExtTarget('814', organization: 'org-2')]]));
+    $own = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($other->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($own->status)->toBe(AdoptionResult::OWN_EXPORT)
+        ->and(afinaExtCounts()['payments'])->toBe(1);
+});
+
+it('adopts an unmatched payment by itself once a recheck finds its binding, and keeps the review id while nothing changed', function () {
+    $held = afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+    $id = afinaExtReview($held->movementId)->id;
+    afinaExtLedger()->observe(afinaExtMovement(['candidates' => []]));
+    $same = afinaExtReview($held->movementId)->id;
+    afinaExtLedger()->observe(afinaExtMovement(['candidates' => [afinaExtTarget('813', bound: false), afinaExtTarget('814', bound: false)]]));
+    $changed = afinaExtReview($held->movementId)->id;
+    $adopted = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($same)->toBe($id)
+        ->and($changed)->not->toBe($id)
+        ->and($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtReview($held->movementId))->toBeNull()
+        ->and(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($changed, 'decline', 'manager:7', ''))->toThrow(ReviewException::class);
+});
+
+it('takes verified evidence for a service it cannot read, and refuses cash from a status or a balance alone', function () {
+    $evidence = afinaExtLedger()->observe(afinaExtMovement(['basis' => ExternalMovement::EVIDENCE, 'evidence' => 'bank statement 2026-12 line 14']));
+
+    expect($evidence->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(fn () => afinaExtMovement(['basis' => ExternalMovement::EVIDENCE]))->toThrow(FinanceException::class)
+        ->and(fn () => afinaExtMovement(['remoteId' => '']))->toThrow(FinanceException::class)
+        ->and(fn () => afinaExtMovement(['money' => new Money(0, 'EUR')]))->toThrow(FinanceException::class)
+        ->and(fn () => afinaExtLedger()->observe(afinaExtMovement(['source' => 'unregistered_pkg', 'remoteId' => 'pay-9'])))->toThrow(FinanceException::class);
+});
+
+it('answers unknown for a withdrawal of a movement it never saw', function () {
+    expect(afinaExtLedger()->withdraw('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'nope', '', ExternalMoneyLedger::REVERSED)->status)
+        ->toBe(AdoptionResult::UNKNOWN);
+});
+
+it('registers its review source with Finance', function () {
+    $app = afinaFinanceBoot();
+    $app->singleton(ReviewSources::class);
+    (new Elcreator\aFina\Finance\FinanceServiceProvider($app))->register();
+
+    expect($app->make(ReviewSources::class)->get(ExternalMoneyReviews::KEY))->toBeInstanceOf(ExternalMoneyReviews::class)
+        ->and($app->make(ExternalMoneyLedger::class))->toBe($app->make(ExternalMoneyLedger::class));
+});
+
+it('has an English title, remedy and labels for every review code and decision', function () {
+    $lang = require afinaPath('lang/en/global.php');
+
+    foreach ([...ExternalMoneyLedger::SELECTION, ...ExternalMoneyLedger::CASH] as $code) {
+        expect($lang)->toHaveKeys(['review_' . strtolower($code), 'review_' . strtolower($code) . '_remedy']);
+    }
+
+    foreach ([ExternalMoneyLedger::ADOPT, ExternalMoneyLedger::DECLINE, ExternalMoneyLedger::SETTLED] as $action) {
+        expect($lang)->toHaveKeys(['review_external_money_' . $action, 'review_external_money_' . $action . '_confirm']);
+    }
+
+    expect($lang)->toHaveKeys(['review_external_money', 'review_external_money_target', 'review_external_money_waits', 'review_external_money_cash_waits']);
+});
+
+it('links a payment the service shows with the reference of one a person recorded, and adds no money', function () {
+    afinaRecordGiftcard('813', 10000);
+    $recorded = DB::table('afina_payments')->value('uuid');
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $recorded ? 'VS 2026 0042' : null);
+    $before = afinaExtCounts();
+    $result = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'vs20260042']));
+    $again = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'vs20260042']));
+
+    expect([$result->status, $result->code])->toBe([AdoptionResult::MATCHED, null])
+        ->and($result->paymentId)->toBe($recorded)
+        ->and($again->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaExtCounts())->toBe($before)
+        ->and(afinaExtPosition()->cashMinor)->toBe(10000)
+        ->and(afinaExtPosition()->openMinor)->toBe(0)
+        // The recorded payment is in the service already: an exporter must not send it there again.
+        ->and(app(ExternalOrigins::class)->mayExport(AFINA_EXT_CONNECTION, $recorded))->toBeFalse()
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toBe(['matched']);
+});
+
+it('links the service\'s copy of a recorded payment refunded in part meanwhile: refunds are movements of their own', function () {
+    afinaRecordGiftcard('813', 10000);
+    $recorded = DB::table('afina_payments')->value('uuid');
+    DB::table('afina_payments')->where('uuid', $recorded)->update(['refunded_minor' => 3000]);
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $recorded ? 'VS-1' : null);
+    $before = afinaExtCounts();
+    $result = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']));
+
+    expect([$result->status, $result->code, $result->paymentId])->toBe([AdoptionResult::MATCHED, null, $recorded])
+        ->and(afinaExtCounts())->toBe($before);
+
+    // Refunded in full and only the amount matches: a person links it, and the review still finds the payment.
+    afinaRecordGiftcard('814', 10000);
+    $second = DB::table('afina_payments')->where('order_local_id', '814')->value('uuid');
+    DB::table('afina_payments')->where('uuid', $second)->update(['refunded_minor' => 10000]);
+    $before = afinaExtCounts();
+    afinaExtLedger()->recognise(static fn () => 'VS-1');
+    $held = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-3', 'reference' => 'VS-3', 'candidates' => [afinaExtTarget('814', 10000)]]));
+
+    expect($held->code)->toBe(ExternalMoneyLedger::RECORDED);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($held->movementId)->id, 'same', 'manager:1', 'one bank line');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-3')->value('payment_uuid'))->toBe($second)
+        ->and(afinaExtCounts())->toBe($before);
+});
+
+it('asks a person when only the amount matches a recorded payment, and links it on their word', function () {
+    afinaRecordGiftcard('813', 10000);
+    $recorded = DB::table('afina_payments')->value('uuid');
+    afinaExtLedger()->recognise(static fn () => 'VS-1');
+    $held = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-2']));
+    $review = afinaExtReview($held->movementId);
+
+    expect($held->code)->toBe(ExternalMoneyLedger::RECORDED)
+        ->and(array_map(static fn ($a) => $a->key, $review->actions))->toBe(['same', 'adopt', 'decline']);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith($review->id, 'same', 'manager:1', 'one bank line');
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->value('payment_uuid'))->toBe($recorded)
+        ->and((array) DB::table(ExternalMoneyLedger::EVENTS)->first(['kind', 'applied_delta_minor', 'actor', 'reason']))
+        ->toBe(['kind' => 'matched', 'applied_delta_minor' => 0, 'actor' => 'manager:1', 'reason' => 'one bank line'])
+        ->and(afinaExtPosition()->openMinor)->toBe(0);
+});
+
+it('never links to a payment that crossed to the service already or when two of the amount were recorded', function () {
+    afinaRecordGiftcard('813', 10000);
+    $first = DB::table('afina_payments')->value('uuid');
+    afinaExtLedger()->recognise(static fn () => 'VS-1');
+    // Adopted from the same connection before as another movement.
+    app(ExternalOrigins::class)->adopted('test', AFINA_EXT_CONNECTION, 'org-1', $first, 'payment', 'pay-0', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+
+    expect(afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']))->code)->toBe(ExternalMoneyLedger::EXCESS);
+
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(new Elcreator\aFina\Finance\Internal\InternalCapture(
+        'giftcard', 'gc-814a', new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '814')));
+    DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(new Elcreator\aFina\Finance\Internal\InternalCapture(
+        'giftcard', 'gc-814b', new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '814')));
+
+    expect(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2', 'money' => new Money(5000, 'EUR'), 'reference' => 'VS-1',
+        'candidates' => [afinaExtTarget('814', 10000)]]))->code)->toBe(ExternalMoneyLedger::RECORDED);
+});
+
+it('holds a copy of one of two equal recorded payments while the order still owes more, and links it on a person\'s word', function () {
+    $capture = static fn (string $id) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(
+        new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $id, new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '815')));
+    $capture('gc-815a');
+    $capture('gc-815b');
+    $first = DB::table('afina_payments')->orderBy('id')->value('uuid');
+    afinaExtLedger()->recognise(static fn () => 'VS-1');
+    $copy = static fn (string $remoteId, string $reference) => afinaExtLedger()->observe(afinaExtMovement(['remoteId' => $remoteId,
+        'money' => new Money(5000, 'EUR'), 'reference' => $reference, 'candidates' => [afinaExtTarget('815', 20000)]]));
+    $held = $copy('pay-815', 'VS-9');
+
+    expect($held->code)->toBe(ExternalMoneyLedger::RECORDED)
+        // Two recorded payments carry the reference: it names neither of them.
+        ->and($copy('pay-815r', 'VS-1')->code)->toBe(ExternalMoneyLedger::RECORDED)
+        ->and(DB::table('afina_payments')->count())->toBe(2);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($held->movementId)->id, 'same', 'manager:1', '');
+
+    expect(DB::table('afina_payments')->count())->toBe(2)
+        ->and(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-815')->value('payment_uuid'))->toBe($first);
+});
+
+it('links the one of two equal recorded payments that has the reference, the other on a person\'s word, then checks new money as usual', function () {
+    $capture = static fn (string $id) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)->capture(
+        new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $id, new Money(5000, 'EUR'), 'test', 'final', 'scommerce', '816')));
+    $capture('gc-816a');
+    $capture('gc-816b');
+    [$first, $second] = DB::table('afina_payments')->orderBy('id')->pluck('uuid')->all();
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $first ? 'VS-A' : ($payment === $second ? 'VS-B' : null));
+    $copy = static fn (string $remoteId, string $reference) => afinaExtLedger()->observe(afinaExtMovement(['remoteId' => $remoteId,
+        'money' => new Money(5000, 'EUR'), 'reference' => $reference, 'candidates' => [afinaExtTarget('816', 20000)]]));
+    $matched = $copy('pay-816b', 'VS-B');
+    $held = $copy('pay-816x', 'VS-9');
+
+    expect([$matched->status, $matched->paymentId])->toBe([AdoptionResult::MATCHED, $second])
+        ->and($held->code)->toBe(ExternalMoneyLedger::RECORDED);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($held->movementId)->id, 'same', 'manager:1', '');
+    $new = $copy('pay-816c', 'VS-C');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-816x')->value('payment_uuid'))->toBe($first)
+        // Both recorded payments stand for a movement now: a third one goes to the usual check of what the order owes.
+        ->and($new->code)->toBe(ExternalMoneyLedger::PARTIAL)
+        ->and(DB::table('afina_payments')->count())->toBe(2);
+});

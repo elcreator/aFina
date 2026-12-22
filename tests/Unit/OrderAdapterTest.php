@@ -429,7 +429,7 @@ it('schedules afina:scommerce:scan every minute, once, and registers it with art
     expect($events)->toHaveCount(1)
         ->and($events[0]->expression)->toBe('* * * * *')
         ->and($events[0]->withoutOverlapping)->toBeTrue()
-        ->and($artisan->commands)->toBe([ScanCommand::class, BackfillCommand::class]);
+        ->and($artisan->commands)->toBe([ScanCommand::class, BackfillCommand::class, Elcreator\aFina\SCommerce\Console\PaidStatusCommand::class]);
 });
 
 it('reports not found and the stored revision', function () {

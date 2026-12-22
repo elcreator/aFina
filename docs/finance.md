@@ -140,6 +140,8 @@ money went back: only a provider fact records a refund.
   provider is called. Requested, pending, unknown and confirmed refunds all count, so the sum never exceeds the
   capture, even while an outcome is unclear. The caller's idempotency key becomes the provider's key: the same key
   returns the stored refund and never calls the provider twice; the same key with another amount is refused.
+  A refund a person recorded elsewhere before the provider reported it, such as one made in the provider's dashboard
+  and recorded in the shop, counts too: a package reports it with `PaymentRefunder::countOutside()` until Finance has it.
 - **Unknown outcome.** A timeout or an unclear answer leaves the refund `unknown` and the amount reserved. A repeat
   with the same key, or `php artisan afina:finance:recover` (every minute from the CMS scheduler), asks the provider
   with `findRefund()` and never sends again. Found gives the refund; certainly not received fails it and releases the

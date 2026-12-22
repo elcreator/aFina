@@ -1,0 +1,801 @@
+<?php
+
+namespace Elcreator\aFina\Finance\External;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Review\ReviewException;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Adopts money an accountant recorded in an accounting service once, and keeps what happens to it there after.
+ *
+ * - observe(): a package reports a payment, credit or write-off it read from the service. One that aFina exported
+ *   there is its own and is never adopted back. One that fits exactly one order bound to the invoice it was applied
+ *   to, in the same organization and currency, for exactly what is open, is adopted: a payment becomes one capture in
+ *   Finance (InternalPayments, source = the package), a credit or write-off only counts here. Everything else waits
+ *   for a person in the review source `external_money`: unmatched, ambiguous, partial, excess, an open amount nobody
+ *   knows, or an export of aFina whose outcome is not known yet. Reported again, it is nothing, or a linked correction.
+ * - withdraw(): the service reversed it or took it off the invoice. A credit or write-off stops counting. A payment
+ *   stays in Finance (it is never rewritten from here) and waits for a person; the position counts it as withdrawn.
+ * - position(): cash, pending payments, withdrawn cash, credit and write-off of an order, apart.
+ *
+ * Every change is an event linked to the one before it. Each call is one transaction under the lock of the order's money.
+ */
+final class ExternalMoneyLedger
+{
+    public const TABLE = 'afina_finance_external_money';
+    public const EVENTS = 'afina_finance_external_money_events';
+
+    public const REVIEW = 'review';
+    public const ADOPTED = 'adopted';
+    public const DECLINED = 'declined';
+    public const OWN_EXPORT = 'own_export';
+    public const REVERSED = 'reversed';
+    public const DEALLOCATED = 'deallocated';
+
+    public const UNMATCHED = 'EXTERNAL_MONEY_UNMATCHED';
+    public const AMBIGUOUS = 'EXTERNAL_MONEY_AMBIGUOUS';
+    public const PARTIAL = 'EXTERNAL_MONEY_PARTIAL';
+    public const EXCESS = 'EXTERNAL_MONEY_EXCESS';
+    public const OPEN_UNKNOWN = 'EXTERNAL_MONEY_OPEN_UNKNOWN';
+    public const EXPORT_UNCLEAR = 'EXTERNAL_MONEY_EXPORT_UNCLEAR';
+    public const CASH_CHANGED = 'EXTERNAL_MONEY_CASH_CHANGED';
+    public const CASH_REVERSED = 'EXTERNAL_MONEY_CASH_REVERSED';
+    public const CASH_DEALLOCATED = 'EXTERNAL_MONEY_CASH_DEALLOCATED';
+    /** The order has a payment a person recorded of this very amount, which the service may show as this one. */
+    public const RECORDED = 'EXTERNAL_MONEY_RECORDED';
+
+    /** Codes a person settles by choosing the order or declining the money. */
+    public const SELECTION = [self::UNMATCHED, self::AMBIGUOUS, self::PARTIAL, self::EXCESS, self::OPEN_UNKNOWN, self::EXPORT_UNCLEAR, self::RECORDED];
+    /** Codes of an adopted payment the service changed afterwards. */
+    public const CASH = [self::CASH_CHANGED, self::CASH_REVERSED, self::CASH_DEALLOCATED];
+
+    /** Count it for the chosen order. */
+    public const ADOPT = 'adopt';
+    /** It is the payment already recorded for the order: linked to it, no new money. */
+    public const SAME = 'same';
+    /** It does not count for the shop: a duplicate, aFina's own export, or not a payment of an order. */
+    public const DECLINE = 'decline';
+    /** The accountant settles the change of an adopted payment outside aFina; Finance stays as recorded. */
+    public const SETTLED = 'settled';
+
+    public function __construct(
+        private InternalPayments $payments,
+        private ProviderRegistry $providers,
+        private ExternalOrigins $origins,
+        private ExternalReferenceRepository $references,
+        private PaymentQueries $queries,
+    ) {
+    }
+
+    /** @var list<\Closure(string): ?string> */
+    private array $recognisers = [];
+
+    /**
+     * A package recognises a Finance payment (by its uuid) a person recorded, such as a receipt of the shop, and tells the
+     * reference they entered: '' when they entered none, null when the payment is not such a one. A movement with the same
+     * reference is that payment; one of the same amount only waits for a person.
+     *
+     * @param \Closure(string): ?string $reference
+     */
+    public function recognise(\Closure $reference): void
+    {
+        $this->recognisers[] = $reference;
+    }
+
+    /** @throws FinanceException */
+    public function observe(ExternalMovement $movement): AdoptionResult
+    {
+        if ($movement->isCash() && !$this->providers->hasInternalSource($movement->source)) {
+            throw new FinanceException("Internal payment source {$movement->source} is not registered.");
+        }
+
+        return DB::transaction(function () use ($movement) {
+            $key = $movement->identityKey();
+            $this->lockOrders($key, array_map(static fn (AdoptionTarget $c) => $c->order, $movement->candidates));
+            $row = $this->lock($key);
+
+            if ($row === null) {
+                $row = $this->insert($movement);
+
+                if ($row !== null) {
+                    return $this->classify($row, $movement);
+                }
+
+                // Another worker recorded it first: wait for it and go on as with a repeat.
+                $row = DB::table(self::TABLE)->where('identity_key', $key)->lockForUpdate()->first();
+            }
+
+            if ($row->currency !== $movement->money->currency) {
+                throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
+            }
+
+            $same = (int) $row->amount_minor === $movement->money->amount_minor;
+
+            return match ((string) $row->state) {
+                self::REVIEW => $this->classify($this->refresh($row, $movement), $movement),
+                self::ADOPTED => $same ? $this->result(AdoptionResult::UNCHANGED, $row) : $this->corrected($row, $movement),
+                self::REVERSED, self::DEALLOCATED => $this->returned($row, $movement),
+                default => $same ? $this->result(AdoptionResult::UNCHANGED, $row) : $this->noted($row, $movement),
+            };
+        });
+    }
+
+    /**
+     * The service reversed the movement or took it off the invoice. Call it only on what the service said about this
+     * movement (a deleted or voided record, an allocation removed), never on a timeout or a page that came back short.
+     *
+     * @param string $how self::REVERSED or self::DEALLOCATED
+     */
+    public function withdraw(string $environment, string $connectionId, string $organization, string $kind, string $remoteId, string $allocationId, string $how,
+        ?string $evidence = null): AdoptionResult
+    {
+        if (!in_array($how, [self::REVERSED, self::DEALLOCATED], true) || ($evidence !== null && ($evidence === '' || strlen($evidence) > 191))) {
+            throw new FinanceException('A movement is withdrawn as reversed or deallocated, with evidence of 1 to 191 bytes when given.');
+        }
+
+        return DB::transaction(function () use ($environment, $connectionId, $organization, $kind, $remoteId, $allocationId, $how, $evidence) {
+            $key = ExternalMovement::keyOf($environment, $connectionId, $organization, $kind, $remoteId, $allocationId);
+            $this->lockOrders($key, []);
+            $row = $this->lock($key);
+
+            if ($row === null) {
+                return new AdoptionResult(AdoptionResult::UNKNOWN, '', '');
+            }
+
+            if ($row->state === $how) {
+                return $this->result(AdoptionResult::UNCHANGED, $row);
+            }
+
+            $this->lockOrder($row);
+            $cash = $row->kind === ExternalMovement::PAYMENT;
+            $adopted = in_array($row->state, [self::ADOPTED, self::REVERSED, self::DEALLOCATED], true) && $row->order_local_id !== null;
+
+            if (!$adopted) {
+                // Never counted: nothing to take back, and an open choice is gone with it.
+                $this->event($row, $how, (int) $row->amount_minor, 0, $evidence);
+                $state = in_array($row->state, [self::DECLINED, self::OWN_EXPORT], true) ? (string) $row->state : $how;
+                $this->update($row, ['state' => $state] + $this->closed());
+
+                return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+            }
+
+            if ($cash) {
+                $this->event($row, $how, (int) $row->amount_minor, 0, $evidence);
+                $this->update($row, ['state' => $how] + $this->opened($row, $how === self::REVERSED ? self::CASH_REVERSED : self::CASH_DEALLOCATED));
+
+                return $this->result(AdoptionResult::REVIEW, $this->reload($row));
+            }
+
+            $this->event($row, $how, (int) $row->amount_minor, -(int) $row->applied_minor, $evidence);
+            $this->update($row, ['state' => $how, 'applied_minor' => 0]);
+
+            return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+        });
+    }
+
+    /**
+     * Applies a person's decision on an open review. $revision is the one the person saw: a decision on an older one is
+     * refused, and so is an adoption when the order's money changed since (the review is updated instead).
+     *
+     * @param array<string, string|bool> $inputs `target`: the key of the chosen order for self::ADOPT
+     *
+     * @throws ReviewException
+     */
+    public function decide(int $id, int $revision, string $action, string $actor, string $reason, array $inputs = []): AdoptionResult
+    {
+        $refused = null;
+        $result = DB::transaction(function () use ($id, $revision, $action, $actor, $reason, $inputs, &$refused) {
+            $seen = DB::table(self::TABLE)->where('id', $id)->first();
+            $this->lockOrders($seen === null ? null : (string) $seen->identity_key, $seen === null ? [] : array_map(static fn (AdoptionTarget $c) => $c->order, $this->candidates($seen)));
+            $row = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
+
+            if ($row === null || $row->code === null || (int) $row->revision !== $revision) {
+                throw new ReviewException('This review is not open any more or changed since it was shown; read it again.');
+            }
+
+            if (!in_array($action, self::actionsOf((string) $row->code, $this->candidates($row) !== []), true)) {
+                throw new ReviewException("The review does not offer {$action}.");
+            }
+
+            $reason = trim($reason) === '' ? null : $reason;
+
+            if ($action === self::DECLINE) {
+                $this->event($row, 'declined', (int) $row->amount_minor, 0, null, $actor, $reason);
+                $this->update($row, ['state' => self::DECLINED] + $this->closed());
+
+                return $this->result(AdoptionResult::DECLINED, $this->reload($row));
+            }
+
+            if ($action === self::SAME) {
+                $target = $this->candidates($row)[0] ?? null;
+                $recorded = $target === null ? [] : $this->recorded($row, $target);
+
+                if ($recorded === []) {
+                    $refused = 'The order has no payment of this amount to link any more; read the review again.';
+
+                    return null;
+                }
+
+                // Equal recorded payments count the same, so the earliest stands for this movement.
+                return $this->link($row, $target, $recorded[0], $actor, $reason);
+            }
+
+            if ($action === self::SETTLED) {
+                $this->event($row, 'settled', (int) $row->amount_minor, 0, null, $actor, $reason);
+                $this->update($row, $this->closed());
+
+                return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+            }
+
+            $target = null;
+
+            foreach ($this->candidates($row) as $candidate) {
+                $target = $candidate->key() === ($inputs['target'] ?? null) ? $candidate : $target;
+            }
+
+            if ($target === null) {
+                throw new ReviewException('Choose one of the orders the review lists.');
+            }
+
+            if ($this->ownExport($row) !== null) {
+                $refused = 'aFina exported this payment to the service itself; it is never adopted back.';
+
+                return null;
+            }
+
+            $fit = $this->fit($row, $target, false);
+
+            // The chosen order owes another amount than the review showed: show the new numbers once, take nothing.
+            if ($this->openOf($row, $target) !== ($this->openShown($row)[$target->key()] ?? null) || ($fit !== null && $fit !== $row->code)) {
+                $this->update($row, ['candidates' => $this->presented($row, json_decode((string) $row->candidates, true))] + $this->opened($row, $fit ?? (string) $row->code));
+                $refused = 'The chosen order does not owe what the review showed; read it again.';
+
+                return null;
+            }
+
+            return $this->adopt($row, $target, $actor, $reason);
+        });
+
+        return $refused === null ? $result : throw new ReviewException($refused);
+    }
+
+    /**
+     * What counts against an order in one currency; $dueMinor is what it owes in total, null when unknown. It takes the
+     * lock of the order's money until the caller's transaction ends (PaymentQueries::onItsWay()).
+     */
+    public function position(OrderIdentity $order, string $currency, ?int $dueMinor = null): MoneyPosition
+    {
+        return DB::transaction(fn () => $this->read($order, $currency, $dueMinor));
+    }
+
+    private function read(OrderIdentity $order, string $currency, ?int $dueMinor): MoneyPosition
+    {
+        $pending = $this->queries->onItsWay($order)->submittedMinor($currency);
+        $cash = 0;
+
+        if (DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
+            // Current rows, not the caller's snapshot (MySQL REPEATABLE READ): the ids noted under the lock, each read with a lock.
+            $noted = OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId);
+            $ids = DB::table('afina_payments')->where('environment', $order->environment)->where('commerce_source', $order->source)
+                ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->pluck('id')->map(static fn ($id) => (int) $id)->all();
+
+            foreach (array_unique([...$ids, ...OrderMoneyLock::ids($noted?->payment_ids)]) as $id) {
+                $payment = DB::table('afina_payments')->where('id', $id)->sharedLock()->first(['currency', 'captured_minor', 'refunded_minor']);
+                $cash += $payment !== null && $payment->currency === $currency ? (int) $payment->captured_minor - (int) $payment->refunded_minor : 0;
+            }
+        }
+
+        $sums = ['credit' => 0, 'write_off' => 0, 'withdrawn' => 0];
+
+        if (DB::connection()->getSchemaBuilder()->hasTable(self::TABLE)) {
+            // A locking read for the same reason; every writer locks the order's money before these rows (lockOrders()).
+            $rows = DB::table(self::TABLE)->where('environment', $order->environment)->where('commerce_source', $order->source)
+                ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $currency)
+                ->sharedLock()->get(['kind', 'state', 'applied_minor', 'payment_uuid']);
+
+            foreach ($rows as $row) {
+                $applied = (int) $row->applied_minor;
+                match (true) {
+                    $row->kind === ExternalMovement::CREDIT => $sums['credit'] += $applied,
+                    $row->kind === ExternalMovement::WRITE_OFF => $sums['write_off'] += $applied,
+                    in_array($row->state, [self::REVERSED, self::DEALLOCATED], true) => $sums['withdrawn'] += $this->stillInCash($row, $applied),
+                    default => null,
+                };
+            }
+        }
+
+        $settled = $cash - $sums['withdrawn'] + $sums['credit'] + $sums['write_off'];
+
+        return new MoneyPosition($currency, $cash, $pending, $sums['withdrawn'], $sums['credit'], $sums['write_off'],
+            $dueMinor === null ? null : $dueMinor - $settled);
+    }
+
+    /** The part of a withdrawn payment that cash still counts: a refund booked in Finance already took the rest out. */
+    private function stillInCash(object $row, int $applied): int
+    {
+        if ($row->payment_uuid === null || !DB::connection()->getSchemaBuilder()->hasTable('afina_payments')) {
+            return $applied;
+        }
+
+        $payment = DB::table('afina_payments')->where('uuid', $row->payment_uuid)->sharedLock()->first(['captured_minor', 'refunded_minor']);
+
+        return $payment === null ? $applied : max(0, min($applied, (int) $payment->captured_minor - (int) $payment->refunded_minor));
+    }
+
+    /** @return list<string> */
+    public static function actionsOf(string $code, bool $hasCandidates): array
+    {
+        return match (true) {
+            in_array($code, self::CASH, true) => [self::SETTLED],
+            $code === self::RECORDED => [self::SAME, self::ADOPT, self::DECLINE],
+            default => [...($hasCandidates ? [self::ADOPT] : []), self::DECLINE],
+        };
+    }
+
+    /** @return list<AdoptionTarget> */
+    public function candidates(object $row): array
+    {
+        $list = $row->candidates === null ? [] : json_decode((string) $row->candidates, true);
+
+        return array_map(static fn (array $c) => AdoptionTarget::fromArray($c), is_array($list) ? $list : []);
+    }
+
+    private function classify(object $row, ExternalMovement $movement): AdoptionResult
+    {
+        // Checked on every pass: an export with an open outcome may have been confirmed since the last one.
+        if (($own = $this->ownExport($row)) !== null) {
+            return $own;
+        }
+
+        $verified = [];
+        $bound = [];
+
+        foreach ($movement->candidates as $candidate) {
+            if ($candidate->order->environment !== $movement->environment || $candidate->organization !== $movement->organization
+                || $candidate->currency !== $movement->money->currency) {
+                continue;
+            }
+
+            $verified[$candidate->key()] = $candidate;
+            $bound[$candidate->key()] = $this->bound($candidate, $movement);
+        }
+
+        $orders = array_map(static fn (AdoptionTarget $c) => $c->order, array_values($verified));
+        $this->update($row, ['candidates' => $this->presented($row, array_map(static fn (AdoptionTarget $c) => ['bound' => $bound[$c->key()]] + $c->toArray(),
+            array_values($verified)))]);
+        $shown = $row->shown ?? '';
+        $row = $this->reload($row);
+        $row->shown = $shown;
+
+        if ($this->origins->openAttempt($movement->environment, $movement->connectionId, $movement->organization, $movement->kind, $orders, $movement->money)) {
+            return $this->hold($row, self::EXPORT_UNCLEAR);
+        }
+
+        if (count($verified) !== 1) {
+            return $this->hold($row, $verified === [] ? self::UNMATCHED : self::AMBIGUOUS);
+        }
+
+        $target = array_values($verified)[0];
+
+        if (!$bound[$target->key()]) {
+            return $this->hold($row, self::UNMATCHED);
+        }
+
+        // Recorded by a person before the accountant, whatever the order still owes: the same reference is the same
+        // payment, an equal amount only may be; with two of that amount, either may be this copy.
+        if ($row->kind === ExternalMovement::PAYMENT && ($recorded = $this->recorded($row, $target)) !== []) {
+            $same = array_values(array_filter($recorded, fn (string $uuid) => $this->sameReference($uuid, $movement->reference)));
+
+            return count($same) === 1 ? $this->link($row, $target, $same[0], null, null) : $this->hold($row, self::RECORDED);
+        }
+
+        $fit = $this->fit($row, $target, $movement->partialAllowed);
+
+        return $fit === null ? $this->adopt($row, $target, null, null) : $this->hold($row, $fit);
+    }
+
+    /**
+     * Payments of the order in Finance that captured exactly this amount (refunds are movements of their own) that a package recognises as recorded by a person (a
+     * receipt of the shop), that no movement of the connection stands for yet and that never crossed to or from it.
+     *
+     * @return list<string> payment uuids
+     */
+    private function recorded(object $row, AdoptionTarget $target): array
+    {
+        $order = $target->order;
+        $linked = DB::table(self::TABLE)->where('connection_id', $row->connection_id)->whereNotNull('payment_uuid')->pluck('payment_uuid')->all();
+
+        return DB::table('afina_payments')->where('environment', $order->environment)->where('commerce_source', $order->source)
+            ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $row->currency)
+            ->where('connection_id', '')->where('provider', '!=', $row->source)->where('captured_minor', (int) $row->amount_minor)
+            ->orderBy('id')->pluck('uuid')
+            ->reject(fn (string $uuid) => in_array($uuid, $linked, true) || $this->origins->crossed((string) $row->connection_id, $uuid)
+                || $this->referenceOf($uuid) === null)
+            ->values()->all();
+    }
+
+    /** The reference a package knows for a payment a person recorded; '' without one, null when no package recognises it. */
+    private function referenceOf(string $paymentId): ?string
+    {
+        foreach ($this->recognisers as $recognise) {
+            $reference = $recognise($paymentId);
+
+            if ($reference !== null) {
+                return $reference;
+            }
+        }
+
+        return null;
+    }
+
+    private function sameReference(string $paymentId, ?string $reference): bool
+    {
+        $normal = static fn (?string $ref) => $ref === null ? '' : strtoupper((string) preg_replace('/\s+/u', '', $ref));
+
+        return $normal($reference) !== '' && $normal($this->referenceOf($paymentId)) === $normal($reference);
+    }
+
+    /** The movement is a payment Finance has already: it counts once, and that payment is never exported to the connection. */
+    private function link(object $row, AdoptionTarget $target, string $paymentId, ?string $actor, ?string $reason): AdoptionResult
+    {
+        $order = $target->order;
+        $money = new Money((int) $row->amount_minor, (string) $row->currency);
+        $this->origins->adopted((string) $row->environment, (string) $row->connection_id, (string) $row->organization, $paymentId, (string) $row->kind, (string) $row->remote_id, $order, $money);
+        $this->event($row, 'matched', $money->amount_minor, 0, null, $actor, $reason);
+        $this->update($row, ['state' => self::ADOPTED, 'applied_minor' => $money->amount_minor, 'commerce_source' => $order->source,
+            'order_local_type' => $order->localType, 'order_local_id' => $order->localId, 'payment_uuid' => $paymentId] + $this->closed());
+
+        return $this->result(AdoptionResult::MATCHED, $this->reload($row));
+    }
+
+    /** null when the movement fits what the order has open, else the review code. Takes the order's money lock. */
+    private function fit(object $row, AdoptionTarget $target, bool $partialAllowed): ?string
+    {
+        $open = $this->openOf($row, $target);
+
+        if ($open === null) {
+            return self::OPEN_UNKNOWN;
+        }
+
+        $amount = (int) $row->amount_minor;
+
+        return match (true) {
+            $amount === $open => null,
+            $amount < $open => $partialAllowed ? null : self::PARTIAL,
+            default => self::EXCESS,
+        };
+    }
+
+    /**
+     * What the order still owes less payments the customer submitted (they count as coming: a bank payment on top of
+     * one is an excess); null when unknown. Takes the order's money lock.
+     */
+    private function openOf(object $row, AdoptionTarget $target): ?int
+    {
+        if ($target->dueMinor === null) {
+            return null;
+        }
+
+        $position = $this->read($target->order, (string) $row->currency, $target->dueMinor);
+
+        return $position->pendingMinor === null ? null : (int) $position->openMinor - $position->pendingMinor;
+    }
+
+    /**
+     * The candidates as the review shows them, each with what its order has open now, so a decision on other numbers is refused.
+     *
+     * @param mixed $list the stored candidates
+     */
+    private function presented(object $row, mixed $list): ?string
+    {
+        if (!is_array($list) || $list === []) {
+            return null;
+        }
+
+        foreach ($list as $i => $candidate) {
+            $list[$i]['open_minor'] = $this->openOf($row, AdoptionTarget::fromArray($candidate));
+        }
+
+        return json_encode($list, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    /**
+     * What each candidate had open when the review was shown, by its key; null when unknown.
+     *
+     * @return array<string, int|null>
+     */
+    public function openShown(object $row): array
+    {
+        $list = $row->candidates === null ? [] : json_decode((string) $row->candidates, true);
+        $open = [];
+
+        foreach (is_array($list) ? $list : [] as $candidate) {
+            $open[(string) ($candidate['key'] ?? '')] = isset($candidate['open_minor']) ? (int) $candidate['open_minor'] : null;
+        }
+
+        return $open;
+    }
+
+    /** Closes a movement that aFina exported to the service as its own; null when it did not. */
+    private function ownExport(object $row): ?AdoptionResult
+    {
+        if (!$this->origins->isOwnExport((string) $row->environment, (string) $row->connection_id, (string) $row->organization, (string) $row->kind, (string) $row->remote_id)) {
+            return null;
+        }
+
+        $this->event($row, 'own_export', (int) $row->amount_minor, 0);
+        $this->update($row, ['state' => self::OWN_EXPORT] + $this->closed());
+
+        return $this->result(AdoptionResult::OWN_EXPORT, $this->reload($row));
+    }
+
+    /** Whether aFina's references bind the invoice the movement was applied to to this order. */
+    private function bound(AdoptionTarget $target, ExternalMovement $movement): bool
+    {
+        if ($target->binding === null || $target->binding->connectionId !== $movement->connectionId || $target->binding->environment !== $movement->environment) {
+            return false;
+        }
+
+        foreach ($this->references->reverse($target->binding) as $reference) {
+            $local = $reference->local;
+
+            if ($local->localId === $target->order->localId && $local->localType === $target->order->localType
+                && ($local->source === '' || $local->source === $target->order->source)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function adopt(object $row, AdoptionTarget $target, ?string $actor, ?string $reason): AdoptionResult
+    {
+        $order = $target->order;
+        $money = new Money((int) $row->amount_minor, (string) $row->currency);
+        $paymentId = null;
+
+        if ($row->kind === ExternalMovement::PAYMENT) {
+            $capture = $this->payments->capture(new InternalCapture((string) $row->source, 'external:' . $row->identity_key, $money, (string) $row->environment,
+                (string) $row->ledger_kind, $order->source, $order->localId, (string) $row->method_code, $order->localType,
+                $row->occurred_at === null ? null : Timestamp::format(Carbon::parse((string) $row->occurred_at, 'UTC')), null, null,
+                'external:' . $row->uuid));
+            $paymentId = $capture->paymentId;
+            $this->origins->adopted((string) $row->environment, (string) $row->connection_id, (string) $row->organization, $paymentId, (string) $row->kind, (string) $row->remote_id, $order, $money);
+        } else {
+            OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId);
+        }
+
+        $this->event($row, 'adopted', $money->amount_minor, $money->amount_minor, null, $actor, $reason);
+        $this->update($row, ['state' => self::ADOPTED, 'applied_minor' => $money->amount_minor, 'commerce_source' => $order->source,
+            'order_local_type' => $order->localType, 'order_local_id' => $order->localId, 'payment_uuid' => $paymentId] + $this->closed());
+
+        return $this->result(AdoptionResult::ADOPTED, $this->reload($row));
+    }
+
+    /** An adopted movement with another amount now. */
+    private function corrected(object $row, ExternalMovement $movement): AdoptionResult
+    {
+        $this->lockOrder($row);
+        $amount = $movement->money->amount_minor;
+
+        if ($row->kind === ExternalMovement::PAYMENT) {
+            // Back at the amount Finance captured, nothing differs any more.
+            $captured = $amount === (int) $row->applied_minor;
+            $this->event($row, 'corrected', $amount, 0, $movement->evidence);
+            $this->update($row, ['amount_minor' => $amount] + ($captured ? $this->closed() : $this->opened($row, self::CASH_CHANGED)));
+
+            return $this->result($captured ? AdoptionResult::ADOPTED : AdoptionResult::REVIEW, $this->reload($row));
+        }
+
+        $this->event($row, 'corrected', $amount, $amount - (int) $row->applied_minor, $movement->evidence);
+        $this->update($row, ['amount_minor' => $amount, 'applied_minor' => $amount]);
+
+        return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+    }
+
+    /** A reversed or deallocated movement shows up on the invoice again. */
+    private function returned(object $row, ExternalMovement $movement): AdoptionResult
+    {
+        if ($row->order_local_id === null) {
+            $this->update($row, ['state' => self::REVIEW]);
+
+            return $this->classify($this->refresh($this->reload($row), $movement), $movement);
+        }
+
+        $this->lockOrder($row);
+
+        $amount = $movement->money->amount_minor;
+
+        if ($row->kind === ExternalMovement::PAYMENT) {
+            // Finance holds the capture: back at any other amount, the payment still differs from it.
+            $captured = $amount === (int) $row->applied_minor;
+            $this->event($row, 'restored', $amount, 0, $movement->evidence);
+            $this->update($row, ['state' => self::ADOPTED, 'amount_minor' => $amount] + ($captured ? $this->closed() : $this->opened($row, self::CASH_CHANGED)));
+
+            return $this->result($captured ? AdoptionResult::ADOPTED : AdoptionResult::REVIEW, $this->reload($row));
+        }
+
+        $this->event($row, 'restored', $amount, $amount, $movement->evidence);
+        $this->update($row, ['state' => self::ADOPTED, 'amount_minor' => $amount, 'applied_minor' => $amount]);
+
+        return $this->result(AdoptionResult::ADOPTED, $this->reload($row));
+    }
+
+    /** A declined or own movement with another amount: recorded, it still does not count. */
+    private function noted(object $row, ExternalMovement $movement): AdoptionResult
+    {
+        $this->event($row, 'corrected', $movement->money->amount_minor, 0, $movement->evidence);
+        $this->update($row, ['amount_minor' => $movement->money->amount_minor]);
+
+        return $this->result(AdoptionResult::CHANGED, $this->reload($row));
+    }
+
+    private function hold(object $row, string $code): AdoptionResult
+    {
+        $this->update($row, ['state' => self::REVIEW] + $this->opened($row, $code));
+
+        return $this->result(AdoptionResult::REVIEW, $this->reload($row));
+    }
+
+    /**
+     * Opens the review or keeps it: a new code or other candidates raise the revision, so a page shown before is refused.
+     *
+     * @return array<string, mixed>
+     */
+    private function opened(object $row, string $code): array
+    {
+        $fresh = DB::table(self::TABLE)->where('id', $row->id)->first(['code', 'candidates', 'amount_minor', 'opened_at']);
+        $shown = (string) ($row->shown ?? '');
+        $same = $shown !== '' && $fresh->code === $code && $shown === $fresh->code . '|' . $fresh->candidates . '|' . $fresh->amount_minor;
+
+        return $same ? [] : ['code' => $code, 'revision' => (int) $row->revision + 1, 'opened_at' => $fresh->opened_at ?? Carbon::now()];
+    }
+
+    /** @return array<string, mixed> */
+    private function closed(): array
+    {
+        return ['code' => null, 'opened_at' => null, 'candidates' => null];
+    }
+
+    private function refresh(object $row, ExternalMovement $movement): object
+    {
+        // What the open review showed, to tell whether the recheck changed it.
+        $shown = $row->code === null ? '' : $row->code . '|' . $row->candidates . '|' . $row->amount_minor;
+
+        if ((int) $row->amount_minor !== $movement->money->amount_minor) {
+            $this->event($row, 'corrected', $movement->money->amount_minor, 0, $movement->evidence);
+        }
+
+        $this->update($row, ['amount_minor' => $movement->money->amount_minor, 'evidence' => $movement->evidence ?? $row->evidence, 'basis' => $movement->basis]);
+        $row = $this->reload($row);
+        $row->shown = $shown;
+
+        return $row;
+    }
+
+    /** The new row, locked; null when another worker inserted it first. */
+    private function insert(ExternalMovement $movement): ?object
+    {
+        $now = Carbon::now();
+
+        try {
+            // A savepoint: a lost race rolls back only this insert.
+            DB::transaction(static fn () => DB::table(self::TABLE)->insert([
+                'uuid' => (string) Str::uuid(),
+                'identity_key' => $movement->identityKey(),
+                'source' => $movement->source,
+                'connection_id' => $movement->connectionId,
+                'environment' => $movement->environment,
+                'organization' => $movement->organization,
+                'kind' => $movement->kind,
+                'remote_id' => $movement->remoteId,
+                'allocation_id' => $movement->allocationId,
+                'basis' => $movement->basis,
+                'evidence' => $movement->evidence,
+                'currency' => $movement->money->currency,
+                'amount_minor' => $movement->money->amount_minor,
+                'state' => self::REVIEW,
+                'method_code' => $movement->methodCode,
+                'ledger_kind' => $movement->ledgerKind,
+                'occurred_at' => $movement->occurredAt === null ? null : Timestamp::parse($movement->occurredAt)->format('Y-m-d H:i:s.v'),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]));
+        } catch (UniqueConstraintViolationException) {
+            return null;
+        }
+
+        return $this->lock($movement->identityKey());
+    }
+
+    private function lock(string $key): ?object
+    {
+        // A plain read first: a locking read of a row not there yet takes a gap lock that deadlocks two first inserts on InnoDB.
+        return DB::table(self::TABLE)->where('identity_key', $key)->exists()
+            ? DB::table(self::TABLE)->where('identity_key', $key)->lockForUpdate()->first() : null;
+    }
+
+    /**
+     * Takes the money locks of the orders a call may touch before the movement's row, in one order (OrderMoneyLock: the
+     * order's money before the rows of its payments), so two calls on one order never wait for each other crosswise.
+     *
+     * @param list<OrderIdentity> $orders
+     */
+    private function lockOrders(?string $key, array $orders): void
+    {
+        $row = $key === null ? null : DB::table(self::TABLE)->where('identity_key', $key)->first(['environment', 'commerce_source', 'order_local_type', 'order_local_id']);
+
+        if ($row !== null && $row->order_local_id !== null) {
+            $orders[] = new OrderIdentity((string) $row->environment, (string) $row->commerce_source, (string) $row->order_local_id, (string) $row->order_local_type);
+        }
+
+        $keyed = [];
+
+        foreach ($orders as $order) {
+            $keyed[OrderMoneyLock::key($order->environment, $order->source, $order->localType, $order->localId)] = $order;
+        }
+
+        ksort($keyed);
+
+        foreach ($keyed as $order) {
+            OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId);
+        }
+    }
+
+    /** The order's lock again, taken already by lockOrders() unless another worker adopted the row meanwhile. */
+    private function lockOrder(object $row): void
+    {
+        if ($row->order_local_id !== null) {
+            OrderMoneyLock::take((string) $row->environment, (string) $row->commerce_source, (string) $row->order_local_type, (string) $row->order_local_id);
+        }
+    }
+
+    private function reload(object $row): object
+    {
+        return DB::table(self::TABLE)->where('id', $row->id)->first();
+    }
+
+    /** @param array<string, mixed> $values */
+    private function update(object $row, array $values): void
+    {
+        if ($values !== []) {
+            DB::table(self::TABLE)->where('id', $row->id)->update($values + ['updated_at' => Carbon::now()]);
+        }
+    }
+
+    private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
+    {
+        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->first(['id', 'seq']);
+        DB::table(self::EVENTS)->insert([
+            'money_id' => $row->id,
+            'seq' => $last === null ? 1 : (int) $last->seq + 1,
+            'follows_id' => $last?->id,
+            'kind' => $kind,
+            'amount_minor' => $amount,
+            'applied_delta_minor' => $delta,
+            'evidence' => $evidence,
+            'actor' => $actor === null ? null : substr($actor, 0, 64),
+            'reason' => $reason,
+            'created_at' => Carbon::now(),
+        ]);
+    }
+
+    private function result(string $status, object $row): AdoptionResult
+    {
+        return new AdoptionResult($status, (string) $row->uuid, (string) $row->state, $row->code === null ? null : (string) $row->code,
+            $row->payment_uuid === null ? null : (string) $row->payment_uuid);
+    }
+}

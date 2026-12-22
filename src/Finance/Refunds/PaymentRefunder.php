@@ -100,6 +100,21 @@ final class PaymentRefunder
             && (bool) evo()->hasPermission($permission, 'mgr');
     }
 
+    /** @var list<\Closure(object): array<string, int>> */
+    private array $outside = [];
+
+    /**
+     * A package tells what was refunded outside aFina and recorded by a person, and the provider has not reported yet,
+     * such as a refund made in the provider's dashboard and recorded in the shop: minor units by the capture's provider
+     * fact id, for an `afina_payments` row. It is taken off what aFina lets refund, so the money is not returned twice.
+     *
+     * @param \Closure(object): array<string, int> $refunded
+     */
+    public function countOutside(\Closure $refunded): void
+    {
+        $this->outside[] = $refunded;
+    }
+
     /** @throws RefundRefusedException before anything is reserved or sent */
     public function refund(RefundInstruction $in): RefundOutcome
     {
@@ -329,6 +344,12 @@ final class PaymentRefunder
             $reserving = DB::table('afina_refunds')->where('payment_id', $paymentId)->whereIn('status', RefundStatus::RESERVING);
             $ofCapture = (int) (clone $reserving)->where('parent_fact_id', $capture->fact_id)->sum('amount_minor');
             $ofPayment = (int) (clone $reserving)->sum('amount_minor');
+
+            foreach ($this->outside as $refunded) {
+                $held = $refunded($payment);
+                $ofCapture += max(0, (int) ($held[(string) $capture->provider_fact_id] ?? 0));
+                $ofPayment += array_sum(array_map(static fn ($minor) => max(0, (int) $minor), $held));
+            }
 
             if ($in->money->amount_minor > (int) $capture->amount_minor - $ofCapture
                 || $in->money->amount_minor > (int) $payment->captured_minor - $ofPayment) {

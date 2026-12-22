@@ -21,6 +21,35 @@
   the other: a recorded confirmation lifts no block, and a passed check or an outage changes no recorded advice. What is not known stays unknown: before the first run, or while the decisions check is unknown, the tab says so instead
   of "none". Optional for connectors: `SetupResult::of()` takes a last `$basis` argument and `SetupFinding` a last `$subject`; without it a result with evidence of a service reads
   "not stated", and results stored by earlier versions still load. Upgrade note: run the migrations (one new table).
+- Changed: [an order marked paid](docs/scommerce-adapter.md#a-paid-status) in sCommerce, by its payment status or "Paid"
+  for several orders, is no money by itself any more. It waits in the Reviews tab (*Orders marked paid in the shop*)
+  until a person says it was received, with the method, the day and an optional reference (`afina_capture`), or that
+  no money came. `scommerce.paid_status: capture` keeps the old behaviour; `afina:scommerce:paid-status` lists the
+  captures made from a paid status earlier, read-only. The receipt form on the order page asks for the
+  day and a reference too, and keeps them with the manager who recorded it. Upgrade note: run the migrations (one new
+  table).
+
+- Added: a payment an accounting service shows that [was recorded in the shop first](docs/external-money.md#recorded-in-the-shop-first)
+  counts once. With the same reference (`ExternalMovement::$reference`, recognised through
+  `ExternalMoneyLedger::recognise()`) it is linked to the recorded payment, adds no money and is not exported back; with
+  the same amount only, or when two payments of that amount were recorded, it waits as `EXTERNAL_MONEY_RECORDED` with
+  the decision *Same as the recorded payment*.
+
+- Fixed: a refund recorded in sCommerce on an aFina payment without aFina ("record external refund") counts against
+  what aFina lets refund until the provider reports it, so a manager or a tool cannot refund the same money again.
+  Packages report such refunds with `PaymentRefunder::countOutside()`.
+
+- Added: [money recorded in an accounting service](docs/external-money.md). A package that reads payments, credits and
+  write-offs from its service reports each with `ExternalMoneyLedger::observe()`. aFina adopts one once when it fits
+  exactly one order bound to the invoice it was applied to, in the same organization, environment and currency, for what
+  the order still owes: a payment becomes one capture through `InternalPayments`, a credit or a write-off only counts
+  against the order and never becomes a payment. Ambiguous, partial, excess, unmatched and unknown cases, and money that
+  may be aFina's own export with an open outcome, wait in the Reviews tab (*Money recorded in an accounting service*);
+  counting one for an order needs `afina_capture`. `ExternalOrigins` keeps where money came from, so a payment aFina
+  exported is never adopted back and one adopted from a connection is not exported to it again (`mayExport()`). A
+  reversal, a deallocation or another amount is a linked event; an adopted payment is never rewritten and waits for a
+  person. `ExternalMoneyLedger::position()` keeps cash, pending, withdrawn cash, credit and write-off apart. Optional: no
+  package calls it yet. Upgrade note: run the migrations (three new tables).
 
 - Added: [corrections](docs/legal-documents.md#corrections) kept apart from refunds. `Documents\Corrections\CorrectionLedger`
   records what a credit note, a debit note, a tax-only correction, a cancellation or a replacement changes per tax treatment

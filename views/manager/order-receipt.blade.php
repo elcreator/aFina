@@ -11,6 +11,8 @@
                     @foreach($methods as $code => $method)<option value="{{ $code }}">{{ $method }}</option>@endforeach
                 </select>
             </label>
+            <label class="mb-0">{{ $ui->t('receipt_paid_on') }} <input type="date" max="{{ $today }}" value="{{ $today }}" data-afina-paid-on></label>
+            <label class="mb-0">{{ $ui->t('receipt_reference') }} <input type="text" size="18" maxlength="191" data-afina-reference></label>
             <label class="mb-0">{{ $ui->t('receipt_note') }} <input type="text" size="24" maxlength="255" data-afina-note></label>
             <button type="button" class="btn btn-sm btn-success" data-afina-record>{{ $ui->t('receipt_record') }}</button>
         </div>
@@ -52,6 +54,8 @@
         body.set('amount', field('amount').value.trim());
         body.set('method', method.value);
         body.set('note', field('note').value.trim());
+        body.set('paid_on', field('paid-on').value.trim());
+        body.set('reference', field('reference').value.trim());
         try {
             const response = await fetch(box.dataset.url, {method: 'POST', credentials: 'same-origin', body: body, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}});
             const result = await response.json();

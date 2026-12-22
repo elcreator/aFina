@@ -2360,7 +2360,7 @@ final class Operations
      * The receipt form of an order page: amount left, currency, methods to choose from. Null when this manager may not
      * record payments, nothing is left to pay, or shop payments are off, so the choice would reach no connector.
      *
-     * @return array{order: int, amount: string, currency: string, methods: array<string, string>, nonce: string}|null
+     * @return array{order: int, amount: string, currency: string, methods: array<string, string>, nonce: string, today: string}|null
      */
     public function orderReceiptForm(object $order, string $locale): ?array
     {
@@ -2372,7 +2372,7 @@ final class Operations
      * Money a manager received for a sCommerce order, by the method they chose. Allowed by sCommerce's own permission, as
      * its "Record payment" is: the manager of the order page need not have access to aFina.
      *
-     * @param array<string, mixed> $a order, amount (decimal), method (code), note, nonce
+     * @param array<string, mixed> $a order, amount (decimal), method (code), note, nonce, paid_on (YYYY-MM-DD), reference
      * @return array{payment: int, created: bool}
      */
     public function orderReceipt(array $a): array
@@ -2391,7 +2391,8 @@ final class Operations
         $outcome = 'error';
 
         try {
-            $recorded = $this->app->make(ManualReceipts::class)->record((int) $text('order'), $text('amount'), $text('method'), $text('note'), $text('nonce'), $this->access->userId);
+            $recorded = $this->app->make(ManualReceipts::class)->record((int) $text('order'), $text('amount'), $text('method'), $text('note'), $text('nonce'), $this->access->userId,
+                $text('paid_on'), $text('reference'));
             $outcome = $recorded['created'] ? 'recorded' : 'repeated';
 
             return $recorded;

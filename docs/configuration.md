@@ -232,6 +232,7 @@ Needs sCommerce itself. See [sCommerce adapter](scommerce-adapter.md).
 | `scommerce.return_urls.cancel` | config file | empty | The same after a cancel. |
 | `scommerce.site_url` | config file | empty | Absolute site URL the paths are resolved against. Empty: the CMS `site_url`. |
 | `scommerce.shop_payments` | config file | `true` | Payments sCommerce records itself reach the connectors as `PaymentCaptured`. See [Payments the shop takes itself](scommerce-adapter.md#payments-the-shop-takes-itself). |
+| `scommerce.paid_status` | config file | `review` | An order marked paid without a recorded receipt: `review` waits for a person to say how and when the money came; `capture` counts it at once with the order's method. See [A paid status](scommerce-adapter.md#a-paid-status). |
 | `scommerce.manual_methods` | config file | `cash`, `card`, `cheque` | Methods a manager can choose for money received on an order, besides the shop's own: codes, or code => label. See [Choosing how it was paid](scommerce-adapter.md#payments-the-shop-takes-itself). |
 | `scommerce.electronic_delivery` | config file | `auto` | `auto`: an order with nothing to ship gets the delivery method `electronic`. `off`: it stays as sCommerce stores it. See [Electronic delivery](scommerce-adapter.md#electronic-delivery). |
 | `scommerce.electronic_services` | config file | `false` | Products of the type Service count as electronic too, for a shop whose services are online. |
