@@ -923,6 +923,20 @@ it('keeps a later advice statement of the same day when an acceptance is undone'
         ->and(DB::table(Questionnaires::EVENTS)->where('answer_id', $done['answer'])->where('event', 'undone')->value('data'))->toContain('"advice":"kept"');
 });
 
+it('stops waiting when overlapping requests to different accountants close in the order they were opened', function (bool $newestFirst) {
+    $first = ($this->shared)([AFINA_Q_GIFT]);
+    Carbon::setTestNow('2026-12-21 10:01:00');
+    $draft = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_OTHER, 'recipient' => 'Petr Novak', 'subjects' => [AFINA_Q_GIFT]])['id'];
+    ($this->owner)()->share(['id' => $draft, 'hash' => ($this->owner)()->preview(['id' => $draft])['hash'], 'expires_on' => '2027-01-10']);
+
+    foreach ($newestFirst ? [$draft, $first] : [$first, $draft] as $request) {
+        expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('awaiting_response');
+        ($this->owner)()->revoke(['id' => $request, 'reason' => 'Not needed']);
+    }
+
+    expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('suggested');
+})->with([true, false]);
+
 it('lets unanswered questions of a revoked request stop waiting for the accountant', function () {
     $id = ($this->shared)();
     ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);

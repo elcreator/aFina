@@ -1242,14 +1242,12 @@ final class Questionnaires
 
         $notes = $this->app->make(AdviceNotes::class);
         $answered = array_flip(array_map(static fn (object $a) => (string) $a->subject, $this->answerRows((int) $row->id)));
-        $shared = Carbon::parse((string) $row->shared_at, 'UTC');
 
         foreach (json_decode((string) $row->items, true, 64, JSON_THROW_ON_ERROR) as $item) {
             $subject = (string) $item['subject'];
             $last = isset($answered[$subject]) ? null : ($notes->history($subject, (string) $row->connection_id)[0] ?? null);
 
-            if ($last === null || $last->state !== 'awaiting_response' || (string) $last->adviser !== (string) $row->recipient_name
-                || Carbon::parse((string) $last->created_at, 'UTC')->lt($shared) || $this->askedElsewhere($row, $subject)) {
+            if ($last === null || $last->state !== 'awaiting_response' || !$this->askedBy($row, $subject, $last) || $this->askedElsewhere($row, $subject)) {
                 continue;
             }
 
@@ -1259,6 +1257,23 @@ final class Questionnaires
                 // Nothing left to withdraw.
             }
         }
+    }
+
+    /**
+     * Whether a "waiting" record was written for a request of this connection that asks the question: the one that
+     * closes last may not be the one that wrote the newest record.
+     */
+    private function askedBy(object $row, string $subject, object $record): bool
+    {
+        $at = Carbon::parse((string) $record->created_at, 'UTC');
+
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $row->connection_id)->whereNotNull('shared_at')->where('recipient_name', (string) $record->adviser)->get() as $request) {
+            if (!Carbon::parse((string) $request->shared_at, 'UTC')->gt($at) && in_array($subject, array_column(json_decode((string) $request->items, true) ?: [], 'subject'), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Whether another request that is open now asks the same question of the same connection. */
