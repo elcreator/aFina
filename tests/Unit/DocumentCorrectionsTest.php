@@ -887,6 +887,34 @@ it('counts an earlier credit kept for the customer or offset elsewhere, but not 
         ->and($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 2380, 'EUR'))->amountMinor)->toBe(2380);
 });
 
+it('counts an external refund also recorded against the payment once, and one the payment does not show not at all', function () {
+    // Paid in full; 1230 credited and returned by bank transfer, which the payment records as refunded too.
+    $first = $this->ledger->record(($this->credit)('ef-cn-1', 1000, 230));
+    afinaCorrectionRefund($this->payment, 1230);
+    $this->ledger->settle($first->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 1230, 'EUR', evidence: 'statement 2027-01'));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 1000, 230));
+
+    // 12300, less 11070 paid net of the refund, less the 1230 refunded for the credit: nothing.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1, 'EUR'))))->toBe('exceeds_open');
+
+    // Another refund of the payment, of no correction, does reopen the invoice.
+    afinaCorrectionRefund($this->payment, 500);
+
+    expect($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 500, 'EUR'))->amountMinor)->toBe(500)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice . '#2', 1, 'EUR'))))->toBe('exceeds_open');
+});
+
+it('leaves an external refund the payment does not show out of the open amount twice', function () {
+    $first = $this->ledger->record(($this->credit)('ef-cn-1', 1000, 230));
+    $this->ledger->settle($first->id, new Settlement(Settlement::EXTERNAL_REFUND, 'bank-1', 1230, 'EUR', evidence: 'statement 2027-01'));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 3000, 690));
+    afinaCorrectionPaid($this, 11000);
+
+    // 12300, less 11000 paid: 1300 open; the transfer is not in the payment, so it lowers nothing again.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1301, 'EUR'))))->toBe('exceeds_open')
+        ->and($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1300, 'EUR'))->amountMinor)->toBe(1300);
+});
+
 it('asks a person when the invoice is paid after a credit was applied, and changes no amount', function () {
     afinaCorrectionPaid($this, 0, 'pending');
     $credit = $this->ledger->record(($this->credit)('ef-cn-1', 10000, 2300));
