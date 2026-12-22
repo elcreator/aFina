@@ -49,8 +49,9 @@ A package that captured a payment itself before it reported money here must not 
 payment of the package's own source is never matched to one Finance has already, so it could be counted twice. It
 calls `ExternalMoneyLedger::adoptExisting($movement, $paymentUuid)` with the movement and the Finance payment instead.
 The movement is then adopted for that payment with the event `existing`: no new capture, no event of Finance, and the
-payment is recorded as coming from the connection, so `mayExport()` is false for it. A repeat is unchanged, a later
-`observe()` of the same movement too, and an open review of the movement is closed.
+payment is recorded as coming from the connection, so `mayExport()` is false for it. A repeat is unchanged, also after the invoice was
+detached, a later `observe()` of the same movement too, and an open review of the movement is closed. A later change
+of the amount, a reversal or a deallocation goes through `observe()` and `withdraw()` as for any adopted payment.
 
 The payment must be a capture of the movement's source in its environment, currency and amount, for one of its
 candidate orders in the same organization and currency, bound to the invoice (see [Bindings](#bindings)). Otherwise

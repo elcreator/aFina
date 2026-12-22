@@ -175,6 +175,11 @@ final class ExternalMoneyLedger
                 throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
             }
 
+            // A repeat: later changes of the movement go through observe(), also after the invoice was detached.
+            if ($row !== null && $row->state === self::ADOPTED && $row->payment_uuid === $paymentUuid) {
+                return $this->result(AdoptionResult::UNCHANGED, $row);
+            }
+
             // As observe() would close it; an adopted or decided movement is left as it is.
             if (($row === null || $row->state === self::REVIEW)
                 && $this->origins->isOwnExport($movement->environment, $movement->connectionId, $movement->organization, $movement->kind, $movement->remoteId)) {
@@ -235,7 +240,10 @@ final class ExternalMoneyLedger
             return self::EXISTING_ORDER;
         }
 
-        $other = DB::table(self::TABLE)->where('payment_uuid', $payment->uuid)->when($row !== null, static fn ($q) => $q->where('id', '!=', $row->id))->sharedLock()->exists();
+        // By the payment's order: a row that holds a payment counts for its order, and the order's index keeps the locking read narrow.
+        $other = DB::table(self::TABLE)->where('environment', $payment->environment)->where('commerce_source', $payment->commerce_source)
+            ->where('order_local_type', $payment->order_local_type)->where('order_local_id', $payment->order_local_id)->where('payment_uuid', $payment->uuid)
+            ->when($row !== null, static fn ($q) => $q->where('id', '!=', $row->id))->sharedLock()->exists();
 
         if ($other || $this->origins->exportedTo($movement->connectionId, (string) $payment->uuid)) {
             return self::EXISTING_LINKED;

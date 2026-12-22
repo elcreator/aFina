@@ -956,6 +956,19 @@ it('adopts a payment the package captured before as it is: no second capture, ne
         ->and(afinaExtLedger()->find('test', AFINA_EXT_CONNECTION, 'org-1', ExternalMovement::PAYMENT, 'pay-1')?->order?->localId)->toBe('813');
 });
 
+it('keeps an adopted existing payment unchanged on a repeat after its invoice was detached', function () {
+    app(ExternalReferenceRepository::class)->attach(new ReferenceBinding(afinaExtRefOf('A'), '7'));
+    $captured = afinaExtCapturedBefore('A');
+    $adopted = afinaExtLedger()->adoptExisting(afinaExtOnInvoice('pay-1', 10000), $captured);
+    app(ExternalReferenceRepository::class)->detach(afinaExtRefOf('A'), 'unlinked');
+
+    $repeat = afinaExtLedger()->adoptExisting(afinaExtOnInvoice('pay-1', 10000), $captured);
+
+    expect($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and([$repeat->status, $repeat->paymentId, $repeat->code])->toBe([AdoptionResult::UNCHANGED, $captured, null])
+        ->and(afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000))->status)->toBe(AdoptionResult::UNCHANGED);
+});
+
 it('closes the review of a payment observed before it was adopted as the existing capture', function () {
     $captured = afinaExtCapturedBefore();
     $held = afinaExtLedger()->observe(afinaExtMovement());

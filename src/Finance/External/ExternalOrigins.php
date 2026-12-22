@@ -54,26 +54,29 @@ final class ExternalOrigins
             return;
         }
 
-        $now = Carbon::now();
-        $first = $allocations[0];
-        $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $first->order->source,
-            'order_local_type' => $first->order->localType, 'order_local_id' => $first->order->localId, 'currency' => $first->money->currency,
-            'amount_minor' => $first->money->amount_minor, 'updated_at' => $now];
-        $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
-        $opened = DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) > 0
-            || DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]) > 0;
+        // One transaction: an attempt open with only some of its parts would hold too little money, and a repeat never heals it.
+        DB::transaction(function () use ($environment, $connectionId, $organization, $localKind, $localRef, $remoteKind, $allocations) {
+            $now = Carbon::now();
+            $first = $allocations[0];
+            $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $first->order->source,
+                'order_local_type' => $first->order->localType, 'order_local_id' => $first->order->localId, 'currency' => $first->money->currency,
+                'amount_minor' => $first->money->amount_minor, 'updated_at' => $now];
+            $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
+            $opened = DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) > 0
+                || DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]) > 0;
 
-        if ($opened && DB::connection()->getSchemaBuilder()->hasTable(self::ALLOCATIONS)) {
-            $id = DB::table(self::TABLE)->where($local)->value('id');
-            DB::table(self::ALLOCATIONS)->where('origin_id', $id)->delete();
+            if ($opened && DB::connection()->getSchemaBuilder()->hasTable(self::ALLOCATIONS)) {
+                $id = DB::table(self::TABLE)->where($local)->value('id');
+                DB::table(self::ALLOCATIONS)->where('origin_id', $id)->delete();
 
-            // One allocation stays on the origin row alone, as before the list.
-            if (count($allocations) > 1) {
-                DB::table(self::ALLOCATIONS)->insert(array_map(static fn (OriginAllocation $a, int $i) => ['origin_id' => $id, 'seq' => $i + 1,
-                    'commerce_source' => $a->order->source, 'order_local_type' => $a->order->localType, 'order_local_id' => $a->order->localId,
-                    'currency' => $a->money->currency, 'amount_minor' => $a->money->amount_minor, 'created_at' => $now], $allocations, array_keys($allocations)));
+                // One allocation stays on the origin row alone, as before the list.
+                if (count($allocations) > 1) {
+                    DB::table(self::ALLOCATIONS)->insert(array_map(static fn (OriginAllocation $a, int $i) => ['origin_id' => $id, 'seq' => $i + 1,
+                        'commerce_source' => $a->order->source, 'order_local_type' => $a->order->localType, 'order_local_id' => $a->order->localId,
+                        'currency' => $a->money->currency, 'amount_minor' => $a->money->amount_minor, 'created_at' => $now], $allocations, array_keys($allocations)));
+                }
             }
-        }
+        });
     }
 
     /**
