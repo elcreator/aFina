@@ -5,6 +5,7 @@ namespace Elcreator\aFina\SCommerce\Payments;
 use Carbon\Carbon;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Finance\Data\FactKind;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\OrderMoneyLock;
@@ -196,6 +197,9 @@ final class ManualMoney
 
         $known = DB::table('afina_refunds')->where('payment_id', $payment->id)->whereNotNull('provider_refund_id')->pluck('provider_refund_id')
             ->map(static fn ($ref) => (string) $ref)->all();
+        // Only captures of this payment: another aFina payment of the order through the same provider is refunded on its own.
+        $captures = DB::table('afina_transactions')->where('payment_id', $payment->id)->where('type', FactKind::CAPTURE->value)
+            ->pluck('provider_fact_id')->map(static fn ($ref) => (string) $ref)->all();
         $held = [];
 
         foreach (DB::table('s_order_payments')->where('order_id', (int) $payment->order_local_id)->where('kind', 'refund')->where('provider', $provider)
@@ -204,7 +208,7 @@ final class ManualMoney
             $parent = (string) preg_replace('/#\d+$/D', '', trim((string) ($metadata['_ledger']['parent_provider_ref'] ?? '')));
 
             // Rows aFina wrote, and refunds the provider reported since, are in Finance already.
-            if ($parent === '' || isset($metadata['afina_refund_id']) || isset($metadata['afina_fact_id']) || in_array((string) $row->provider_ref, $known, true)
+            if ($parent === '' || !in_array($parent, $captures, true) || isset($metadata['afina_refund_id']) || isset($metadata['afina_fact_id']) || in_array((string) $row->provider_ref, $known, true)
                 || strtoupper((string) $row->currency) !== $payment->currency) {
                 continue;
             }

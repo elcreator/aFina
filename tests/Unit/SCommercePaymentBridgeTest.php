@@ -2333,6 +2333,26 @@ it('never refunds again what a person recorded in the shop as refunded outside a
         ->and($refused(fn () => $refund('0.01', 'k3')))->toBe('exceeds_refundable');
 });
 
+it('counts an outside refund only against the payment whose capture it returns, not another payment of the order through the same provider', function () {
+    AfinaTestCore::$loginUserId = 42;
+    AfinaTestCore::$permissions = ['afina_refund'];
+    [, $order, $paymentId] = afinaBridgePaid();
+    (new PaymentFlow())->record($order, new LedgerEntry('refund', 'refunded', 20.00, 'EUR', 'mock-live', 're_dash_2', 'cap_' . $order->id,
+        ['reason' => 'returned in the dashboard', 'external_refund' => true]));
+    // A second aFina payment of the same order through the same provider, with a capture of its own.
+    $first = (array) DB::table('afina_payments')->where('uuid', $paymentId)->first();
+    unset($first['id']);
+    $other = DB::table('afina_payments')->insertGetId(array_merge($first, ['uuid' => (string) \Illuminate\Support\Str::uuid(), 'create_operation_key' => 'other-op']));
+    $capture = (array) DB::table('afina_transactions')->where('payment_id', DB::table('afina_payments')->where('uuid', $paymentId)->value('id'))
+        ->where('type', 'capture')->first();
+    unset($capture['id']);
+    DB::table('afina_transactions')->insert(array_merge($capture, ['payment_id' => $other, 'uuid' => (string) \Illuminate\Support\Str::uuid(), 'fact_id' => (string) \Illuminate\Support\Str::uuid(), 'event_id' => (string) \Illuminate\Support\Str::uuid(), 'provider_fact_id' => 'cap_other']));
+    $money = $this->app->make(ManualMoney::class);
+
+    expect($money->refundedOutside(DB::table('afina_payments')->where('uuid', $paymentId)->first()))->toBe(['cap_' . $order->id => 2000])
+        ->and($money->refundedOutside(DB::table('afina_payments')->where('id', $other)->first()))->toBe([]);
+});
+
 it('lists captures counted from a paid status earlier, a bounded page at a time and without changing them', function () {
     $this->app['config']->set('cms.settings.aFina.scommerce.paid_status', 'capture');
     $this->app['config']->set('cms.settings.aFina.scommerce.manual_methods', ['cash']);
