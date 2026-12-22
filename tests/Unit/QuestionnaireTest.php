@@ -545,6 +545,19 @@ it('tells advice the owner entered from offline review apart from the accountant
         ->and(($this->accountant)()->open(['id' => $id])['answers'])->toBe([]);
 });
 
+it('records offline advice only on a revision that was shared', function () {
+    $id = ($this->shared)([AFINA_Q_GIFT]);
+    ($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_GIFT, AFINA_Q_MODE], 'reason' => 'One more question']);
+    $offline = fn () => ($this->owner)()->recordOffline(['id' => $id, 'revision' => 2, 'subject' => AFINA_Q_MODE, 'respondent' => 'Jana Novakova',
+        'answered_on' => '2026-12-20', 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+
+    expect(($this->refused)($offline)->error)->toBe('invalid')->and(DB::table(Questionnaires::ANSWERS)->count())->toBe(0);
+
+    ($this->owner)()->share(['id' => $id, 'hash' => ($this->owner)()->preview(['id' => $id])['hash'], 'expires_on' => '2027-01-10']);
+
+    expect($offline()['duplicate'])->toBeFalse()->and(DB::table(Questionnaires::ANSWERS)->count())->toBe(1);
+});
+
 it('plans a value for the date the owner chose and changes nothing before it', function () {
     $id = ($this->owner)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_Q_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_Q_MODE],
         'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'])['id'];

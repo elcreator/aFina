@@ -323,7 +323,8 @@ final class Questionnaires
     {
         $row = $this->row($id);
 
-        if ($row->shared_at === null) {
+        // An edit returns a shared request to a draft whose new questions nobody was shown yet.
+        if (!$this->db()->table(self::EVENTS)->where('questionnaire_id', $row->id)->whereNull('answer_id')->where('event', 'shared')->where('revision', $revision)->exists()) {
             throw new QuestionnaireException(QuestionnaireException::INVALID, 'Share or export the questions before recording advice on them.');
         }
 
