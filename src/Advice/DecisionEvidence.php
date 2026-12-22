@@ -18,6 +18,7 @@ use Elcreator\aFina\Support\AdviceNotice;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection as DbConnection;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -434,8 +435,10 @@ final class DecisionEvidence
         $connection = $scope['live'];
         $subject = trim($subject);
         $priorRow = $prior === null ? null : $this->row($prior, $connectionId);
-        $standing = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('subject', $subject)->where('kind', self::DECISION)->whereNull('source_type')->orderByDesc('id')->first();
-        $latest = $standing === null ? 0 : (int) $standing->id;
+        $decisions = fn () => $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('subject', $subject)->where('kind', self::DECISION)->whereNull('source_type');
+        // The newest record of any business keys the submission; only one of the current business can stand.
+        $latest = (int) $decisions()->max('id');
+        $standing = $this->inScope($decisions(), $scope['row'])->orderByDesc('id')->first();
         $standing = $standing !== null && $standing->outcome !== self::WITHDRAWN ? $standing : null;
 
         try {
@@ -611,6 +614,12 @@ final class DecisionEvidence
         return ['connection_id' => $connection->id(), 'live' => $connection,
             'view' => ['connection' => $connection->id(), 'provider' => $connection->provider(), 'environment' => $connection->environment()],
             'row' => ['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'account_key' => $account]];
+    }
+
+    /** Records of the business $scope names, as connectionOf() reads them: one kept before the account was known belongs to it too. */
+    private function inScope(Builder $query, array $scope): Builder
+    {
+        return $query->where('environment', $scope['environment'])->whereIn('account_key', array_values(array_unique(['', $scope['account_key']])));
     }
 
     private function connectionOf(string $connectionId, string $environment, string $account): ?Connection

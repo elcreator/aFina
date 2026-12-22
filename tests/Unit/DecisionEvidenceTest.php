@@ -301,6 +301,26 @@ it('refuses records of another business, an adviser reading the history and an a
         ->and(($this->refused)(fn () => ($this->evidence)()->withdraw(['id' => $mine, 'connection' => $this->live->id()]))->error)->toBe('not_found');
 });
 
+it('lets the business a connection moved to decide afresh, and keeps the earlier business\'s decision as history', function () {
+    $old = ($this->decide)(['outcome' => 'decided', 'choice' => 'orders']);
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'initech']);
+
+    $new = ($this->decide)(['outcome' => 'decided', 'choice' => 'invoices']);
+    $amended = ($this->decide)(['outcome' => 'pending', 'prior' => $new, 'relation' => 'amends']);
+    $records = array_column(($this->evidence)()->history(['connection' => $this->live->id()])['records'], null, 'id');
+
+    expect(array_keys($records))->toEqualCanonicalizing([$old, $new, $amended])
+        ->and($records[$old]['flags'])->toBe(['scope_changed'])
+        ->and($records[$new]['prior'])->toBeNull()
+        ->and($records[$amended]['prior'])->toBe(['id' => $new, 'relation' => 'amends'])
+        ->and(($this->refused)(fn () => ($this->evidence)()->withdraw(['id' => $old, 'connection' => $this->live->id()]))->error)->toBe('not_found');
+
+    // Back with the first business, its own decision stands again and a second one is refused.
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'acme']);
+
+    expect(($this->refused)(fn () => ($this->decide)(['outcome' => 'pending']))->error)->toBe('invalid');
+});
+
 it('exports the history without actors, reasons, accounts or names', function () {
     ($this->decide)(['outcome' => 'decided', 'choice' => 'orders', 'reason' => 'Jana Novakova said so on the phone']);
     $id = ($this->shared)([AFINA_E_MODE]);
