@@ -474,10 +474,13 @@ final class CorrectionLedger
         }
     }
 
-    /** Applied only to the corrected document itself, and never above what it still had open, which must be known. */
+    /**
+     * Applied only to the corrected document itself, and never above what it still had open, which must be known.
+     * The ref is its id, or the id and `#tag` to apply the rest of a credit later: kind and ref are one settlement's identity.
+     */
     private function checkApplied(DbConnection $db, object $original, Settlement $settlement): void
     {
-        if ($settlement->ref !== $original->uuid) {
+        if ($settlement->ref !== $original->uuid && preg_match('/^' . preg_quote($original->uuid, '/') . '#[A-Za-z0-9._:-]{1,64}$/D', $settlement->ref) !== 1) {
             throw new CorrectionException('applied_not_original', "A credit is applied to the document it corrects, {$original->uuid}, not {$settlement->ref}.");
         }
 

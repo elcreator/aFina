@@ -710,7 +710,10 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   takes the credit. Examples: a Zoho credit note of a cancelled order whose invoice was never paid, applied to that
   invoice in Zoho; a Fakturoid credit note of an invoice that was not paid yet, which only lowers what is owed on it. The ledger caps it at what the invoice still had open: its total, less aFina payments linked to it or made for
   its orders net of refunds, less refunds that settled its corrections, credits kept for the customer (`RETAINED`) or
-  offset against another document (`OFFSET`), and credits applied before (`exceeds_open`).
+  offset against another document (`OFFSET`), external refunds the payments also show as refunded (counted once; one the
+  payments do not show lowers nothing again), and credits applied before (`exceeds_open`). Kind and ref are one
+  settlement's identity, so when only part of a credit fits, apply the rest later with the ref `<invoice id>#<tag>` (for
+  example `#2`; up to 64 of `A-Za-z0-9._:-`): the same tag again returns the stored settlement.
   When that cannot be told (no total or currency, a related payment in another currency or of unknown status) it is
   refused with `open_unknown`, never guessed; a ref other than the corrected document is `applied_not_original`. Settle
   the paid part another way, such as `REFUND`. `APPLIED` is never cash or a refund: it settles no refund and leaves

@@ -208,6 +208,7 @@ final class CorrectionQueries
         $ids = $this->relatedPayments($db, $original);
         $payments = $ids === [] ? [] : $db->table('afina_payments')->whereIn('id', $ids)->get(['status', 'currency', 'captured_minor', 'refunded_minor'])->all();
         $open = $total;
+        $refundedInTotals = 0;
 
         foreach ($payments as $p) {
             if ($p->status === 'unknown' || $p->currency !== $original->currency) {
@@ -215,9 +216,19 @@ final class CorrectionQueries
             }
 
             $open -= (int) $p->captured_minor - (int) $p->refunded_minor;
+            $refundedInTotals += (int) $p->refunded_minor;
         }
 
+        $viaAfina = 0;
+        $external = 0;
+
         foreach ($records as $r) {
+            foreach ($r->settlements as $s) {
+                // Money refunded for a withdrawn correction is in the payment totals too.
+                $viaAfina += $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED ? $s->amountMinor : 0;
+                $external += $r->status !== CorrectionRecord::WITHDRAWN && $s->kind === Settlement::EXTERNAL_REFUND ? $s->amountMinor : 0;
+            }
+
             foreach ($r->status === CorrectionRecord::WITHDRAWN ? [] : $r->settlements as $s) {
                 $refunded = $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED;
                 // A credit kept or offset elsewhere lowered the total with no money returned; a debit's offset lowers nothing here.
@@ -226,7 +237,9 @@ final class CorrectionQueries
             }
         }
 
-        return $open;
+        // An external refund also recorded against a payment is in its refunded amount already, which reopened the total;
+        // what the totals show beyond the refunds settled through aFina is taken to be that money, never more than was told.
+        return $open - min($external, max(0, $refundedInTotals - $viaAfina));
     }
 
     private static function appliedMinor(CorrectionRecord $r): int
