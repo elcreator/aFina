@@ -49,6 +49,7 @@ Afterwards these changes leave a **flag** on the approved version:
 | `guidance_missing` | No installed package has a guidance version it relies on any more. |
 | `scope_changed` | The connection was removed, moved to another environment or uses another account. |
 | `connector_version` | The installed connector is not one of the listed versions. |
+| `setting_unreadable` | A bound setting cannot be read any more, for example because its package was removed. |
 
 A flag says what changed. It does not say whether the new value is right: ask the reviewer. Flags are recorded every
 minute by `afina:settings:activate`, and whenever a profile is read.
@@ -98,9 +99,10 @@ activation only binds them. A stale token is refused.
 - **Credentials never travel.** Hidden places stay masked, and activation fills them in from the destination's own
   values.
 - **Account ids stay behind** when the destination uses another account. Fields that the package fills in after
-  connecting (such as the organization) are left out. A mapping value is copied only when the destination's connector
-  checks it and accepts it. Otherwise the draft marks it `unverified_id` and somebody enters it with `fill()` before the
-  draft can be approved.
+  connecting (such as the organization) are left out; when the fields of the service are not known, the clone is
+  refused. Mapping values are not copied: they name tax codes and accounts of the source account, and a connector's check
+  passes values of domains it does not check, so it proves nothing. The draft marks each one `unverified_id`, and
+  somebody enters it with `fill()` before the draft can be approved.
 - Within the same account (another environment, or a fresh draft of the same connection) the values are copied as they
   are.
 - A profile holds settings only. Documents, customers and orders are not part of it.
@@ -112,7 +114,7 @@ have it approved and activate it. The older version itself stays as it was.
 
 `coverage($key, $at, $revision)` lists the approvals that covered a setting at a time: approved by then, not yet
 withdrawn or superseded, within their period, and bound to a version of the setting with no change of a reviewed place
-since. Give the setting version that a transaction used ([`SettingUses::of()`](settings-history.md#the-version-a-transaction-uses))
+since, and no other flag found by then. Give the setting version that a transaction used ([`SettingUses::of()`](settings-history.md#the-version-a-transaction-uses))
 to ask whether that version was covered. Withdrawn and superseded versions are listed too, with their state today.
 
 ## Who may do what
@@ -140,6 +142,8 @@ approval is evidence.
 - Agents read profiles with `afina.profile.list`. The manager page and the agent tools that change profiles follow;
   until then packages and scripts use `SettingProfiles` through `ProfileAdmin`.
 - A package setting whose id names the connection is cloned with the same id. Such a package re-keys it itself.
+- Ordinary fields of a connection, such as an address or an id typed in by hand, are copied as they are: only fields the
+  package fills in after connecting are known to belong to the account. The reviewer checks the draft.
 - A connector that ships a profile with its package is the connector's part (see its documentation).
 - Flags are found by comparing versions in the settings history: a write straight to the database is seen at the next
   check, as in the [history](settings-history.md#limits).

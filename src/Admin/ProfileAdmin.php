@@ -49,6 +49,7 @@ final class ProfileAdmin
     /** One version with its flags and events; also for the accountant it names as reviewer. */
     public function version(array $a): array
     {
+        $this->access->require(...($this->access->can(Permissions::MANAGE) ? [Permissions::MANAGE] : [Permissions::ADVICE_ANSWER]));
         $ref = self::text($a, 'ref', 40);
         $view = $this->guard(fn (SettingProfiles $p) => $p->version($ref, $this->personal()));
 
@@ -129,6 +130,7 @@ final class ProfileAdmin
     public function approve(array $a): array
     {
         $this->gate?->check(false);
+        $this->access->require(...($this->access->can(Permissions::MANAGE) ? [Permissions::MANAGE] : [Permissions::ADVICE_ANSWER]));
         $ref = self::text($a, 'ref', 40);
         $reviewer = $this->guard(fn (SettingProfiles $p) => $p->version($ref))['reviewer_user_id'];
 

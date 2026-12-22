@@ -397,3 +397,49 @@ it('fills a draft with a value for each reviewed place, in any order, and nothin
     expect($this->profiles->version($ref)['items'][0]['values'])->toBe(['/mode' => 'orders', '/notes' => 'Checked'])
         ->and(($this->refusal)(fn () => $this->profiles->fill($ref, str_repeat('a', 64), ['' => 1], 'manager:1')))->toBe(ProfileException::NOT_FOUND);
 });
+
+it('leaves the organization the source account was connected to out of a clone, and refuses one whose fields are not known', function () {
+    $config = ['organization_id' => 'org-acme-4711'] + ($this->config)($this->live);
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['config' => json_encode($config)]);
+    $source = ($this->approved)([], [['key' => ($this->erp)($this->live)]], 'Whole connection');
+    expect(array_keys($this->profiles->version($source)['items'][0]['values']))->toContain('/organization_id');
+
+    $sources = new Elcreator\aFina\Connections\ConnectionSources();
+    $this->app->instance(Elcreator\aFina\Connections\ConnectionSources::class, $sources);
+    expect(($this->refusal)(fn () => $this->profiles->clone($source, $this->other->id(), 'manager:1')))->toBe(ProfileException::INVALID);
+
+    $sources->add(new class extends Elcreator\aFina\Connections\AbstractConnectionSource {
+        public function schemas(): array
+        {
+            return [new Elcreator\aFina\Connections\ConnectionSchema('fakeerp', 'erp', ['live', 'test'], [
+                new Elcreator\aFina\Connections\ConnectionField('base_url', 'string', true),
+                new Elcreator\aFina\Connections\ConnectionField('mode', 'string'),
+                new Elcreator\aFina\Connections\ConnectionField('organization_id', 'string', boundAfterConnect: true),
+            ], 'Fake ERP')];
+        }
+    });
+    $draft = $this->profiles->version($this->profiles->clone($source, $this->other->id(), 'manager:1'));
+
+    expect($draft['items'][0]['places'])->toBe(['/base_url', '/mode'])
+        ->and(json_encode($draft))->not->toContain('org-acme-4711');
+});
+
+it('keeps reading and checking profiles when a setting cannot be read, and stops counting a flagged approval as cover', function () {
+    $ref = ($this->approved)();
+    afinaDecide([new SettingProposal(($this->tax)($this->other), 'G23')]);
+    $healthy = $this->profiles->draft($this->other->id(), 'Globex', [['key' => ($this->tax)($this->other)]], [], 'manager:1');
+    $this->profiles->approve($healthy, $this->profiles->version($healthy)['hash'], ($this->owner)(), 'manager:1');
+    expect($this->profiles->coverage(($this->tax)($this->live)))->toHaveCount(1);
+
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    DB::table('afina_connections')->where('id', $this->live->id())->delete();
+    $this->profiles->check();
+    $reasons = array_column($this->profiles->version($ref)['flags'], 'reason');
+
+    expect($reasons)->toContain('scope_changed')
+        ->and($this->profiles->list())->toHaveCount(2)
+        ->and($this->profiles->version($healthy)['needs_review'])->toBeFalse()
+        // Covered before the finding, not after it.
+        ->and($this->profiles->coverage(($this->tax)($this->live), new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1)
+        ->and($this->profiles->coverage(($this->tax)($this->live), new DateTimeImmutable('2026-12-22 12:00:00 UTC')))->toBe([]);
+});

@@ -8,7 +8,6 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
-use Elcreator\aFina\Connectors\MappingValueValidator;
 use Elcreator\aFina\Guidance\GuidanceFreshness;
 use Elcreator\aFina\Guidance\GuidanceLibrary;
 use Elcreator\aFina\Security\SecretMask;
@@ -54,6 +53,7 @@ final class SettingProfiles
     public const FLAG_GUIDANCE_MISSING = 'guidance_missing';
     public const FLAG_SCOPE = 'scope_changed';
     public const FLAG_CONNECTOR = 'connector_version';
+    public const FLAG_UNREADABLE = 'setting_unreadable';
 
     /** Why a clone left a value for the reviewer to enter. */
     public const LEFT_ACCOUNT_ID = 'account_specific';
@@ -277,8 +277,7 @@ final class SettingProfiles
     /**
      * A draft of a new profile for another connection of the same service, from any version. Secrets never travel:
      * hidden places stay masked and take the destination's own values on activation. For a connection of another
-     * account, fields filled in after connecting are left out, and a mapping value comes along only when the
-     * connector confirms it at the destination; the others wait for the reviewer ({@see fill()}).
+     * account, fields filled in after connecting are left out, and mapping values wait for the reviewer ({@see fill()}).
      *
      * @return string the reference of the draft
      */
@@ -334,7 +333,14 @@ final class SettingProfiles
                 continue;
             }
 
-            foreach ($this->flagsNow($row) as [$reason, $subject, $detail]) {
+            try {
+                $flags = $this->flagsNow($row);
+            } catch (\Throwable) {
+                // One version that cannot be checked keeps neither the others nor the reads from going on.
+                continue;
+            }
+
+            foreach ($flags as [$reason, $subject, $detail]) {
                 $found += $this->db()->transaction(function (DbConnection $db) use ($row, $reason, $subject, $detail): int {
                     $new = $db->table('afina_setting_profile_flags')->insertOrIgnore(['version_id' => $row->id, 'reason' => $reason, 'subject' => $subject,
                         'detail' => json_encode($detail, JSON_THROW_ON_ERROR), 'found_at' => SettingClock::write($this->now())]);
@@ -458,7 +464,8 @@ final class SettingProfiles
 
     /**
      * Which approvals covered a setting at a time: approved by then, not yet withdrawn or superseded, inside their
-     * period and bound to a version of the setting that no change of a reviewed place had followed. Also withdrawn
+     * period, with no other finding by then, and bound to a version of the setting that no change of a reviewed place
+     * had followed. Also withdrawn
      * and superseded ones, to explain earlier transactions.
      *
      * @param ?int $revision the version a transaction used ({@see \Elcreator\aFina\Settings\SettingUses::of()}); null:
@@ -488,6 +495,13 @@ final class SettingProfiles
 
             $seen[$row->id] = true;
             $item = $this->itemOf($row, $key->hash);
+            $flagged = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)->where('reason', '!=', self::FLAG_SETTINGS)
+                ->where('found_at', '<=', SettingClock::write($at))->exists();
+
+            if ($flagged) {
+                continue;
+            }
+
 
             if ($item === null || $this->drift($item, (int) $row->bound_revision, $revision, []) !== null) {
                 continue;
@@ -550,7 +564,12 @@ final class SettingProfiles
                 continue;
             }
 
-            $this->current(SettingKey::fromArray($item['setting']));
+            try {
+                $this->current(SettingKey::fromArray($item['setting']));
+            } catch (ProfileException) {
+                $out[] = [self::FLAG_UNREADABLE, $item['target'], ['label' => $item['label']]];
+                continue;
+            }
 
             if (($drift = $this->drift($item, $bindings[$item['target']], null, $activations)) !== null) {
                 $out[] = [self::FLAG_SETTINGS, $item['target'], ['label' => $item['label'], 'revision' => $drift->revision, 'change_id' => $drift->changeId]];
@@ -807,32 +826,14 @@ final class SettingProfiles
             if ($item['places'] === []) {
                 throw new ProfileException(ProfileException::INVALID, "{$item['label']} has only values of the source account.");
             }
-        } elseif ($new->kind === MappingSettingKind::KIND && !$this->confirmed($new, $destination, $item)) {
+        } elseif ($new->kind === MappingSettingKind::KIND) {
+            // A connector's check passes a domain it does not check, so no answer proves an id exists in the other account.
             $item['values'] = array_fill_keys($item['places'], null);
             $item['hidden'] = [];
             $item['left_out'] = self::LEFT_UNVERIFIED;
         }
 
         return $item;
-    }
-
-    /** Whether the destination's connector checked the mapping value and took it. Without its check it is not known. */
-    private function confirmed(SettingKey $key, Connection $destination, array &$item): bool
-    {
-        $class = $this->registry()->has($destination->provider()) ? $this->registry()->get($destination->provider())->connectorClass : null;
-
-        if ($class === null || !is_subclass_of($class, MappingValueValidator::class) || $item['places'] !== [''] || $item['hidden'] !== []) {
-            return false;
-        }
-
-        try {
-            $kind = $this->kinds()->get($key->kind);
-            $item['values'][''] = SettingRedactor::stored($kind->validate($key, $item['values'][''], $kind->read($key), true));
-
-            return true;
-        } catch (\Throwable) {
-            return false;
-        }
     }
 
     /** @return list<string> top-level fields of a connection that the package fills in after connecting */
@@ -844,7 +845,11 @@ final class SettingProfiles
             $schema = null;
         }
 
-        return $schema === null ? [] : array_values(array_map(static fn ($f) => $f->key,
+        if ($schema === null) {
+            throw new ProfileException(ProfileException::INVALID, 'The fields of the service are not known, so the values of the source account cannot be left out. Install its package first.');
+        }
+
+        return array_values(array_map(static fn ($f) => $f->key,
             array_filter($schema->publicFields(), static fn ($f) => $f->boundAfterConnect || $f->choicesAfterConnect)));
     }
 
@@ -929,6 +934,12 @@ final class SettingProfiles
      */
     private function meta(array $meta, Connection $connection): array
     {
+        foreach (['guidance', 'connectors', 'exclusions'] as $list) {
+            if (!is_array($meta[$list] ?? []) || count($meta[$list] ?? []) > 50) {
+                throw new ProfileException(ProfileException::INVALID, "{$list} is a list of at most 50.");
+            }
+        }
+
         $guidance = array_values(array_unique(array_map('strval', $meta['guidance'] ?? [])));
 
         foreach ($guidance as $ref) {

@@ -10,7 +10,7 @@
   connection's account leaves a flag that only a newly approved version clears, so a restored value is never approved again
   by itself. Credentials and changes of unreviewed places leave approvals alone. Activation previews the differences and
   writes the approved values through the settings history with a token; a clone to another connection is a draft without
-  credentials or account ids the destination did not confirm. `coverage()` tells which approvals covered a setting version
+  credentials, mapping values or fields the package fills in after connecting. `coverage()` tells which approvals covered a setting version
   at a time. `afina:settings:activate` records the flags every minute. New tables `afina_setting_profiles`,
   `afina_setting_profile_versions`, `afina_setting_profile_bindings`, `afina_setting_profile_flags` and
   `afina_setting_profile_events`; `MappingSettingKind::query()` is public. Agents read them with the new tool `afina.profile.list`; the manager page and

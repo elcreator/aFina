@@ -37,9 +37,9 @@ return new class extends Migration {
                 $table->unsignedInteger('version');
                 $table->string('state', 16); // draft, approved, superseded or withdrawn; expiry is read from effective_until
                 $table->longText('items'); // JSON: settings, reviewed places and their values, secrets masked
-                $table->text('guidance'); // JSON list of id@version
-                $table->text('connectors'); // JSON list of {connector, versions}
-                $table->text('exclusions'); // JSON list of what the approval does not cover
+                $table->longText('guidance'); // JSON list of id@version
+                $table->longText('connectors'); // JSON list of {connector, versions}
+                $table->longText('exclusions'); // JSON list of what the approval does not cover
                 $table->char('effective_from', 10)->nullable();
                 $table->char('effective_until', 10)->nullable();
                 $table->string('time_zone', 64)->nullable(); // of both dates
