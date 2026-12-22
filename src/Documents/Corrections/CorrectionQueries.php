@@ -126,8 +126,15 @@ final class CorrectionQueries
             $effects[] = $candidate;
         }
 
-        // A line is checked from the first time its original amounts were told.
-        foreach (array_merge([], ...array_map(static fn (array $e) => $e[0], $effects)) as $line) {
+        // A line is checked from the first time its original amounts were told, also by a correction withdrawn since:
+        // the amounts describe the original, whether or not that correction still counts.
+        $told = array_map(static fn (CorrectionRecord $r) => $r->lines, array_filter($records, static fn (CorrectionRecord $r) => $r->status !== CorrectionRecord::ABANDONED));
+
+        if ($candidate !== null) {
+            $told[] = $candidate[0];
+        }
+
+        foreach (array_merge([], ...$told) as $line) {
             if ($line->lineKey !== null && $line->originalBaseMinor !== null) {
                 $state['originals'][$line->lineKey . '|' . $line->treatment()] ??= [$line->originalBaseMinor, $line->originalVatMinor];
                 $state['lines'][$line->lineKey . '|' . $line->treatment()] ??= ['line_key' => $line->lineKey, 'rate' => $line->rate, 'category' => $line->category,

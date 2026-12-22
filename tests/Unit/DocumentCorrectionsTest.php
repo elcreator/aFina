@@ -699,6 +699,19 @@ it('marks a correction withdrawn with nothing settled, or only a failed refund, 
     expect(($this->position)()->duties)->toBe([]);
 });
 
+it('keeps the original amounts a withdrawn correction told, so a replacement cannot tell other ones', function () {
+    $line = static fn (int $base, int $vat, int $original): CorrectionLine => new CorrectionLine('23', -$base, -$vat, 'S', 'line-2', $original, $original * 23 / 100);
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 3000, 690);
+    $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', [$line(3000, 690, 4000)], documentId: $note, issuedOn: '2027-01-20'));
+    afinaDocRegistry()->transition($note, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, '2027-01-22T08:00:00.000Z'));
+    $this->ledger->withdraw(($this->position)()->corrections[0]->id, 'issuer_voided');
+
+    // The line was told as 4000: a replacement telling 8000 would credit more than the line ever held.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', [$line(5000, 1150, 8000)]))))->toBe('line_mismatch')
+        ->and(($this->position)()->lines['line-2|23|S'])->toMatchArray(['base_minor' => 4000, 'vat_minor' => 920])
+        ->and($this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-3', 'EUR', [$line(4000, 920, 4000)]))->status)->toBe(CorrectionRecord::ISSUED);
+});
+
 it('counts a withdrawn debit as gone, and asks a person when what was credited on top of it is now too much', function () {
     $debitNote = afinaDocRegistry()->record(afinaDocInvoice(externalId: 'ef-dn-1', number: 'FA-2027-0002',
         links: [DocumentLink::order('scommerce', '42'), DocumentLink::document($this->invoice, 'corrects')]))->document->id;
