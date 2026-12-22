@@ -915,6 +915,28 @@ it('leaves an external refund the payment does not show out of the open amount t
         ->and($this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1300, 'EUR'))->amountMinor)->toBe(1300);
 });
 
+it('applies the rest of a credit later when more of the invoice is open, under its own ref', function () {
+    afinaCorrectionPaid($this, 5000);
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 8000, 1840));
+    $part = $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 4000, 'EUR'));
+    // Refunded and not settled to any correction: that money reopens the invoice.
+    afinaCorrectionRefund($this->payment, 1000);
+
+    // 12300, less 4000 paid net, less 4000 applied: 4300.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 3000, 'EUR'))))->toBe('conflict')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice . '#2', 4301, 'EUR'))))->toBe('exceeds_open')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice . '#', 1, 'EUR'))))->toBe('applied_not_original')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice . ' #2', 1, 'EUR'))))->toBe('applied_not_original');
+
+    $rest = $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice . '#2', 1840, 'EUR'));
+
+    expect($rest->ref)->toBe($this->invoice . '#2')
+        ->and($this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice . '#2', 1840, 'EUR')))->toEqual($rest)
+        ->and($this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 4000, 'EUR')))->toEqual($part)
+        // 5840 of 9840 so far; what the credit still holds is capped as for any settlement.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice . '#3', 2461, 'EUR'))))->toBe('exceeds_open');
+});
+
 it('asks a person when the invoice is paid after a credit was applied, and changes no amount', function () {
     afinaCorrectionPaid($this, 0, 'pending');
     $credit = $this->ledger->record(($this->credit)('ef-cn-1', 10000, 2300));
