@@ -1151,7 +1151,7 @@ it('replaces the allocations when a failed export is retried, and keeps two equa
     $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 5000)]);
 
     expect(DB::table(ExternalOrigins::ALLOCATIONS)->count())->toBe(0)
-        ->and(DB::table(ExternalOrigins::TABLE)->value('order_local_id'))->toBe('813')
+        ->and(DB::table(ExternalOrigins::TABLE)->where('origin', ExternalOrigins::AFINA)->value('order_local_id'))->toBe('813')
         ->and(afinaExtLedger()->observe(afinaExtAllocated('901', 5000, 5000))->status)->toBe(AdoptionResult::ADOPTED);
 });
 
