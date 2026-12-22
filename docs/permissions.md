@@ -1,10 +1,13 @@
 # Permissions
 
 The migrations register the manager permissions `afina_view`, `afina_manage`, `afina_documents_view`,
-`afina_refund` and `afina_capture` in an `aFina` group. The Administrator role gets view, manage and documents.
+`afina_refund`, `afina_capture` and `afina_advice_answer` in an `aFina` group. The Administrator role gets view, manage and documents.
 `afina_documents_view` downloads the files of legal documents and shows their recipients; viewing alone lists
 documents without them. It also shows the personal values of a [difference to the accounting system](reconciliation.md#who-sees-and-decides-what)
-on request. A review action may need a permission of its own besides manage. Refund and capture are not part of manage and are not assigned to any role by default. A refund from the sCommerce order screen needs both sCommerce's
+on request. A review action may need a permission of its own besides manage. Refund and capture are not part of manage and are not assigned to any role by default.
+`afina_advice_answer` is for the manager account of an accountant: it reads and answers only the
+[questions shared with that account](setup-checks.md#asking-an-accountant) and grants nothing else of aFina. No role gets
+it by default, and managing aFina does not include it. The screen where the accountant answers is not there yet. A refund from the sCommerce order screen needs both sCommerce's
 `scommerce_payment_refund` and `afina_refund`.
 
 ## Video

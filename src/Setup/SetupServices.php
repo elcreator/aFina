@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Setup;
 
 use Elcreator\aFina\Advice\AdviceNotes;
+use Elcreator\aFina\Advice\Questionnaires;
 use Elcreator\aFina\aFinaServiceProvider;
 use Illuminate\Contracts\Container\Container;
 
@@ -24,6 +25,7 @@ final class SetupServices
             return $checks;
         });
         $app->singleton(AdviceNotes::class);
+        $app->singleton(Questionnaires::class, static fn ($app) => new Questionnaires($app));
         $app->singleton(SetupHealth::class, static fn ($app) => new SetupHealth(
             $app->make(SetupChecks::class),
             new SetupState($app),

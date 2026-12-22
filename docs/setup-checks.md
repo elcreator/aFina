@@ -99,6 +99,55 @@ named and a reference given; the name and the notes are on the manager pages for
 Whoever works on a decision can ask the adviser named beside it with the question shown there, and run **Check again** or
 test the connection for the technical side.
 
+### Asking an accountant
+
+The owner can put open decisions of one connection to a named accountant (`Advice\Questionnaires`, through
+`Operations::questionnaireAdmin()`), without sharing the shop's administration:
+
+1. **Draft.** Choose decisions that the professional review lists for the connection, the accountant's manager account
+   (not the owner's own) and their name, and optionally the date the decision is meant to apply from with the business time zone. Anything
+   else (another setting, another connection or business, a question that is not open) is refused.
+2. **Preview and share.** The preview is exactly what the accountant will see: the question, its help, the choices and
+   worked examples of the setting, and its current value with secrets masked. It carries no credentials, related settings,
+   customers, orders or ids of other connections. Sharing takes the hash of the preview and a last day (at most 90 days
+   ahead, until the end of that day in UTC); when the questions or the value moved since the preview, preview again.
+   Sharing records each decision as asked of the accountant, so the list shows *Awaiting response*.
+3. **Answer.** Only the named account, signed in with `afina_advice_answer`, reads and answers it. Anybody else, also an
+   administrator or another accountant with the link, is told it does not exist. An answer gives an explanation and may
+   propose one of the offered values. It changes no setting and no record of advice. The same answer sent twice in a row is
+   stored once; a new answer to the same question replaces the earlier one, also when it repeats an answer given before
+   the one it replaces.
+4. **Review.** A manager accepts or turns down each answer with a reason. To use a proposed value of a connection setting,
+   they open the [settings preview](settings-history.md) of that answer and apply it with its token: the change carries the
+   reason and the request. When the request names a date that lies ahead, the value is planned for it and the setting
+   does not change before. Accepting without the token records the advice only.
+   Either way the decision shows *Confirmation recorded* with the accountant's name and the request as its reference;
+   unanswered questions stay *Awaiting response*.
+   An answer is reviewed once: of two managers deciding at the same time, the second is refused. The review and the
+   advice record are written together. While an acceptance applies a setting it holds the answer, and other reviews are
+   refused; if applying fails the answer is let go. If the acceptance stops after the setting changed, the answer is
+   held for 10 minutes and then accepting it again records the decision with that change; it can no longer be turned down. The manager view shows when accepting again is possible and that it finishes the acceptance with the change
+   already made; undoing the setting is a separate setting change.
+
+**Offline review.** A shared request can be exported for the accountant to read away from the site. Advice received that
+way is entered by the owner with who gave it, the day and a reference, and is marked as entered by the owner, never as the
+accountant's own answer.
+
+**What closes or outdates it.** Revoking (with a reason) or the last day passing closes the request to the accountant at
+once; answers received before stay for review. When the owner changes the questions of a shared request it goes back to a
+draft with a new revision, hidden from the accountant until shared again; an answer to the revision read before is refused,
+and answers to questions that changed are outdated. An answer is outdated, too, when the setting moved or the question
+changed since it was asked, when the checks no longer list the question, or when the connection is no longer in the same
+environment and business; an outdated answer cannot be accepted. Requests, answers and every step (drafted, edited, shared, opened, exported, answered, outdated, accepting,
+accept_failed, accepted, applied, planned, rejected, revoked) are kept: answers and steps are never changed.
+
+The manager screens for these steps, and a tool for agents, are not there yet: the kernel calls are.
+
+| Who | Needs |
+| --- | --- |
+| Drafts, previews, shares, exports, revokes, enters offline advice, reviews, applies | `afina_manage` |
+| Reads and answers | `afina_advice_answer` and being the named account |
+
 ## For packages
 
 Say what one of your connections needs. This also answers aFina's own checks:

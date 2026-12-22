@@ -31,6 +31,12 @@ What the owner recorded about professional advice on a decision (`afina_advice_n
 is about the owner's adviser and follows no data subject; the form asks to keep customers' personal data out of it. Rows are
 never changed, so a correction is a new row.
 
+[Questions for an accountant](setup-checks.md#asking-an-accountant) (`afina_questionnaires`, `afina_questionnaire_answers`)
+hold the accountant's name, the name of whoever gave advice offline, and their explanations. They are about the owner's
+adviser, follow no data subject and are shown only to those who manage aFina, and to the accountant for their own answers; anything that looks like a secret in an explanation
+or a reference is masked. The questions carry the help of the setting and its current value with secrets masked, never credentials,
+customers or orders.
+
 Reviewing the rows:
 
 - `afina:subject:review --local=customer:42 --location=webhook_receipts [--after=<next>] [--limit=200]` pages through

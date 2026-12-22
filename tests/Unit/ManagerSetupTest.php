@@ -197,7 +197,9 @@ it('is read by the manager, the schedule and nothing that sells, pays, delivers 
 
     sort($readers);
     // The advice board only informs: it reads the stored decisions and the owner's records and writes only its own table.
-    expect($readers)->toBe(['Admin/SetupAdmin.php', 'Advice/AdviceBoard.php', 'Advice/AdviceNotes.php', 'Advice/AdviceRow.php', 'Console/SetupCheckCommand.php', 'aFinaServiceProvider.php']);
+    // The questions for an accountant read the same decisions and write their own tables and the owner's records.
+    expect($readers)->toBe(['Admin/SetupAdmin.php', 'Advice/AdviceBoard.php', 'Advice/AdviceNotes.php', 'Advice/AdviceRow.php', 'Advice/Questionnaires.php',
+        'Console/SetupCheckCommand.php', 'aFinaServiceProvider.php']);
 });
 
 it('shows a question with its deadline and an outside link, and no secret, as supported wording', function () {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [asking an accountant](docs/setup-checks.md#asking-an-accountant). The owner drafts questions from the open
+  decisions of one connection, previews exactly what the accountant sees (the question, its help, choices, examples and the
+  current value with secrets masked) and shares it with a named manager account until a day. The new permission
+  `afina_advice_answer` (no role gets it) reads and answers only requests shared with that account; anybody else is told
+  they do not exist. An answer changes no setting: a manager accepts or turns it down with a reason and applies a proposed
+  value only through the settings preview and its token. Revocation, expiry, owner edits and moved settings close or
+  outdate requests and answers; advice received offline is entered by the owner and marked as such. New tables
+  `afina_questionnaires`, `afina_questionnaire_answers` and `afina_questionnaire_events`; new language key
+  `permission_advice_answer`. The manager screens for it follow.
 - Added: [guidance can be outdated](docs/guidance.md#outdated-guidance). `GuidanceLibrary::freshness()` derives from packaged data and the
   day whether a version is withdrawn, superseded, unverified, overdue for review or not yet in force (a missed review day
   does not prove a change in law). The manager shows the warning, the issuing authority, the official link, the jurisdiction

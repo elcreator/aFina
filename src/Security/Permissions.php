@@ -18,6 +18,8 @@ final class Permissions
     public const REFUND = 'afina_refund';
     public const CAPTURE = 'afina_capture';
     public const DOCUMENTS = 'afina_documents_view';
+    /** Answering the questions an owner shared with this account, and nothing else of aFina. */
+    public const ADVICE_ANSWER = 'afina_advice_answer';
 
     /** @var array<string, array{name: string, lang_key: string}> */
     public const ALL = [
@@ -26,6 +28,7 @@ final class Permissions
         self::REFUND => ['name' => 'Refund payments through aFina', 'lang_key' => 'aFina::global.permission_refund'],
         self::CAPTURE => ['name' => 'Capture payments through aFina', 'lang_key' => 'aFina::global.permission_capture'],
         self::DOCUMENTS => ['name' => 'Download legal documents in aFina', 'lang_key' => 'aFina::global.permission_documents'],
+        self::ADVICE_ANSWER => ['name' => 'Answer questions shared by the owner in aFina', 'lang_key' => 'aFina::global.permission_advice_answer'],
     ];
 
     /** What the Administrator role gets on install; financial keys stay an explicit grant. */
