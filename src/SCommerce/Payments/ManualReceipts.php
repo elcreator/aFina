@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\SCommerce\Payments;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\SCommerceAdapter;
@@ -90,7 +91,7 @@ final class ManualReceipts
     /**
      * What the form on the order page starts with; null when there is nothing to record.
      *
-     * @return array{order: int, amount: string, currency: string, methods: array<string, string>, nonce: string}|null
+     * @return array{order: int, amount: string, currency: string, methods: array<string, string>, nonce: string, today: string}|null
      */
     public function form(object $order, string $locale): ?array
     {
@@ -106,6 +107,7 @@ final class ManualReceipts
             'currency' => strtoupper((string) $order->getAttribute('currency')),
             'methods' => $methods,
             'nonce' => bin2hex(random_bytes(16)),
+            'today' => Carbon::now()->format('Y-m-d'),
         ];
     }
 
@@ -125,10 +127,12 @@ final class ManualReceipts
     /**
      * @param string $amount decimal, at most the outstanding amount
      * @param string $nonce of the form: sending the form again records nothing more
+     * @param string $paidOn YYYY-MM-DD the money was received; '' for today
+     * @param string $reference the bank statement line, terminal receipt or cash slip number; '' when there is none
      * @return array{payment: int, created: bool}
      * @throws ManualReceiptException
      */
-    public function record(int $orderId, string $amount, string $method, string $note, string $nonce, int $managerId): array
+    public function record(int $orderId, string $amount, string $method, string $note, string $nonce, int $managerId, string $paidOn = '', string $reference = ''): array
     {
         $amount = str_replace(',', '.', trim($amount));
         $minor = preg_match('/\A\d{1,10}(?:\.\d{1,2})?\z/', $amount) === 1 ? PaymentFlow::toMinor($amount) : 0;
@@ -141,7 +145,19 @@ final class ManualReceipts
             throw new ManualReceiptException(ManualReceiptException::FORM);
         }
 
-        $write = fn (): array => DB::transaction(function () use ($orderId, $minor, $method, $note, $nonce): array {
+        $paidOn = trim($paidOn) === '' ? Carbon::now()->format('Y-m-d') : trim($paidOn);
+        $reference = trim($reference);
+
+        if (!ManualMoney::validDate($paidOn)) {
+            throw new ManualReceiptException(ManualReceiptException::DATE);
+        }
+
+        if (!ManualMoney::validRef($reference)) {
+            throw new ManualReceiptException(ManualReceiptException::REFERENCE);
+        }
+
+        $details = [ManualMoney::PAID_ON => $paidOn] + ($reference === '' ? [] : [ManualMoney::TRANSACTION_REF => $reference]);
+        $write = fn (): array => DB::transaction(function () use ($orderId, $minor, $method, $note, $nonce, $details, $managerId): array {
             // The lock PaymentFlow takes too: two managers cannot receive the same balance twice.
             /** @var Model $order */
             $order = $this->adapter->orders()->whereKey($orderId)->lockForUpdate()->first() ?? throw new ManualReceiptException(ManualReceiptException::ORDER);
@@ -151,7 +167,12 @@ final class ManualReceipts
             $existing = DB::table('s_order_payments')->where('order_id', $orderId)->where('provider_ref', $reference)->first();
 
             if ($existing !== null) {
-                if (PaymentFlow::toMinor($existing->amount) !== $minor || (OrderMapper::json($existing->metadata)[self::METHOD] ?? null) !== $method) {
+                $stored = OrderMapper::json($existing->metadata);
+
+                // A row of an older form has no day: only what it stored is compared.
+                if (PaymentFlow::toMinor($existing->amount) !== $minor || ($stored[self::METHOD] ?? null) !== $method
+                    || (isset($stored[ManualMoney::PAID_ON]) && $stored[ManualMoney::PAID_ON] !== $details[ManualMoney::PAID_ON])
+                    || ($stored[ManualMoney::TRANSACTION_REF] ?? null) !== ($details[ManualMoney::TRANSACTION_REF] ?? null)) {
                     throw new ManualReceiptException(ManualReceiptException::REPEATED);
                 }
 
@@ -169,7 +190,8 @@ final class ManualReceipts
             $kind = $next !== null && $next['kind'] === 'deposit' && $minor <= $next['amountMinor'] ? 'deposit' : 'final';
             $note = mb_substr(trim($note), 0, self::MAX_NOTE);
             $result = $flow->record($order, new LedgerEntry($kind, 'captured', $minor / 100, $summary->currency, $chosen['provider'], $reference, null,
-                [self::METHOD => $method] + ($note === '' ? [] : ['note' => $note]), null, ...LedgerMethods::named($method)));
+                [self::METHOD => $method] + ($note === '' ? [] : ['note' => $note]) + $details + [ManualMoney::RECORDED_BY => $managerId], null,
+                ...LedgerMethods::named($method)));
 
             return ['payment' => (int) $result->payment->id, 'created' => $result->created];
         });

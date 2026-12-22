@@ -1,0 +1,173 @@
+<?php
+
+namespace Elcreator\aFina\Finance\External;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\FinanceException;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Where money that crosses between aFina and an accounting service came from, so that neither side sends it back:
+ *
+ * - A package that exports a payment (or refund) records the attempt before it calls the service (exporting()), then
+ *   the service's id (exported()) or that nothing was made (failed()). The adoption of the service's money refuses
+ *   one aFina exported and holds one that may be an export whose outcome is not known yet.
+ * - A payment aFina adopted from a service is recorded here by ExternalMoneyLedger. An exporter asks mayExport()
+ *   before sending a captured payment to its connection.
+ */
+final class ExternalOrigins
+{
+    public const TABLE = 'afina_finance_external_origins';
+
+    public const AFINA = 'afina';
+    public const EXTERNAL = 'external';
+
+    public const ATTEMPT = 'attempt';
+    public const CONFIRMED = 'confirmed';
+    public const FAILED = 'failed';
+
+    /**
+     * Records that aFina is about to export a local movement to a connection; call it before calling the service.
+     * Repeats are no-ops while the outcome is open; a retry of a failed attempt opens it again, a confirmed one stays.
+     *
+     * @param string $organization the service's organization or company it goes to, as ExternalMovement names it; '' when it has none
+     * @param string $localKind such as `payment` or `refund`
+     * @param string $localRef aFina's id of it, such as the payment uuid
+     * @param string $remoteKind the kind it becomes in the service, as ExternalMovement names it (`payment`)
+     */
+    public function exporting(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind,
+        OrderIdentity $order, Money $money): void
+    {
+        $this->check($organization, $localKind, $localRef, $remoteKind);
+        $now = Carbon::now();
+        $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $order->source, 'order_local_type' => $order->localType,
+            'order_local_id' => $order->localId, 'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'updated_at' => $now];
+        $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
+
+        if (DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) === 0) {
+            DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]);
+        }
+    }
+
+    /** The service made it with this id in this organization: its money is aFina's own from now on and never adopted back. */
+    public function exported(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind, string $remoteId): void
+    {
+        $this->check($organization, $localKind, $localRef, $remoteKind);
+
+        if ($remoteId === '' || strlen($remoteId) > 191) {
+            throw new FinanceException('An exported movement names the remote id the service gave it, 1 to 191 bytes.');
+        }
+
+        $now = Carbon::now();
+        $confirmed = ['state' => self::CONFIRMED, 'organization' => $organization, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId, 'updated_at' => $now];
+        $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
+
+        // Without an attempt recorded before (a package that did not call exporting()), the export is recorded as made.
+        if (DB::table(self::TABLE)->where($local)->update($confirmed) === 0) {
+            DB::table(self::TABLE)->insertOrIgnore($local + $confirmed + ['created_at' => $now]);
+        }
+    }
+
+    /** The service made nothing for this attempt (it refused, or a read showed it absent). */
+    public function failed(string $environment, string $connectionId, string $localKind, string $localRef): void
+    {
+        DB::table(self::TABLE)->where($this->local($environment, $connectionId, self::AFINA, $localKind, $localRef))->where('state', self::ATTEMPT)
+            ->update(['state' => self::FAILED, 'updated_at' => Carbon::now()]);
+    }
+
+    /** Whether aFina exported this remote movement to the organization of the connection; another organization may use the same ids. */
+    public function isOwnExport(string $environment, string $connectionId, string $organization, string $remoteKind, string $remoteId): bool
+    {
+        return $this->installed() && DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)->where('organization', $organization)
+            ->where('remote_kind', $remoteKind)->where('remote_id', $remoteId)->where('origin', self::AFINA)->where('state', self::CONFIRMED)->exists();
+    }
+
+    /**
+     * Exports to the organization of the connection whose outcome is still open for one of these orders, in this currency and amount.
+     *
+     * @param list<OrderIdentity> $orders
+     */
+    public function openAttempt(string $environment, string $connectionId, string $organization, string $remoteKind, array $orders, Money $money): bool
+    {
+        if ($orders === [] || !$this->installed()) {
+            return false;
+        }
+
+        $query = DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)->where('organization', $organization)->where('origin', self::AFINA)
+            ->where('state', self::ATTEMPT)->where('remote_kind', $remoteKind)->where('currency', $money->currency)->where('amount_minor', $money->amount_minor);
+
+        return $query->where(static function ($q) use ($orders) {
+            foreach ($orders as $order) {
+                $q->orWhere(static fn ($o) => $o->where('commerce_source', $order->source)->where('order_local_type', $order->localType)->where('order_local_id', $order->localId));
+            }
+        })->exists();
+    }
+
+    /** The connection a Finance payment was adopted from; null when aFina did not adopt it. */
+    public function adoptedFrom(string $paymentId): ?string
+    {
+        if (!$this->installed()) {
+            return null;
+        }
+
+        $id = DB::table(self::TABLE)->where('origin', self::EXTERNAL)->where('local_kind', 'payment')->where('local_ref', $paymentId)->value('connection_id');
+
+        return $id === null ? null : (string) $id;
+    }
+
+    /** False when the payment came from this connection: sending it there again would count it twice. */
+    public function mayExport(string $connectionId, string $paymentId): bool
+    {
+        return !$this->installed() || !DB::table(self::TABLE)->where('origin', self::EXTERNAL)->where('local_kind', 'payment')->where('local_ref', $paymentId)
+            ->where('connection_id', $connectionId)->exists();
+    }
+
+    /** Whether the payment crossed to or from the connection already, either way. */
+    public function crossed(string $connectionId, string $paymentId): bool
+    {
+        return $this->installed() && DB::table(self::TABLE)->where('local_kind', 'payment')->where('local_ref', $paymentId)
+            ->where('connection_id', $connectionId)->exists();
+    }
+
+    /** @internal ExternalMoneyLedger records an adopted payment inside its transaction. */
+    public function adopted(string $environment, string $connectionId, string $organization, string $paymentId, string $remoteKind, string $remoteId, OrderIdentity $order, Money $money): void
+    {
+        $now = Carbon::now();
+        DB::table(self::TABLE)->insertOrIgnore([
+            'environment' => $environment, 'connection_id' => $connectionId, 'organization' => $organization, 'origin' => self::EXTERNAL, 'state' => self::CONFIRMED,
+            'local_kind' => 'payment', 'local_ref' => $paymentId, 'remote_kind' => $remoteKind, 'remote_id' => $remoteId,
+            'commerce_source' => $order->source, 'order_local_type' => $order->localType, 'order_local_id' => $order->localId,
+            'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+    }
+
+    /** @return array<string, string> */
+    private function local(string $environment, string $connectionId, string $origin, string $localKind, string $localRef): array
+    {
+        return ['environment' => $environment, 'connection_id' => $connectionId, 'origin' => $origin, 'local_kind' => $localKind, 'local_ref' => $localRef];
+    }
+
+    private function check(string $organization, string $localKind, string $localRef, string $remoteKind): void
+    {
+        if (strlen($organization) > 191) {
+            throw new FinanceException('An origin names the service\'s organization in at most 191 bytes.');
+        }
+
+        foreach ([$localKind, $remoteKind] as $kind) {
+            if (preg_match('/^[a-z][a-z0-9_]{1,31}$/D', $kind) !== 1) {
+                throw new FinanceException('An origin kind is 2 to 32 lowercase letters, digits and underscores.');
+            }
+        }
+
+        if ($localRef === '' || strlen($localRef) > 191) {
+            throw new FinanceException('An origin names aFina\'s id of the movement, 1 to 191 bytes.');
+        }
+    }
+
+    private function installed(): bool
+    {
+        return DB::connection()->getSchemaBuilder()->hasTable(self::TABLE);
+    }
+}

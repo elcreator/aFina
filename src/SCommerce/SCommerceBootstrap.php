@@ -19,6 +19,7 @@ use Elcreator\aFina\Jobs\DatabaseTaskQueue;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\SCommerce\Console\BackfillCommand;
+use Elcreator\aFina\SCommerce\Console\PaidStatusCommand;
 use Elcreator\aFina\SCommerce\Console\ScanCommand;
 use Elcreator\aFina\SCommerce\Payments\PaymentBridge;
 use Elcreator\aFina\SCommerce\Payments\RecordedCaptures;
@@ -191,7 +192,7 @@ final class SCommerceBootstrap
         });
 
         // The scan is the fallback of every path above, so it has to run on its own.
-        Artisan::starting(static fn ($artisan) => $artisan->resolveCommands([ScanCommand::class, BackfillCommand::class]));
+        Artisan::starting(static fn ($artisan) => $artisan->resolveCommands([ScanCommand::class, BackfillCommand::class, PaidStatusCommand::class]));
         Schedules::everyMinute($app, self::SCAN_COMMAND);
 
         PaymentBridge::register($app, $paymentModel);
