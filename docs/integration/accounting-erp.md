@@ -715,7 +715,8 @@ $next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', 
   the paid part another way, such as `REFUND`. `APPLIED` is never cash or a refund: it settles no refund and leaves
   `correction_due` as it was. A payment recorded later that takes the open amount below zero opens a `review` duty
   `applied_then_paid` for a person; nothing is reversed. Payments recorded only in the issuer and not in aFina are not
-  seen, so check them before settling. A withdrawn correction's applied credit no longer counts.
+  seen, so check them before settling. The settlements of a withdrawn correction no longer count, so its replacement
+  can be applied.
 
 ```php
 $ledger->settle($creditId, new Settlement(Settlement::APPLIED, $invoiceId, 12300, 'EUR', settledOn: '2027-01-20', actor: 'example'));

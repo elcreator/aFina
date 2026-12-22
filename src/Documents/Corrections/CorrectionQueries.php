@@ -183,7 +183,7 @@ final class CorrectionQueries
      * net of refunds, less refunds that settled its corrections (that money is no longer paid for it, yet its credit
      * lowered the total), less credits applied to it before. Below zero when it was paid after a credit was applied.
      * Null when that cannot be told: no total or currency, or a related payment in another currency or of unknown status.
-     * A withdrawn correction's applied credit no longer counts; a refund it holds does, since that money moved.
+     * A withdrawn correction's settlements no longer count: its credit is gone, `withdrawn_settled` asks a person about them.
      *
      * @internal for the ledger
      * @param list<CorrectionRecord>|null $records the original's corrections, read when not given
@@ -210,9 +210,9 @@ final class CorrectionQueries
         }
 
         foreach ($records as $r) {
-            foreach ($r->settlements as $s) {
+            foreach ($r->status === CorrectionRecord::WITHDRAWN ? [] : $r->settlements as $s) {
                 $refunded = $s->kind === Settlement::REFUND && $s->status === SettlementRecord::SETTLED;
-                $open -= $refunded || ($s->kind === Settlement::APPLIED && $r->status !== CorrectionRecord::WITHDRAWN) ? $s->amountMinor : 0;
+                $open -= $refunded || $s->kind === Settlement::APPLIED ? $s->amountMinor : 0;
             }
         }
 

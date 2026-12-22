@@ -917,3 +917,28 @@ it('no longer counts a credit applied by a withdrawn correction, so its replacem
     expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code], ($this->position)()->duties))
         ->toBe([[CorrectionDuty::REVIEW, 12300, 'withdrawn_settled']]);
 });
+
+it('no longer counts a refund held by a withdrawn correction, so its replacement can be applied', function () {
+    // Paid in full, 3075 credited and refunded, then that credit note was voided: 3075 is owed on the invoice again.
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 2500, 575);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 3075), 3075, 'EUR'));
+    $this->ledger->withdraw($credit->id, 'issuer_voided');
+    $note = afinaCreditNote($this->invoice, 'ef-cn-2', 2500, 575);
+    $replacement = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', documentId: $note));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($replacement->id, new Settlement(Settlement::APPLIED, $this->invoice, 3076, 'EUR'))))->toBe('exceeds_settleable')
+        ->and($this->ledger->settle($replacement->id, new Settlement(Settlement::APPLIED, $this->invoice, 3075, 'EUR'))->status)->toBe(SettlementRecord::SETTLED)
+        ->and(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code], ($this->position)()->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 3075, 'withdrawn_settled']]);
+});
+
+it('applies a cancellation of an invoice whose order has no payment at all', function () {
+    DB::table('afina_payments')->where('id', $this->payment)->delete();
+    $storno = afinaCreditNote($this->invoice, 'ef-st-1', 10000, 2300, 'cancels');
+    $cancel = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-st-1', 'EUR', relation: Correction::CANCELS, documentId: $storno));
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 12300]])
+        ->and($this->ledger->settle($cancel->id, new Settlement(Settlement::APPLIED, $this->invoice, 12300, 'EUR'))->amountMinor)->toBe(12300)
+        ->and(($this->duties)())->toBe([])
+        ->and([($this->position)()->closed, ($this->position)()->remainingMinor])->toBe([true, 0]);
+});

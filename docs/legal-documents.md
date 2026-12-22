@@ -142,7 +142,8 @@ any order. aFina keeps what a correction changes apart from the money that settl
   money and is never cash or a refund. It is capped, when recorded, at what the document still had open: its total less
   the aFina payments linked to it or made for its orders net of refunds, less refunds that settled its corrections, less
   credits applied to it before (`exceeds_open`). When that cannot be told, it is refused (`open_unknown`). The cap sees
-  only payments aFina holds. A withdrawn correction's applied credit no longer counts; a refund it holds still does.
+  only payments aFina holds. The settlements of a withdrawn correction no longer count: its credit is gone, and its
+  `withdrawn_settled` duty asks a person about them.
 - **A document never moves money.** No correction, credit note or settlement starts a refund or asks for one. A manager
   refunds as before (see [Refunds](finance.md#refunds)).
 - **Duties**, each on its own with an amount never below zero (unknown: null), from `CorrectionQueries::position($documentId)`: `issue_due` (reserved, not issued; with
