@@ -24,7 +24,7 @@ return new class extends Migration {
             $table->char('scope_key', 64); // sha256 of the subject and the connection
             $table->string('subject', 320); // the setting id, `connection:zoho.gift_cards`
             $table->string('connection_id', 36)->default('');
-            $table->string('state', 16); // awaiting_response, owner_reported, confirmed or withdrawn
+            $table->string('state', 32); // awaiting_response, owner_reported, confirmed or withdrawn
             $table->string('role', 16)->default(''); // the kind of adviser asked, from the setup check
             $table->string('topic', 300)->nullable(); // the question as it read when this was recorded
             $table->string('adviser', 191)->nullable(); // as the owner named them: personal data, manager pages only
