@@ -10,7 +10,7 @@ final readonly class CorrectionDuty
 {
     /** A reserved correction is not issued yet; with a code when the issuer's API cannot issue it (the external route). */
     public const ISSUE = 'issue_due';
-    /** An issued credit is neither refunded, nor applied, nor kept as the customer's credit yet. */
+    /** An issued credit is neither refunded, nor applied to this or another document, nor kept as the customer's credit yet. */
     public const SETTLE = 'settlement_due';
     /** An issued debit is not paid yet. */
     public const PAY = 'payment_due';
@@ -21,7 +21,8 @@ final readonly class CorrectionDuty
     /**
      * A person looks: a correcting document whose effect aFina cannot tell (`effect_unknown`), one the service shows and
      * aFina has not recorded (`followed_unrecorded`), a correcting document cancelled later (`correcting_document_cancelled`),
-     * a withdrawn correction that holds settlements (`withdrawn_settled`), or remaining amounts below zero (`over_corrected`).
+     * a withdrawn correction that holds settlements (`withdrawn_settled`), a payment recorded after a credit was applied to
+     * the document itself that leaves it paid above its open amount (`applied_then_paid`), or remaining amounts below zero (`over_corrected`).
      */
     public const REVIEW = 'review';
     public const KINDS = [self::ISSUE, self::SETTLE, self::PAY, self::CORRECT, self::RECORD, self::REVIEW];
