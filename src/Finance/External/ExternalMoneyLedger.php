@@ -932,7 +932,8 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
-        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->first(['id', 'seq']);
+        // A current read: a snapshot taken before the movement lock may miss an event a concurrent call appended meanwhile.
+        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['id', 'seq']);
         DB::table(self::EVENTS)->insert([
             'money_id' => $row->id,
             'seq' => $last === null ? 1 : (int) $last->seq + 1,
