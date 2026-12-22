@@ -14,6 +14,9 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Finance\Console\ProcessReceiptsCommand;
 use Elcreator\aFina\Finance\Console\RecoverCommand;
 use Elcreator\aFina\Finance\Payments\ApprovalCaptures;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\ConnectionTester;
 use Elcreator\aFina\Finance\Payments\FinanceConnectionSource;
@@ -111,6 +114,10 @@ class FinanceServiceProvider extends ServiceProvider
         ));
         $this->callAfterResolving(CapabilityRegistry::class, static fn (CapabilityRegistry $registry) => $registry->register(FinanceCapabilities::PROVIDER, FinanceCapabilities::declaration(...)));
         $this->app->singleton(InternalPayments::class);
+        $this->app->singleton(ExternalOrigins::class);
+        $this->app->singleton(ExternalMoneyLedger::class);
+        $this->callAfterResolving(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get(ExternalMoneyReviews::KEY) === null
+            && $sources->add(new ExternalMoneyReviews($app->make(ExternalMoneyLedger::class), $app->bound('translator') ? $app->make('translator') : null)));
         $this->app->singleton(PaymentRefunder::class, static fn ($app) => new PaymentRefunder(
             $app->make(ConnectionRepository::class),
             $app->make(ProviderRegistry::class),

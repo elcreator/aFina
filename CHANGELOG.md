@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added: [money recorded in an accounting service](docs/external-money.md). A package that reads payments, credits and
+  write-offs from its service reports each with `ExternalMoneyLedger::observe()`. aFina adopts one once when it fits
+  exactly one order bound to the invoice it was applied to, in the same organization, environment and currency, for what
+  the order still owes: a payment becomes one capture through `InternalPayments`, a credit or a write-off only counts
+  against the order and never becomes a payment. Ambiguous, partial, excess, unmatched and unknown cases, and money that
+  may be aFina's own export with an open outcome, wait in the Reviews tab (*Money recorded in an accounting service*);
+  counting one for an order needs `afina_capture`. `ExternalOrigins` keeps where money came from, so a payment aFina
+  exported is never adopted back and one adopted from a connection is not exported to it again (`mayExport()`). A
+  reversal, a deallocation or another amount is a linked event; an adopted payment is never rewritten and waits for a
+  person. `ExternalMoneyLedger::position()` keeps cash, pending, withdrawn cash, credit and write-off apart. Optional: no
+  package calls it yet. Upgrade note: run the migrations (three new tables).
+
 - Added: [corrections](docs/legal-documents.md#corrections) kept apart from refunds. `Documents\Corrections\CorrectionLedger`
   records what a credit note, a debit note, a tax-only correction, a cancellation or a replacement changes per tax treatment
   and line, never more than is left, reserved before issue so two workers cannot over-credit, and how each was settled (an
