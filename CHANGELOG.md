@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added: the Setup tab and the new agent tool `afina.setup.list` keep technical checks and professional review apart.
+  A check now says what it rests on (`SetupResult::$basis`: this site's data, a test service as a simulation, or the live
+  service), beside when it ran, when a service last confirmed it and whether it is out of date. Professional review is a
+  second list of the decisions that name an accountant or tax adviser (a `SetupFinding` with a `subject`): review suggested, awaiting response, reported by the
+  owner, confirmation recorded or review due. The state is read from what the owner recorded (`afina.advice.record`, a form
+  on the tab): a named adviser, a day and a reference make a confirmation, anything less is an owner report, and a role
+  alone names nobody. aFina checks no credentials. The two are counted apart, never into one score, and neither changes
+  the other: a recorded confirmation lifts no block, and a passed check or an outage changes no recorded advice. What is not known stays unknown: before the first run, or while the decisions check is unknown, the tab says so instead
+  of "none". Optional for connectors: `SetupResult::of()` takes a last `$basis` argument and `SetupFinding` a last `$subject`; without it a result with evidence of a service reads
+  "not stated", and results stored by earlier versions still load. Upgrade note: run the migrations (one new table).
 - Changed: [an order marked paid](docs/scommerce-adapter.md#a-paid-status) in sCommerce, by its payment status or "Paid"
   for several orders, is no money by itself any more. It waits in the Reviews tab (*Orders marked paid in the shop*)
   until a person says it was received, with the method, the day and an optional reference (`afina_capture`), or that

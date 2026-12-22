@@ -54,6 +54,51 @@ out-of-date "passed" is shown as unknown; a gap stays visible until a new check 
 
 The options are in [Configuration](configuration.md#setup-checks).
 
+## Technical checks and professional review
+
+The Setup tab and the agent tool `afina.setup.list` give two answers about a decision and never join them. A passed check
+does not mean that anybody reviewed the decision, and a recorded confirmation does not lift a block or change a check.
+Neither is counted into a score.
+
+**Technical checks** say what they rest on, beside when they ran, when a service last confirmed them and whether they are
+out of date:
+
+| Rests on | Meaning |
+| --- | --- |
+| This site's data | No service was asked. |
+| A test service | A simulation: the test service accepted the call. It does not show what the live service will do. |
+| The live service | The live service answered. |
+| Not stated | The package that wrote the check has evidence of a service and did not say which kind. Never shown as live. |
+
+An answer that is out of date is shown as unknown with its basis; it is neither a success nor a failure.
+
+**Professional review** lists every decision that a check lists as open for an accountant or a tax adviser (a finding with
+a `subject`), and every decision for which the owner recorded something. Open decisions of the package (`OpenQuestion`) and
+settings that explain a choice and have no value are listed; a missing mapping or the country of the seller, which other
+checks raise for an accountant, are not. A decision belongs to one connection. When the checks have not run, or the
+decisions check is unknown (a package that does not say, a failed check, an answer out of date), the tab says that it is not
+known which decisions wait for an adviser; it never reads that as none. The same holds for a decisions result stored before
+findings had a subject, until the checks run again. A recorded decision that is not listed shows "not known whether the checks
+still list it as open" while the checks are not known, and "no longer listed" only when they are. A state is read from what was recorded:
+
+| State | What supports it |
+| --- | --- |
+| Review suggested | A check names an accountant or tax adviser for an open decision and nothing is recorded. |
+| Awaiting response | The owner recorded that the question was put to an adviser, with the day. |
+| Reported by the owner | The owner recorded what they were told, without both a named adviser and a reference. |
+| Confirmation recorded | A named adviser, a day and a reference (a document number, the date of a mail) were recorded. |
+| Review due | The review-by day the owner set has passed, or a setting of a connection has another value than when it was recorded or cannot be read now. Other decisions fall due by the day only. The state before it stays visible. |
+
+A role such as "my accountant" names nobody, and aFina checks no credentials: a recorded confirmation is what the owner
+told aFina. Without a record the decision is not verified as reviewed, which is shown as such. There is no default review
+interval; a day is set by the owner. Records are kept in `afina_advice_notes`, are never changed (a withdrawal is a new
+row) and are not touched by a run of the checks or a refresh. Recording needs `afina_manage`, names a decision and a connection as the list shows them, and changes no setting, no
+answer of a check and nothing sent to a service. Keep customers' personal data out of the notes. A viewer, and an agent, see the state, the days and whether an adviser was
+named and a reference given; the name and the notes are on the manager pages for those who manage.
+
+Whoever works on a decision can ask the adviser named beside it with the question shown there, and run **Check again** or
+test the connection for the technical side.
+
 ## For packages
 
 Say what one of your connections needs. This also answers aFina's own checks:
@@ -87,6 +132,8 @@ $this->app->afterResolving(SetupChecks::class, function (SetupChecks $checks): v
 - The closure reads local data. It runs often, so it must not call the service.
 - Permissions, switches and refunds come from the [capability declaration](accounting-capabilities.md#declaring-the-capabilities-of-a-package)
   and its live state.
+
+A check that asks a service says what the answer rests on: `SetupResult::of($findings, $note, $evidenceAt, basis: SetupBasis::SERVICE)`, or `SetupBasis::SIMULATION` for a test or sandbox service. Without it, evidence reads as "not stated". Decisions you list as `OpenQuestion` for an accountant or tax adviser appear in the professional review list by themselves; no other change is needed, and an older package keeps working. A check of your own lists a decision the same way: give its finding the setting id as `subject:` and `who` as `SetupRole::ACCOUNTANT` or `TAX_ADVISER`; the connection is the scope's.
 
 For a question of your own, implement `Setup\SetupCheck` and add it with `SetupChecks::add()`. Start its key with the name of the
 package. Return `SetupResult::of($findings)`, or `SetupResult::inapplicable('…')` with the reason. A check that throws is

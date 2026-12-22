@@ -24,6 +24,7 @@ final class ToolProvider implements Contract
         Tools\ConnectionSaveTool::class, Tools\ConnectionTestTool::class, Tools\ConnectionChoicesTool::class,
         Tools\RefundRequestApproveTool::class, Tools\RefundRequestRejectTool::class, Tools\ReviewActTool::class, Tools\PaymentCancelTool::class,
         Tools\ObligationsTool::class, Tools\ObligationFulfilTool::class, Tools\ObligationReopenTool::class,
+        Tools\SetupTool::class, Tools\AdviceRecordTool::class,
         Tools\SettingPreviewTool::class, Tools\SettingApplyTool::class, Tools\SettingPlanTool::class, Tools\SettingCancelTool::class, Tools\SettingRevertTool::class, Tools\SettingHistoryTool::class,
     ];
 

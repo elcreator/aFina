@@ -55,6 +55,6 @@ final class PermissionsCheck extends CapabilityKernelCheck
             $findings[] = $this->unknown('permissions_old', ['days' => $days], $edit);
         }
 
-        return SetupResult::of($findings, 'aFina::setup.ok_permissions', $at);
+        return SetupResult::of($findings, 'aFina::setup.ok_permissions', $at, [], $at === null ? null : self::basis($connection));
     }
 }

@@ -2,6 +2,8 @@
 
 namespace Elcreator\aFina\Setup;
 
+use Elcreator\aFina\Guidance\GuidanceException;
+use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Security\SecretMask;
 
 /**
@@ -26,6 +28,8 @@ final readonly class SetupFinding
      * @param array<string, scalar> $params
      * @param ?\DateTimeInterface $deadline a date the package knows; never one worked out from a guess
      * @param string $deadlineSource where the date comes from: the provision, or the notice of the service
+     * @param string $subject the setting id of the decision the finding is about, such as `question:example.gift_cards`; with a
+     *        `who` of an accountant or tax adviser the decision is listed for professional review. The connection is the scope's
      */
     public function __construct(
         public SetupStatus $status,
@@ -39,6 +43,7 @@ final readonly class SetupFinding
         array $params = [],
         public ?\DateTimeInterface $deadline = null,
         public string $deadlineSource = '',
+        public string $subject = '',
     ) {
         if (!in_array($status, [SetupStatus::ATTENTION, SetupStatus::BLOCKED, SetupStatus::UNKNOWN], true)) {
             throw new SetupException('A finding needs attention, blocks or is unknown.');
@@ -50,6 +55,14 @@ final readonly class SetupFinding
 
         if ($deadline !== null && trim($deadlineSource) === '') {
             throw new SetupException('A deadline names its source.');
+        }
+
+        if ($subject !== '') {
+            try {
+                SettingId::parse($subject);
+            } catch (GuidanceException) {
+                throw new SetupException('The subject of a finding is a setting id such as question:example.gift_cards.');
+            }
         }
 
         $this->params = array_map('strval', $params);
@@ -70,6 +83,7 @@ final readonly class SetupFinding
             'params' => self::maskedParams($this->params),
             'deadline' => $this->deadline?->format('Y-m-d'),
             'deadline_source' => self::masked($this->deadlineSource),
+            'subject' => $this->subject,
         ];
     }
 
@@ -103,6 +117,7 @@ final readonly class SetupFinding
             (array) ($a['params'] ?? []),
             isset($a['deadline']) ? new \DateTimeImmutable((string) $a['deadline'], new \DateTimeZone('UTC')) : null,
             (string) ($a['deadline_source'] ?? ''),
+            (string) ($a['subject'] ?? ''),
         );
     }
 }
