@@ -28,6 +28,9 @@ final class ExternalReferenceRepository
     /** Most rows page() returns at once. */
     public const PAGE_LIMIT = 500;
 
+    /** How often attach() re-reads a binding that other workers keep changing. */
+    private const ATTACH_ATTEMPTS = 5;
+
     /** The live binding, or null. */
     public function find(ReferenceQuery $query): ?ExternalReference
     {
@@ -40,6 +43,8 @@ final class ExternalReferenceRepository
      * Idempotent for the same remote id; a different remote id on a live binding is a
      * conflict that needs explicit resolution. A detached binding attached to the same
      * remote id again is revived (one row); to another remote id it is a new row.
+     * Writes name the row version they read: when another worker changed the binding meanwhile, the attach starts again from a
+     * fresh read, and throws ReferenceException after ATTACH_ATTEMPTS lost races.
      */
     public function attach(ReferenceBinding $binding): ExternalReference
     {
@@ -58,53 +63,70 @@ final class ExternalReferenceRepository
             throw new ReferenceException('The subject was erased; the binding is refused.');
         }
 
-        $existing = $this->find($local) ?? $this->revive($binding);
+        // Another worker may detach, revive or attach between the reads and writes below: every
+        // write names the row version it read, and a lost race starts again from a fresh read.
+        for ($attempt = 0; $attempt < self::ATTACH_ATTEMPTS; $attempt++) {
+            $existing = $this->find($local);
 
-        if ($existing === null) {
-            $id = (string) Str::uuid();
-            $now = Carbon::now();
+            if ($existing === null) {
+                $existing = $this->revive($binding);
 
-            try {
-                $this->db()->table(self::TABLE)->insert([
-                    'id' => $id,
-                    'provider' => $local->provider,
-                    'connection_id' => $local->connectionId,
-                    'environment' => $local->environment,
-                    'source' => $local->source,
-                    'entity_type' => $local->entityType,
-                    'local_type' => $local->localType,
-                    'local_id' => $local->localId,
-                    'external_id' => $binding->externalId,
-                    'role' => $local->role,
+                if ($existing === false) {
+                    continue;
+                }
+            }
+
+            if ($existing === null) {
+                $id = (string) Str::uuid();
+                $now = Carbon::now();
+
+                try {
+                    $this->db()->table(self::TABLE)->insert([
+                        'id' => $id,
+                        'provider' => $local->provider,
+                        'connection_id' => $local->connectionId,
+                        'environment' => $local->environment,
+                        'source' => $local->source,
+                        'entity_type' => $local->entityType,
+                        'local_type' => $local->localType,
+                        'local_id' => $local->localId,
+                        'external_id' => $binding->externalId,
+                        'role' => $local->role,
+                        'metadata' => $this->encode($binding->metadata),
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                } catch (UniqueConstraintViolationException) {
+                    // A concurrent attach won the binding: judge it like any existing one.
+                    continue;
+                }
+
+                return $this->byId($id);
+            }
+
+            if ($existing->externalId !== $binding->externalId) {
+                throw new ReferenceException(
+                    "Binding {$local->localType}:{$local->localId} already references another {$local->entityType}; resolve explicitly."
+                );
+            }
+
+            if ($binding->metadata === null || ConfigEquality::same($binding->metadata, $existing->metadata)) {
+                return $existing;
+            }
+
+            $changed = $this->db()->table(self::TABLE)->where('id', $existing->id)
+                ->where('detached_key', '')->where('revision', $existing->revision)->update([
                     'metadata' => $this->encode($binding->metadata),
-                    'created_at' => $now,
-                    'updated_at' => $now,
+                    'revision' => $existing->revision + 1,
+                    'updated_at' => Carbon::now(),
                 ]);
 
-                return $this->find($local);
-            } catch (UniqueConstraintViolationException) {
-                // A concurrent attach won the binding: judge it like any existing one.
-                $existing = $this->find($local);
+            if ($changed > 0) {
+                return $this->byId($existing->id);
             }
         }
 
-        if ($existing->externalId !== $binding->externalId) {
-            throw new ReferenceException(
-                "Binding {$local->localType}:{$local->localId} already references another {$local->entityType}; resolve explicitly."
-            );
-        }
-
-        if ($binding->metadata !== null && !ConfigEquality::same($binding->metadata, $existing->metadata)) {
-            $this->db()->table(self::TABLE)->where('id', $existing->id)->update([
-                'metadata' => $this->encode($binding->metadata),
-                'revision' => $existing->revision + 1,
-                'updated_at' => Carbon::now(),
-            ]);
-
-            return $this->find($local);
-        }
-
-        return $existing;
+        throw new ReferenceException("Binding {$local->localType}:{$local->localId} keeps changing; try again.");
     }
 
     /**
@@ -247,8 +269,11 @@ final class ExternalReferenceRepository
             ->exists();
     }
 
-    /** The detached row of the binding with the same remote id made live again, or null when there is none. */
-    private function revive(ReferenceBinding $binding): ?ExternalReference
+    /**
+     * The detached row of the binding with the same remote id made live again; null when there is none;
+     * false when another worker changed the binding meanwhile, so the caller must read it again.
+     */
+    private function revive(ReferenceBinding $binding): ExternalReference|null|false
     {
         $row = $this->localScope($binding->local)->where('detached_key', '<>', '')->where('external_id', $binding->externalId)
             ->orderByDesc('detached_at')->orderByDesc('id')->first();
@@ -261,7 +286,7 @@ final class ExternalReferenceRepository
             // A savepoint keeps an enclosing PostgreSQL transaction usable after the unique violation;
             // the revision check skips a row that was revived and detached again meanwhile.
             // The metadata check in attach() then applies to the revived row as to any live one.
-            $this->db()->transaction(fn () => $this->db()->table(self::TABLE)->where('id', $row->id)
+            $revived = $this->db()->transaction(fn () => $this->db()->table(self::TABLE)->where('id', $row->id)
                 ->where('detached_key', '<>', '')->where('revision', (int) $row->revision)->update([
                     'detached_key' => '',
                     'detached_at' => null,
@@ -270,10 +295,19 @@ final class ExternalReferenceRepository
                     'updated_at' => Carbon::now(),
                 ]));
         } catch (UniqueConstraintViolationException) {
-            // A concurrent attach made another row live first: judge that one.
+            // A concurrent attach made another row live first.
+            return false;
         }
 
-        return $this->find($binding->local);
+        return $revived > 0 ? $this->byId($row->id) : false;
+    }
+
+    /** The row as it stands, live or detached: a detach right after the write must not turn an attach into an error. */
+    private function byId(string $id): ExternalReference
+    {
+        $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
+
+        return $row ? $this->hydrate($row) : throw new ReferenceException('The binding disappeared while it was attached.');
     }
 
     private function localScope(ReferenceQuery $q): \Illuminate\Database\Query\Builder
