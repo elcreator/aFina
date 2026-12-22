@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added: [approved settings profiles](docs/setting-profiles.md). A profile names settings of one connection that a professional
+  reviewed. Each version keeps the reviewed places and their values (secrets masked), the approver (an accountant with their
+  own manager account, or recorded by the owner with day and evidence), the period, the guidance versions, the connector
+  versions and the exclusions. States are draft, approved, expired, superseded and withdrawn. Approval binds a version to the
+  setting versions that hold its values. A change of a reviewed place, of the guidance, of the connector version or of the
+  connection's account leaves a flag that only a newly approved version clears, so a restored value is never approved again
+  by itself. Credentials and changes of unreviewed places leave approvals alone. Activation previews the differences and
+  writes the approved values through the settings history with a token; a clone to another connection is a draft without
+  credentials or account ids the destination did not confirm. `coverage()` tells which approvals covered a setting version
+  at a time. `afina:settings:activate` records the flags every minute. New tables `afina_setting_profiles`,
+  `afina_setting_profile_versions`, `afina_setting_profile_bindings`, `afina_setting_profile_flags` and
+  `afina_setting_profile_events`; `MappingSettingKind::query()` is public. The manager page and agent tools follow.
 - Added: [asking an accountant](docs/setup-checks.md#asking-an-accountant). The owner drafts questions from the open
   decisions of one connection, previews exactly what the accountant sees (the question, its help, choices, examples and the
   current value with secrets masked) and shares it with a named manager account until a day. The new permission
