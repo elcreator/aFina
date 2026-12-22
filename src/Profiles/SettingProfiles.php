@@ -97,7 +97,7 @@ final class SettingProfiles
         foreach ($settings as $setting) {
             $key = $setting['key'];
 
-            if ($key->connectionId !== '' ? $key->connectionId !== $connection->id() : $key->environment !== $connection->environment()) {
+            if ($key->environment !== $connection->environment() || ($key->connectionId !== '' && $key->connectionId !== $connection->id())) {
                 throw new ProfileException(ProfileException::INVALID, 'A profile holds the settings of its own connection and of its environment only.');
             }
 

@@ -503,3 +503,13 @@ it('checks the approvals of a setting before answering its coverage, without wai
     expect($this->profiles->coverage($tax))->toBe([])
         ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1);
 });
+
+it('refuses a setting of another environment even when it carries the connection id', function () {
+    // A test-environment mapping of a connection that is live now.
+    $moved = afinaFakeConnection('initech', 'test');
+    $stale = ($this->tax)($moved);
+    afinaDecide([new SettingProposal($stale, 'T23')]);
+    DB::table('afina_connections')->where('id', $moved->id())->update(['environment' => 'live']);
+
+    expect(($this->refusal)(fn () => $this->profiles->draft($moved->id(), 'Tax', [['key' => $stale]], [], 'manager:1')))->toBe(ProfileException::INVALID);
+});
