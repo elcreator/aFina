@@ -110,7 +110,8 @@ final class CorrectionLedger
 
     /**
      * Names what settled part of an issued correction. The same kind and ref again with the same amount returns the
-     * stored settlement.
+     * stored settlement. A credit applied to the corrected document itself (APPLIED) is capped at what that document
+     * still had open, read under its lock.
      *
      * @throws CorrectionException
      */
@@ -133,7 +134,7 @@ final class CorrectionLedger
             }
 
             $allowed = match ($record->direction) {
-                CorrectionRecord::CREDIT => [Settlement::REFUND, Settlement::EXTERNAL_REFUND, Settlement::OFFSET, Settlement::RETAINED],
+                CorrectionRecord::CREDIT => [Settlement::REFUND, Settlement::EXTERNAL_REFUND, Settlement::OFFSET, Settlement::RETAINED, Settlement::APPLIED],
                 CorrectionRecord::DEBIT => [Settlement::PAYMENT, Settlement::OFFSET],
                 default => [],
             };
@@ -157,6 +158,10 @@ final class CorrectionLedger
             if ($settlement->kind === Settlement::OFFSET && ($target === null || $target->uuid === $original->uuid || $target->environment !== $original->environment
                 || ($target->currency !== null && $target->currency !== $settlement->currency))) {
                 throw $refuse('offset_unknown', "An offset names another recorded document of the environment and currency: {$settlement->ref}.");
+            }
+
+            if ($settlement->kind === Settlement::APPLIED) {
+                $this->checkApplied($db, $original, $settlement);
             }
 
             $uuid = (string) Str::uuid();
@@ -467,6 +472,22 @@ final class CorrectionLedger
         if ($allocated + $settlement->amountMinor > (int) $refund->amount_minor) {
             throw new CorrectionException('refund_exhausted', "Refund {$settlement->ref} has " . ((int) $refund->amount_minor - $allocated) . ' left to allocate.');
         }
+    }
+
+    /** Applied only to the corrected document itself, and never above what it still had open, which must be known. */
+    private function checkApplied(DbConnection $db, object $original, Settlement $settlement): void
+    {
+        if ($settlement->ref !== $original->uuid) {
+            throw new CorrectionException('applied_not_original', "A credit is applied to the document it corrects, {$original->uuid}, not {$settlement->ref}.");
+        }
+
+        $open = $this->queries->openMinor($db, $original);
+
+        match (true) {
+            $open === null => throw new CorrectionException('open_unknown', "What document {$original->uuid} still has open cannot be told."),
+            $settlement->amountMinor > $open => throw new CorrectionException('exceeds_open', "Document {$original->uuid} has " . max(0, $open) . ' open.'),
+            default => null,
+        };
     }
 
     private function move(string $correctionId, string $code, array $update): CorrectionRecord

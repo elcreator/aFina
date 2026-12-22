@@ -22,7 +22,12 @@ final readonly class Settlement
     public const OFFSET = 'offset';
     /** A credit the customer keeps for later, with no money moved now: ref is the source's id of that balance. */
     public const RETAINED = 'retained';
-    public const KINDS = [self::REFUND, self::EXTERNAL_REFUND, self::PAYMENT, self::OFFSET, self::RETAINED];
+    /**
+     * A credit applied to what the corrected document itself still had open, with no money moved: ref is that
+     * document's aFina id. Never cash and never a refund.
+     */
+    public const APPLIED = 'applied';
+    public const KINDS = [self::REFUND, self::EXTERNAL_REFUND, self::PAYMENT, self::OFFSET, self::RETAINED, self::APPLIED];
 
     /**
      * @param string|null $settledOn the day it was settled (Y-m-d), when known

@@ -63,6 +63,10 @@ function afinaCorrectionRefund(int $paymentId, int $amount, string $status = 'co
         'status' => $status, 'created_at' => Carbon::now(), 'updated_at' => Carbon::now(),
     ]);
 
+    if ($status === 'confirmed') {
+        DB::table('afina_payments')->where('id', $paymentId)->increment('refunded_minor', $amount);
+    }
+
     return $uuid;
 }
 
@@ -783,4 +787,133 @@ it('lets only one of a swap and a reserve in another database session take the r
         DB::disconnect();
         @unlink($file);
     }
+});
+
+/** The invoice's order paid this much so far (0: not paid). */
+function afinaCorrectionPaid(object $test, int $captured, string $status = 'captured'): void
+{
+    DB::table('afina_payments')->where('id', $test->payment)->update(['captured_minor' => $captured, 'status' => $status]);
+}
+
+it('applies a credit to the unpaid invoice it corrects, with no money moved and nothing left to settle', function () {
+    afinaCorrectionPaid($this, 0, 'failed');
+    $money = ($this->money)();
+    $note = afinaCreditNote($this->invoice, 'ef-cn-1', 10000, 2300);
+    $credit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-1', 'EUR', documentId: $note, reasonCode: 'order_cancelled'));
+    $events = DB::table('afina_events')->count();
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 12300]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $note, 12300, 'EUR'))))->toBe('applied_not_original')
+        // OFFSET still names another document only.
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::OFFSET, $this->invoice, 12300, 'EUR'))))->toBe('offset_unknown');
+
+    $applied = $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 12300, 'EUR', '2027-01-20', actor: 'efaktura'));
+
+    expect([$applied->kind, $applied->ref, $applied->amountMinor, $applied->status])->toBe([Settlement::APPLIED, $this->invoice, 12300, SettlementRecord::SETTLED])
+        ->and(($this->duties)())->toBe([])
+        ->and(($this->position)()->remainingMinor)->toBe(0)
+        // The same settlement again is the stored one; another amount is a conflict.
+        ->and($this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 12300, 'EUR')))->toEqual($applied)
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 12000, 'EUR'))))->toBe('conflict')
+        ->and(($this->money)())->toBe($money)
+        ->and(DB::table('afina_events')->count())->toBe($events)
+        ->and(DB::table('afina_document_correction_settlements')->where('kind', Settlement::APPLIED)->count())->toBe(1);
+});
+
+it('applies a credit only up to what the invoice still had open, and settles the rest by refund', function () {
+    afinaCorrectionPaid($this, 5000);
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 8000, 1840));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 7301, 'EUR'))))->toBe('exceeds_open');
+
+    $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 7300, 'EUR'));
+    $refund = afinaCorrectionRefund($this->payment, 2540);
+
+    // APPLIED is no money: the refund made for the rest is still unaccounted for until it settles the credit.
+    expect(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 2540], [CorrectionDuty::CORRECT, 2540]]);
+
+    $this->ledger->settle($credit->id, new Settlement(Settlement::REFUND, $refund, 2540, 'EUR'));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 1000, 230));
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1230]])
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1, 'EUR'))))->toBe('exceeds_open')
+        ->and(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::REFUND, $refund, 1, 'EUR'))))->toBe('refund_exhausted');
+});
+
+it('counts what an earlier credit refunded, and two applied credits together never exceed what was open', function () {
+    // Paid in full, then 1230 credited and refunded: nothing is open, though the payment is now 11070 net.
+    $first = $this->ledger->record(($this->credit)('ef-cn-1', 1000, 230));
+    $this->ledger->settle($first->id, new Settlement(Settlement::REFUND, afinaCorrectionRefund($this->payment, 1230), 1230, 'EUR'));
+    $second = $this->ledger->record(($this->credit)('ef-cn-2', 1000, 230));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1, 'EUR'))))->toBe('exceeds_open');
+
+    afinaCorrectionPaid($this, 9000);
+    $third = $this->ledger->record(($this->credit)('ef-cn-3', 3000, 690));
+    $this->ledger->settle($second->id, new Settlement(Settlement::APPLIED, $this->invoice, 1230, 'EUR'));
+
+    // 12300, less 7770 paid net of the 1230 refunded, less the 1230 refunded for a credit, less 1230 applied: 2070.
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($third->id, new Settlement(Settlement::APPLIED, $this->invoice, 2071, 'EUR'))))->toBe('exceeds_open')
+        ->and($this->ledger->settle($third->id, new Settlement(Settlement::APPLIED, $this->invoice, 2070, 'EUR'))->amountMinor)->toBe(2070)
+        ->and(($this->duties)())->toBe([[CorrectionDuty::SETTLE, 1620]]);
+});
+
+it('asks a person when the invoice is paid after a credit was applied, and changes no amount', function () {
+    afinaCorrectionPaid($this, 0, 'pending');
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 10000, 2300));
+    $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 12300, 'EUR'));
+    $money = ($this->money)();
+
+    // The customer paid anyway.
+    afinaCorrectionPaid($this, 12300);
+    $position = ($this->position)();
+
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code, $d->correctionId], $position->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 12300, 'applied_then_paid', $credit->id]])
+        ->and(array_map(static fn (SettlementRecord $s) => [$s->kind, $s->amountMinor], $position->corrections[0]->settlements))->toBe([[Settlement::APPLIED, 12300]])
+        ->and($position->remainingMinor)->toBe(0)
+        ->and(($this->money)())->toBe($money);
+
+    // Once the manager refunded that payment, the review is gone; the refund itself still waits for a person.
+    afinaCorrectionRefund($this->payment, 12300);
+
+    expect(($this->duties)())->toBe([[CorrectionDuty::CORRECT, 12300]]);
+});
+
+it('refuses to apply a credit while what is open cannot be told, and never to a debit', function () {
+    $credit = $this->ledger->record(($this->credit)('ef-cn-1', 1000, 230));
+    afinaCorrectionPaid($this, 0, 'unknown');
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 1230, 'EUR'))))->toBe('open_unknown');
+
+    afinaCorrectionPaid($this, 0, 'failed');
+    DB::table('afina_payments')->where('id', $this->payment)->update(['currency' => 'CZK']);
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 1230, 'EUR'))))->toBe('open_unknown');
+
+    DB::table('afina_payments')->where('id', $this->payment)->update(['currency' => 'EUR']);
+    $debit = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-dn-1', 'EUR', [new CorrectionLine('23', 1000, 230, 'S')]));
+
+    expect(afinaCorrectionRefused(fn () => $this->ledger->settle($debit->id, new Settlement(Settlement::APPLIED, $this->invoice, 1230, 'EUR'))))->toBe('wrong_settlement')
+        ->and($this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 1230, 'EUR'))->status)->toBe(SettlementRecord::SETTLED);
+
+    // An original without totals or currency: nothing tells what is open.
+    $row = DB::table('afina_documents')->where('uuid', $this->invoice)->first();
+
+    expect((new CorrectionQueries())->openMinor(DB::connection(), (object) (['totals' => null] + (array) $row)))->toBeNull()
+        ->and((new CorrectionQueries())->openMinor(DB::connection(), (object) (['currency' => null] + (array) $row)))->toBeNull()
+        ->and((new CorrectionQueries())->openMinor(DB::connection(), $row))->toBe(11070);
+});
+
+it('no longer counts a credit applied by a withdrawn correction, so its replacement can be applied', function () {
+    afinaCorrectionPaid($this, 0, 'failed');
+    $credit = afinaVoidedCredit($this, 'ef-cn-1', 10000, 2300);
+    $this->ledger->settle($credit->id, new Settlement(Settlement::APPLIED, $this->invoice, 12300, 'EUR'));
+    $this->ledger->withdraw($credit->id, 'issuer_voided');
+    $note = afinaCreditNote($this->invoice, 'ef-cn-2', 10000, 2300);
+    $replacement = $this->ledger->record(new Correction($this->invoice, 'efaktura', 'ef-cn-2', 'EUR', documentId: $note));
+    $this->ledger->settle($replacement->id, new Settlement(Settlement::APPLIED, $this->invoice, 12300, 'EUR'));
+
+    expect(array_map(static fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->code], ($this->position)()->duties))
+        ->toBe([[CorrectionDuty::REVIEW, 12300, 'withdrawn_settled']]);
 });
