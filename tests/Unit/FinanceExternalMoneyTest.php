@@ -570,6 +570,33 @@ it('links a payment the service shows with the reference of one a person recorde
         ->and(DB::table(ExternalMoneyLedger::EVENTS)->pluck('kind')->all())->toBe(['matched']);
 });
 
+it('links the service\'s copy of a recorded payment refunded in part meanwhile: refunds are movements of their own', function () {
+    afinaRecordGiftcard('813', 10000);
+    $recorded = DB::table('afina_payments')->value('uuid');
+    DB::table('afina_payments')->where('uuid', $recorded)->update(['refunded_minor' => 3000]);
+    afinaExtLedger()->recognise(static fn (string $payment) => $payment === $recorded ? 'VS-1' : null);
+    $before = afinaExtCounts();
+    $result = afinaExtLedger()->observe(afinaExtMovement(['reference' => 'VS-1']));
+
+    expect([$result->status, $result->code, $result->paymentId])->toBe([AdoptionResult::MATCHED, null, $recorded])
+        ->and(afinaExtCounts())->toBe($before);
+
+    // Refunded in full and only the amount matches: a person links it, and the review still finds the payment.
+    afinaRecordGiftcard('814', 10000);
+    $second = DB::table('afina_payments')->where('order_local_id', '814')->value('uuid');
+    DB::table('afina_payments')->where('uuid', $second)->update(['refunded_minor' => 10000]);
+    $before = afinaExtCounts();
+    afinaExtLedger()->recognise(static fn () => 'VS-1');
+    $held = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-3', 'reference' => 'VS-3', 'candidates' => [afinaExtTarget('814', 10000)]]));
+
+    expect($held->code)->toBe(ExternalMoneyLedger::RECORDED);
+
+    app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)->resolveWith(afinaExtReview($held->movementId)->id, 'same', 'manager:1', 'one bank line');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-3')->value('payment_uuid'))->toBe($second)
+        ->and(afinaExtCounts())->toBe($before);
+});
+
 it('asks a person when only the amount matches a recorded payment, and links it on their word', function () {
     afinaRecordGiftcard('813', 10000);
     $recorded = DB::table('afina_payments')->value('uuid');

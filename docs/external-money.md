@@ -51,7 +51,7 @@ same movement is nothing; with another amount it is a correction (see [Later cha
 
 A cashier can record a transfer or cash in the shop, and the accountant can book the same money in the service later.
 Before anything else is decided for a payment, also a part of what the order owes, aFina looks for the payments of the
-order of that very amount that a package recognises as recorded by a person (a receipt of the shop), which no
+order that captured that very amount (a refund since is a movement of its own) that a package recognises as recorded by a person (a receipt of the shop), which no
 movement of the connection stands for yet and which never crossed to or from it:
 
 - when exactly one of them has the same reference (spaces and case ignored) it is that payment: it is linked to it with the event `matched`, no

@@ -408,7 +408,7 @@ final class ExternalMoneyLedger
     }
 
     /**
-     * Payments of the order in Finance of exactly this amount that a package recognises as recorded by a person (a
+     * Payments of the order in Finance that captured exactly this amount (refunds are movements of their own) that a package recognises as recorded by a person (a
      * receipt of the shop), that no movement of the connection stands for yet and that never crossed to or from it.
      *
      * @return list<string> payment uuids
@@ -420,7 +420,7 @@ final class ExternalMoneyLedger
 
         return DB::table('afina_payments')->where('environment', $order->environment)->where('commerce_source', $order->source)
             ->where('order_local_type', $order->localType)->where('order_local_id', $order->localId)->where('currency', $row->currency)
-            ->where('connection_id', '')->where('provider', '!=', $row->source)->whereRaw('captured_minor - refunded_minor = ?', [(int) $row->amount_minor])
+            ->where('connection_id', '')->where('provider', '!=', $row->source)->where('captured_minor', (int) $row->amount_minor)
             ->orderBy('id')->pluck('uuid')
             ->reject(fn (string $uuid) => in_array($uuid, $linked, true) || $this->origins->crossed((string) $row->connection_id, $uuid)
                 || $this->referenceOf($uuid) === null)
