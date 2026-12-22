@@ -522,12 +522,11 @@ final class Questionnaires
             $evidence, $setting, $basis) {
             $noteId = null;
             $notes->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
-                (string) $answer->respondent, (string) $answer->explanation,
-                $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
+                (string) $answer->respondent, (string) $answer->explanation, self::adviceEvidence($row, $answer),
                 role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $fingerprint, id: $noteId);
             // The undo withdraws exactly this statement, and only while it is still the newest.
             $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $current->revision, $actor, $reason,
-                ($change === null ? [] : ['change' => $change->id]) + ($noteId === null ? [] : ['advice_note' => $noteId]));
+                ($change === null ? [] : ['change' => $change->id]) + ['advice_note' => $noteId]);
             $common = $this->scopeOf($row) + $setting + ['role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject,
                 'reason' => $reason, 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answer->id];
             $confirmation = $evidence->append($db, $common + ['kind' => DecisionEvidence::CONFIRMATION, 'outcome' => self::ACCEPTED, 'basis_id' => $basis],
@@ -797,8 +796,13 @@ final class Questionnaires
         $notes = $this->app->make(AdviceNotes::class);
         $last = $notes->history((string) $answer->subject, (string) $row->connection_id)[0] ?? null;
 
-        if ($review === null || !in_array($review['status'], [self::APPLIED, self::PLANNED], true) || $review['advice_note'] === null || $last === null
-            || (int) $last->id !== $review['advice_note'] || !in_array($last->state, ['owner_reported', 'confirmed'], true)) {
+        if ($review === null || !in_array($review['status'], [self::APPLIED, self::PLANNED], true) || $last === null || !in_array($last->state, ['owner_reported', 'confirmed'], true)) {
+            return false;
+        }
+
+        $noteId = $review['legacy'] ? $this->legacyAdviceNote($row, $answer, $review['at'], $notes) : $review['advice_note'];
+
+        if ($noteId === null || (int) $last->id !== $noteId) {
             return false;
         }
 
@@ -807,6 +811,30 @@ final class Questionnaires
         } catch (SetupException) {
             return false;
         }
+    }
+
+    /**
+     * The advice record an acceptance wrote before its review event named it: the oldest statement since the acceptance
+     * that says what the acceptance recorded. Null when the acceptance found the same statement standing and wrote none.
+     */
+    private function legacyAdviceNote(object $row, object $answer, string $at, AdviceNotes $notes): ?int
+    {
+        $text = static fn (?string $v) => $v === null || trim($v) === '' ? null : mb_substr(SecretMask::redact(trim($v), 500), 0, 500);
+        [$note, $evidence, $since] = [$text((string) $answer->explanation), $text(self::adviceEvidence($row, $answer)), Carbon::parse($at, 'UTC')];
+
+        foreach (array_reverse($notes->history((string) $answer->subject, (string) $row->connection_id)) as $n) {
+            if (in_array($n->state, ['owner_reported', 'confirmed'], true) && Carbon::parse((string) $n->created_at, 'UTC')->gte($since)
+                && (string) $n->on_date === (string) $answer->answered_on && $n->note === $note && $n->evidence === $evidence) {
+                return (int) $n->id;
+            }
+        }
+
+        return null;
+    }
+
+    private static function adviceEvidence(object $row, object $answer): ?string
+    {
+        return $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence);
     }
 
     /** @return ?array{status: string, mode: string, change: int, revert: ?int} */
@@ -1151,7 +1179,7 @@ final class Questionnaires
         return isset($newest[$answer->subject]) ? self::SUPERSEDED : self::SUBMITTED;
     }
 
-    /** @return ?array{status: string, actor: string, reason: ?string, change: ?int, advice_note: ?int, at: string} */
+    /** @return ?array{status: string, actor: string, reason: ?string, change: ?int, advice_note: ?int, legacy: bool, at: string} */
     private function reviewOf(int $answerId): ?array
     {
         $e = $this->db()->table(self::EVENTS)->where('answer_id', $answerId)->whereIn('event', self::REVIEWS)->orderBy('id')->first();
@@ -1159,7 +1187,9 @@ final class Questionnaires
         $data = $e === null || $e->data === null ? [] : json_decode((string) $e->data, true);
 
         return $e === null ? null : ['status' => (string) $e->event, 'actor' => (string) $e->actor, 'reason' => $e->reason === null ? null : (string) $e->reason,
-            'change' => $data['change'] ?? null, 'advice_note' => isset($data['advice_note']) ? (int) $data['advice_note'] : null, 'at' => (string) $e->created_at];
+            'change' => $data['change'] ?? null, 'advice_note' => isset($data['advice_note']) ? (int) $data['advice_note'] : null,
+            // Written before review events named the advice record (key absent, not null).
+            'legacy' => !array_key_exists('advice_note', $data), 'at' => (string) $e->created_at];
     }
 
     private function hasEvent(int $answerId, string $event): bool
