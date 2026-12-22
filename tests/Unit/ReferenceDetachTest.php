@@ -100,18 +100,24 @@ it('binds a detached binding to another remote id in a new row, and never change
     $first = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
     $this->refs->detach(afinaDetachRef(), 'unlinked');
     $second = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '8'));
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef('B'), '9'));
+    $this->refs->detach(afinaDetachRef('B'), 'unlinked');
+    Carbon::setTestNow('2026-12-06 10:00:01');
+    $this->refs->attach(new ReferenceBinding(afinaDetachRef('B'), '10'));
+    $this->refs->detach(afinaDetachRef('B'), 'unlinked');
 
     expect($second->id)->not->toBe($first->id)
         ->and($this->refs->find(afinaDetachRef())->externalId)->toBe('8')
         ->and(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7')))->toThrow(ReferenceException::class, 'resolve explicitly')
-        ->and(array_map(static fn ($r) => [$r->externalId, $r->isLive()], $this->refs->history(afinaDetachRef())))->toBe([['8', true], ['7', false]]);
+        ->and(array_map(static fn ($r) => [$r->externalId, $r->isLive()], $this->refs->history(afinaDetachRef())))->toBe([['8', true], ['7', false]])
+        ->and(array_map(static fn ($r) => $r->externalId, $this->refs->history(afinaDetachRef('B'))))->toBe(['10', '9']);
 
     // Back to the first remote id: its own row comes back, the second stays in history.
     $this->refs->detach(afinaDetachRef(), 'unlinked');
     $back = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
 
     expect($back->id)->toBe($first->id)
-        ->and(DB::table('afina_external_refs')->count())->toBe(2)
+        ->and(DB::table('afina_external_refs')->where('local_id', 'A')->count())->toBe(2)
         ->and($this->refs->find(afinaDetachRef())->externalId)->toBe('7')
         ->and($this->refs->reverse(new ExternalIdentity('dolibarr', 'invoice', '8', 'conn-1', 'live')))->toBe([]);
 });

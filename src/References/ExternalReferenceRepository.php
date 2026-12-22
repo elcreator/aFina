@@ -142,14 +142,16 @@ final class ExternalReferenceRepository
     }
 
     /**
-     * Every row of the local binding, the live one and the detached ones, newest first.
+     * Every row of the local binding: the live one first, then the detached ones, latest detach first.
      *
      * @return list<ExternalReference>
      */
     public function history(ReferenceQuery $binding): array
     {
-        return $this->localScope($binding)->orderByDesc('created_at')->orderByDesc('id')->get()
-            ->map(fn ($row) => $this->hydrate($row))->all();
+        $rows = $this->localScope($binding)->get()->map(fn ($row) => $this->hydrate($row))->all();
+        usort($rows, static fn (ExternalReference $a, ExternalReference $b) => [$a->isLive() ? 1 : 0, (string) $a->detachedAt, $a->id] <=> [$b->isLive() ? 1 : 0, (string) $b->detachedAt, $b->id]);
+
+        return array_reverse($rows);
     }
 
     /**
