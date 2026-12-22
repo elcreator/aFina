@@ -20,6 +20,8 @@ use Illuminate\Support\Facades\DB;
 final class ExternalOrigins
 {
     public const TABLE = 'afina_finance_external_origins';
+    public const ALLOCATIONS = 'afina_finance_external_origin_allocations';
+    public const MAX_ALLOCATIONS = 100;
 
     public const AFINA = 'afina';
     public const EXTERNAL = 'external';
@@ -31,31 +33,68 @@ final class ExternalOrigins
     /**
      * Records that aFina is about to export a local movement to a connection; call it before calling the service.
      * Repeats are no-ops while the outcome is open; a retry of a failed attempt opens it again, a confirmed one stays.
+     * A payment the service applies to several invoices names each part: a list of OriginAllocation instead of the
+     * order and amount (a list of one is the same as the order and amount). Each part holds money of the service for
+     * its order while the outcome is open; a retry of a failed attempt replaces the list.
      *
      * @param string $organization the service's organization or company it goes to, as ExternalMovement names it; '' when it has none
      * @param string $localKind such as `payment` or `refund`
      * @param string $localRef aFina's id of it, such as the payment uuid
      * @param string $remoteKind the kind it becomes in the service, as ExternalMovement names it (`payment`)
+     * @param OrderIdentity|list<OriginAllocation> $order the order it pays, or its parts
+     * @param Money|null $money what it pays the order; null with a list
      */
     public function exporting(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind,
-        OrderIdentity $order, Money $money): void
+        OrderIdentity|array $order, ?Money $money = null): void
     {
         $this->check($organization, $localKind, $localRef, $remoteKind);
+        $allocations = self::allocations($order, $money);
 
         if (!$this->installed()) {
             return;
         }
 
         $now = Carbon::now();
-        $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $order->source, 'order_local_type' => $order->localType,
-            'order_local_id' => $order->localId, 'currency' => $money->currency, 'amount_minor' => $money->amount_minor, 'updated_at' => $now];
+        $first = $allocations[0];
+        $attempt = ['state' => self::ATTEMPT, 'organization' => $organization, 'remote_kind' => $remoteKind, 'commerce_source' => $first->order->source,
+            'order_local_type' => $first->order->localType, 'order_local_id' => $first->order->localId, 'currency' => $first->money->currency,
+            'amount_minor' => $first->money->amount_minor, 'updated_at' => $now];
         $local = $this->local($environment, $connectionId, self::AFINA, $localKind, $localRef);
+        $opened = DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) > 0
+            || DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]) > 0;
 
-        if (DB::table(self::TABLE)->where($local)->where('state', self::FAILED)->update($attempt) === 0) {
-            DB::table(self::TABLE)->insertOrIgnore($local + $attempt + ['remote_id' => '', 'created_at' => $now]);
+        if ($opened && DB::connection()->getSchemaBuilder()->hasTable(self::ALLOCATIONS)) {
+            $id = DB::table(self::TABLE)->where($local)->value('id');
+            DB::table(self::ALLOCATIONS)->where('origin_id', $id)->delete();
+
+            // One allocation stays on the origin row alone, as before the list.
+            if (count($allocations) > 1) {
+                DB::table(self::ALLOCATIONS)->insert(array_map(static fn (OriginAllocation $a, int $i) => ['origin_id' => $id, 'seq' => $i + 1,
+                    'commerce_source' => $a->order->source, 'order_local_type' => $a->order->localType, 'order_local_id' => $a->order->localId,
+                    'currency' => $a->money->currency, 'amount_minor' => $a->money->amount_minor, 'created_at' => $now], $allocations, array_keys($allocations)));
+            }
         }
     }
 
+    /**
+     * @param OrderIdentity|list<OriginAllocation> $order
+     *
+     * @return non-empty-list<OriginAllocation>
+     */
+    private static function allocations(OrderIdentity|array $order, ?Money $money): array
+    {
+        if ($order instanceof OrderIdentity) {
+            return $money !== null ? [new OriginAllocation($order, $money)] : throw new FinanceException('An export of one order names its amount.');
+        }
+
+        $ok = $money === null && $order !== [] && count($order) <= self::MAX_ALLOCATIONS && array_is_list($order);
+
+        foreach ($order as $allocation) {
+            $ok = $ok && $allocation instanceof OriginAllocation;
+        }
+
+        return $ok ? $order : throw new FinanceException('An export names 1 to ' . self::MAX_ALLOCATIONS . ' allocations, each an order and its amount, and no other amount.');
+    }
     /** The service made it with this id in this organization: its money is aFina's own from now on and never adopted back. */
     public function exported(string $environment, string $connectionId, string $organization, string $localKind, string $localRef, string $remoteKind, string $remoteId): void
     {
@@ -108,14 +147,20 @@ final class ExternalOrigins
             return false;
         }
 
-        $query = DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)->where('organization', $organization)->where('origin', self::AFINA)
-            ->where('state', self::ATTEMPT)->where('remote_kind', $remoteKind)->where('currency', $money->currency)->where('amount_minor', $money->amount_minor);
-
-        return $query->where(static function ($q) use ($orders) {
+        $open = static fn ($q) => $q->where('environment', $environment)->where('connection_id', $connectionId)->where('organization', $organization)
+            ->where('origin', self::AFINA)->where('state', self::ATTEMPT)->where('remote_kind', $remoteKind);
+        $part = static fn ($q) => $q->where('currency', $money->currency)->where('amount_minor', $money->amount_minor)->where(static function ($q) use ($orders) {
             foreach ($orders as $order) {
                 $q->orWhere(static fn ($o) => $o->where('commerce_source', $order->source)->where('order_local_type', $order->localType)->where('order_local_id', $order->localId));
             }
-        })->exists();
+        });
+
+        if ($part($open(DB::table(self::TABLE)))->exists()) {
+            return true;
+        }
+
+        return DB::connection()->getSchemaBuilder()->hasTable(self::ALLOCATIONS)
+            && $part(DB::table(self::ALLOCATIONS)->whereIn('origin_id', static fn ($q) => $open($q->select('id')->from(self::TABLE))))->exists();
     }
 
     /** The connection a Finance payment was adopted from; null when aFina did not adopt it. */

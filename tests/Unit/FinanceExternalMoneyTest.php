@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalMoneyReviews;
 use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFina\Finance\External\OriginAllocation;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\References\ExternalIdentity;
@@ -1085,4 +1086,78 @@ it('reads a movement while another worker holds its row', function () {
         expect($waited)->toBeFalse()
             ->and([$found?->state, $found?->code])->toBe([ExternalMoneyLedger::REVIEW, ExternalMoneyLedger::PARTIAL]);
     });
+});
+
+/** A part of one local payment the service applies to the invoice of $order. */
+function afinaExtPart(string $order, int $amount): OriginAllocation
+{
+    return new OriginAllocation(new OrderIdentity('test', 'scommerce', $order), new Money($amount, 'EUR'));
+}
+
+/** The service's allocation of payment pay-1 to the invoice of $order. */
+function afinaExtAllocated(string $order, int $amount, int $due): ExternalMovement
+{
+    return afinaExtMovement(['allocationId' => 'alloc-' . $order, 'money' => new Money($amount, 'EUR'), 'candidates' => [afinaExtTarget($order, $due)]]);
+}
+
+it('holds every allocation of one payment exported to two invoices while the answer is missing', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 6000), afinaExtPart('900', 4000)]);
+
+    $first = afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000));
+    $second = afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+
+    expect([$first->code, $second->code])->toBe([ExternalMoneyLedger::EXPORT_UNCLEAR, ExternalMoneyLedger::EXPORT_UNCLEAR])
+        ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(1)
+        ->and(DB::table(ExternalOrigins::ALLOCATIONS)->orderBy('seq')->pluck('order_local_id')->all())->toBe(['813', '900'])
+        // Confirmed, the whole payment is aFina's own on every invoice.
+        ->and(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->status)->toBe(AdoptionResult::OWN_EXPORT)
+        ->and(afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000))->status)->toBe(AdoptionResult::OWN_EXPORT)
+        ->and(afinaExtCounts()['payments'])->toBe(0);
+});
+
+it('replaces the allocations when a failed export is retried, and keeps two equal parts of one order apart', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 5000), afinaExtPart('813', 5000), afinaExtPart('900', 4000)]);
+    $parts = DB::table(ExternalOrigins::ALLOCATIONS)->count();
+    // A repeat while the outcome is open changes nothing, as with one order.
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('901', 4000), afinaExtPart('902', 1000)]);
+    $repeated = DB::table(ExternalOrigins::ALLOCATIONS)->orderBy('seq')->pluck('order_local_id')->all();
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 5000), afinaExtPart('901', 5000)]);
+
+    expect($parts)->toBe(3)
+        ->and($repeated)->toBe(['813', '813', '900'])
+        ->and(DB::table(ExternalOrigins::ALLOCATIONS)->orderBy('seq')->pluck('order_local_id')->all())->toBe(['813', '901'])
+        ->and(afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000))->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtLedger()->observe(afinaExtAllocated('901', 5000, 5000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR);
+
+    // A retry with one order keeps it on the origin row alone, as before the list.
+    $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 5000)]);
+
+    expect(DB::table(ExternalOrigins::ALLOCATIONS)->count())->toBe(0)
+        ->and(DB::table(ExternalOrigins::TABLE)->value('order_local_id'))->toBe('813')
+        ->and(afinaExtLedger()->observe(afinaExtAllocated('901', 5000, 5000))->status)->toBe(AdoptionResult::ADOPTED);
+});
+
+it('refuses an export with no allocation, a list with an amount, or one order without it', function () {
+    $origins = app(ExternalOrigins::class);
+    $export = fn (OrderIdentity|array $order, ?Money $money = null) => fn () => $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, $money);
+
+    expect($export([]))->toThrow(FinanceException::class)
+        ->and($export([afinaExtPart('813', 1)], new Money(1, 'EUR')))->toThrow(FinanceException::class)
+        ->and($export(new OrderIdentity('test', 'scommerce', '813')))->toThrow(FinanceException::class)
+        ->and($export([new OrderIdentity('test', 'scommerce', '813')]))->toThrow(FinanceException::class)
+        ->and($export(array_fill(0, ExternalOrigins::MAX_ALLOCATIONS + 1, afinaExtPart('813', 1))))->toThrow(FinanceException::class)
+        ->and(DB::table(ExternalOrigins::TABLE)->count())->toBe(0);
+});
+
+it('holds the first allocation of a list before the allocations table exists', function () {
+    DB::connection()->getSchemaBuilder()->drop(ExternalOrigins::ALLOCATIONS);
+    app(ExternalOrigins::class)->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', [afinaExtPart('813', 6000), afinaExtPart('900', 4000)]);
+
+    expect(afinaExtLedger()->observe(afinaExtAllocated('813', 6000, 6000))->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
+        ->and(afinaExtLedger()->observe(afinaExtAllocated('900', 4000, 4000))->status)->toBe(AdoptionResult::ADOPTED);
 });
