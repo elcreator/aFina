@@ -510,11 +510,7 @@ final class SettingProfiles
             $seen[$row->id] = true;
             $item = $this->itemOf($row, $key->hash);
             // A change of this setting counts from the version that made it (the drift below); any other finding from when it was found.
-            $flagged = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)
-                ->where(static fn ($q) => $q->where('reason', '!=', self::FLAG_SETTINGS)->orWhere('subject', '!=', $key->hash))
-                ->where('found_at', '<=', SettingClock::write($at))->exists();
-
-            if ($flagged) {
+            if ($this->flaggedBy($row, $key, $at)) {
                 continue;
             }
 
@@ -529,6 +525,30 @@ final class SettingProfiles
         }
 
         return $out;
+    }
+
+    /** Whether a finding other than a change of $key itself counted against the version by $at. */
+    private function flaggedBy(object $row, SettingKey $key, \DateTimeImmutable $at): bool
+    {
+        $flags = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)
+            ->where(static fn ($q) => $q->where('reason', '!=', self::FLAG_SETTINGS)->orWhere('subject', '!=', $key->hash))->get()->all();
+
+        foreach ($flags as $flag) {
+            $from = SettingClock::read((string) $flag->found_at);
+
+            // A change of another reviewed setting counts from the change, not from when it was found.
+            if ($flag->reason === self::FLAG_SETTINGS) {
+                $when = $this->db()->table('afina_setting_revisions')->where('target', (string) $flag->subject)
+                    ->where('revision', (int) (json_decode((string) $flag->detail, true)['revision'] ?? 0))->value('in_force_at');
+                $from = $when === null ? $from : min($from, SettingClock::read((string) $when));
+            }
+
+            if ($from <= $at) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return array<string, mixed> */
