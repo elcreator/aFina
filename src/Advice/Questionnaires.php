@@ -519,6 +519,17 @@ final class Questionnaires
 
         try {
             $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject) {
+                // A revocation or an edit that came after the request was read wins.
+                $current = $this->locked($db, (int) $row->id);
+
+                if ($source === self::ACCOUNTANT) {
+                    $this->answerable($current);
+                }
+
+                if ((int) $current->revision !== $revision) {
+                    throw new QuestionnaireException(QuestionnaireException::STALE, 'The owner changed the questions since you read them: read them again.');
+                }
+
                 $answerId = (int) $db->table(self::ANSWERS)->insertGetId($answer + ['created_at' => Carbon::now()->utc()]);
                 $this->event($db, (int) $row->id, $answerId, 'answered', $revision, $actor, null, ['source' => $source, 'subject' => $subject]);
 
@@ -639,6 +650,14 @@ final class Questionnaires
             throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such request.');
         }
 
+        $this->answerable($row);
+
+        return $row;
+    }
+
+    /** Whether the recipient can read and answer the request now. */
+    private function answerable(object $row): void
+    {
         $message = match ($this->state($row)) {
             self::DRAFT => $row->shared_at === null ? null : 'The owner is changing these questions. They will share them again.',
             self::REVOKED => 'The owner revoked this request.',
@@ -653,8 +672,12 @@ final class Questionnaires
         if ($message !== '') {
             throw new QuestionnaireException(QuestionnaireException::CLOSED, $message);
         }
+    }
 
-        return $row;
+    /** The request, read again under a lock: whatever changed it since it was read decides first. */
+    private function locked(DbConnection $db, int $pk): object
+    {
+        return $db->table(self::TABLE)->where('id', $pk)->lockForUpdate()->first() ?? throw new QuestionnaireException(QuestionnaireException::NOT_FOUND, 'No such request.');
     }
 
     private function row(string $id): object

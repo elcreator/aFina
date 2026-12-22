@@ -284,6 +284,24 @@ it('never reopens a request revoked while the owner was editing it', function ()
         ->toBe('invalid');
 });
 
+it('stores no answer when the owner closes the request while it is sent', function (string $how) {
+    $id = ($this->shared)();
+    $closed = false;
+    // The owner acts after the answer read the request and before it is stored.
+    DB::connection()->beforeExecuting(function (string $sql) use ($id, $how, &$closed) {
+        if (!$closed && str_contains($sql, 'submission_key') && str_starts_with(strtolower(ltrim($sql)), 'select')) {
+            $closed = true;
+            $how === 'revoke' ? ($this->owner)()->revoke(['id' => $id, 'reason' => 'Asked another adviser'])
+                : ($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_MODE], 'reason' => 'Only the mode']);
+        }
+    });
+    $refused = ($this->refused)(fn () => ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']));
+
+    expect($closed)->toBeTrue()->and($refused->status)->toBe(410)
+        ->and(DB::table(Questionnaires::ANSWERS)->count())->toBe(0)
+        ->and(array_column($this->app->make(Questionnaires::class)->events($id), 'event'))->not->toContain('answered');
+})->with(['revoke', 'edit']);
+
 it('takes a shared request away while the owner edits it and outdates only answers to changed questions', function () {
     $id = ($this->shared)([AFINA_Q_GIFT]);
     $kept = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_GIFT, 'explanation' => 'Tax is due when the card is used.']);
