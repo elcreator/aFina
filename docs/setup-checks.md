@@ -126,7 +126,8 @@ The owner can put open decisions of one connection to a named accountant (`Advic
    An answer is reviewed once: of two managers deciding at the same time, the second is refused. The review and the
    advice record are written together. While an acceptance applies a setting it holds the answer, and other reviews are
    refused; if applying fails the answer is let go. If the acceptance stops after the setting changed, the answer is
-   held for 10 minutes and then accepting it again records the decision with that change; it can no longer be turned down.
+   held for 10 minutes and then accepting it again records the decision with that change; it can no longer be turned down. The manager view shows when accepting again is possible and that it finishes the acceptance with the change
+   already made; undoing the setting is a separate setting change.
 
 **Offline review.** A shared request can be exported for the accountant to read away from the site. Advice received that
 way is entered by the owner with who gave it, the day and a reference, and is marked as entered by the owner, never as the

@@ -487,9 +487,14 @@ it('records an acceptance whole or not at all when the advice note cannot be wri
 
     if ($applies) {
         // The setting changed already: the claim holds the answer for a while, then accepting it again records the decision.
-        expect(($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Again']))->getMessage())->toContain('accepting this answer now');
+        $message = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Again']))->getMessage();
+        $hold = ($this->owner)()->preview(['id' => $id])['answers'][0]['hold'];
+        expect($message)->toContain('accepting this answer now')->toContain('10:10 UTC')->toContain('change already made')
+            ->and($hold)->toMatchArray(['active' => true, 'changed' => true])->and(Carbon::parse($hold['until'])->utc()->format('H:i'))->toBe('10:10');
         Carbon::setTestNow('2026-12-21 10:11:00');
-        expect(($this->refused)(fn () => ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Changed my mind']))->getMessage())->toContain('changed the setting already');
+        expect(($this->owner)()->preview(['id' => $id])['answers'][0]['hold'])->toMatchArray(['active' => false, 'changed' => true])
+            ->and(($this->refused)(fn () => ($this->owner)()->reject(['answer' => $done['answer'], 'reason' => 'Changed my mind']))->getMessage())
+            ->toContain('changed the setting already')->toContain('Undoing the setting is a separate setting change');
     }
 
     $accepted = ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices']);

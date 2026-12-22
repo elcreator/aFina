@@ -372,10 +372,29 @@ final class Questionnaires
                 'actor' => (string) $answer->actor,
                 'status' => $status,
                 'review' => $this->reviewOf((int) $answer->id),
+                'hold' => $this->holdOf($row, $answer),
             ];
         }
 
         return $out;
+    }
+
+    /**
+     * The hold of an acceptance that was not finished: when accepting again is possible (UTC) and whether the setting
+     * changed already, so that accepting again only records the decision.
+     *
+     * @return ?array{until: string, active: bool, changed: bool, change: ?int}
+     */
+    private function holdOf(object $row, object $answer): ?array
+    {
+        if ($this->reviewOf((int) $answer->id) !== null || ($claim = $this->pendingClaim((int) $answer->id)) === null) {
+            return null;
+        }
+
+        $until = Carbon::parse((string) $claim->created_at, 'UTC')->addSeconds(self::CLAIM_SECONDS);
+        $change = $this->changeOf($row, (int) $answer->id);
+
+        return ['until' => $until->toIso8601String(), 'active' => $until->isFuture(), 'changed' => $change !== null, 'change' => $change?->id];
     }
 
     /** @return list<array<string, mixed>> what happened to a request, the oldest first */
@@ -452,7 +471,7 @@ final class Questionnaires
         [$row, $answer, $claim, $change] = $this->reviewable($answerId, $actor);
 
         if ($change !== null) {
-            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Accepting this answer changed the setting already: accept it again to finish the review.');
+            throw new QuestionnaireException(QuestionnaireException::INVALID, 'Accepting this answer changed the setting already, so it cannot be turned down here: accept it again to finish the review. Undoing the setting is a separate setting change.');
         }
 
         $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is turned down.');
@@ -573,8 +592,10 @@ final class Questionnaires
         $claim = $this->reviewOf($answerId) === null ? $this->pendingClaim($answerId) : null;
 
         if ($claim !== null) {
-            if (Carbon::parse((string) $claim->created_at, 'UTC')->addSeconds(self::CLAIM_SECONDS)->isFuture()) {
-                throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: read it again in a few minutes.');
+            $until = Carbon::parse((string) $claim->created_at, 'UTC')->addSeconds(self::CLAIM_SECONDS);
+
+            if ($until->isFuture()) {
+                throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: accept it again after ' . $until->utc()->format('H:i') . ' UTC, it then finishes that acceptance with the change already made.');
             }
 
             // The change moved the value the answer is checked against: what is left is recording the decision.
