@@ -368,3 +368,20 @@ it('records what changed since an approval every minute with the settings', func
         ->and(DB::table('afina_setting_profile_flags')->count())->toBe(1)
         ->and(array_column($this->profiles->events($ref), 'event'))->toBe(['drafted', 'approved', 'flagged']);
 });
+
+it('shows agents the profiles, one version and the approvals of a setting without names', function () {
+    $ref = ($this->approved)();
+    afinaMcpAs(1, [Permissions::VIEW, Permissions::MANAGE]);
+    $all = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ProfileListTool::class, ['connection' => $this->live->id()]);
+    $one = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ProfileListTool::class, ['ref' => $ref]);
+    $covered = afinaMcpCall(Elcreator\aFina\Mcp\Tools\ProfileListTool::class, ['setting' => ($this->tax)($this->live)->toArray()]);
+
+    expect([$all['ok'], $one['ok'], $covered['ok']])->toBe([true, true, true])
+        ->and($all['data']['profiles'][0]['versions'][0]['ref'])->toBe($ref)
+        ->and(array_column($one['data']['events'], 'event'))->toBe(['drafted', 'approved'])
+        ->and($covered['data']['approvals'][0]['ref'])->toBe($ref)
+        ->and($all['json'] . $one['json'])->not->toContain('Jana');
+
+    afinaMcpAs(9, [Permissions::VIEW]);
+    expect(afinaMcpCall(Elcreator\aFina\Mcp\Tools\ProfileListTool::class, [])['ok'])->toBeFalse();
+});

@@ -13,7 +13,8 @@
   credentials or account ids the destination did not confirm. `coverage()` tells which approvals covered a setting version
   at a time. `afina:settings:activate` records the flags every minute. New tables `afina_setting_profiles`,
   `afina_setting_profile_versions`, `afina_setting_profile_bindings`, `afina_setting_profile_flags` and
-  `afina_setting_profile_events`; `MappingSettingKind::query()` is public. The manager page and agent tools follow.
+  `afina_setting_profile_events`; `MappingSettingKind::query()` is public. Agents read them with the new tool `afina.profile.list`; the manager page and
+  the agent tools that change profiles follow.
 - Added: [asking an accountant](docs/setup-checks.md#asking-an-accountant). The owner drafts questions from the open
   decisions of one connection, previews exactly what the accountant sees (the question, its help, choices, examples and the
   current value with secrets masked) and shares it with a named manager account until a day. The new permission

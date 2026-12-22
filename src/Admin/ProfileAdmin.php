@@ -32,6 +32,20 @@ final class ProfileAdmin
         return ['profiles' => $this->guard(fn (SettingProfiles $p) => $p->list(self::text($a, 'connection', 36) ?: null, $this->personal()))];
     }
 
+    /** For agents: the profiles, one version (`ref`), or the approvals that covered a `setting`. */
+    public function read(array $a): array
+    {
+        return match (true) {
+            isset($a['setting']) => $this->coverage($a),
+            self::text($a, 'ref', 40) !== '' => (function () use ($a): array {
+                $this->manage(false);
+
+                return $this->version($a);
+            })(),
+            default => $this->list($a),
+        };
+    }
+
     /** One version with its flags and events; also for the accountant it names as reviewer. */
     public function version(array $a): array
     {

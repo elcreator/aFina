@@ -39,6 +39,7 @@ explicit even for it.
 | `afina.mapping.save` | write | `afina_manage` | replacing needs `expected_revision` |
 | `afina.setting.preview` | read | `afina_manage` | what a set of `settings` (or a `revert`) would change and who is affected; `effective_on` with `time_zone` for a later day; returns the `token` |
 | `afina.setting.history` | read | `afina_manage` | latest changes, one `change` with its versions, or the versions of one setting; no secrets |
+| `afina.profile.list` | read | `afina_manage` | [approved settings profiles](setting-profiles.md): the profiles, one version (`ref`) with its flags and events, or the approvals that covered a `setting` at `at` or for a `revision`; no secrets and no names of approvers |
 | `afina.setting.apply` | write | `afina_manage` | the previewed `settings` and `token`; `confirm=true`; `reason` optional; wakes nothing, see [Versions of settings](settings-history.md#the-manager-and-agent-tools) |
 | `afina.setting.plan` | write | `afina_manage` | as apply, for `effective_on` in `time_zone` (an IANA name, never guessed) |
 | `afina.setting.cancel` | write | `afina_manage` | a planned change or one that needs a decision; `confirm=true`; `reason` optional |

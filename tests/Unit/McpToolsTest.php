@@ -663,7 +663,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         'PaymentCancelTool'];
     $refund = ['RefundRequestApproveTool', 'RefundRequestRejectTool'];
     $additive = ['ConsumerPauseTool', 'ConsumerResumeTool', 'PaymentMethodAddTool', 'RetryTool', 'RetryCodeTool', 'WakeTool', 'ConnectionTestTool', 'ObligationFulfilTool', 'ObligationReopenTool', 'AdviceRecordTool'];
-    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool', 'SubjectReviewTool', 'SubjectReviewRowTool', 'ConnectionChoicesTool', 'SettingPreviewTool', 'SettingHistoryTool'];
+    $manage = [...array_diff($writes, $refund), 'SubjectFindTool', 'SubjectExportTool', 'SubjectReviewTool', 'SubjectReviewRowTool', 'ConnectionChoicesTool', 'SettingPreviewTool', 'SettingHistoryTool', 'ProfileListTool'];
     $names = [];
 
     foreach (afinaMcpToolClasses() as $class => $reflection) {
@@ -699,7 +699,7 @@ it('names every tool afina.*, gates it by permission and marks writes and destru
         }
     }
 
-    expect(count(array_unique($names)))->toBe(49)
+    expect(count(array_unique($names)))->toBe(50)
         ->and(Operations::revision())->toStartWith('afina-');
 });
 

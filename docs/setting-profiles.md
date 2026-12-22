@@ -137,8 +137,8 @@ approval is evidence.
 
 ## Limits
 
-- The manager page and the agent tools for profiles follow; until then packages and scripts use `SettingProfiles`
-  through `ProfileAdmin`.
+- Agents read profiles with `afina.profile.list`. The manager page and the agent tools that change profiles follow;
+  until then packages and scripts use `SettingProfiles` through `ProfileAdmin`.
 - A package setting whose id names the connection is cloned with the same id. Such a package re-keys it itself.
 - A connector that ships a profile with its package is the connector's part (see its documentation).
 - Flags are found by comparing versions in the settings history: a write straight to the database is seen at the next
