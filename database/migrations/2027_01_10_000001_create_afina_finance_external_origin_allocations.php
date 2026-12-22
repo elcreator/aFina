@@ -5,7 +5,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * The orders and amounts of one export of aFina applied to several invoices (ExternalOrigins::exporting() with a list),
+ * The orders and amounts of one local payment (afina_payments) that aFina exports to several invoices (ExternalOrigins::exporting() with a list),
  * so a movement of the service is held for each while the outcome is open. An export of one allocation keeps it on its
  * origin row only, as before.
  */
