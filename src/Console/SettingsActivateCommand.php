@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFina\Console;
 
+use Elcreator\aFina\Advice\Questionnaires;
 use Elcreator\aFina\Profiles\SettingProfiles;
 use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Settings\SettingChanges;
@@ -45,6 +46,14 @@ class SettingsActivateCommand extends Command
             if ($flagged > 0) {
                 $this->warn(sprintf('[afina:settings:activate] %d new findings on approved settings profiles.', $flagged));
             }
+        }
+
+        // Questions of an expired request to an accountant stop waiting for a response.
+        try {
+            $app = Container::getInstance();
+            ($app->bound(Questionnaires::class) ? $app->make(Questionnaires::class) : new Questionnaires($app))->closeExpired('console');
+        } catch (\Throwable $e) {
+            $this->warn('[afina:settings:activate] expired requests to an accountant were not closed: ' . (new \ReflectionClass($e))->getShortName() . '.');
         }
 
         $this->info(sprintf('[afina:settings:activate] applied %d, waiting for review %d.', count($report['applied']), count($report['review'])));

@@ -50,6 +50,8 @@ final class DecisionEvidence
     public const REFERRED = 'referred';
     public const DECLINED = 'declined';
     public const WITHDRAWN = 'withdrawn';
+    /** A manager's flag on an accepted answer that they disagree with it; it withdraws and reverses nothing. */
+    public const DISAGREED = 'disagreed';
     public const DECISION_OUTCOMES = [self::DECIDED, self::PENDING, self::REFERRED];
 
     /** Who a question is referred to. */

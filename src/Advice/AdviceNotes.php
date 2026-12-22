@@ -61,12 +61,13 @@ final class AdviceNotes
      * @param string $answer one of {@see ANSWERS}
      * @param ?string $on day asked or advised, Y-m-d; today when it is left out for a question, required for advice
      * @param ?string $fingerprint of the setting's value now, to find out later that it changed
+     * @param ?int $id gets the id of the statement inserted; stays null when none was
      * @return ?string the state recorded (awaiting_response, owner_reported, confirmed, withdrawn); null when the same
      *         statement stands already and nothing changed
      * @throws SetupException when the statement is not enough for the answer given
      */
     public function record(string $subject, string $connectionId, string $answer, string $actor, ?string $on = null, ?string $adviser = null, ?string $note = null,
-        ?string $evidence = null, ?string $reviewBy = null, string $role = '', ?string $topic = null, ?string $fingerprint = null, ?Carbon $now = null): ?string
+        ?string $evidence = null, ?string $reviewBy = null, string $role = '', ?string $topic = null, ?string $fingerprint = null, ?Carbon $now = null, ?int &$id = null): ?string
     {
         try {
             SettingId::parse($subject);
@@ -139,7 +140,7 @@ final class AdviceNotes
             throw new SetupException('Nothing is recorded to withdraw.');
         }
 
-        $this->db()->table(self::TABLE)->insert($row + ['created_at' => $now]);
+        $id = (int) $this->db()->table(self::TABLE)->insertGetId($row + ['created_at' => $now]);
 
         return $state;
     }

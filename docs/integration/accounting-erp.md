@@ -705,6 +705,11 @@ $ledger->block($reserved->id, 'second_correction_unsupported');
 
 // Money went back through aFina's refund, which a manager made: name it.
 $ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid, 4920, 'EUR', settledOn: '2027-01-19'));
+
+// The issuer voided the credit note: record its cancellation with DocumentRegistry::transition(), then take the
+// correction back, alone (withdraw()) or with the next credit note reserved under the same lock.
+$next = new Correction($invoiceId, 'example', $nextCreditNoteExternalId, 'EUR', $credit->lines, reasonCode: 'return');
+[$withdrawn, $reservedNext] = $ledger->withdrawAndReserve($reserved->id, 'issuer_voided', $next, actor: 'example');
 ```
 
 - **Transactions.** Each call locks the original first and is one transaction. Call it outside a transaction of your own
@@ -718,9 +723,38 @@ $ledger->settle($reserved->id, new Settlement(Settlement::REFUND, $refundUuid, 4
   what is left is not known, the lines named are what closes the document.
 - **Without lines**, a credit note is read from its own VAT breakdown; a correcting invoice says nothing of its direction,
   so name the lines (`lines_required`).
+- **A voided credit note.** `withdraw($correctionId, $reasonCode, $actor)` takes back an issued correction once its
+  correcting document is cancelled in aFina (`not_issued`, `document_not_cancelled` otherwise): it is `withdrawn`, keeps
+  everything it held and stops counting. The same reason again returns it as stored; another is `conflict`. Its key
+  cannot be reserved or recorded again (`not_pending`): the next credit note has its own key. `withdrawAndReserve()`
+  withdraws and reserves the replacement in one transaction, so another worker cannot take the room in between; when
+  the replacement is refused, the correction stays issued. Settlements of a withdrawn correction stay where they are,
+  and a `withdrawn_settled` review duty asks a person where that money belongs. Do not send a credit note without a
+  reservation because an earlier one was voided: withdraw it.
 - **Never a refund.** Recording or settling a correction starts no refund and asks for none. Settle a credit with
   `REFUND` (an aFina refund of a payment linked to the document or made for its order), `EXTERNAL_REFUND` (with
-  evidence), `OFFSET` (another recorded document) or `RETAINED` (a balance the customer keeps); a debit with `PAYMENT`.
+  evidence), `OFFSET` (another recorded document), `RETAINED` (a balance the customer keeps) or `APPLIED` (the
+  corrected document's own open amount); a debit with `PAYMENT`.
+- **A credit applied to the invoice it corrects.** When a credit note only lowers what the customer still owes on the
+  invoice it corrects, settle it as `APPLIED` with the invoice's aFina id as ref: no money moves and no other document
+  takes the credit. Examples: a Zoho credit note of a cancelled order whose invoice was never paid, applied to that
+  invoice in Zoho; a Fakturoid credit note of an invoice that was not paid yet, which only lowers what is owed on it. The ledger caps it at what the invoice still had open: its total, less aFina payments linked to it or made for
+  its orders net of refunds, less refunds that settled its corrections, credits kept for the customer (`RETAINED`) or
+  offset against another document (`OFFSET`), external refunds the payments also show as refunded (counted once; one the
+  payments do not show lowers nothing again), and credits applied before (`exceeds_open`). Kind and ref are one
+  settlement's identity, so when only part of a credit fits, apply the rest later with the ref `<invoice id>#<tag>` (for
+  example `#2`; up to 64 of `A-Za-z0-9._:-`): the same tag again returns the stored settlement.
+  When that cannot be told (no total or currency, a related payment in another currency or of unknown status) it is
+  refused with `open_unknown`, never guessed; a ref other than the corrected document is `applied_not_original`. Settle
+  the paid part another way, such as `REFUND`. `APPLIED` is never cash or a refund: it settles no refund and leaves
+  `correction_due` as it was. A payment recorded later that takes the open amount below zero opens a `review` duty
+  `applied_then_paid` for a person; nothing is reversed. Payments recorded only in the issuer and not in aFina are not
+  seen, so check them before settling. The settlements of a withdrawn correction no longer count, so its replacement
+  can be applied.
+
+```php
+$ledger->settle($creditId, new Settlement(Settlement::APPLIED, $invoiceId, 12300, 'EUR', settledOn: '2027-01-20', actor: 'example'));
+```
 
 ## Document deadlines
 
