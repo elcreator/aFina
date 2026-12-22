@@ -101,8 +101,9 @@ Money received, credit applied and written off are never added into one paid fig
 `ExternalOrigins` records where money that crosses between aFina and a service came from:
 
 - An exporter calls `exporting()` before it sends a payment, then `exported()` with the service's id, or `failed()`
-  when the service made nothing. A movement aFina exported is never adopted back, also when its webhook comes late, and
-  one that may be an export with an open outcome waits.
+  when the service made nothing, each with the organization it sends to. A movement aFina exported is never adopted back,
+  also when its webhook comes late, and one that may be an export with an open outcome waits. An export counts as its
+  own only in its organization: another organization of the same connection may use the same ids.
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.

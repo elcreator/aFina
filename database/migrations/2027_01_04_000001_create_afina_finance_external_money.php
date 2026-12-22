@@ -74,6 +74,7 @@ return new class extends Migration {
                 $table->bigIncrements('id');
                 $table->string('environment', 8);
                 $table->string('connection_id', 64);
+                IdentityCollation::apply($table->string('organization', 191), $driver)->default(''); // the service's organization; '' when it has none
                 $table->string('origin', 16); // afina: exported from here; external: adopted from the service
                 $table->string('state', 16); // attempt|confirmed|failed
                 $table->string('local_kind', 32); // payment, refund, ...
@@ -88,7 +89,7 @@ return new class extends Migration {
                 $table->timestamps(3);
 
                 $table->unique(['environment', 'connection_id', 'origin', 'local_kind', 'local_ref'], 'afina_finance_external_origins_local');
-                $table->index(['environment', 'connection_id', 'remote_kind', 'remote_id'], 'afina_finance_external_origins_remote');
+                $table->index(['environment', 'connection_id', 'organization', 'remote_kind', 'remote_id'], 'afina_finance_external_origins_remote');
                 $table->index(['local_kind', 'local_ref'], 'afina_finance_external_origins_ref');
             });
         }

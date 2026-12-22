@@ -389,7 +389,7 @@ final class ExternalMoneyLedger
     /** Closes a movement that aFina exported to the service as its own; null when it did not. */
     private function ownExport(object $row): ?AdoptionResult
     {
-        if (!$this->origins->isOwnExport((string) $row->environment, (string) $row->connection_id, (string) $row->kind, (string) $row->remote_id)) {
+        if (!$this->origins->isOwnExport((string) $row->environment, (string) $row->connection_id, (string) $row->organization, (string) $row->kind, (string) $row->remote_id)) {
             return null;
         }
 
@@ -430,7 +430,7 @@ final class ExternalMoneyLedger
                 $row->occurred_at === null ? null : Timestamp::format(Carbon::parse((string) $row->occurred_at, 'UTC')), null, null,
                 'external:' . $row->uuid));
             $paymentId = $capture->paymentId;
-            $this->origins->adopted((string) $row->environment, (string) $row->connection_id, $paymentId, (string) $row->kind, (string) $row->remote_id, $order, $money);
+            $this->origins->adopted((string) $row->environment, (string) $row->connection_id, (string) $row->organization, $paymentId, (string) $row->kind, (string) $row->remote_id, $order, $money);
         } else {
             OrderMoneyLock::take($order->environment, $order->source, $order->localType, $order->localId);
         }

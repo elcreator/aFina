@@ -125,8 +125,8 @@ it('adopts a manual bank payment once: one capture, one event, the same answer o
 
 it('never adopts back a payment aFina exported, also when its webhook comes late', function () {
     $origins = app(ExternalOrigins::class);
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
-    $origins->exported('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', 'pay-1');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
     $before = afinaExtCounts();
 
     $result = afinaExtLedger()->observe(afinaExtMovement());
@@ -141,7 +141,7 @@ it('never adopts back a payment aFina exported, also when its webhook comes late
 
 it('holds money that may be an export whose outcome is open, and adopts it after it failed', function () {
     $origins = app(ExternalOrigins::class);
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
 
     $held = afinaExtLedger()->observe(afinaExtMovement());
     $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
@@ -155,29 +155,29 @@ it('holds money that may be an export whose outcome is open, and adopts it after
 it('holds money again while a retried export of a failed attempt is open, and never reopens a confirmed one', function () {
     $origins = app(ExternalOrigins::class);
     $order = new OrderIdentity('test', 'scommerce', '813');
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
     $origins->failed('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1');
     // The retry may reach the service while its answer is lost.
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
 
     $held = afinaExtLedger()->observe(afinaExtMovement());
 
     expect($held->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR)
         ->and(afinaExtCounts()['payments'])->toBe(0);
 
-    $origins->exported('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', 'pay-1');
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', $order, new Money(10000, 'EUR'));
 
-    expect($origins->isOwnExport('test', AFINA_EXT_CONNECTION, 'payment', 'pay-1'))->toBeTrue()
+    expect($origins->isOwnExport('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'pay-1'))->toBeTrue()
         ->and(afinaExtLedger()->observe(afinaExtMovement())->state)->toBe(ExternalMoneyLedger::OWN_EXPORT);
 });
 
 it('never adopts an export confirmed while its money waited, neither on a recheck nor by a person', function () {
     $origins = app(ExternalOrigins::class);
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
     $held = afinaExtLedger()->observe(afinaExtMovement());
     $review = afinaExtReview($held->movementId);
-    $origins->exported('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-1', 'payment', 'pay-1');
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
 
     expect(fn () => app(ReviewSources::class)->get(ExternalMoneyReviews::KEY)
         ->resolveWithInputs($review->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:813']))->toThrow(ReviewException::class)
@@ -186,9 +186,9 @@ it('never adopts an export confirmed while its money waited, neither on a rechec
         ->and(afinaExtCounts()['payments'])->toBe(0);
 
     // A second pass after a recheck, without the person: the same.
-    $origins->exporting('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-2', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-2', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
     afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2']));
-    $origins->exported('test', AFINA_EXT_CONNECTION, 'payment', 'local-pay-2', 'payment', 'pay-2');
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-2', 'payment', 'pay-2');
 
     expect(afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-2']))->status)->toBe(AdoptionResult::OWN_EXPORT)
         ->and(afinaExtCounts()['payments'])->toBe(0);
@@ -427,6 +427,19 @@ it('keeps the same remote id in two organizations and environments apart', funct
 
     expect([$a->status, $b->status, $c->status])->toBe([AdoptionResult::ADOPTED, AdoptionResult::ADOPTED, AdoptionResult::ADOPTED])
         ->and(count(array_unique([$a->paymentId, $b->paymentId, $c->paymentId])))->toBe(3);
+});
+
+it('tells an export to one organization from money with the same remote id in another organization of the connection', function () {
+    $origins = app(ExternalOrigins::class);
+    $origins->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '900'), new Money(10000, 'EUR'));
+    $origins->exported('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', 'pay-1');
+
+    $other = afinaExtLedger()->observe(afinaExtMovement(['organization' => 'org-2', 'candidates' => [afinaExtTarget('814', organization: 'org-2')]]));
+    $own = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($other->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($own->status)->toBe(AdoptionResult::OWN_EXPORT)
+        ->and(afinaExtCounts()['payments'])->toBe(1);
 });
 
 it('adopts an unmatched payment by itself once a recheck finds its binding, and keeps the review id while nothing changed', function () {
