@@ -475,6 +475,27 @@ it('matches by organization, environment, currency and binding', function () {
         ->and(array_map(static fn ($a) => $a->key, afinaExtReview($unbound->movementId)->actions))->toBe(['adopt', 'decline']);
 });
 
+it('closes the change review when an adopted payment comes back at the captured amount', function () {
+    $first = afinaExtLedger()->observe(afinaExtMovement());
+    afinaExtLedger()->observe(afinaExtMovement(['money' => new Money(9000, 'EUR')]));
+    $back = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($back->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($back->code)->toBeNull()
+        ->and(afinaExtReview($first->movementId))->toBeNull()
+        ->and((int) DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $first->movementId)->value('amount_minor'))->toBe(10000);
+});
+
+it('does not hold money of one organization for an open export to another organization of the connection', function () {
+    app(ExternalOrigins::class)->exporting('test', AFINA_EXT_CONNECTION, 'org-1', 'payment', 'local-pay-1', 'payment', new OrderIdentity('test', 'scommerce', '813'), new Money(10000, 'EUR'));
+
+    $other = afinaExtLedger()->observe(afinaExtMovement(['organization' => 'org-2', 'candidates' => [afinaExtTarget('813', organization: 'org-2')]]));
+    $same = afinaExtLedger()->observe(afinaExtMovement());
+
+    expect($other->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($same->code)->toBe(ExternalMoneyLedger::EXPORT_UNCLEAR);
+});
+
 it('keeps the same remote id in two organizations and environments apart', function () {
     $a = afinaExtLedger()->observe(afinaExtMovement());
     $b = afinaExtLedger()->observe(afinaExtMovement(['organization' => 'org-2', 'candidates' => [afinaExtTarget('814', organization: 'org-2')]]));

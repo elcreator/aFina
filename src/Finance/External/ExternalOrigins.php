@@ -85,17 +85,17 @@ final class ExternalOrigins
     }
 
     /**
-     * Exports to the connection whose outcome is still open for one of these orders, in this currency and amount.
+     * Exports to the organization of the connection whose outcome is still open for one of these orders, in this currency and amount.
      *
      * @param list<OrderIdentity> $orders
      */
-    public function openAttempt(string $environment, string $connectionId, string $remoteKind, array $orders, Money $money): bool
+    public function openAttempt(string $environment, string $connectionId, string $organization, string $remoteKind, array $orders, Money $money): bool
     {
         if ($orders === [] || !$this->installed()) {
             return false;
         }
 
-        $query = DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)->where('origin', self::AFINA)
+        $query = DB::table(self::TABLE)->where('environment', $environment)->where('connection_id', $connectionId)->where('organization', $organization)->where('origin', self::AFINA)
             ->where('state', self::ATTEMPT)->where('remote_kind', $remoteKind)->where('currency', $money->currency)->where('amount_minor', $money->amount_minor);
 
         return $query->where(static function ($q) use ($orders) {
