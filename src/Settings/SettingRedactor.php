@@ -73,6 +73,12 @@ final class SettingRedactor
         return $value;
     }
 
+    /** The value with $new in one place; the parents of the place are made as needed. */
+    public static function with(mixed $value, string $path, mixed $new): mixed
+    {
+        return self::put($value, self::segments($path), $new);
+    }
+
     /** Whether two redacted values are the same as far as anybody can see; for hidden places see {@see SettingRecorder::moved()}. */
     public static function same(RedactedValue $a, RedactedValue $b): bool
     {
