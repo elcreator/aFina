@@ -1312,6 +1312,11 @@ return [
     'advice_notice_p2' => 'The material may be incomplete or out of date. Rules differ between countries, products and kinds of customer, and they change. It is not legal, tax or accounting advice.',
     'advice_notice_p3' => 'Before you apply a setting, check the requirements that apply to you with a qualified accountant or tax lawyer who knows your business. A connection that works or a test that passes shows that the software and the service talk to each other, not that a setting suits your case.',
     'advice_notice_p4' => 'Reading this notice changes no setting and records no approval. Where an example uses made-up rates or amounts, it says so.',
+    // What a record of decision evidence does not do (Advice\DecisionEvidence::DOES_NOT), shown with each preview.
+    'evidence_does_not_changes_no_setting' => 'Recording this changes no setting and sends nothing to a service.',
+    'evidence_does_not_no_approval' => 'It is no approval by an adviser and no check of anybody\'s qualification.',
+    'evidence_does_not_no_money' => 'It is no permission to move money.',
+    'evidence_does_not_no_waiver' => 'It is no waiver of anybody\'s responsibility.',
 
     // Obligations: what still has to happen on the accounting side (Obligations tab, digest reminder).
     'tab_obligations' => 'Obligations',

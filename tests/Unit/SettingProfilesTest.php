@@ -7,6 +7,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\ProfileAdmin;
+use Elcreator\aFina\Advice\DecisionEvidence;
 use Elcreator\aFina\Console\SettingsActivateCommand;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFina\Connections\Connection;
@@ -477,6 +478,53 @@ it('keeps reading and checking profiles when a setting cannot be read, and stops
         // Covered before the finding, not after it.
         ->and($this->profiles->coverage(($this->tax)($this->live), new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1)
         ->and($this->profiles->coverage(($this->tax)($this->live), new DateTimeImmutable('2026-12-22 12:00:00 UTC')))->toBe([]);
+});
+
+it('records each approval, its replacement, withdrawal and activation as evidence linked to the one before, and flags it with the profile', function () {
+    $as = function (int $user, array $permissions): ProfileAdmin {
+        afinaMcpAs($user, $permissions);
+
+        return new ProfileAdmin($this->app, Access::current(Access::MANAGER));
+    };
+    $manager = fn () => $as(1, [Permissions::VIEW, Permissions::MANAGE]);
+    $setting = ($this->tax)($this->live)->toArray();
+    $evidence = new DecisionEvidence($this->app);
+    $ofRef = fn (string $ref) => array_values(array_filter($evidence->history($this->live->id(), null, true), fn (array $r) => $r['subject'] === $ref));
+
+    // The accountant approves with their own account.
+    $v1 = $manager()->draft(['connection' => $this->live->id(), 'name' => 'Tax', 'settings' => [$setting], 'reviewer_user_id' => 7, 'guidance' => [$this->guidance]])['ref'];
+    $as(7, [Permissions::ADVICE_ANSWER])->approve(['ref' => $v1, 'hash' => $as(7, [Permissions::ADVICE_ANSWER])->version(['ref' => $v1])['hash'], 'approver' => 'Jana Novakova',
+        'approved_on' => '2026-12-21']);
+    // A later approval given by letter replaces it; the owner records it, then activates it.
+    $v2 = $manager()->draft(['connection' => $this->live->id(), 'name' => 'Tax', 'settings' => [$setting], 'profile' => explode('@', $v1)[0]])['ref'];
+    $manager()->approve(['ref' => $v2, 'hash' => $manager()->version(['ref' => $v2])['hash'], 'approver' => 'Jana Novakova', 'approved_on' => '2026-12-21', 'evidence' => 'Letter']);
+    $manager()->activate(['ref' => $v2, 'token' => $manager()->preview(['ref' => $v2])['token'], 'reason' => 'Letter received']);
+
+    [$first] = $ofRef($v1);
+    [$activation, $second] = $ofRef($v2);
+
+    expect($first)->toMatchArray(['kind' => 'confirmation', 'outcome' => 'approved', 'role' => 'adviser', 'actor' => 'manager:7', 'guidance' => [$this->guidance],
+        'source' => ['type' => 'profile_version', 'id' => (string) DB::table('afina_setting_profile_versions')->min('id')], 'followed_by' => ['id' => $second['id'], 'relation' => 'replaces']])
+        ->and($first['flags'])->toBe(['superseded'])->and($first['needs_review'])->toBeFalse()
+        ->and($second)->toMatchArray(['outcome' => 'recorded', 'role' => 'owner', 'actor' => 'manager:1', 'prior' => ['id' => $first['id'], 'relation' => 'replaces'], 'needs_review' => false])
+        ->and($activation)->toMatchArray(['kind' => 'activation', 'outcome' => 'bound', 'basis_id' => $second['id'], 'reason' => 'Letter received'])
+        ->and(json_encode($ofRef($v2)))->not->toContain('Jana')->not->toContain('Letter"');
+
+    // A changed tax code flags the profile, and with it the evidence of its approval and activation; nothing is rewritten.
+    afinaDecide([new SettingProposal(($this->tax)($this->live), 'S20')]);
+    $this->profiles->check();
+    [$activation, $second] = $ofRef($v2);
+
+    expect($second['flags'])->toBe(['profile_flagged'])->and($activation['flags'])->toBe(['profile_flagged'])->and($activation['needs_review'])->toBeTrue();
+
+    // Revoking the approval links to it and keeps it.
+    $manager()->withdraw(['ref' => $v2, 'reason' => 'Accountant changed']);
+    [$withdrawal, $activation, $second] = $ofRef($v2);
+
+    expect($withdrawal)->toMatchArray(['outcome' => 'withdrawn', 'prior' => ['id' => $second['id'], 'relation' => 'withdraws'], 'reason' => 'Accountant changed'])
+        ->and($second['followed_by'])->toBe(['id' => $withdrawal['id'], 'relation' => 'withdraws'])
+        ->and($activation['flags'])->toContain('basis_changed')
+        ->and(array_column($evidence->trace($activation['id'], $this->live->id()), 'id'))->toBe([$activation['id'], $second['id'], $first['id']]);
 });
 
 it('stops counting an approval as cover for its other settings once one reviewed setting changed', function () {

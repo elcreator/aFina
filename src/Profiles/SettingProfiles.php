@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Profiles;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Advice\DecisionEvidence;
 use Elcreator\aFina\Connections\ConfigEquality;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -230,8 +231,9 @@ final class SettingProfiles
         }
 
         $now = $this->now();
+        $evidence = $this->evidence();
 
-        $this->db()->transaction(function (DbConnection $db) use ($row, $approver, $actor, $bound, $now, $hash): void {
+        $this->db()->transaction(function (DbConnection $db) use ($row, $approver, $actor, $bound, $now, $hash, $ref, $profile, $evidence): void {
             $row = $this->locked($db, null, (int) $row->id);
             $this->expect($row, [self::DRAFT]);
 
@@ -241,10 +243,13 @@ final class SettingProfiles
 
             $stamp = SettingClock::write($now);
 
+            $replaced = null;
+
             foreach ($db->table('afina_setting_profile_versions')->where('profile_id', $row->profile_id)->where('state', self::APPROVED)->lockForUpdate()->pluck('id') as $earlier) {
                 $db->table('afina_setting_profile_versions')->where('id', $earlier)->update(['state' => self::SUPERSEDED, 'superseded_by' => $row->id,
                     'closed_by' => $actor, 'closed_at' => $stamp, 'updated_at' => $stamp]);
                 $this->event($db, (int) $earlier, 'superseded', $actor, null, ['by' => (int) $row->version]);
+                $replaced = $evidence->ofSource(DecisionEvidence::SOURCE_PROFILE, (string) $earlier, DecisionEvidence::CONFIRMATION) ?? $replaced;
             }
 
             $db->table('afina_setting_profile_versions')->where('id', $row->id)->update([
@@ -259,6 +264,13 @@ final class SettingProfiles
             }
 
             $this->event($db, (int) $row->id, 'approved', $actor, null, ['source' => $approver->source, 'bound' => count($bound)]);
+            // An accountant approving in aFina signed in as the reviewer; an approval given elsewhere is the owner's record of it.
+            $evidence->append($db, self::scopeOf($profile) + ['kind' => DecisionEvidence::CONFIRMATION,
+                'outcome' => $approver->source === ProfileApprover::ACCOUNTANT ? 'approved' : 'recorded',
+                'role' => $approver->source === ProfileApprover::ACCOUNTANT ? DecisionEvidence::ADVISER : DecisionEvidence::roleOf($actor), 'actor' => $actor,
+                'subject' => $ref, 'guidance' => $this->decode($row->guidance) ?: null, 'shown_hash' => $hash, 'source_type' => DecisionEvidence::SOURCE_PROFILE,
+                'source_id' => (string) $row->id, 'prior_id' => $replaced, 'relation' => $replaced === null ? null : DecisionEvidence::REPLACES],
+                DecisionEvidence::SOURCE_PROFILE . ':' . $row->id . ':confirmation');
         });
     }
 
@@ -273,6 +285,14 @@ final class SettingProfiles
             $db->table('afina_setting_profile_versions')->where('id', $row->id)->update(['state' => self::WITHDRAWN, 'closed_by' => $actor, 'closed_reason' => $reason,
                 'closed_at' => $stamp, 'updated_at' => $stamp]);
             $this->event($db, (int) $row->id, 'withdrawn', $actor, $reason, ['was' => (string) $row->state]);
+            $approval = $row->state === self::APPROVED ? $this->evidence()->ofSource(DecisionEvidence::SOURCE_PROFILE, (string) $row->id, DecisionEvidence::CONFIRMATION) : null;
+
+            if ($approval !== null) {
+                $this->evidence()->append($db, self::scopeOf($this->profileRow((int) $row->profile_id)) + ['kind' => DecisionEvidence::CONFIRMATION,
+                    'outcome' => DecisionEvidence::WITHDRAWN, 'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => $ref, 'reason' => $reason,
+                    'source_type' => DecisionEvidence::SOURCE_PROFILE, 'source_id' => (string) $row->id, 'prior_id' => $approval, 'relation' => DecisionEvidence::WITHDRAWS],
+                    DecisionEvidence::SOURCE_PROFILE . ':' . $row->id . ':withdrawn');
+            }
         });
     }
 
@@ -414,8 +434,10 @@ final class SettingProfiles
         }
 
         $now = SettingClock::write($this->now());
+        $evidence = $this->evidence();
+        $approval = $evidence->ofSource(DecisionEvidence::SOURCE_PROFILE, (string) $row->id, DecisionEvidence::CONFIRMATION);
 
-        $this->db()->transaction(function (DbConnection $db) use ($row, $actor, $reason, $changeId, $now): void {
+        $this->db()->transaction(function (DbConnection $db) use ($row, $actor, $reason, $changeId, $now, $ref, $evidence, $approval): void {
             foreach ($this->decode($row->items) as $item) {
                 $latest = $this->history()->latest(SettingKey::fromArray($item['setting']));
 
@@ -427,6 +449,12 @@ final class SettingProfiles
 
             $this->event($db, (int) $row->id, 'activated', $actor, $reason === null || trim($reason) === '' ? null : mb_substr(SecretMask::redact(trim($reason), 500), 0, 500),
                 ['change_id' => $changeId]);
+            $count = !$evidence->installed() ? 0 : $db->table(DecisionEvidence::TABLE)->where('source_type', DecisionEvidence::SOURCE_PROFILE)->where('source_id', (string) $row->id)
+                ->where('kind', DecisionEvidence::ACTIVATION)->count();
+            $evidence->append($db, self::scopeOf($this->profileRow((int) $row->profile_id)) + ['kind' => DecisionEvidence::ACTIVATION,
+                'outcome' => $changeId === null ? 'bound' : 'applied', 'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => $ref, 'reason' => $reason,
+                'change_id' => $changeId, 'basis_id' => $approval, 'source_type' => DecisionEvidence::SOURCE_PROFILE, 'source_id' => (string) $row->id],
+                DecisionEvidence::SOURCE_PROFILE . ':' . $row->id . ':activation:' . $count);
         });
 
         return $changeId;
@@ -1211,6 +1239,17 @@ final class SettingProfiles
     private function db(): DbConnection
     {
         return DB::connection();
+    }
+
+    private function evidence(): DecisionEvidence
+    {
+        return $this->app->bound(DecisionEvidence::class) ? $this->app->make(DecisionEvidence::class) : new DecisionEvidence($this->app);
+    }
+
+    /** @return array{connection_id: string, environment: string, account_key: string} */
+    private static function scopeOf(object $profile): array
+    {
+        return ['connection_id' => (string) $profile->connection_id, 'environment' => (string) $profile->environment, 'account_key' => (string) $profile->account_key];
     }
 
     private function history(): SettingHistory

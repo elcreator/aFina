@@ -452,14 +452,28 @@ final class Questionnaires
         // A planned value is not the setting yet: pinning today's value would call the advice due once the plan applies.
         $fingerprint = $status === self::PLANNED ? null : $this->board()->fingerprint((string) $answer->subject, (string) $row->connection_id);
         $notes = $this->app->make(AdviceNotes::class);
+        $evidence = $this->evidence();
+        $live = $this->liveConnection($row);
+        $setting = ['fingerprint' => $fingerprint] + ($live === null ? [] : $evidence->settingOf((string) $answer->subject, $live));
+        $basis = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, $answer->source === self::ACCOUNTANT ? DecisionEvidence::RESPONSE : DecisionEvidence::OFFLINE);
 
         // The review and the advice note are recorded together, or neither is and the answer can be accepted again.
-        $this->review($row, $answerId, $claim, function (DbConnection $db, object $current) use ($row, $answer, $item, $status, $change, $actor, $reason, $fingerprint, $notes) {
+        $this->review($row, $answerId, $claim, function (DbConnection $db, object $current) use ($row, $answer, $item, $status, $change, $actor, $reason, $fingerprint, $notes,
+            $evidence, $setting, $basis) {
             $this->event($db, (int) $row->id, (int) $answer->id, $status, (int) $current->revision, $actor, $reason, $change === null ? [] : ['change' => $change->id]);
             $notes->record((string) $answer->subject, (string) $row->connection_id, AdviceNotes::ADVISED, $actor, (string) $answer->answered_on,
                 (string) $answer->respondent, (string) $answer->explanation,
                 $answer->source === self::ACCOUNTANT ? 'aFina questionnaire ' . $row->public_id . ', answer ' . $answer->id : ($answer->evidence === null ? null : (string) $answer->evidence),
                 role: (string) $item['role'], topic: (string) $item['topic'], fingerprint: $fingerprint);
+            $common = $this->scopeOf($row) + $setting + ['role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject,
+                'reason' => $reason, 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answer->id];
+            $confirmation = $evidence->append($db, $common + ['kind' => DecisionEvidence::CONFIRMATION, 'outcome' => self::ACCEPTED, 'basis_id' => $basis],
+                DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':confirmation');
+
+            if ($change !== null) {
+                $evidence->append($db, $common + ['kind' => DecisionEvidence::ACTIVATION, 'outcome' => $status, 'change_id' => $change->id, 'basis_id' => $confirmation],
+                    DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':activation');
+            }
         });
 
         return ['status' => $status, 'change' => $change?->id];
@@ -475,8 +489,14 @@ final class Questionnaires
         }
 
         $reason = $this->reason($reason) ?? throw new QuestionnaireException(QuestionnaireException::INVALID, 'Say why the answer is turned down.');
-        $this->review($row, $answerId, $claim, fn (DbConnection $db, object $current) => $this->event($db, (int) $row->id, (int) $answer->id, self::REJECTED,
-            (int) $current->revision, $actor, $reason));
+        $evidence = $this->evidence();
+        $basis = $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $answer->id, $answer->source === self::ACCOUNTANT ? DecisionEvidence::RESPONSE : DecisionEvidence::OFFLINE);
+        $this->review($row, $answerId, $claim, function (DbConnection $db, object $current) use ($row, $answer, $actor, $reason, $evidence, $basis): void {
+            $this->event($db, (int) $row->id, (int) $answer->id, self::REJECTED, (int) $current->revision, $actor, $reason);
+            $evidence->append($db, $this->scopeOf($row) + ['kind' => DecisionEvidence::DECISION, 'outcome' => DecisionEvidence::DECLINED,
+                'role' => DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => (string) $answer->subject, 'reason' => $reason, 'basis_id' => $basis,
+                'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answer->id], DecisionEvidence::SOURCE_ANSWER . ':' . $answer->id . ':declined');
+        });
     }
 
     /** @return list<array<string, mixed>> the requests, the newest first, without their questions */
@@ -556,9 +576,15 @@ final class Questionnaires
         }
 
         $answer['submission_key'] = self::submissionKey($content, $last === [] ? 0 : (int) $last[0]->id);
+        $evidence = $this->evidence();
+        $setting = $evidence->settingOf($subject, $connection);
+        // A new answer to the question replaces the newest one, also in the evidence.
+        $replaced = $last === [] ? null : ($evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $last[0]->id, DecisionEvidence::RESPONSE)
+            ?? $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $last[0]->id, DecisionEvidence::OFFLINE));
+        $choice = $proposes ? ['value' => is_string($value) ? SecretMask::redact($value, 300) : (is_array($value) ? SecretMask::tree($value, [], 300) : $value)] : null;
 
         try {
-            $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject) {
+            $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject, $evidence, $setting, $choice, $replaced) {
                 // A revocation or an edit that came after the request was read wins.
                 $current = $this->locked($db, (int) $row->id);
 
@@ -572,6 +598,13 @@ final class Questionnaires
 
                 $answerId = (int) $db->table(self::ANSWERS)->insertGetId($answer + ['created_at' => Carbon::now()->utc()]);
                 $this->event($db, (int) $row->id, $answerId, 'answered', $revision, $actor, null, ['source' => $source, 'subject' => $subject]);
+                // The adviser's own answer and advice the owner reports are told apart here too; neither text is copied.
+                $evidence->append($db, $this->scopeOf($row) + $setting + [
+                    'kind' => $source === self::ACCOUNTANT ? DecisionEvidence::RESPONSE : DecisionEvidence::OFFLINE, 'outcome' => $choice === null ? 'answered' : 'proposed',
+                    'role' => $source === self::ACCOUNTANT ? DecisionEvidence::ADVISER : DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => $subject,
+                    'choice' => $choice, 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answerId,
+                    'prior_id' => $replaced, 'relation' => $replaced === null ? null : DecisionEvidence::REPLACES,
+                ], DecisionEvidence::SOURCE_ANSWER . ':' . $answerId);
 
                 return $answerId;
             });
@@ -1009,6 +1042,17 @@ final class Questionnaires
     {
         return (int) $db->table(self::EVENTS)->insertGetId(['questionnaire_id' => $pk, 'answer_id' => $answerId, 'event' => $event, 'revision' => $revision, 'actor' => mb_substr($actor, 0, 64),
             'reason' => $reason, 'data' => $data === [] ? null : json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), 'created_at' => Carbon::now()->utc()]);
+    }
+
+    private function evidence(): DecisionEvidence
+    {
+        return $this->app->bound(DecisionEvidence::class) ? $this->app->make(DecisionEvidence::class) : new DecisionEvidence($this->app, $this->connection);
+    }
+
+    /** @return array{connection_id: string, environment: string, account_key: string} the business a request was drafted for */
+    private function scopeOf(object $row): array
+    {
+        return ['connection_id' => (string) $row->connection_id, 'environment' => (string) $row->environment, 'account_key' => (string) $row->account_key];
     }
 
     private function board(): AdviceBoard

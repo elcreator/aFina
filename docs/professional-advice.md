@@ -19,6 +19,10 @@ other, not that a setting suits your case.
 Reading this notice changes no setting and records no approval. Where an example uses made-up rates or amounts, it
 says so.
 
+A person who has read it can [acknowledge it](decision-evidence.md#seeing-it-before-confirming) for the site or one
+connection. The acknowledgment is recorded with the version of this notice. It is no waiver, no approval of a setting and
+no permission to move money, and viewing the notice alone records nothing.
+
 ## For connector authors
 
 ```php

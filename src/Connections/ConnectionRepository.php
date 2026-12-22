@@ -29,7 +29,7 @@ final class ConnectionRepository
      * Tables whose rows copy their connection's account key, by connection id ... Payments, transactions and
      * subscriptions are never written under a provisional key (Finance refuses or quarantines), so not listed.
      */
-    private const ACCOUNT_ROWS_BY_CONNECTION = ['afina_operations', 'afina_finance_webhook_receipts'];
+    private const ACCOUNT_ROWS_BY_CONNECTION = ['afina_operations', 'afina_finance_webhook_receipts', 'afina_decision_evidence'];
     /** ... and by provider, account key and environment. */
     private const ACCOUNT_ROWS_BY_SCOPE = ['afina_facts', 'afina_event_aliases'];
 
