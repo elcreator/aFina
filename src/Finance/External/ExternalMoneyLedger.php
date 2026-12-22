@@ -62,6 +62,17 @@ final class ExternalMoneyLedger
     /** Codes of an adopted payment the service changed afterwards. */
     public const CASH = [self::CASH_CHANGED, self::CASH_REVERSED, self::CASH_DEALLOCATED];
 
+    /** adoptExisting(): no Finance payment has this uuid. */
+    public const EXISTING_UNKNOWN = 'EXTERNAL_MONEY_EXISTING_UNKNOWN';
+    /** adoptExisting(): the payment is not a capture of the movement's source in its environment, currency and amount. */
+    public const EXISTING_DIFFERS = 'EXTERNAL_MONEY_EXISTING_DIFFERS';
+    /** adoptExisting(): the payment's order is no candidate of the organization and currency bound to the invoice. */
+    public const EXISTING_ORDER = 'EXTERNAL_MONEY_EXISTING_ORDER';
+    /** adoptExisting(): another movement stands for the payment already, or aFina exported it to the connection. */
+    public const EXISTING_LINKED = 'EXTERNAL_MONEY_EXISTING_LINKED';
+    /** adoptExisting(): the movement counts for another payment, a person declined it, or it is aFina's own or withdrawn. */
+    public const EXISTING_TAKEN = 'EXTERNAL_MONEY_EXISTING_TAKEN';
+
     /** Count it for the chosen order. */
     public const ADOPT = 'adopt';
     /** It is the payment already recorded for the order: linked to it, no new money. */
@@ -131,6 +142,139 @@ final class ExternalMoneyLedger
                 default => $same ? $this->result(AdoptionResult::UNCHANGED, $row) : $this->noted($row, $movement),
             };
         });
+    }
+
+    /**
+     * Records a payment movement as adopted for a Finance payment the package captured itself before it reported money
+     * here, so observe() never captures it again. The payment is a capture of the movement's source in its environment,
+     * currency and amount, for one of its candidate orders bound to the invoice; it adds no money and no event of
+     * Finance. A repeat is unchanged; a payment that does not fit is refused (AdoptionResult::REFUSED, the reason in
+     * $code, one of the EXISTING_* codes) and nothing is written. An open review of the movement is closed by it.
+     *
+     * @throws FinanceException
+     */
+    public function adoptExisting(ExternalMovement $movement, string $paymentUuid): AdoptionResult
+    {
+        if (!$movement->isCash() || !$this->providers->hasInternalSource($movement->source)) {
+            throw new FinanceException("Only a payment of a registered internal source adopts an existing Finance payment ({$movement->source}).");
+        }
+
+        return DB::transaction(function () use ($movement, $paymentUuid) {
+            $key = $movement->identityKey();
+            $seen = DB::table('afina_payments')->where('uuid', $paymentUuid)->first(['environment', 'commerce_source', 'order_local_type', 'order_local_id']);
+            $orders = array_map(static fn (AdoptionTarget $c) => $c->order, $movement->candidates);
+
+            if ($seen !== null && $seen->order_local_id !== null) {
+                $orders[] = new OrderIdentity((string) $seen->environment, (string) $seen->commerce_source, (string) $seen->order_local_id, (string) $seen->order_local_type);
+            }
+
+            $this->lockOrders($key, $orders);
+            $row = $this->lock($key);
+
+            if ($row !== null && $row->currency !== $movement->money->currency) {
+                throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
+            }
+
+            // A repeat: later changes of the movement go through observe(), also after the invoice was detached.
+            if ($row !== null && $row->state === self::ADOPTED && $row->payment_uuid === $paymentUuid) {
+                return $this->result(AdoptionResult::UNCHANGED, $row);
+            }
+
+            // As observe() would close it; an adopted or decided movement is left as it is.
+            if (($row === null || $row->state === self::REVIEW)
+                && $this->origins->isOwnExport($movement->environment, $movement->connectionId, $movement->organization, $movement->kind, $movement->remoteId)) {
+                return $this->ownExport($row ?? $this->insertOrLock($movement));
+            }
+
+            // Read again under the locks: after a wait, MySQL's snapshot would still show the payment as it was before.
+            $payment = DB::table('afina_payments')->where('uuid', $paymentUuid)->sharedLock()->first();
+            $refused = $this->existingRefusal($movement, $payment, $row);
+
+            if ($row === null) {
+                if ($refused !== null) {
+                    return new AdoptionResult(AdoptionResult::REFUSED, '', '', $refused);
+                }
+
+                $row = $this->insertOrLock($movement);
+                $refused = $this->existingRefusal($movement, $payment, $row);
+            }
+
+            if ($refused !== null) {
+                return $this->result(AdoptionResult::REFUSED, $row, $refused);
+            }
+
+            if ($row->state === self::ADOPTED) {
+                return $this->result(AdoptionResult::UNCHANGED, $row);
+            }
+
+            $row = $this->refresh($row, $movement);
+            $order = new OrderIdentity((string) $payment->environment, (string) $payment->commerce_source, (string) $payment->order_local_id, (string) $payment->order_local_type);
+            $money = new Money((int) $row->amount_minor, (string) $row->currency);
+            $this->origins->adopted((string) $row->environment, (string) $row->connection_id, (string) $row->organization, $paymentUuid, (string) $row->kind, (string) $row->remote_id, $order, $money);
+            $this->event($row, 'existing', $money->amount_minor, 0, $movement->evidence);
+            $this->update($row, ['state' => self::ADOPTED, 'applied_minor' => $money->amount_minor, 'commerce_source' => $order->source,
+                'order_local_type' => $order->localType, 'order_local_id' => $order->localId, 'payment_uuid' => $paymentUuid,
+                'ledger_kind' => (string) $payment->ledger_kind] + $this->closed());
+
+            return $this->result(AdoptionResult::ADOPTED, $this->reload($row));
+        });
+    }
+
+    /** Why the payment cannot stand for the movement (an EXISTING_* code); null when it can or does already. */
+    private function existingRefusal(ExternalMovement $movement, ?object $payment, ?object $row): ?string
+    {
+        if ($payment === null) {
+            return self::EXISTING_UNKNOWN;
+        }
+
+        if ($payment->provider !== $movement->source || $payment->connection_id !== '' || $payment->environment !== $movement->environment
+            || $payment->currency !== $movement->money->currency || (int) $payment->captured_minor !== $movement->money->amount_minor) {
+            return self::EXISTING_DIFFERS;
+        }
+
+        $fits = array_filter($movement->candidates, fn (AdoptionTarget $c) => $c->order->environment === $payment->environment
+            && $c->order->source === $payment->commerce_source && $c->order->localType === $payment->order_local_type && $c->order->localId === $payment->order_local_id
+            && $c->organization === $movement->organization && $c->currency === $movement->money->currency && $this->bound($c, $movement));
+
+        if ($fits === []) {
+            return self::EXISTING_ORDER;
+        }
+
+        // By the payment's order: a row that holds a payment counts for its order, and the order's index keeps the locking read narrow.
+        $other = DB::table(self::TABLE)->where('environment', $payment->environment)->where('commerce_source', $payment->commerce_source)
+            ->where('order_local_type', $payment->order_local_type)->where('order_local_id', $payment->order_local_id)->where('payment_uuid', $payment->uuid)
+            ->when($row !== null, static fn ($q) => $q->where('id', '!=', $row->id))->sharedLock()->exists();
+
+        if ($other || $this->origins->exportedTo($movement->connectionId, (string) $payment->uuid)) {
+            return self::EXISTING_LINKED;
+        }
+
+        $mine = $row === null || $row->state === self::REVIEW || ($row->state === self::ADOPTED && $row->payment_uuid === $payment->uuid);
+
+        return $mine ? null : self::EXISTING_TAKEN;
+    }
+
+    /**
+     * What the ledger holds of a movement: its state, open review code, order and payment; null when it never saw it.
+     * It reads only and takes no lock, so the answer may be stale by the time the caller acts on it.
+     */
+    public function find(string $environment, string $connectionId, string $organization, string $kind, string $remoteId, string $allocationId = ''): ?MovementState
+    {
+        if (!DB::connection()->getSchemaBuilder()->hasTable(self::TABLE)) {
+            return null;
+        }
+
+        $row = DB::table(self::TABLE)->where('identity_key', ExternalMovement::keyOf($environment, $connectionId, $organization, $kind, $remoteId, $allocationId))->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        $order = $row->order_local_id === null ? null
+            : new OrderIdentity((string) $row->environment, (string) $row->commerce_source, (string) $row->order_local_id, (string) $row->order_local_type);
+
+        return new MovementState((string) $row->uuid, (string) $row->state, $row->code === null ? null : (string) $row->code, $order,
+            $row->payment_uuid === null ? null : (string) $row->payment_uuid, $this->ledgerKindOf($row->payment_uuid), new Money((int) $row->amount_minor, (string) $row->currency));
     }
 
     /**
@@ -555,8 +699,9 @@ final class ExternalMoneyLedger
         foreach ($this->references->reverse($target->binding, true) as $reference) {
             $local = $reference->local;
 
-            if ($local->localId === $target->order->localId && $local->localType === $target->order->localType
-                && ($local->source === '' || $local->source === $target->order->source)) {
+            // A package may name the order's type with its source (`scommerce.order`): it binds only that source's order.
+            if ($local->localId === $target->order->localId && ($local->source === '' || $local->source === $target->order->source)
+                && in_array($local->localType, [$target->order->localType, $target->order->source . '.' . $target->order->localType], true)) {
                 return true;
             }
         }
@@ -724,6 +869,19 @@ final class ExternalMoneyLedger
         return $this->lock($movement->identityKey());
     }
 
+    /** The movement's row, locked: inserted now, or the one another worker inserted first. */
+    private function insertOrLock(ExternalMovement $movement): object
+    {
+        $row = $this->insert($movement) ?? DB::table(self::TABLE)->where('identity_key', $movement->identityKey())->lockForUpdate()->first();
+
+        // After a lost race the row is another worker's: the currency invariant holds for it too.
+        if ($row->currency !== $movement->money->currency) {
+            throw new FinanceException('An external movement keeps its currency; one in another currency is another movement.');
+        }
+
+        return $row;
+    }
+
     private function lock(string $key): ?object
     {
         // A plain read first: a locking read of a row not there yet takes a gap lock that deadlocks two first inserts on InnoDB.
@@ -781,7 +939,8 @@ final class ExternalMoneyLedger
 
     private function event(object $row, string $kind, int $amount, int $delta, ?string $evidence = null, ?string $actor = null, ?string $reason = null): void
     {
-        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->first(['id', 'seq']);
+        // A current read: a snapshot taken before the movement lock may miss an event a concurrent call appended meanwhile.
+        $last = DB::table(self::EVENTS)->where('money_id', $row->id)->orderByDesc('seq')->lockForUpdate()->first(['id', 'seq']);
         DB::table(self::EVENTS)->insert([
             'money_id' => $row->id,
             'seq' => $last === null ? 1 : (int) $last->seq + 1,
@@ -796,9 +955,19 @@ final class ExternalMoneyLedger
         ]);
     }
 
-    private function result(string $status, object $row): AdoptionResult
+    private function result(string $status, object $row, ?string $code = null): AdoptionResult
     {
-        return new AdoptionResult($status, (string) $row->uuid, (string) $row->state, $row->code === null ? null : (string) $row->code,
-            $row->payment_uuid === null ? null : (string) $row->payment_uuid);
+        $code ??= $row->code;
+
+        return new AdoptionResult($status, (string) $row->uuid, (string) $row->state, $code === null ? null : (string) $code,
+            $row->payment_uuid === null ? null : (string) $row->payment_uuid, $this->ledgerKindOf($row->payment_uuid));
+    }
+
+    /** The ledger kind of a Finance payment: a linked one, such as a receipt of the shop, may differ from the movement's. */
+    private function ledgerKindOf(?string $paymentId): ?string
+    {
+        $kind = $paymentId === null ? null : DB::table('afina_payments')->where('uuid', $paymentId)->value('ledger_kind');
+
+        return $kind === null ? null : (string) $kind;
     }
 }

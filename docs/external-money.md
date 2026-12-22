@@ -31,6 +31,47 @@ A package reads the service's own record of a payment, a credit or a write-off a
 A payment's `source` is the package's internal payment source (`ProviderRegistry::registerInternalSource()`), so the
 captured payment shows where it came from.
 
+The `AdoptionResult` names the movement's row, its state, the open review's code, the Finance payment it was adopted as
+or linked to, and that payment's `ledgerKind` (`deposit`, `final` or `manual`; `null` without a payment). A linked
+payment, such as a receipt of the shop, keeps its own kind.
+
+## Reading a movement
+
+`ExternalMoneyLedger::find($environment, $connectionId, $organization, $kind, $remoteId, $allocationId)` returns a
+`MovementState` with the movement's state, the code of its open review (`null` when nothing waits), the order it counts
+for (`null` while it never counted), the payment, its ledger kind and the amount, or `null` for a movement the ledger
+never saw. It reads only and takes no lock, so a package can check whether a person is deciding on the money before it
+holds the money back itself; the answer may be stale by the time it acts.
+
+## Payments the package captured before
+
+A package that captured a payment itself before it reported money here must not report it with `observe()`: a
+payment of the package's own source is never matched to one Finance has already, so it could be counted twice. It
+calls `ExternalMoneyLedger::adoptExisting($movement, $paymentUuid)` with the movement and the Finance payment instead.
+The movement is then adopted for that payment with the event `existing`: no new capture, no event of Finance, and the
+payment is recorded as coming from the connection, so `mayExport()` is false for it. A repeat is unchanged, also after the invoice was
+detached, a later `observe()` of the same movement too, and an open review of the movement is closed. A later change
+of the amount, a reversal or a deallocation goes through `observe()` and `withdraw()` as for any adopted payment.
+
+The payment must be a capture of the movement's source in its environment, currency and amount, for one of its
+candidate orders in the same organization and currency, bound to the invoice (see [Bindings](#bindings)). Otherwise
+nothing is written and the result is `AdoptionResult::REFUSED` with the reason in `code`:
+
+| Code | Why |
+|---|---|
+| `EXTERNAL_MONEY_EXISTING_UNKNOWN` | no Finance payment has this uuid |
+| `EXTERNAL_MONEY_EXISTING_DIFFERS` | another source, environment, currency or amount than the movement |
+| `EXTERNAL_MONEY_EXISTING_ORDER` | the payment's order is no candidate of the organization and currency, or not bound to the invoice |
+| `EXTERNAL_MONEY_EXISTING_LINKED` | another movement stands for the payment, or aFina exported it to the connection |
+| `EXTERNAL_MONEY_EXISTING_TAKEN` | the movement counts for another payment already, a person declined it, or the service withdrew it |
+
+A movement aFina exported there is closed as its own, as `observe()` does. `adoptExisting()` takes the same locks as
+`observe()`, so the two calls for one movement run one after the other. When `observe()` comes first, the payment
+captured before counts against the order, so the movement usually waits as an excess and `adoptExisting()` closes that
+review. Only when the order still owes that money on top of the earlier capture can `observe()` adopt it as a new
+capture first; `adoptExisting()` then refuses it as `EXTERNAL_MONEY_EXISTING_TAKEN`. A package reports its earlier
+captures with `adoptExisting()` before it reports new money with `observe()`.
+
 ## Adopted once
 
 aFina adopts a movement by itself only when all of this holds:
@@ -97,7 +138,9 @@ adopts the movement by itself and closes the review.
 
 The binding of condition 3 is an [external reference](integration/accounting-erp.md#external-references) of the
 invoice to the order, attached by the package that exported the order or found the invoice. Only a live binding
-counts. When the service unlinks the invoice from the order, the package calls
+counts. The reference names the order with its id and either its local type (`order`) or that type prefixed with the
+order's source (`scommerce.order`); its source is the order's or empty. A type prefixed with another source
+(`shopify.order`) never binds an order of `scommerce`. When the service unlinks the invoice from the order, the package calls
 `ExternalReferenceRepository::detach()`:
 
 - a movement adopted before stays adopted; reported again it is unchanged;
@@ -144,17 +187,23 @@ Money received, credit applied and written off are never added into one paid fig
 `ExternalOrigins` records where money that crosses between aFina and a service came from:
 
 - An exporter calls `exporting()` before it sends a payment, then `exported()` with the service's id, or `failed()`
-  when the service made nothing, each with the organization it sends to. A movement aFina exported is never adopted back,
+  when the service made nothing, each with the organization it sends to. A payment the service applies to several
+  invoices names its parts, a list of `OriginAllocation` (order and amount each), instead of one order and amount:
+  money of the service for any of those orders waits while the outcome is open, and `exported()` or `failed()` settles
+  every part. A retry of a failed attempt replaces the list; a repeat while it is open changes nothing. A movement aFina exported is never adopted back,
   also when its webhook comes late, and one that may be an export with an open outcome waits. An export counts as its
   own only in its organization: another organization of the same connection may use the same ids.
 - A payment adopted from a connection is recorded as coming from there. Before an exporter sends a captured payment, it
   asks `mayExport()` with its connection and the payment's id: a payment adopted from that connection is not sent back.
   `adoptedFrom()` names the connection.
+- Before the migration, the export calls do nothing and the questions answer as if nothing crossed. Two calls refuse
+  instead, because what they record cannot wait: an export to several orders (`exporting()` with more than one
+  allocation) before the allocations table exists, and an adoption by the ledger before the origins table exists.
 
 ## What is not covered
 
 - Each accounting package reads its own service and reports the movements; until it does, nothing is adopted. The
-  packages for Zoho Books, Dolibarr, Fakturoid and efaktura.sk do not call it yet.
+  packages for Zoho Books and Fakturoid report them; Dolibarr and efaktura.sk do not yet.
 - The correcting document of a credit note is recorded with the [corrections](legal-documents.md#corrections); here only
   its effect on what the order owes is counted.
 - A reversed or changed payment is not taken out of Finance: an internal payment source has no refund fact yet. The
