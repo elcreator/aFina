@@ -495,13 +495,14 @@ final class SettingProfiles
 
             $seen[$row->id] = true;
             $item = $this->itemOf($row, $key->hash);
-            $flagged = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)->where('reason', '!=', self::FLAG_SETTINGS)
+            // A change of this setting counts from the version that made it (the drift below); any other finding from when it was found.
+            $flagged = $this->db()->table('afina_setting_profile_flags')->where('version_id', $row->id)
+                ->where(static fn ($q) => $q->where('reason', '!=', self::FLAG_SETTINGS)->orWhere('subject', '!=', $key->hash))
                 ->where('found_at', '<=', SettingClock::write($at))->exists();
 
             if ($flagged) {
                 continue;
             }
-
 
             if ($item === null || $this->drift($item, (int) $row->bound_revision, $revision, []) !== null) {
                 continue;

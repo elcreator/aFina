@@ -443,3 +443,17 @@ it('keeps reading and checking profiles when a setting cannot be read, and stops
         ->and($this->profiles->coverage(($this->tax)($this->live), new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1)
         ->and($this->profiles->coverage(($this->tax)($this->live), new DateTimeImmutable('2026-12-22 12:00:00 UTC')))->toBe([]);
 });
+
+it('stops counting an approval as cover for its other settings once one reviewed setting changed', function () {
+    $ref = ($this->approved)();
+    $tax = ($this->tax)($this->live);
+
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    ($this->setConfig)($this->live, ['mode' => 'orders']);
+    $this->profiles->check();
+
+    expect(array_column($this->profiles->version($ref)['flags'], 'subject'))->toBe([($this->erp)($this->live)->hash])
+        // The tax code itself did not change, but the approval needs review as a whole.
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-22 12:00:00 UTC')))->toBe([])
+        ->and($this->profiles->coverage($tax, new DateTimeImmutable('2026-12-21 12:00:00 UTC')))->toHaveCount(1);
+});
