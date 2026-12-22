@@ -302,10 +302,10 @@ it('prints the report of the shipped guidance from packaged data and fails on re
         }
     };
 
-    [$ok, $text] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk']], $library, $translator, $probe);
-    [$strict, $json] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2028-01-01', '--locale' => ['sk'], '--json' => true, '--strict' => true], $library, $translator, $probe);
-    [$bad, $error] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-02-30'], $library, $translator, $probe);
-    [, $links] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk'], '--links' => true], $library, $translator, $probe);
+    [$ok, $text] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk']], $library, $probe, $translator);
+    [$strict, $json] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2028-01-01', '--locale' => ['sk'], '--json' => true, '--strict' => true], $library, $probe, $translator);
+    [$bad, $error] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-02-30'], $library, $probe, $translator);
+    [, $links] = afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk'], '--links' => true], $library, $probe, $translator);
     $decoded = json_decode($json, true);
 
     expect($ok)->toBe(0)->and($text)->toContain('Guidance on 2026-12-19: 8 versions')->toContain('translation_missing  sk: 1 of')
@@ -327,12 +327,12 @@ it('fingerprints the plain-text wording of guidance, so a changed English text m
         $loader->addMessages('sk', 'guidance_records', ['title' => 'Faktury', '_revisions' => ['books.sk_vat_payer.invoice@1' => GuidanceCheck::fingerprint($record($revisionOf), $english)]], 'aFina');
         $loader->addMessages('sk', '*', ['Which day counts' => 'Ktory den', 'Advances' => 'Zalohy', $revisionOf => 'Pravidlo', $rule => 'Pravidlo']);
 
-        return afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk']], $library, new Translator($loader, 'en'), new class () implements LinkProbe {
+        return afinaRunCommand(new GuidanceReportCommand(), ['--on' => '2026-12-19', '--locale' => ['sk']], $library, new class () implements LinkProbe {
             public function reachable(string $url): bool
             {
                 return true;
             }
-        })[1];
+        }, new Translator($loader, 'en'))[1];
     };
 
     expect($report('Rule one', 'Rule one'))->not->toContain('translation_')

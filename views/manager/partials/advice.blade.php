@@ -22,7 +22,9 @@
                 @if($a['review_by'] !== null)<li>{{ $ui->t('ui_advice_review_by', ['date' => $a['review_by']]) }}</li>@endif
             @endif
             <li>{{ $ui->t('ui_advice_ask', ['who' => $ui->t('ui_setup_who_' . $a['who'])]) }}
-                @if($a['link'] !== null)
+                @if(isset($a['link']['url']))
+                    <a href="{{ $a['link']['url'] }}" target="_blank" rel="noopener noreferrer">{{ $ui->t('ui_setup_open_outside') }}</a>
+                @elseif($a['link'] !== null)
                     <a href="{{ $ui->url(['tab' => $a['link']['tab']] + $a['link']['query']) }}{{ $a['link']['fragment'] === '' ? '' : '#' . $a['link']['fragment'] }}">{{ $ui->t('ui_setup_open') }}</a>
                 @endif
             </li>

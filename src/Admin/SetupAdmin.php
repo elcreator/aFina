@@ -270,7 +270,7 @@ final class SetupAdmin
     {
         $connection = $connections[$r->connectionId] ?? null;
         $help = $this->app->bound(SettingHelps::class) ? $this->app->make(SettingHelps::class) : null;
-        $target = SetupTarget::setting($r->subject, $r->connectionId);
+        $target = $r->target ?? SetupTarget::setting($r->subject, $r->connectionId);
 
         return [
             'subject' => $r->subject,

@@ -355,3 +355,101 @@ it('lists a question with its own link, and a decision that another check names'
         // A finding stored before subjects were kept has none, and is no decision.
         ->and(SetupFinding::fromArray(['status' => 'attention', 'code' => 'x_y', 'message' => 'm', 'who' => 'accountant'])->subject)->toBe('');
 });
+
+it('fingerprints the named field of a structured setting, not its parent', function () {
+    $connection = afinaFakeConnection();
+    $board = new \Elcreator\aFina\Advice\AdviceBoard($this->app);
+    $set = fn (array $routes) => DB::table('afina_connections')->where('id', $connection->id())->update(['config' => json_encode(['base_url' => 'https://erp.example.test', 'routes' => $routes])]);
+    $print = fn (string $key) => $board->fingerprint('connection:' . FakeConnector::ID . '.' . $key, $connection->id());
+
+    $set(['tax_code' => 'A', 'other' => 'x']);
+    $tax = $print('routes.tax_code');
+    $parent = $print('routes');
+    $set(['tax_code' => 'A', 'other' => 'y']);
+
+    // A sibling changed: the named field did not, the parent did.
+    expect($print('routes.tax_code'))->toBe($tax)->and($print('routes'))->not->toBe($parent);
+    $set(['tax_code' => 'B', 'other' => 'y']);
+    expect($print('routes.tax_code'))->not->toBe($tax);
+
+    // Inside a list: that field of every item.
+    $set([['code' => 'A', 'label' => 'x'], ['code' => 'B', 'label' => 'x']]);
+    $codes = $print('routes.code');
+    $set([['code' => 'A', 'label' => 'y'], ['code' => 'B', 'label' => 'y']]);
+    expect($print('routes.code'))->toBe($codes);
+});
+
+it('accepts an adviser written in another script', function () {
+    expect(AdviceNotes::named('Иван Петров'))->toBeTrue()->and(AdviceNotes::named('张伟'))->toBeTrue()->and(AdviceNotes::named('Ing. Černá'))->toBeTrue()
+        ->and(AdviceNotes::named('???'))->toBeFalse()->and(AdviceNotes::named("\xC3\x28"))->toBeFalse();
+
+    afinaFakeConnection();
+    afinaSetupHealth()->run('console');
+    expect(($this->record)(['answer' => 'advised', 'on' => '2026-12-10', 'adviser' => '张伟', 'evidence' => 'mail 10 Dec'])['data']['recorded'])->toBe('confirmed');
+});
+
+it('carries the target a check gives its decision to the advice row', function () {
+    ($this->questions)([new OpenQuestion(AFINA_ADVICE_SUBJECT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER, false, '', SetupTarget::url('https://erp.example.test/help'))]);
+    afinaFakeConnection();
+    afinaSetupHealth()->run('console');
+
+    expect(($this->advice)()[AFINA_ADVICE_SUBJECT]['link'])->toBe(['url' => 'https://erp.example.test/help']);
+
+    // Recorded, then the check lists it as before: still its own target.
+    ($this->record)(['answer' => 'asked']);
+    expect(($this->advice)()[AFINA_ADVICE_SUBJECT]['link'])->toBe(['url' => 'https://erp.example.test/help']);
+});
+
+it('does not read a decision as closed while a check of a package that may list it is unknown', function () {
+    $connection = afinaFakeConnection();
+    $fails = new class ($connection) implements SetupCheck {
+        public bool $fail = false;
+
+        public function __construct(private $connection)
+        {
+        }
+
+        public function key(): string
+        {
+            return 'fakeerp_vat';
+        }
+
+        public function label(): string
+        {
+            return 'VAT of Fake ERP';
+        }
+
+        public function scopes(): array
+        {
+            return [SetupScope::connection($this->connection)];
+        }
+
+        public function run(SetupScope $scope): SetupResult
+        {
+            $this->fail && throw new LogicException('boom');
+
+            return SetupResult::of([new SetupFinding(SetupStatus::ATTENTION, 'vat_open', 'Which rate does the service use for digital goods?', '', true, SetupRole::ACCOUNTANT,
+                subject: 'question:fakeerp.digital_rate')]);
+        }
+    };
+    $this->app->make(SetupChecks::class)->add($fails);
+    ($this->questions)([]);
+    afinaSetupHealth()->run('console');
+    ($this->record)(['answer' => 'advised', 'on' => '2026-12-10', 'adviser' => 'Jana Novak', 'evidence' => 'mail', 'subject' => 'question:fakeerp.digital_rate']);
+    $row = fn () => ($this->advice)()['question:fakeerp.digital_rate'];
+
+    expect(($this->report)()['advice']['known'])->toBeTrue()->and($row()['open'])->toBeTrue();
+
+    // The check can no longer answer: the decision is not said to be closed, nor "none" known.
+    $fails->fail = true;
+    afinaSetupHealth()->run('console');
+    expect(afinaSetupCodes('fakeerp_vat'))->toContain('unknown:check_failed')->and(($this->report)()['advice']['known'])->toBeFalse();
+});
+
+it('shows the outside link of a decision in the manager', function () {
+    ($this->questions)([new OpenQuestion(AFINA_ADVICE_SUBJECT, 'When is tax recorded for gift cards?', SetupRole::TAX_ADVISER, false, '', SetupTarget::url('https://erp.example.test/help'))]);
+    afinaFakeConnection();
+    afinaSetupHealth()->run('console');
+
+    expect((string) afinaManagerGet(['tab' => 'setup'])->getContent())->toContain('href="https://erp.example.test/help"');
+});
