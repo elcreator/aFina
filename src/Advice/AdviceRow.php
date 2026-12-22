@@ -3,6 +3,7 @@
 namespace Elcreator\aFina\Advice;
 
 use Elcreator\aFina\Setup\SetupRole;
+use Elcreator\aFina\Setup\SetupTarget;
 
 /** One decision and where its professional review stands: the recorded statement, if any, with what it covers. */
 final readonly class AdviceRow
@@ -19,6 +20,7 @@ final readonly class AdviceRow
      * @param ?AdviceState $recorded the state of the statement before it fell due; null while there is none
      * @param ?string $due DUE_DATE or DUE_CHANGED while the state is `due`
      * @param ?string $on the day it was asked or advised, Y-m-d
+     * @param ?SetupTarget $target where the check that lists the decision says it is answered; null to open the setting itself
      */
     public function __construct(
         public string $subject,
@@ -37,6 +39,7 @@ final readonly class AdviceRow
         public ?string $actor = null,
         public ?string $recordedAt = null,
         public array $topicParams = [],
+        public ?SetupTarget $target = null,
     ) {
     }
 }
