@@ -343,7 +343,7 @@ final class ExternalMoneyLedger
         $row = $this->reload($row);
         $row->shown = $shown;
 
-        if ($this->origins->openAttempt($movement->environment, $movement->connectionId, $movement->kind, $orders, $movement->money)) {
+        if ($this->origins->openAttempt($movement->environment, $movement->connectionId, $movement->organization, $movement->kind, $orders, $movement->money)) {
             return $this->hold($row, self::EXPORT_UNCLEAR);
         }
 
@@ -493,10 +493,12 @@ final class ExternalMoneyLedger
         $amount = $movement->money->amount_minor;
 
         if ($row->kind === ExternalMovement::PAYMENT) {
+            // Back at the amount Finance captured, nothing differs any more.
+            $captured = $amount === (int) $row->applied_minor;
             $this->event($row, 'corrected', $amount, 0, $movement->evidence);
-            $this->update($row, ['amount_minor' => $amount] + $this->opened($row, self::CASH_CHANGED));
+            $this->update($row, ['amount_minor' => $amount] + ($captured ? $this->closed() : $this->opened($row, self::CASH_CHANGED)));
 
-            return $this->result(AdoptionResult::REVIEW, $this->reload($row));
+            return $this->result($captured ? AdoptionResult::ADOPTED : AdoptionResult::REVIEW, $this->reload($row));
         }
 
         $this->event($row, 'corrected', $amount, $amount - (int) $row->applied_minor, $movement->evidence);
