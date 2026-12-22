@@ -9,9 +9,10 @@
   connection and account, setting version, choice, reason and notice or guidance version, but no names or answer texts.
   Acknowledgments and decisions are previewed and confirmed by hash; stale and repeated submissions are refused;
   amendments, withdrawals and replacements link the record before. Flags (`superseded`, `basis_changed`,
-  `setting_changed`, `notice_changed`, `profile_flagged`, `scope_changed`) are read when shown and never rewrite a record.
-  `Advice\DecisionEvidence` and `Admin\EvidenceAdmin` (`Operations::evidenceAdmin()`) give the preview, history, trace
-  and a redacted export; recording needs `afina_manage` in the manager. The manager screens follow.
+  `setting_changed`, `notice_changed`, `profile_flagged`, `scope_changed`, `plan_not_applied`) are read when shown and
+  never rewrite a record. `Advice\DecisionEvidence` and `Admin\EvidenceAdmin` (`Operations::evidenceAdmin()`) give the
+  preview, history, trace and a paged, redacted export; recording needs `afina_manage` in the manager. New language keys
+  `evidence_does_not_*`. The manager screens follow.
 - Added: [approved settings profiles](docs/setting-profiles.md). A profile names settings of one connection that a professional
   reviewed. Each version keeps the reviewed places and their values (secrets masked), the approver (an accountant with their
   own manager account, or recorded by the owner with day and evidence), the period, the guidance versions, the connector

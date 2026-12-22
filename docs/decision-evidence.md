@@ -15,15 +15,15 @@ It is not proof that a setting suits the business: that is the adviser's part.
 | `acknowledgment` | Read the [notice about examples and settings](professional-advice.md) and said so, for the site or one connection | `DecisionEvidence::acknowledge()` |
 | `owner_decision` | Decided a question (`decided`, with the exact choice), left it open (`pending`), referred it to an `accountant`, a `tax_adviser` or a `tax_lawyer` (`referred`), or turned down an answer (`declined`) | `DecisionEvidence::decide()`, and turning down an answer |
 | `offline_advice` | Entered advice received away from the site, as the owner | [Offline review](setup-checks.md#asking-an-accountant) |
-| `adviser_response` | Answered with their own manager account, signed in with `afina_advice_answer` | [Asking an accountant](setup-checks.md#asking-an-accountant) |
+| `adviser_response` | Answered with their own manager account, signed in with `afina_advice_answer`. A new answer to the same question `replaces` the one before | [Asking an accountant](setup-checks.md#asking-an-accountant) |
 | `confirmation` | Accepted an answer, approved a [settings profile](setting-profiles.md) in aFina (`approved`), recorded an approval given elsewhere (`recorded`) or withdrew one | Accepting an answer, approving or withdrawing a profile |
 | `activation` | Put the confirmed values in force: `applied`, `planned` for a later date, or `bound` when they were in force already | Accepting an answer with its settings token, activating a profile |
 
 Each record keeps:
 
 - the **actor** (`manager:5`) and the **role** it signed in as: `owner` for a manager acting for the business, `adviser`
-  for an accountant's own account, `agent` for an AI agent. The role is read from how the person signed in, never from
-  what they typed;
+  for an accountant's own account, `agent` for an AI agent, `unknown` for anything else, such as a console run. The role
+  is read from how the person signed in, never from what they typed;
 - the **time** (UTC), the **connection**, its environment and the account it was connected to;
 - the **decision** (a setting id such as `connection:fakeerp.mode`, or a profile version), the **setting** and its
   **version** at that moment, and a fingerprint of the decided field;
@@ -79,9 +79,11 @@ A record is never changed. What happened since is read when the record is shown:
 | `notice_changed` | An acknowledgment of an earlier version of the notice. |
 | `profile_flagged` | The [settings profile](setting-profiles.md#bound-to-the-values) the approval or activation belongs to has a flag. |
 | `scope_changed` | The connection is gone, or is in another environment or account now. |
+| `plan_not_applied` | An activation planned for a later date whose plan was cancelled or not applied on its day. A planned activation keeps no fingerprint, so a later change of the value is not seen on it. |
 
-A confirmation, an activation or a standing owner decision with a flag `needs_review`. Nothing is applied, undone or
-approved again by it: a person reviews and records a new decision. A flag on one decision blocks no other setting.
+A confirmation, an activation or an owner decision with a flag `needs_review`, unless a later record amended, replaced or
+withdrew it: then the later record is the one to look at. Nothing is applied, undone or approved again by a flag: a person
+reviews and records a new decision. A flag on one decision blocks no other setting.
 
 ## Tracing an approval
 
@@ -96,16 +98,20 @@ the accountant's answer. A profile activation leads to the approval and the appr
 | --- | --- |
 | Acknowledge, decide, withdraw | `afina_manage`, signed in to the manager. An agent records none of these. |
 | History, trace | `afina_manage`. Agents see no actor and no reason, only whether a reason was given. |
-| Export | `afina_manage`. Without actors, reasons or accounts. |
+| Export | `afina_manage`. Without actors, reasons or accounts, 500 records a page (`next` names the next page). |
 
-An accountant's account (`afina_advice_answer`) reads none of it; their answers are recorded where they give them. A record
-of another connection, or of a connection now bound to another account, is not found.
+An accountant's account (`afina_advice_answer`) reads none of it; their answers are recorded where they give them.
+History, trace and export are by connection id: the records of a connection that was deleted or moved to another account
+stay readable, flagged `scope_changed`. Leave the connection out for the acknowledgments of the whole site. A record of
+another connection is not found, and nothing new (a withdrawal, an amendment) is recorded on a record whose connection is
+now another business.
 
 ## Keeping it
 
-Records are kept with the financial evidence (`retention.categories.financial_evidence` in the
-[configuration](configuration.md)). They hold manager ids, not customers' data, so an erasure of a customer does not touch
-them. The migration has a no-op `down()`.
+aFina deletes none of them. They are evidence like the [advice notes](setup-checks.md#technical-checks-and-professional-review):
+the retention periods in the [configuration](configuration.md) (`retention.categories`) are proposals, and no job removes
+these rows. They hold manager ids, not customers' data, so an erasure of a customer does not touch them. The migration has
+a no-op `down()`.
 
 ## Limits
 

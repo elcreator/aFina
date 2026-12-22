@@ -22,7 +22,7 @@ return new class extends Migration {
             $table->bigIncrements('id');
             $table->string('kind', 24); // acknowledgment, owner_decision, offline_advice, adviser_response, confirmation, activation
             $table->string('outcome', 24); // decided, pending, referred, declined, accepted, approved, recorded, withdrawn, applied, planned, bound, ...
-            $table->string('role', 16); // owner, adviser or agent: how the actor signed in, never an argument
+            $table->string('role', 16); // owner, adviser, agent or unknown: how the actor signed in, never an argument
             $table->string('actor', 64); // manager:<id> or mcp:<id>; no names
             $table->string('connection_id', 36)->default(''); // '' for an acknowledgment of the whole site
             $table->string('environment', 32)->default('');
@@ -46,7 +46,7 @@ return new class extends Migration {
             $table->char('submission_key', 64)->unique();
             $table->dateTime('created_at', 3);
 
-            $table->index(['connection_id', 'subject', 'id'], 'afina_decision_evidence_subject');
+            $table->index(['connection_id', 'id'], 'afina_decision_evidence_connection');
             $table->index(['source_type', 'source_id'], 'afina_decision_evidence_source');
             $table->index(['prior_id'], 'afina_decision_evidence_prior');
             $table->index(['basis_id'], 'afina_decision_evidence_basis');

@@ -43,8 +43,8 @@ pages, never to agents; anything that looks like a secret is masked. The values 
 credentials, customers or orders.
 
 [Decision evidence](decision-evidence.md) (`afina_decision_evidence`) holds manager ids (`manager:5`), the role they
-signed in as and a short reason, never names, answers or letters. It follows no data subject and is kept with the financial
-evidence. Agents and the export see no actor and no reason.
+signed in as and a short reason, never names, answers or letters. It follows no data subject, and aFina deletes none of it.
+Agents and the export see no actor and no reason.
 
 Reviewing the rows:
 

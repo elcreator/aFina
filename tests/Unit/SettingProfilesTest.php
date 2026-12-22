@@ -470,7 +470,7 @@ it('records each approval, its replacement, withdrawal and activation as evidenc
 
     expect($first)->toMatchArray(['kind' => 'confirmation', 'outcome' => 'approved', 'role' => 'adviser', 'actor' => 'manager:7', 'guidance' => [$this->guidance],
         'source' => ['type' => 'profile_version', 'id' => (string) DB::table('afina_setting_profile_versions')->min('id')], 'followed_by' => ['id' => $second['id'], 'relation' => 'replaces']])
-        ->and($first['flags'])->toBe(['superseded'])
+        ->and($first['flags'])->toBe(['superseded'])->and($first['needs_review'])->toBeFalse()
         ->and($second)->toMatchArray(['outcome' => 'recorded', 'role' => 'owner', 'actor' => 'manager:1', 'prior' => ['id' => $first['id'], 'relation' => 'replaces'], 'needs_review' => false])
         ->and($activation)->toMatchArray(['kind' => 'activation', 'outcome' => 'bound', 'basis_id' => $second['id'], 'reason' => 'Letter received'])
         ->and(json_encode($ofRef($v2)))->not->toContain('Jana')->not->toContain('Letter"');

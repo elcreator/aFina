@@ -168,6 +168,12 @@ it('records nothing for reading the notice, the help or a request, and changes n
         ->toContain(DecisionEvidence::DOES_NOT['no_approval'])
         ->and(WordingCheck::text(implode("\n\n", DecisionEvidence::DOES_NOT)))->toBe([]);
 
+    $lang = require afinaPath('lang/en/global.php');
+
+    foreach (DecisionEvidence::DOES_NOT as $key => $english) {
+        expect($lang['evidence_does_not_' . $key])->toBe($english);
+    }
+
     ($this->evidence)()->acknowledge(['connection' => $this->live->id(), 'hash' => $preview['hash']]);
 
     expect(DB::table(DecisionEvidence::TABLE)->count())->toBe(1)
@@ -265,6 +271,7 @@ it('links amendments and withdrawals of a decision, and flags what relied on a w
         ->and($records[$amended])->toMatchArray(['prior' => ['id' => $first, 'relation' => 'amends'], 'followed_by' => ['id' => $withdrawn, 'relation' => 'withdraws']])
         ->and($records[$withdrawn])->toMatchArray(['outcome' => 'withdrawn', 'needs_review' => false])
         ->and($records[$first]['flags'])->toBe(['superseded'])
+        ->and($records[$first]['needs_review'])->toBeFalse()->and($records[$amended]['needs_review'])->toBeFalse()
         ->and($fresh)->toBeGreaterThan($withdrawn)
         ->and(($this->refused)(fn () => ($this->evidence)()->withdraw(['id' => $withdrawn, 'connection' => $this->live->id()]))->error)->toBe('invalid');
 });
@@ -286,10 +293,12 @@ it('refuses records of another business, an adviser reading the history and an a
 
     expect($agentView['id'])->toBe($mine)->and($agentView)->not->toHaveKey('actor')->not->toHaveKey('reason')->and($agentView['reason_given'])->toBeTrue();
 
-    // A record of a connection that moved to another account is another business's.
+    // A connection that moved to another account belongs to another business: its records stay readable and flagged,
+    // and nothing new is built on them.
     DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'initech']);
 
-    expect(($this->refused)(fn () => ($this->evidence)()->trace(['id' => $mine, 'connection' => $this->live->id()]))->error)->toBe('not_found');
+    expect(($this->evidence)()->trace(['id' => $mine, 'connection' => $this->live->id()])['trace'][0]['flags'])->toBe(['scope_changed'])
+        ->and(($this->refused)(fn () => ($this->evidence)()->withdraw(['id' => $mine, 'connection' => $this->live->id()]))->error)->toBe('not_found');
 });
 
 it('exports the history without actors, reasons, accounts or names', function () {
@@ -303,7 +312,48 @@ it('exports the history without actors, reasons, accounts or names', function ()
         ->and(array_column($export['records'], 'role'))->toBe(['owner', 'adviser'])
         ->and($export['records'][0]['reason_given'])->toBeTrue()
         ->and($json)->not->toContain('manager:')->not->toContain('Jana')->not->toContain('"actor"')->not->toContain('account_key')
+        ->and($export['next'])->toBeNull()
         ->and(($this->refused)(fn () => ($this->evidence)()->export(['connection' => 'no-such-connection']))->error)->toBe('not_found');
+
+    // Page by page, and still there after the connection is deleted.
+    $evidence = new DecisionEvidence($this->app);
+    $page = $evidence->export($this->live->id(), null, 1);
+    DB::table('afina_connections')->where('id', $this->live->id())->delete();
+    $rest = $evidence->export($this->live->id(), $page['next'], 1);
+
+    expect(array_column($page['records'], 'kind'))->toBe(['owner_decision'])->and($page['next'])->toBeInt()
+        ->and(array_column($rest['records'], 'kind'))->toBe(['adviser_response'])->and($rest['next'])->toBeNull()
+        ->and($rest['records'][0]['flags'])->toContain('scope_changed');
+});
+
+it('lists the acknowledgments of the whole site apart from those of a connection', function () {
+    $site = ($this->evidence)()->acknowledge(['hash' => ($this->evidence)()->previewAcknowledgment([])['hash']])['id'];
+    ($this->evidence)()->acknowledge(['connection' => $this->live->id(), 'hash' => ($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['hash']]);
+
+    expect(array_column(($this->evidence)()->history([])['records'], 'id'))->toBe([$site])
+        ->and(array_column(($this->evidence)()->export([])['records'], 'kind'))->toBe(['acknowledgment'])
+        ->and(DecisionEvidence::roleOf('console'))->toBe('unknown')->and(DecisionEvidence::roleOf('mcp:3'))->toBe('agent');
+});
+
+it('links a new answer to the one it replaces, and flags a planned activation whose plan was cancelled', function () {
+    $id = ($this->questions)()->draft(['connection' => $this->live->id(), 'recipient_user_id' => AFINA_E_ACCOUNTANT, 'recipient' => 'Jana Novakova', 'subjects' => [AFINA_E_MODE],
+        'effective_on' => '2027-01-01', 'time_zone' => 'Europe/Bratislava'])['id'];
+    ($this->questions)()->share(['id' => $id, 'hash' => ($this->questions)()->preview(['id' => $id])['hash'], 'expires_on' => '2026-12-30']);
+    ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_E_MODE, 'explanation' => 'Orders.', 'value' => 'orders']);
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_E_MODE, 'explanation' => 'Invoices from the new year.', 'value' => 'invoices']);
+    $accepted = ($this->questions)()->accept(['answer' => $done['answer'], 'reason' => 'From the new year',
+        'token' => ($this->questions)()->previewAnswer(['answer' => $done['answer']])['preview']['token']]);
+    [$activation, $confirmation, $second, $first] = ($this->evidence)()->history(['connection' => $this->live->id()])['records'];
+
+    expect($second)->toMatchArray(['kind' => 'adviser_response', 'choice' => 'invoices', 'prior' => ['id' => $first['id'], 'relation' => 'replaces']])
+        ->and($first['followed_by'])->toBe(['id' => $second['id'], 'relation' => 'replaces'])
+        ->and($activation)->toMatchArray(['outcome' => 'planned', 'change_id' => $accepted['change'], 'flags' => [], 'needs_review' => false]);
+
+    afinaSettings()->cancel($accepted['change'], 'manager:1', 'Not this year');
+    $activation = ($this->evidence)()->history(['connection' => $this->live->id()])['records'][0];
+
+    expect($activation['flags'])->toBe(['plan_not_applied'])->and($activation['needs_review'])->toBeTrue()
+        ->and($confirmation['basis_id'])->toBe($second['id']);
 });
 
 it('flags an accepted answer for review after its setting changed, and leaves the other decisions and settings alone', function () {
@@ -354,7 +404,7 @@ it('fits every value it writes into its columns', function () {
             DecisionEvidence::ACTIVATION],
         'outcome' => [...DecisionEvidence::DECISION_OUTCOMES, DecisionEvidence::DECLINED, DecisionEvidence::WITHDRAWN, 'acknowledged', 'answered', 'proposed', 'accepted',
             'approved', 'recorded', 'applied', 'planned', 'bound'],
-        'role' => [DecisionEvidence::OWNER, DecisionEvidence::ADVISER, DecisionEvidence::AGENT],
+        'role' => [DecisionEvidence::OWNER, DecisionEvidence::ADVISER, DecisionEvidence::AGENT, DecisionEvidence::UNKNOWN],
         'relation' => [DecisionEvidence::AMENDS, DecisionEvidence::WITHDRAWS, DecisionEvidence::REPLACES],
         'referral' => DecisionEvidence::REFERRALS,
         'source_type' => [DecisionEvidence::SOURCE_ANSWER, DecisionEvidence::SOURCE_PROFILE],

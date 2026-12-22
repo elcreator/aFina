@@ -12,6 +12,7 @@ use Elcreator\aFina\Guidance\SettingId;
 use Elcreator\aFina\Profiles\SettingProfiles;
 use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFina\Settings\Kinds\ConnectionSettingKind;
+use Elcreator\aFina\Settings\SettingChange;
 use Elcreator\aFina\Settings\SettingHistory;
 use Elcreator\aFina\Support\AdviceNotice;
 use Illuminate\Contracts\Container\Container;
@@ -65,8 +66,10 @@ final class DecisionEvidence
     public const OWNER = 'owner';
     public const ADVISER = 'adviser';
     public const AGENT = 'agent';
+    /** An actor that is neither a manager nor an agent, such as a console run. */
+    public const UNKNOWN = 'unknown';
 
-    /** What none of these records does; shown with every preview. */
+    /** What none of these records does; shown with every preview (`lang/en` `evidence_does_not_*`, this English as fallback). */
     public const DOES_NOT = [
         'changes_no_setting' => 'Recording this changes no setting and sends nothing to a service.',
         'no_approval' => 'It is no approval by an adviser and no check of anybody\'s qualification.',
@@ -86,10 +89,14 @@ final class DecisionEvidence
         return Schema::connection($this->connection)->hasTable(self::TABLE);
     }
 
-    /** How an actor id signed in: `mcp:` is an agent, otherwise a manager acting for the business. */
+    /** How an actor id signed in: `manager:` acts for the business, `mcp:` is an agent; anything else is not known. */
     public static function roleOf(string $actor): string
     {
-        return str_starts_with($actor, 'mcp:') ? self::AGENT : self::OWNER;
+        return match (true) {
+            str_starts_with($actor, 'manager:') => self::OWNER,
+            str_starts_with($actor, 'mcp:') => self::AGENT,
+            default => self::UNKNOWN,
+        };
     }
 
     /**
@@ -105,7 +112,7 @@ final class DecisionEvidence
         $notice = AdviceNotice::for($this->app->bound('translator') ? $this->app->make('translator') : null);
         $view = ['kind' => self::ACKNOWLEDGMENT, 'notice_version' => $notice->version(), 'notice' => $notice->plain(), 'scope' => $scope['view'],
             'standing' => $this->standingAcknowledgment($scope['connection_id'], $actor)?->id, 'latest' => $this->latestAcknowledgment($scope['connection_id'], $actor),
-            'does_not' => array_values(self::DOES_NOT)];
+            'does_not' => $this->doesNot()];
 
         return $view + ['hash' => self::hash($view)];
     }
@@ -192,7 +199,7 @@ final class DecisionEvidence
 
         $latest = $this->latestAcknowledgment((string) $row->connection_id, $actor);
         $view = ['kind' => self::ACKNOWLEDGMENT, 'outcome' => self::WITHDRAWN, 'prior' => ['id' => $id, 'relation' => self::WITHDRAWS], 'latest' => $latest,
-            'reason' => self::reason($reason), 'does_not' => array_values(self::DOES_NOT)];
+            'reason' => self::reason($reason), 'does_not' => $this->doesNot()];
         $view['hash'] = self::hash($view);
 
         if ($hash === null) {
@@ -303,7 +310,11 @@ final class DecisionEvidence
     {
         $out = [];
         $seen = [];
-        $row = $this->row($id, $connectionId);
+        $row = $this->installed() ? $this->db()->table(self::TABLE)->where('id', $id)->where('connection_id', $connectionId)->first() : null;
+
+        if ($row === null) {
+            throw new EvidenceException(EvidenceException::NOT_FOUND, 'No such record for this connection.');
+        }
 
         while ($row !== null && !isset($seen[$row->id]) && count($out) < self::MAX_DEPTH) {
             $seen[$row->id] = true;
@@ -319,14 +330,26 @@ final class DecisionEvidence
      * The history of a connection to hand over: no actor, no reason, no account. Each row says whether a reason was
      * given, so the full record can be asked for.
      *
-     * @return array{connection: string, exported_at: string, notice_version: string, records: list<array<string, mixed>>}
+     * Records of a connection that is gone or moved are still exported; '' exports the acknowledgments of the site.
+     *
+     * @param ?int $after the `next` of the page before
+     * @return array{connection: string, exported_at: string, notice_version: string, records: list<array<string, mixed>>, next: ?int}
      */
-    public function export(string $connectionId): array
+    public function export(string $connectionId, ?int $after = null, int $limit = 500): array
     {
-        $this->scope($connectionId);
+        $limit = max(1, min($limit, 500));
+        $rows = !$this->installed() ? [] : $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('id', '>', (int) $after)->orderBy('id')
+            ->limit($limit + 1)->get()->all();
+
+        if ($rows === [] && $after === null && $connectionId !== '') {
+            $this->scope($connectionId);
+        }
+
+        $more = count($rows) > $limit;
+        $rows = array_slice($rows, 0, $limit);
 
         return ['connection' => $connectionId, 'exported_at' => Carbon::now()->utc()->format('Y-m-d\TH:i:s\Z'), 'notice_version' => AdviceNotice::VERSION,
-            'records' => array_reverse($this->history($connectionId, null, false, 500))];
+            'records' => array_map(fn (object $row) => $this->view($row, false), $rows), 'next' => $more ? (int) end($rows)->id : null];
     }
 
     /**
@@ -356,6 +379,10 @@ final class DecisionEvidence
 
             if ($own && $current->kind === self::ACKNOWLEDGMENT && $current->outcome !== self::WITHDRAWN && (string) $current->notice_version !== AdviceNotice::VERSION) {
                 $flags[] = 'notice_changed';
+            }
+
+            if ($own && $current->kind === self::ACTIVATION && $current->outcome === 'planned' && $current->change_id !== null && $this->planFailed((int) $current->change_id)) {
+                $flags[] = 'plan_not_applied';
             }
 
             if ($current->source_type === self::SOURCE_PROFILE && in_array($current->kind, [self::CONFIRMATION, self::ACTIVATION], true) && $this->profileFlagged($current)) {
@@ -390,7 +417,9 @@ final class DecisionEvidence
             'prior' => $row->prior_id === null ? null : ['id' => (int) $row->prior_id, 'relation' => (string) $row->relation],
             'followed_by' => $later === null ? null : ['id' => (int) $later->id, 'relation' => (string) $later->relation],
             'flags' => $flags,
-            'needs_review' => in_array($row->kind, [self::CONFIRMATION, self::ACTIVATION, self::DECISION], true) && $row->outcome !== self::WITHDRAWN && $flags !== [],
+            // A record somebody amended, replaced or withdrew is history; the record that followed it is the one to review.
+            'needs_review' => in_array($row->kind, [self::CONFIRMATION, self::ACTIVATION, self::DECISION], true) && $row->outcome !== self::WITHDRAWN && $later === null
+                && $flags !== [],
             'reason_given' => $row->reason !== null,
         ];
 
@@ -494,7 +523,7 @@ final class DecisionEvidence
             'outcome' => $outcome, 'choice' => $shownChoice, 'referral' => $referral, 'reason' => self::reason($reason), 'guidance' => $guidance,
             'scope' => $scope['view'] + ['setting_revision' => $setting['setting_revision']],
             'prior' => $priorRow === null ? null : ['id' => (int) $priorRow->id, 'relation' => $relation, 'outcome' => (string) $priorRow->outcome],
-            'notice_version' => AdviceNotice::VERSION, 'latest' => $latest, 'fingerprint' => $setting['fingerprint'], 'does_not' => array_values(self::DOES_NOT),
+            'notice_version' => AdviceNotice::VERSION, 'latest' => $latest, 'fingerprint' => $setting['fingerprint'], 'does_not' => $this->doesNot(),
         ];
         $view['hash'] = self::hash($view);
         unset($view['fingerprint']);
@@ -625,6 +654,14 @@ final class DecisionEvidence
         return $row !== null && $row->outcome !== self::WITHDRAWN && (string) $row->notice_version === AdviceNotice::VERSION ? $row : null;
     }
 
+    /** A planned change that was cancelled, refused on its day or is gone: the activation never took place. */
+    private function planFailed(int $changeId): bool
+    {
+        $status = $this->db()->table('afina_setting_changes')->where('id', $changeId)->value('status');
+
+        return !in_array($status, [SettingChange::SCHEDULED, SettingChange::APPLIED], true);
+    }
+
     /** The decided field holds neither the value it held when this was recorded nor the value this decided. */
     private function settingMoved(object $row): bool
     {
@@ -656,6 +693,21 @@ final class DecisionEvidence
         } catch (\Throwable) {
             return true;
         }
+    }
+
+    /** @return list<string> */
+    private function doesNot(): array
+    {
+        $translator = $this->app->bound('translator') ? $this->app->make('translator') : null;
+        $out = [];
+
+        foreach (self::DOES_NOT as $key => $english) {
+            $full = 'aFina::global.evidence_does_not_' . $key;
+            $found = $translator?->get($full);
+            $out[] = is_string($found) && $found !== $full ? $found : $english;
+        }
+
+        return $out;
     }
 
     private function require(): void

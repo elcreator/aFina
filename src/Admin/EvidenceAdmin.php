@@ -63,12 +63,12 @@ final class EvidenceAdmin
             self::text($a, 'reason', 500) ?: null, self::text($a, 'hash', 64) ?: null));
     }
 
-    /** @param array<string, mixed> $a connection, subject */
+    /** @param array<string, mixed> $a connection ('' or left out: the acknowledgments of the site), subject */
     public function history(array $a): array
     {
         $this->access->require(Permissions::MANAGE);
 
-        return ['records' => $this->guard(fn (DecisionEvidence $e) => $e->history(self::connection($a), self::text($a, 'subject', 320) ?: null, $this->personal()))];
+        return ['records' => $this->guard(fn (DecisionEvidence $e) => $e->history(self::text($a, 'connection', 36), self::text($a, 'subject', 320) ?: null, $this->personal()))];
     }
 
     /** @param array<string, mixed> $a id, connection */
@@ -76,15 +76,15 @@ final class EvidenceAdmin
     {
         $this->access->require(Permissions::MANAGE);
 
-        return ['trace' => $this->guard(fn (DecisionEvidence $e) => $e->trace((int) ($a['id'] ?? 0), self::connection($a), $this->personal()))];
+        return ['trace' => $this->guard(fn (DecisionEvidence $e) => $e->trace((int) ($a['id'] ?? 0), self::text($a, 'connection', 36), $this->personal()))];
     }
 
-    /** The history to hand over, without actors, reasons or accounts. */
+    /** @param array<string, mixed> $a connection, after (the `next` of the page before): the history to hand over, without actors, reasons or accounts */
     public function export(array $a): array
     {
         $this->access->require(Permissions::MANAGE);
 
-        return $this->guard(fn (DecisionEvidence $e) => $e->export(self::connection($a)));
+        return $this->guard(fn (DecisionEvidence $e) => $e->export(self::text($a, 'connection', 36), ($a['after'] ?? null) === null ? null : (int) $a['after']));
     }
 
     /** A person in the manager with afina_manage; an agent never acknowledges or decides for somebody. */

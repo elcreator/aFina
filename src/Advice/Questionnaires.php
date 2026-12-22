@@ -578,10 +578,13 @@ final class Questionnaires
         $answer['submission_key'] = self::submissionKey($content, $last === [] ? 0 : (int) $last[0]->id);
         $evidence = $this->evidence();
         $setting = $evidence->settingOf($subject, $connection);
+        // A new answer to the question replaces the newest one, also in the evidence.
+        $replaced = $last === [] ? null : ($evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $last[0]->id, DecisionEvidence::RESPONSE)
+            ?? $evidence->ofSource(DecisionEvidence::SOURCE_ANSWER, (string) $last[0]->id, DecisionEvidence::OFFLINE));
         $choice = $proposes ? ['value' => is_string($value) ? SecretMask::redact($value, 300) : (is_array($value) ? SecretMask::tree($value, [], 300) : $value)] : null;
 
         try {
-            $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject, $evidence, $setting, $choice) {
+            $answerId = $this->db()->transaction(function (DbConnection $db) use ($answer, $row, $revision, $actor, $source, $subject, $evidence, $setting, $choice, $replaced) {
                 // A revocation or an edit that came after the request was read wins.
                 $current = $this->locked($db, (int) $row->id);
 
@@ -600,6 +603,7 @@ final class Questionnaires
                     'kind' => $source === self::ACCOUNTANT ? DecisionEvidence::RESPONSE : DecisionEvidence::OFFLINE, 'outcome' => $choice === null ? 'answered' : 'proposed',
                     'role' => $source === self::ACCOUNTANT ? DecisionEvidence::ADVISER : DecisionEvidence::roleOf($actor), 'actor' => $actor, 'subject' => $subject,
                     'choice' => $choice, 'source_type' => DecisionEvidence::SOURCE_ANSWER, 'source_id' => (string) $answerId,
+                    'prior_id' => $replaced, 'relation' => $replaced === null ? null : DecisionEvidence::REPLACES,
                 ], DecisionEvidence::SOURCE_ANSWER . ':' . $answerId);
 
                 return $answerId;
