@@ -305,3 +305,30 @@ it('gives up with a reference error when other workers keep changing the binding
     expect(fn () => $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7', ['a' => 2])))
         ->toThrow(ReferenceException::class);
 });
+
+it('revives a row that another worker attached and detached after the revival looked, instead of adding a second one', function () {
+    $raced = false;
+
+    // The revival finds nothing; then another worker attaches and detaches the same remote id.
+    DB::listen(function ($query) use (&$raced) {
+        if ($raced || !str_contains($query->sql, 'select') || !str_contains($query->sql, '"detached_key" <> ?')) {
+            return;
+        }
+
+        $raced = true;
+        $q = afinaDetachRef();
+        DB::table('afina_external_refs')->insert([
+            'id' => 'other-worker-row', 'provider' => $q->provider, 'connection_id' => $q->connectionId, 'environment' => $q->environment,
+            'source' => $q->source, 'entity_type' => $q->entityType, 'local_type' => $q->localType, 'local_id' => $q->localId,
+            'external_id' => '7', 'role' => $q->role, 'detached_key' => 'other-worker-row', 'detached_at' => '2026-01-01 00:00:00.000',
+            'detach_reason' => 'unlinked', 'revision' => 2, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-01 00:00:00',
+        ]);
+    });
+
+    $attached = $this->refs->attach(new ReferenceBinding(afinaDetachRef(), '7'));
+
+    expect($raced)->toBeTrue()
+        ->and($attached->id)->toBe('other-worker-row')
+        ->and($attached->isLive())->toBeTrue()
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+});
