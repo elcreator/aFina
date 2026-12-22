@@ -209,6 +209,39 @@ it('refuses once to count money for a chosen order that was paid meanwhile, and 
     expect(afinaExtPosition('814')->cashMinor)->toBe(20000)->and(afinaExtPosition('814')->openMinor)->toBe(-10000);
 });
 
+it('refuses a decision once when the order\'s open amount moved while the review stayed the same kind, and shows the new amount', function () {
+    $source = app(ReviewSources::class)->get(ExternalMoneyReviews::KEY);
+    $more = static fn (string $order, string $ref, int $amount) => DB::transaction(static fn () => app(Elcreator\aFina\Finance\Internal\InternalPayments::class)
+        ->capture(new Elcreator\aFina\Finance\Internal\InternalCapture('giftcard', $ref, new Money($amount, 'EUR'), 'test', 'final', 'scommerce', $order)));
+
+    // An excess that grows: the order was paid on the site, then paid again.
+    afinaRecordGiftcard('814', 10000);
+    $excess = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-x', 'candidates' => [afinaExtTarget('814')]]));
+    $shown = afinaExtReview($excess->movementId);
+    $more('814', 'gc-814-again', 3000);
+
+    expect($excess->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and($shown->details['candidate.1.open'])->toBe('0.00 EUR')
+        ->and(fn () => $source->resolveWithInputs($shown->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:814']))->toThrow(ReviewException::class)
+        ->and(afinaExtReview($excess->movementId)->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(afinaExtReview($excess->movementId)->id)->not->toBe($shown->id)
+        ->and(afinaExtReview($excess->movementId)->details['candidate.1.open'])->toBe('-30.00 EUR')
+        ->and(afinaExtPosition('814')->cashMinor)->toBe(13000);
+
+    $source->resolveWithInputs(afinaExtReview($excess->movementId)->id, 'adopt', 'manager:7', 'all real', ['target' => 'scommerce:order:814']);
+    expect(afinaExtPosition('814')->cashMinor)->toBe(23000);
+
+    // A part that now happens to fit exactly: the person decided on other numbers.
+    $partial = afinaExtLedger()->observe(afinaExtMovement(['remoteId' => 'pay-y', 'candidates' => [afinaExtTarget('815', 15000)]]));
+    $seen = afinaExtReview($partial->movementId);
+    $more('815', 'gc-815', 5000);
+
+    expect($partial->code)->toBe(ExternalMoneyLedger::PARTIAL)
+        ->and(fn () => $source->resolveWithInputs($seen->id, 'adopt', 'manager:7', '', ['target' => 'scommerce:order:815']))->toThrow(ReviewException::class)
+        ->and(afinaExtPosition('815', 15000)->cashMinor)->toBe(5000)
+        ->and(afinaExtReview($partial->movementId)->details['candidate.1.open'])->toBe('100.00 EUR');
+});
+
 it('lets only a manager with the capture permission count money for an order through the review tool', function () {
     require_once __DIR__ . '/../mcp.php';
     $this->app->instance(Psr\Log\LoggerInterface::class, new AfinaMcpLog());

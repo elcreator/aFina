@@ -62,9 +62,11 @@ The decisions are *Count it for the order*, which names one of the listed orders
 permission and a confirmation, and *Does not count*. Resolve and Dismiss are refused: a generic close never records
 money. The reason is optional. The actor, the decision and the reason are kept with the movement's events.
 
-The review id carries a revision. A recheck that changes the code, the candidates or the amount raises it, so a page
-shown before and a form sent twice are refused. When the order's money changed since the review was shown (the order
-was paid meanwhile), *Count it* is refused and the review shows the new numbers. A recheck that finds the binding
+The review shows what each candidate order still has open (less payments the customer submitted) next to its total.
+The review id carries a revision. A recheck that changes the code, the candidates, what they have open or the amount
+raises it, so a page shown before and a form sent twice are refused. When the chosen order's open amount changed since
+the review was shown (the order was paid meanwhile), *Count it* is refused once and the review shows the new numbers,
+also when the kind of review stays the same or the money now fits exactly. A recheck that finds the binding
 adopts the movement by itself and closes the review.
 
 ## Later changes

@@ -112,9 +112,13 @@ final class ExternalMoneyReviews implements ResolvesWithActionInputs
             'allocation_id' => $row->allocation_id, 'organization' => $row->organization, 'amount' => $amount, 'basis' => $row->basis, 'evidence' => $row->evidence,
             'order' => $row->order_local_id === null ? null : "{$row->commerce_source}:{$row->order_local_type}:{$row->order_local_id}", 'payment' => $row->payment_uuid];
 
+        $open = $this->ledger->openShown($row);
+
         foreach ($candidates as $i => $candidate) {
             $due = $candidate->dueMinor === null ? '?' : (new Money($candidate->dueMinor, $candidate->currency))->toDecimalString();
             $details['candidate.' . ($i + 1)] = trim($candidate->key() . ' ' . $candidate->label . " ({$due} {$candidate->currency})");
+            $left = $open[$candidate->key()] ?? null;
+            $details['candidate.' . ($i + 1) . '.open'] = $left === null ? null : (new Money($left, $candidate->currency))->toDecimalString() . ' ' . $candidate->currency;
         }
 
         $actions = array_map(fn (string $action) => $this->action($action, $candidates), ExternalMoneyLedger::actionsOf($code, $candidates !== []));

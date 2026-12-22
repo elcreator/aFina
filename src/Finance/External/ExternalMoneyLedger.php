@@ -225,9 +225,9 @@ final class ExternalMoneyLedger
 
             $fit = $this->fit($row, $target, false);
 
-            // The chosen order owes another amount than the review said: show the new numbers once, take nothing.
-            if ($fit !== null && $fit !== $row->code) {
-                $this->update($row, $this->opened($row, $fit));
+            // The chosen order owes another amount than the review showed: show the new numbers once, take nothing.
+            if ($this->openOf($row, $target) !== ($this->openShown($row)[$target->key()] ?? null) || ($fit !== null && $fit !== $row->code)) {
+                $this->update($row, ['candidates' => $this->presented($row, json_decode((string) $row->candidates, true))] + $this->opened($row, $fit ?? (string) $row->code));
                 $refused = 'The chosen order does not owe what the review showed; read it again.';
 
                 return null;
@@ -337,8 +337,8 @@ final class ExternalMoneyLedger
         }
 
         $orders = array_map(static fn (AdoptionTarget $c) => $c->order, array_values($verified));
-        $this->update($row, ['candidates' => $verified === [] ? null : json_encode(array_map(
-            static fn (AdoptionTarget $c) => ['bound' => $bound[$c->key()]] + $c->toArray(), array_values($verified)), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)]);
+        $this->update($row, ['candidates' => $this->presented($row, array_map(static fn (AdoptionTarget $c) => ['bound' => $bound[$c->key()]] + $c->toArray(),
+            array_values($verified)))]);
         $shown = $row->shown ?? '';
         $row = $this->reload($row);
         $row->shown = $shown;
@@ -365,18 +365,12 @@ final class ExternalMoneyLedger
     /** null when the movement fits what the order has open, else the review code. Takes the order's money lock. */
     private function fit(object $row, AdoptionTarget $target, bool $partialAllowed): ?string
     {
-        if ($target->dueMinor === null) {
+        $open = $this->openOf($row, $target);
+
+        if ($open === null) {
             return self::OPEN_UNKNOWN;
         }
 
-        $position = $this->read($target->order, (string) $row->currency, $target->dueMinor);
-
-        if ($position->pendingMinor === null) {
-            return self::OPEN_UNKNOWN;
-        }
-
-        // A payment the customer submitted counts as coming: a bank payment on top of it is an excess.
-        $open = (int) $position->openMinor - $position->pendingMinor;
         $amount = (int) $row->amount_minor;
 
         return match (true) {
@@ -384,6 +378,56 @@ final class ExternalMoneyLedger
             $amount < $open => $partialAllowed ? null : self::PARTIAL,
             default => self::EXCESS,
         };
+    }
+
+    /**
+     * What the order still owes less payments the customer submitted (they count as coming: a bank payment on top of
+     * one is an excess); null when unknown. Takes the order's money lock.
+     */
+    private function openOf(object $row, AdoptionTarget $target): ?int
+    {
+        if ($target->dueMinor === null) {
+            return null;
+        }
+
+        $position = $this->read($target->order, (string) $row->currency, $target->dueMinor);
+
+        return $position->pendingMinor === null ? null : (int) $position->openMinor - $position->pendingMinor;
+    }
+
+    /**
+     * The candidates as the review shows them, each with what its order has open now, so a decision on other numbers is refused.
+     *
+     * @param mixed $list the stored candidates
+     */
+    private function presented(object $row, mixed $list): ?string
+    {
+        if (!is_array($list) || $list === []) {
+            return null;
+        }
+
+        foreach ($list as $i => $candidate) {
+            $list[$i]['open_minor'] = $this->openOf($row, AdoptionTarget::fromArray($candidate));
+        }
+
+        return json_encode($list, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    /**
+     * What each candidate had open when the review was shown, by its key; null when unknown.
+     *
+     * @return array<string, int|null>
+     */
+    public function openShown(object $row): array
+    {
+        $list = $row->candidates === null ? [] : json_decode((string) $row->candidates, true);
+        $open = [];
+
+        foreach (is_array($list) ? $list : [] as $candidate) {
+            $open[(string) ($candidate['key'] ?? '')] = isset($candidate['open_minor']) ? (int) $candidate['open_minor'] : null;
+        }
+
+        return $open;
     }
 
     /** Closes a movement that aFina exported to the service as its own; null when it did not. */
