@@ -112,7 +112,7 @@ final class DecisionEvidence
         $scope = $this->scope($connectionId);
         $notice = AdviceNotice::for($this->app->bound('translator') ? $this->app->make('translator') : null);
         $view = ['kind' => self::ACKNOWLEDGMENT, 'notice_version' => $notice->version(), 'notice' => $notice->plain(), 'scope' => $scope['view'],
-            'standing' => $this->standingAcknowledgment($scope['connection_id'], $actor)?->id, 'latest' => $this->latestAcknowledgment($scope['connection_id'], $actor),
+            'standing' => $this->standingAcknowledgment($scope, $actor)?->id, 'latest' => $this->latestAcknowledgment($scope['connection_id'], $actor),
             'does_not' => $this->doesNot()];
 
         return $view + ['hash' => self::hash($view)];
@@ -198,7 +198,7 @@ final class DecisionEvidence
             throw new EvidenceException(EvidenceException::INVALID, 'Only the person who acknowledged the notice withdraws it.');
         }
 
-        $latest = $this->latestAcknowledgment((string) $row->connection_id, $actor);
+        $latest = $this->latestAcknowledgment((string) $row->connection_id, $actor, $this->scope($connectionId)['row']);
         $view = ['kind' => self::ACKNOWLEDGMENT, 'outcome' => self::WITHDRAWN, 'prior' => ['id' => $id, 'relation' => self::WITHDRAWS], 'latest' => $latest,
             'reason' => self::reason($reason), 'does_not' => $this->doesNot()];
         $view['hash'] = self::hash($view);
@@ -214,7 +214,8 @@ final class DecisionEvidence
         return ['id' => $this->insert(['kind' => self::ACKNOWLEDGMENT, 'outcome' => self::WITHDRAWN, 'role' => self::roleOf($actor), 'actor' => $actor,
             'connection_id' => $row->connection_id, 'environment' => $row->environment, 'account_key' => $row->account_key, 'notice_version' => $row->notice_version,
             'reason' => $view['reason'], 'prior_id' => $id, 'relation' => self::WITHDRAWS, 'shown_hash' => $hash],
-            self::key('acknowledgment', (string) $row->connection_id, $actor, (string) $row->notice_version, (string) $latest))];
+            self::key('acknowledgment', (string) $row->connection_id, $actor, (string) $row->notice_version,
+                (string) $this->latestAcknowledgment((string) $row->connection_id, $actor)))];
     }
 
     /**
@@ -647,18 +648,29 @@ final class DecisionEvidence
         return $row;
     }
 
-    private function latestAcknowledgment(string $connectionId, string $actor): int
+    /**
+     * @param ?array<string, string> $scope the business to read; null: the newest of any business, which keys a submission
+     */
+    private function latestAcknowledgment(string $connectionId, string $actor, ?array $scope = null): int
     {
-        return !$this->installed() ? 0 : (int) $this->db()->table(self::TABLE)->where('kind', self::ACKNOWLEDGMENT)->where('connection_id', $connectionId)->where('actor', $actor)->max('id');
+        if (!$this->installed()) {
+            return 0;
+        }
+
+        $query = $this->db()->table(self::TABLE)->where('kind', self::ACKNOWLEDGMENT)->where('connection_id', $connectionId)->where('actor', $actor);
+
+        return (int) ($scope === null ? $query : $this->inScope($query, $scope))->max('id');
     }
 
-    private function standingAcknowledgment(string $connectionId, string $actor): ?object
+    /** @param array{connection_id: string, row: array<string, string>} $scope */
+    private function standingAcknowledgment(array $scope, string $actor): ?object
     {
         if (!$this->installed()) {
             return null;
         }
 
-        $row = $this->db()->table(self::TABLE)->where('kind', self::ACKNOWLEDGMENT)->where('connection_id', $connectionId)->where('actor', $actor)->orderByDesc('id')->first();
+        $row = $this->inScope($this->db()->table(self::TABLE)->where('kind', self::ACKNOWLEDGMENT)->where('connection_id', $scope['connection_id'])->where('actor', $actor), $scope['row'])
+            ->orderByDesc('id')->first();
 
         return $row !== null && $row->outcome !== self::WITHDRAWN && (string) $row->notice_version === AdviceNotice::VERSION ? $row : null;
     }

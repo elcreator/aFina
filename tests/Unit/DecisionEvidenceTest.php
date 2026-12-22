@@ -321,6 +321,28 @@ it('lets the business a connection moved to decide afresh, and keeps the earlier
     expect(($this->refused)(fn () => ($this->decide)(['outcome' => 'pending']))->error)->toBe('invalid');
 });
 
+it('asks the business a connection moved to for its own acknowledgment, and keeps the earlier one withdrawable by its business', function () {
+    $acknowledge = fn (): int => ($this->evidence)()->acknowledge(['connection' => $this->live->id(),
+        'hash' => ($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['hash']])['id'];
+    $old = $acknowledge();
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'initech']);
+
+    expect(($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['standing'])->toBeNull();
+
+    $new = $acknowledge();
+    $records = array_column(($this->evidence)()->history(['connection' => $this->live->id()])['records'], null, 'id');
+
+    expect($records[$old]['flags'])->toBe(['scope_changed'])->and($records[$new]['flags'])->toBe([])
+        ->and(($this->refused)(fn () => ($this->evidence)()->withdraw(['id' => $old, 'connection' => $this->live->id()]))->error)->toBe('not_found');
+
+    // Back with the first business, its own acknowledgment stands and its owner can withdraw it.
+    DB::table('afina_connections')->where('id', $this->live->id())->update(['account_key' => 'acme']);
+    $withdrawal = ($this->evidence)()->withdraw(['id' => $old, 'connection' => $this->live->id()]);
+
+    expect(($this->evidence)()->previewAcknowledgment(['connection' => $this->live->id()])['standing'])->toBe($old)
+        ->and(($this->evidence)()->withdraw(['id' => $old, 'connection' => $this->live->id(), 'hash' => $withdrawal['hash']])['id'])->toBeGreaterThan($new);
+});
+
 it('exports the history without actors, reasons, accounts or names', function () {
     ($this->decide)(['outcome' => 'decided', 'choice' => 'orders', 'reason' => 'Jana Novakova said so on the phone']);
     $id = ($this->shared)([AFINA_E_MODE]);
