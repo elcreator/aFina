@@ -33,6 +33,12 @@ final class Label
 
         // A bare key like `webhook_secret` or `aDolibarr::global.field_x` without its file reads as the fallback;
         // a plain word such as a manifest's `Stripe` is already the name.
-        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 && strpbrk($key, '_.:') !== false ? $fallback : $key;
+        return self::keyShaped($key) ? $fallback : $key;
+    }
+
+    /** Whether a text reads as a translation key (`file.item`, `ns::file.item`) and not as words. */
+    public static function keyShaped(string $key): bool
+    {
+        return preg_match('/^[A-Za-z0-9_.:\-]+$/D', $key) === 1 && strpbrk($key, '_.:') !== false;
     }
 }

@@ -72,7 +72,65 @@ final class GuidanceLibrary
             }
         }
 
-        return new GuidanceAnswer($query, $found, $others, [...self::gaps($found, $versions !== []), ...$broken]);
+        $today = Carbon::now()->format('Y-m-d');
+        $freshness = [];
+
+        foreach ($found as $r) {
+            $freshness[$r->ref()] = $this->freshness($r, $today, $query->day);
+        }
+
+        return new GuidanceAnswer($query, $found, $others, [...self::gaps($found, $versions !== [], $freshness), ...$broken], $freshness);
+    }
+
+    /**
+     * What speaks against relying on a version today, for events of a day (today by default), from packaged data only.
+     * Empty: nothing does. Withdrawal, and a later version that covers the day as well, are explicit facts. A missed review day only says that nobody
+     * has read the sources again, not that the law changed. The availability of an address plays no part.
+     *
+     * @param string|null $today the date of the clock
+     * @param string|null $day the day of the event the version is read for; a decision of the past asks with its own
+     * @return list<GuidanceFreshness>
+     */
+    public function freshness(GuidanceRecord $r, ?string $today = null, ?string $day = null): array
+    {
+        $today ??= Carbon::now()->format('Y-m-d');
+        $day ??= $today;
+        $out = [];
+
+        if ($r->withdrawn($today)) {
+            $out[] = GuidanceFreshness::WITHDRAWN;
+        }
+
+        if ($this->superseded($r, $day)) {
+            $out[] = GuidanceFreshness::SUPERSEDED;
+        }
+
+        if ($r->sourcesCheckedOn() === null) {
+            $out[] = GuidanceFreshness::UNVERIFIED;
+        }
+
+        // A version that ended before today is read for past events only: nobody has to read its sources again.
+        if ($r->reviewBy < $today && ($r->effectiveUntil === null || $r->effectiveUntil >= $today)) {
+            $out[] = GuidanceFreshness::REVIEW_OVERDUE;
+        }
+
+        if ($r->effectiveFrom > $today) {
+            $out[] = GuidanceFreshness::FUTURE;
+        }
+
+        return $out;
+    }
+
+    /** Whether a higher version of the same id takes over on a day that this one covers. */
+    private function superseded(GuidanceRecord $r, string $day): bool
+    {
+        foreach ($this->all() as $other) {
+            if ($other->id === $r->id && $other->version > $r->version && $r->covers($day) && $other->covers($day)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** A version by the ref a decision kept, also one that no longer applies. Null when no installed package has it. */
@@ -155,24 +213,28 @@ final class GuidanceLibrary
 
     /**
      * @param list<GuidanceRecord> $found
+     * @param array<string, list<GuidanceFreshness>> $freshness
      * @return list<GuidanceGap>
      */
-    private static function gaps(array $found, bool $otherDays): array
+    private static function gaps(array $found, bool $otherDays, array $freshness): array
     {
         if ($found === []) {
             return [$otherDays ? GuidanceGap::NOT_EFFECTIVE : GuidanceGap::NOT_COVERED];
         }
 
-        $today = Carbon::now()->format('Y-m-d');
         $gaps = count($found) > 1 ? [GuidanceGap::OVERLAPPING] : [];
+        // Against today, whatever day was asked about: it is the reading of the sources that grows old.
+        $has = static fn (GuidanceFreshness $f) => array_filter($freshness, static fn (array $of) => in_array($f, $of, true)) !== [];
 
         foreach ([
-            [GuidanceGap::SOURCE_UNVERIFIED, static fn (GuidanceRecord $r) => $r->sourcesCheckedOn() === null],
-            [GuidanceGap::UNREVIEWED, static fn (GuidanceRecord $r) => $r->reviewer === ''],
-            // Against today, whatever day was asked about: it is the reading of the sources that grows old.
-            [GuidanceGap::REVIEW_OVERDUE, static fn (GuidanceRecord $r) => $r->reviewBy < $today],
-        ] as [$gap, $is]) {
-            if (array_filter($found, $is) !== []) {
+            [GuidanceGap::SOURCE_UNVERIFIED, $has(GuidanceFreshness::UNVERIFIED)],
+            [GuidanceGap::UNREVIEWED, array_filter($found, static fn (GuidanceRecord $r) => $r->reviewer === '') !== []],
+            [GuidanceGap::REVIEW_OVERDUE, $has(GuidanceFreshness::REVIEW_OVERDUE)],
+            [GuidanceGap::FUTURE_TEXT, $has(GuidanceFreshness::FUTURE)],
+            [GuidanceGap::SUPERSEDED, $has(GuidanceFreshness::SUPERSEDED)],
+            [GuidanceGap::WITHDRAWN, $has(GuidanceFreshness::WITHDRAWN)],
+        ] as [$gap, $applies]) {
+            if ($applies) {
                 $gaps[] = $gap;
             }
         }

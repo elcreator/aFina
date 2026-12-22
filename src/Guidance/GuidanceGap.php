@@ -21,4 +21,10 @@ enum GuidanceGap: string
     case UNREVIEWED = 'unreviewed';
     /** The sources should have been read again by now. That does not prove that the law changed. */
     case REVIEW_OVERDUE = 'review_overdue';
+    /** The text starts after today and may change before it applies. */
+    case FUTURE_TEXT = 'future_text';
+    /** A later version of the same id covers days of this one. */
+    case SUPERSEDED = 'superseded';
+    /** The package withdrew the text. */
+    case WITHDRAWN = 'withdrawn';
 }

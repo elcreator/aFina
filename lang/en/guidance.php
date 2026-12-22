@@ -53,6 +53,13 @@ return [
     'gap_source_unverified' => 'At least one source was not compared with the official text. Ask your accountant before you rely on it.',
     'gap_unreviewed' => 'No accountant or tax adviser has reviewed this text. Show it to yours before you rely on it.',
     'gap_review_overdue' => 'The sources should have been read again by now. The law may or may not have changed. Ask your accountant.',
+    'gap_future_text' => 'This text is for days that have not begun. It may change before it applies. Ask your accountant.',
+    'gap_superseded' => 'A newer version of this text covers the same days and replaces it. This one is kept for the decisions that used it.',
+    'gap_withdrawn' => 'The package withdrew this text. It is kept for the decisions that used it. Ask your accountant.',
+    'gap_withdrawn_on' => 'Withdrawn on :day: :reason',
+    'stale_note' => 'No example or suggestion is drawn from this text. It changes no setting. Take the question below to your accountant or tax lawyer.',
+    'authority' => 'published by :name',
+    'authority_unknown' => 'publisher not stated',
 
     'examples_question' => 'How do tax, invoice dates, refunds and provider fees work out? Worked examples',
     'examples_why' => 'Four made-up cases to compare with your own. They change nothing and fill in no setting.',

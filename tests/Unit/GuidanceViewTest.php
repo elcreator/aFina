@@ -11,13 +11,16 @@ use Elcreator\aFina\Connections\ConnectorConnectionSource;
 use Elcreator\aFina\Connectors\ConnectorInterface;
 use Elcreator\aFina\Connectors\ConnectorManifest;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Console\GuidanceReportCommand;
 use Elcreator\aFina\Guidance\GuidanceLibrary;
 use Elcreator\aFina\Guidance\GuidanceRecord;
 use Elcreator\aFina\Guidance\GuidanceStatement;
 use Elcreator\aFina\Guidance\GuidanceTopic;
 use Elcreator\aFina\Guidance\GuidanceView;
 use Elcreator\aFina\Guidance\KernelGuidance;
+use Elcreator\aFina\Guidance\LinkProbe;
 use Elcreator\aFina\Guidance\SettingHelps;
+use Elcreator\aFina\Guidance\StreamLinkProbe;
 use Elcreator\aFina\Support\WordingCheck;
 use Illuminate\Support\Facades\DB;
 
@@ -166,4 +169,72 @@ it('shows guidance beside a setting that names its topic and changes nothing', f
         ->and(substr($html, $next))->not->toContain('Rules by country and registration')
         ->and($html)->toMatch('~<option value="paid"\s+selected\s*>~')
         ->and(DB::table('afina_connections')->get()->toJson())->toBe($before);
+});
+
+it('names the authority beside each source and shows no example from a text that is overdue', function () {
+    $current = ($this->page)();
+    $today = ($this->view)('invoice/sale')['contexts'][1]['cases'][0];
+    Carbon::setTestNow('2028-06-01 10:00:00');
+    $overdue = ($this->page)();
+    $case = ($this->view)('invoice/sale')['contexts'][1]['cases'][0];
+
+    expect($current)->toContain('published by Slov-Lex, legal portal of the Ministry of Justice of the Slovak Republic')
+        ->toContain('published by e-Sbírka, legal portal of the Ministry of the Interior of the Czech Republic')
+        ->toContain('<strong>Made-up example:</strong>')
+        // The text of today is fine; the one for days to come is not shown with an example.
+        ->and($today['records'][0]['stale'])->toBeFalse()->and($today['others'][0]['stale'])->toBeTrue()
+        ->and($overdue)->toContain('The sources should have been read again by now. The law may or may not have changed.')
+        ->toContain('No example or suggestion is drawn from this text. It changes no setting. Take the question below to your accountant or tax lawyer.')
+        ->toContain('Ask your accountant:')->and(array_column($case['records'][0]['statements'], 'kind'))->not->toContain('example')->and($overdue)
+        ->and(WordingCheck::text($overdue, WordingCheck::HTML))->toBe([])
+        // The case says it already, so the version does not repeat it.
+        ->and($case['records'][0]['stale'])->toBeTrue()->and($case['records'][0]['warnings'])->toBe([])->and($case['gaps'])->toHaveCount(2);
+});
+
+it('shows why a withdrawn text was withdrawn and a source without an authority as such', function () {
+    ($this->other)('Rule (§ 1).', ['authority' => '']);
+    $this->app->make(GuidanceLibrary::class)->register('gone', static fn () => [
+        new GuidanceRecord('gone.hu_vat_payer.invoice', 1, GuidanceTopic::parse('invoice/sale'), 'HU', 'vat_payer', 'Invoices', 'Which day counts?', [
+            GuidanceStatement::law(new StatutoryRequirement('LB-XX-2', Area::INVOICE, 'HU', 'x', 'Act § 2', 'text in force on 2026-01-01', 'https://law.example/2', '2026-12-01'), 'Rule (§ 2).'),
+        ], ['Advances.'], '2026-01-01', '2027-06-30', withdrawnOn: '2026-12-01', withdrawnReason: 'The act was repealed.'),
+    ]);
+    ($this->state)(['jurisdiction' => 'HU', 'registration' => 'vat_payer']);
+    $html = ($this->page)();
+
+    expect($html)->toContain('Withdrawn on 2026-12-01: The act was repealed.')->toContain('publisher not stated')
+        ->toContain('The package withdrew this text.');
+});
+
+it('changes no setting and writes nothing while it shows, judges and reports outdated guidance', function () {
+    ($this->other)('Rule (§ 1).');
+    $this->app->make(GuidanceLibrary::class)->register('gone', static fn () => [
+        new GuidanceRecord('gone.hu_vat_payer.invoice', 1, GuidanceTopic::parse('invoice/sale'), 'HU', 'vat_payer', 'Invoices', 'Which day counts?', [
+            GuidanceStatement::law(new StatutoryRequirement('LB-XX-2', Area::INVOICE, 'HU', 'x', 'Act § 2', 'text in force on 2026-01-01', 'https://law.example/2', '2026-12-01'), 'Rule (§ 2).'),
+        ], ['Advances.'], '2026-01-01', '2026-06-30', withdrawnOn: '2026-12-01', withdrawnReason: 'The act was repealed.'),
+    ]);
+    ($this->state)(['jurisdiction' => 'HU', 'registration' => 'vat_payer'], ['jurisdiction' => 'SK', 'registration' => 'vat_payer']);
+    Carbon::setTestNow('2028-06-01 10:00:00');
+    $config = $this->app->make('config')->get('cms.settings.aFina');
+    $statements = [];
+    DB::listen(static function ($query) use (&$statements) {
+        $statements[] = $query->sql;
+    });
+
+    $html = ($this->page)();
+    $command = new GuidanceReportCommand();
+    $input = new Symfony\Component\Console\Input\ArrayInput(['--json' => true, '--strict' => true], $command->getDefinition());
+    $output = new Symfony\Component\Console\Output\BufferedOutput();
+    $command->setInput($input);
+    $command->setOutput(new Illuminate\Console\OutputStyle($input, $output));
+    // As the console runs it: the container supplies the library, the translator and the probe.
+    $command->setLaravel($this->app);
+    $this->app->bind(LinkProbe::class, StreamLinkProbe::class);
+    $code = $this->app->call([$command, 'handle']);
+    $report = json_decode(trim($output->fetch()), true);
+
+    expect($html)->toContain('Withdrawn on 2026-12-01: The act was repealed.')
+        ->and($code)->toBe(1)->and(array_column($report['findings'], 'kind'))->toContain('review_overdue')->toContain('withdrawn')
+        ->and($report['links'][0]['status'])->toBe('unchecked')
+        ->and($this->app->make('config')->get('cms.settings.aFina'))->toBe($config)
+        ->and(array_filter($statements, static fn (string $sql) => !str_starts_with(strtolower(ltrim($sql)), 'select')))->toBe([]);
 });

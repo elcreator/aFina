@@ -121,6 +121,7 @@ class aFinaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectorRegistry::class);
         $this->app->singleton(Manager\PackageTabs::class);
         $this->app->singleton(Guidance\SettingHelps::class);
+        $this->app->bind(Guidance\LinkProbe::class, Guidance\StreamLinkProbe::class);
         $this->app->singleton(Guidance\GuidanceLibrary::class, static function () {
             $library = new Guidance\GuidanceLibrary();
             $library->register(Guidance\KernelGuidance::PACKAGE, Guidance\KernelGuidance::records(...));
@@ -500,7 +501,7 @@ class aFinaServiceProvider extends ServiceProvider
             DeliveriesCommand::class, ...ConnectionCommand::COMMANDS, ConnectionsSyncCommand::class, DocumentDeadlinesCommand::class,
             DocumentIssuersCommand::class, DocumentIssuerCommand::class, Console\OrderAddressRuleCommand::class, Console\ServicePeriodsExportCommand::class,
             Console\SetupCheckCommand::class, Console\ReviewsDigestCommand::class, Console\WebhookBodiesPurgeCommand::class, Console\SecretCreateCommand::class,
-            Console\SettingsActivateCommand::class]);
+            Console\SettingsActivateCommand::class, Console\GuidanceReportCommand::class]);
         Schedules::everyMinute($this->app, 'afina:jobs:drain');
         Schedules::everyMinute($this->app, 'afina:settings:activate');
         Schedules::every($this->app, 'afina:documents:deadlines',

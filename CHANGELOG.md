@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added: [guidance can be outdated](docs/guidance.md#outdated-guidance). `GuidanceLibrary::freshness()` derives from packaged data and the
+  day whether a version is withdrawn, superseded, unverified, overdue for review or not yet in force (a missed review day
+  does not prove a change in law). The manager shows the warning, the issuing authority, the official link, the jurisdiction
+  and the day the sources were read beside each text, hides its made-up example and offers the accountant's question;
+  `GuidanceAnswer::suggestions()` is empty then. `afina:guidance:report` lists overdue, unverified, withdrawn and incomplete
+  guidance and translations that lag the source revision for maintainers, offline; addresses are asked only with `--links`
+  and never change the state of a text. Optional for packages: `StatutoryRequirement` takes a last `authority`, `GuidanceRecord`
+  a last `withdrawnOn` and `withdrawnReason`; a version or an answer lists the new keys only where there is something to say, but the shipped versions now
+  carry the `authority` of their sources in `toArray()`. The fingerprint of a released version does not change. New language keys in `lang/en/guidance.php`.
 - Added: the Setup tab and the new agent tool `afina.setup.list` keep technical checks and professional review apart.
   A check now says what it rests on (`SetupResult::$basis`: this site's data, a test service as a simulation, or the live
   service), beside when it ran, when a service last confirmed it and whether it is out of date. Professional review is a

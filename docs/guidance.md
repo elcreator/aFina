@@ -38,8 +38,34 @@ that counts is that of the event the text names, such as the supply or the retur
 | `source_unverified` | A source was never compared with the official text. |
 | `unreviewed` | No accountant or tax adviser has reviewed the text. |
 | `review_overdue` | The sources should have been read again by now. The law may or may not have changed. |
+| `future_text` | The text starts after today. It may change before it applies. |
+| `superseded` | A later version of the same id takes over on a day this one covers. |
+| `withdrawn` | The package withdrew the text, with a day and a reason. |
 
 Each is explained beside the text and points to the accountant.
+
+## Outdated guidance
+
+Whether a version can be relied on today is derived from what the package ships and the day of the clock, never from
+an online lookup. `GuidanceLibrary::freshness()` lists what speaks against it:
+
+| State | When |
+| --- | --- |
+| `withdrawn` | `withdrawnOn` is today or earlier. The version stays for the decisions that used it. |
+| `superseded` | A higher version of the same id covers the day too. On a day before it takes over, the older version is as it was. |
+| `unverified` | A source has no day of the check. |
+| `review_overdue` | `reviewBy` is before today and the version has not ended. A missed day shows that nobody has read the sources again, not that the law changed. A version that ended before today is read for past events only and is not asked to be read again. |
+| `future` | The version starts after today. |
+
+Beside a text that has any of them the manager shows the warning, the reason of a withdrawal, the question for the
+accountant or tax lawyer, and no made-up example. For every source it shows the issuing authority (`authority` of the
+source, such as the legal portal that publishes the act), the official link, the jurisdiction, the version read and
+the day it was read. `GuidanceAnswer::suggestions()` is empty and `questions()` has the questions while anything speaks
+against relying on the text, so no package should build a suggestion from it. Nothing here changes a setting or an issued
+record, and the earlier versions stay available through `GuidanceLibrary::version()` with the sources they had.
+
+Whether a link answers is another matter. An address that does not answer says nothing about the text, and a page that
+loads proves nothing about its content: only reading the source (below) verifies it.
 
 ## What aFina ships
 
@@ -133,7 +159,41 @@ Do this by the day in `reviewBy`, and whenever an act is amended:
    reviewer.
 6. Run the check below and add the fingerprint of the new version.
 
+**Withdraw** a text that must no longer be relied on, such as one for a repealed provision with no replacement, by adding
+`withdrawnOn` and `withdrawnReason` to that version. Neither changes its fingerprint; `GuidanceCheck` asks for an English text of the reason. Naming the `authority` of a source
+does not either. **Replace** a text by the next version of the id (steps 3 and 4), which supersedes it for its days.
+
 Never remove a released version. A decision refers to it.
+
+## The maintainers' report
+
+```
+php artisan afina:guidance:report [--on=2026-12-19] [--locale=sk] [--links] [--json] [--strict]
+```
+
+The report reads packaged data only, so it works offline and gives the same result for the same day and the same
+installation. `--on` fixes the day. It lists:
+
+| Finding | Meaning |
+| --- | --- |
+| `review_overdue`, `unverified`, `withdrawn`, `superseded`, `future` | The states above. A withdrawn one is only listed as withdrawn. |
+| `source_incomplete` | A source has no address, provision or authority. |
+| `translation_missing` | A language has fewer of the texts of a version than English. |
+| `translation_lagging` | All texts exist, but the translation was made from an older revision, or no revision is recorded. |
+| `link_broken` | Only with `--links`: an official address did not answer. It is listed in its own section and never changes the state of a text. |
+| `unreadable` | The guidance of a package was refused. |
+
+`--strict` fails while a finding needs action (not `superseded`, `future` and `withdrawn`). In a package's tests,
+`GuidanceReport::build()` takes the released fingerprints and the package root as well, and adds `changed` (a released
+version was edited or is gone) and `legal_basis` (a source differs from `docs/legal-basis.md`), as `GuidanceCheck` finds them.
+
+A translation records the revision it was made from beside its texts, in the same language file as the title of the
+version: `'_revisions' => ['afina.sk_vat_payer.invoice_date@1' => '0123456789abcdef']`, with the value of
+`GuidanceCheck::fingerprint($record, $english)` at the time. The report calls a translation lagging when the value differs
+from today's. A version with a plain-text title, which has no language file, keeps its revisions in `aFina::guidance_revisions` (a title
+like `group.key` without a namespace, in `group`). That shared file is a fallback for titles that exist already: give
+translated guidance of a package a namespaced title (`package::file.key`), so the package ships its revisions with its
+translations and its own updates or vendor overrides do not touch another package's records.
 
 In your test suite, `GuidanceCheck` finds texts without English wording, sources that differ from
 `docs/legal-basis.md`, and released versions that were changed or removed. It opens no address:

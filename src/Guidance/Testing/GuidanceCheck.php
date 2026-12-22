@@ -28,10 +28,14 @@ final class GuidanceCheck
         foreach ($records as $r) {
             $byRef[$r->ref()] = $r;
 
-            foreach (self::texts($r) as $text) {
+            foreach ($r->texts() as $text) {
                 if ($english($text) === '') {
                     $out[] = "{$r->ref()}: no English text {$text}";
                 }
+            }
+
+            if ($r->withdrawnReason !== '' && $english($r->withdrawnReason) === '') {
+                $out[] = "{$r->ref()}: no English text {$r->withdrawnReason}";
             }
 
             foreach ($r->statements as $s) {
@@ -53,8 +57,8 @@ final class GuidanceCheck
     }
 
     /**
-     * Changes with the case, the days, the sources and the English texts of a version, but not with its review: that
-     * may come later.
+     * Changes with the case, the days, the sources and the English texts of a version, but not with its review, its
+     * withdrawal or the name of the authority that publishes a source: those may come later.
      *
      * @param \Closure(string): string $english as for problems()
      */
@@ -62,15 +66,10 @@ final class GuidanceCheck
     {
         // Which text is the law, an example or the software, and which source belongs to which.
         $statements = array_map(static fn (GuidanceStatement $s) => [$s->kind->value, $s->source?->id], $r->statements);
-        $data = array_diff_key($r->toArray(), array_flip(['review_by', 'reviewer', 'reviewed_on']));
+        $data = array_diff_key($r->toArray(), array_flip(['review_by', 'reviewer', 'reviewed_on', 'withdrawn_on', 'withdrawn_reason']));
+        $data['sources'] = array_map(static fn (array $source) => array_diff_key($source, ['authority' => 0]), $data['sources']);
 
-        return substr(hash('sha256', (string) json_encode([$data, array_map($english, self::texts($r)), $statements], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), 0, 16);
-    }
-
-    /** @return list<string> */
-    private static function texts(GuidanceRecord $r): array
-    {
-        return [$r->title, $r->question, ...$r->limits, ...array_map(static fn ($s) => $s->text, $r->statements)];
+        return substr(hash('sha256', (string) json_encode([$data, array_map($english, $r->texts()), $statements], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), 0, 16);
     }
 
     /**

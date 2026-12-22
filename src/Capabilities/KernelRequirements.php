@@ -16,6 +16,8 @@ final class KernelRequirements
     private const SK_2030 = ['text in force on 2030-07-01, as published on 2026-12-19', 'https://static.slov-lex.sk/static/SK/ZZ/2004/222/20300701.print.html'];
     private const CZ = ['text in force on 2026-01-01; the text from 2027-01-01 reads the same', 'https://e-sbirka.gov.cz/sb/2004/235/2026-01-01'];
     private const READ = '2026-12-19';
+    private const SK_AUTHORITY = 'Slov-Lex, legal portal of the Ministry of Justice of the Slovak Republic';
+    private const CZ_AUTHORITY = 'e-Sbírka, legal portal of the Ministry of the Interior of the Czech Republic';
 
     /** @return list<StatutoryRequirement> */
     public static function all(): array
@@ -32,7 +34,7 @@ final class KernelRequirements
     {
         return new StatutoryRequirement('LB-SK-VAT-76', CapabilityArea::RETENTION, 'SK',
             'A VAT payer keeps copies of issued invoices for ten years following the year they relate to.',
-            '222/2004 Z. z. § 76 ods. 1 písm. a)', self::SK_2026[0], self::SK_2026[1], self::READ, entity: 'vat_payer', language: 'sk');
+            '222/2004 Z. z. § 76 ods. 1 písm. a)', self::SK_2026[0], self::SK_2026[1], self::READ, entity: 'vat_payer', language: 'sk', authority: self::SK_AUTHORITY);
     }
 
     public static function slovakInvoiceDuty(): StatutoryRequirement
@@ -87,7 +89,7 @@ final class KernelRequirements
     {
         return new StatutoryRequirement('LB-CZ-VAT-35', CapabilityArea::RETENTION, 'CZ',
             'Tax documents are kept for 10 years from the end of the tax period in which the supply took place.',
-            '235/2004 Sb. § 35 odst. 2', self::CZ[0], self::CZ[1], self::READ, language: 'cs');
+            '235/2004 Sb. § 35 odst. 2', self::CZ[0], self::CZ[1], self::READ, language: 'cs', authority: self::CZ_AUTHORITY);
     }
 
     public static function czechDocumentDuty(): StatutoryRequirement
@@ -119,13 +121,13 @@ final class KernelRequirements
     private static function slovak(string $id, CapabilityArea $area, string $summary, string $section, array $text, string $from, ?string $until = null): StatutoryRequirement
     {
         return new StatutoryRequirement($id, $area, 'SK', $summary, "222/2004 Z. z. {$section}", $text[0], $text[1], self::READ,
-            self::transaction($area), 'vat_payer', $from, $until, 'sk');
+            self::transaction($area), 'vat_payer', $from, $until, 'sk', self::SK_AUTHORITY);
     }
 
     private static function czech(string $id, CapabilityArea $area, string $summary, string $section): StatutoryRequirement
     {
         return new StatutoryRequirement($id, $area, 'CZ', $summary, "235/2004 Sb. {$section}", self::CZ[0], self::CZ[1], self::READ,
-            self::transaction($area), 'vat_payer', '2026-01-01', null, 'cs');
+            self::transaction($area), 'vat_payer', '2026-01-01', null, 'cs', self::CZ_AUTHORITY);
     }
 
     /** An invoice entry is about the supply: a payment before it has provisions of its own, which are not listed here. */
