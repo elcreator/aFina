@@ -476,8 +476,38 @@ is missing.
 `References\ExternalReferenceRepository` remembers which remote object belongs to which local one (this shop customer is
 that ERP thirdparty). `find(ReferenceQuery)` looks up the binding, `attach(ReferenceBinding)` stores it (idempotent for
 the same remote id; a different remote id on an existing binding is a conflict), and `reverse(ExternalIdentity)` finds
-the local side of a remote id; `reverseMany()` and `existsForConnection()` are in
+the local side of a remote id; `reverseMany()`, `page()` and `existsForConnection()` are in
 [Reading kernel state](analytics-edge.md#reading-kernel-state). An erased data subject cannot be linked again.
+
+When the service takes the link away (an invoice unlinked from its order in the ERP), call
+`detach(ReferenceQuery, $reasonCode)` with a short code of at most 64 characters, such as `unlinked_in_service`. The
+binding ends, but its row is kept with the time and the code (`ExternalReference::$detachedAt`, `$detachReason`), so
+`history(ReferenceQuery)` and subject exports still show it; `find()`, `reverse()`, `reverseMany()`, `page()` and
+the [money ledger](../external-money.md#bindings) no longer use it. A repeat answers the stored row unchanged, an
+unknown binding answers null. Attaching the binding to the same remote id again revives that row; attaching it to
+another remote id is a new row, while a live binding still never changes its remote id. Call `detach()` on its own or
+in a short transaction that takes no order's money lock afterwards: the money ledger holds that lock while it reads the
+binding, so the other order could deadlock. `existsForConnection()` counts
+detached rows too: they are kept for good. Writing `link: unlinked` into the metadata instead changes nothing for the
+kernel.
+
+`page($provider, $entityType, $connectionId, $environment, $afterId, $limit)` lists the live references of one scope,
+any source, local type and role, ordered by id, at most 500 a page. Pass the last id of a page as `$afterId` for the
+next one, until a page comes back empty:
+
+```php
+$after = '';
+
+do {
+    $page = $references->page('dolibarr', 'invoice', $connection->id(), $connection->environment(), $after);
+
+    foreach ($page as $reference) {
+        // $reference->local->localId, $reference->externalId
+    }
+
+    $after = $page === [] ? $after : end($page)->id;
+} while ($page !== []);
+```
 
 
 ## Recording legal documents

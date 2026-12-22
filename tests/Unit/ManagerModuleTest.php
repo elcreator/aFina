@@ -496,6 +496,13 @@ it('lists what services hold for an order with a payment, never the binding meta
     ]])->and(json_encode(afinaMcpOps()->payments([])))->not->toContain(AFINA_MCP_MARKER);
 });
 
+it('leaves a detached binding out of what services hold for an order', function () {
+    (new Elcreator\aFina\References\ExternalReferenceRepository())->detach(new Elcreator\aFina\References\ReferenceQuery(
+        'dolibarr', 'order', 'order', '813', $this->connection->id(), 'live', 'scommerce'), 'unlinked');
+
+    expect(afinaMcpOps()->payments(['order' => '813'])['payments'][0]['references'])->toBe([]);
+});
+
 it('shows a failed payment with its reason to the agent tools and on the payments tab', function () {
     afinaMcpAs(7, [Permissions::VIEW]);
     $refused = afinaMcpPayment($this->connection, '815');

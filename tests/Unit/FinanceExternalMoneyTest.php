@@ -700,3 +700,155 @@ it('links the one of two equal recorded payments that has the reference, the oth
         ->and($new->code)->toBe(ExternalMoneyLedger::PARTIAL)
         ->and(DB::table('afina_payments')->count())->toBe(2);
 });
+
+/** The binding of order $order to the service's invoice $invoice, as a package detaches it. */
+function afinaExtRefOf(string $order): ReferenceQuery
+{
+    return new ReferenceQuery('zoho', 'invoice', 'order', $order, AFINA_EXT_CONNECTION, 'test', 'scommerce');
+}
+
+/** A payment on invoice $invoice for order $order that binds nothing by itself, unlike afinaExtMovement(). */
+function afinaExtOnInvoice(string $remoteId, int $amount, string $order = 'A', string $invoice = '7'): ExternalMovement
+{
+    return new ExternalMovement('zoho', AFINA_EXT_CONNECTION, 'test', 'org-1', ExternalMovement::PAYMENT, $remoteId, new Money($amount, 'EUR'),
+        [new AdoptionTarget(new OrderIdentity('test', 'scommerce', $order), 'org-1', 'EUR', 10000,
+            new ExternalIdentity('zoho', 'invoice', $invoice, AFINA_EXT_CONNECTION, 'test'), 'INV-' . $invoice)]);
+}
+
+it('adopts only for a live binding: a detach sends new money to review and keeps what was adopted, a re-attach binds again', function () {
+    $references = app(ExternalReferenceRepository::class);
+    $references->attach(new ReferenceBinding(afinaExtRefOf('A'), '7'));
+    $first = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+
+    $references->detach(afinaExtRefOf('A'), 'unlinked');
+    $second = afinaExtLedger()->observe(afinaExtOnInvoice('pay-2', 4000));
+    $repeat = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+
+    $relinked = $references->attach(new ReferenceBinding(afinaExtRefOf('A'), '7'));
+
+    expect($first->status)->toBe(AdoptionResult::ADOPTED)
+        ->and($second->status)->toBe(AdoptionResult::REVIEW)
+        ->and($second->code)->toBe(ExternalMoneyLedger::UNMATCHED)
+        ->and($repeat->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and($repeat->paymentId)->toBe($first->paymentId)
+        ->and(afinaExtPosition('A')->cashMinor)->toBe(10000)
+        ->and($relinked->isLive())->toBeTrue()
+        ->and(DB::table('afina_external_refs')->where('local_id', 'A')->count())->toBe(1)
+        // Bound again, the held payment is checked against what the order owes on its next report: nothing any more.
+        ->and(afinaExtLedger()->observe(afinaExtOnInvoice('pay-2', 4000))->code)->toBe(ExternalMoneyLedger::EXCESS);
+});
+
+it('classifies a review that lost its only binding again on its next report', function () {
+    $references = app(ExternalReferenceRepository::class);
+    $references->attach(new ReferenceBinding(afinaExtRefOf('A'), '7'));
+    $held = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 4000));
+    $shown = afinaExtReview($held->movementId)->id;
+
+    $references->detach(afinaExtRefOf('A'), 'unlinked');
+    $again = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 4000));
+
+    expect($held->code)->toBe(ExternalMoneyLedger::PARTIAL)
+        ->and($again->code)->toBe(ExternalMoneyLedger::UNMATCHED)
+        ->and(afinaExtReview($held->movementId)->id)->not->toBe($shown)
+        ->and(json_decode((string) DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', 'pay-1')->value('candidates'), true)[0]['bound'])->toBeFalse()
+        ->and(afinaExtCounts()['payments'])->toBe(0);
+});
+
+it('keeps a payment adopted when the detach lands right after the binding was read', function () {
+    $references = app(ExternalReferenceRepository::class);
+    $references->attach(new ReferenceBinding(afinaExtRefOf('A'), '7'));
+    $detached = null;
+    $fired = false;
+    DB::connection()->listen(function ($query) use (&$detached, &$fired, $references) {
+        if (!$fired && str_contains($query->sql, 'afina_external_refs') && str_starts_with(strtolower(ltrim($query->sql)), 'select')) {
+            $fired = true;
+            $detached = $references->detach(afinaExtRefOf('A'), 'unlinked');
+        }
+    });
+
+    $adopted = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+
+    expect($detached?->isLive())->toBeFalse()
+        ->and($adopted->status)->toBe(AdoptionResult::ADOPTED)
+        ->and(afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000))->status)->toBe(AdoptionResult::UNCHANGED)
+        ->and(afinaExtLedger()->observe(afinaExtOnInvoice('pay-2', 500))->code)->toBe(ExternalMoneyLedger::UNMATCHED);
+});
+
+/** Runs $test with a second session `peer` on the same database, set up like beforeEach. */
+function afinaExtRace(object $case, callable $test): void
+{
+    $file = tempnam(sys_get_temp_dir(), 'afina-ext');
+    $case->app = afinaFinanceBoot($file);
+    $case->app->instance('app', $case->app);
+    $case->app->singleton(ReviewSources::class);
+    $case->app->singleton(ExternalMoneyLedger::class);
+    $case->app->make(ReviewSources::class)->add(new ExternalMoneyReviews($case->app->make(ExternalMoneyLedger::class)));
+    $case->app->make(ProviderRegistry::class)->registerInternalSource('zoho');
+    $peer = DB::connection('peer');
+
+    try {
+        app(ExternalReferenceRepository::class)->attach(new ReferenceBinding(afinaExtRefOf('A'), '7'));
+        $test($peer);
+    } finally {
+        while (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+        while ($peer->transactionLevel() > 0) {
+            $peer->rollBack();
+        }
+        DB::disconnect('peer');
+        DB::disconnect();
+        @unlink($file);
+    }
+}
+
+/** Whether $call gave up waiting for a lock another session holds. */
+function afinaExtWaits(callable $call): bool
+{
+    try {
+        $call();
+    } catch (PDOException $e) {
+        return afinaIsLockTimeout($e) ?: throw $e;
+    }
+
+    return false;
+}
+
+/** The detach a package's other worker runs, on the session $db. */
+function afinaExtDetachOn(Illuminate\Database\Connection $db): int
+{
+    $id = (string) $db->table('afina_external_refs')->where('local_id', 'A')->value('id');
+
+    return $db->table('afina_external_refs')->where('id', $id)->where('detached_key', '')
+        ->update(['detached_key' => $id, 'detached_at' => '2026-12-06 10:00:00.000', 'detach_reason' => 'unlinked']);
+}
+
+it('makes an observe wait for a detach in flight, then sends the money to review', function () {
+    afinaExtRace($this, function (Illuminate\Database\Connection $peer) {
+        $peer->beginTransaction();
+        afinaExtDetachOn($peer);
+        $waited = afinaExtWaits(fn () => afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000)));
+        $peer->commit();
+        $after = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+
+        expect($waited)->toBeTrue()
+            ->and($after->code)->toBe(ExternalMoneyLedger::UNMATCHED)
+            ->and(afinaExtCounts()['payments'])->toBe(0);
+    });
+});
+
+it('makes a detach wait for an observe in flight, and the adopted payment stays', function () {
+    afinaExtRace($this, function (Illuminate\Database\Connection $peer) {
+        DB::beginTransaction();
+        $adopted = afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000));
+        $waited = afinaExtWaits(fn () => afinaExtDetachOn($peer));
+        DB::commit();
+        $detached = afinaExtDetachOn($peer);
+
+        expect($adopted->status)->toBe(AdoptionResult::ADOPTED)
+            ->and($waited)->toBeTrue()
+            ->and($detached)->toBe(1)
+            ->and(afinaExtLedger()->observe(afinaExtOnInvoice('pay-1', 10000))->status)->toBe(AdoptionResult::UNCHANGED)
+            ->and(app(ExternalReferenceRepository::class)->find(afinaExtRefOf('A')))->toBeNull();
+    });
+});

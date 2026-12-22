@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Added: [detached external references](docs/integration/accounting-erp.md#external-references).
+  `ExternalReferenceRepository::detach(ReferenceQuery, $reasonCode)` ends a binding and keeps its row with the time and
+  the reason; `find()`, `reverse()`, `reverseMany()` and the money ledger use live bindings only, `history()` returns
+  every row of a binding, and subject export and erasure cover detached rows. Attaching the same remote id again
+  revives the row; another remote id after a detach is a new row. `page()` lists the live references of one scope by
+  id, at most 500 a page, so packages need not walk id ranges with `reverseMany()`. `ExternalReference` has
+  `detachedAt`, `detachReason` and `isLive()`; `reverse()` takes an optional shared lock, which the
+  [money ledger](docs/external-money.md#bindings) uses so a detach waits for an adoption in flight. A migration adds
+  `detached_key`, `detached_at` and `detach_reason` to `afina_external_refs` (existing rows stay live) and widens the
+  unique index of a binding by `detached_key`. The payments list in the manager shows live bindings only. A detach applies only to the live version it read
+  (a detach and revive by another worker in between leaves the new binding alone), and a revival runs in a savepoint
+  so a unique violation cannot abort an enclosing PostgreSQL transaction. An attach re-reads the binding when another
+  worker detaches, revives or changes it in between (it never adds a second row for a revived remote id, also when that row only appears between the read and the insert), and gives up
+  with a `ReferenceException` after five lost races.
 - Added: [undoing an accepted answer](docs/setup-checks.md#asking-an-accountant). `Questionnaires::undoPreview()` and
   `undo()` take back the setting change an acceptance made: a value in force is reverted (`reverts`), a planned one is
   cancelled, and a later edit of the setting blocks the undo (`edited_later`) and is kept. The answer becomes `undone`,
