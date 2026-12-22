@@ -689,6 +689,12 @@ final class Operations
         return new QuestionnaireAdmin($this->app, $this->access, $this->gate);
     }
 
+    /** Acknowledgments, owner decisions and the evidence behind approvals, with this manager, channel and gate. */
+    public function evidenceAdmin(): EvidenceAdmin
+    {
+        return new EvidenceAdmin($this->app, $this->access, $this->gate);
+    }
+
     /** Approved settings profiles, with this manager, channel and gate. */
     public function profileAdmin(): ProfileAdmin
     {
