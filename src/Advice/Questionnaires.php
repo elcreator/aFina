@@ -582,11 +582,7 @@ final class Questionnaires
             }
         }
 
-        $status = null;
-
-        foreach ($this->answers((string) $row->public_id) as $a) {
-            $status = $a['id'] === $answerId ? $a['status'] : $status;
-        }
+        $status = $this->statusOf($row, $answerId);
 
         if ($status === self::OUTDATED) {
             if (!$this->hasEvent($answerId, 'outdated')) {
@@ -597,11 +593,32 @@ final class Questionnaires
             throw new QuestionnaireException(QuestionnaireException::OUTDATED, 'The setting or the question changed since it was answered: the answer no longer fits.');
         }
 
+        self::awaitingReview($status);
+
+        return [$row, $answer, $claim, null];
+    }
+
+    private function statusOf(object $row, int $answerId): ?string
+    {
+        $status = null;
+
+        foreach ($this->answers((string) $row->public_id) as $a) {
+            $status = $a['id'] === $answerId ? $a['status'] : $status;
+        }
+
+        return $status;
+    }
+
+    /** @throws QuestionnaireException unless the answer still waits for review */
+    private static function awaitingReview(?string $status): void
+    {
+        if ($status === self::OUTDATED) {
+            throw new QuestionnaireException(QuestionnaireException::OUTDATED, 'The setting or the question changed since it was answered: the answer no longer fits.');
+        }
+
         if ($status !== self::SUBMITTED) {
             throw new QuestionnaireException(QuestionnaireException::INVALID, $status === self::SUPERSEDED ? 'A newer answer to this question replaces this one.' : 'This answer was reviewed already.');
         }
-
-        return [$row, $answer, $claim, null];
     }
 
     /**
@@ -658,6 +675,9 @@ final class Questionnaires
         if ($pending !== null && $pending->id != $held?->id) {
             throw new QuestionnaireException(QuestionnaireException::INVALID, 'Somebody is accepting this answer now: read it again in a few minutes.');
         }
+
+        // An edit or a newer answer that landed since the answer was checked wins.
+        self::awaitingReview($this->statusOf($current, $answerId));
 
         return $current;
     }

@@ -398,6 +398,31 @@ it('keeps other reviews out while an acceptance changes the setting', function (
         ->and(array_values(array_intersect(array_column($this->app->make(Questionnaires::class)->events($id), 'event'), ['accepted', 'applied', 'rejected'])))->toBe(['applied']);
 });
 
+it('refuses to accept an answer replaced or outdated after it was checked and before the review is written', function (string $how) {
+    $id = ($this->shared)();
+    $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
+    $token = ($this->owner)()->previewAnswer(['answer' => $done['answer']])['preview']['token'];
+    $history = DB::table('afina_setting_changes')->count();
+    $fired = false;
+    // The newer answer or the edit lands after the acceptance checked the answer and before it claims it.
+    DB::connection()->beforeStartingTransaction(function () use ($id, $how, &$fired) {
+        if (!$fired) {
+            $fired = true;
+            $how === 'replaced'
+                ? ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the orders after all.', 'value' => 'orders'])
+                : ($this->owner)()->edit(['id' => $id, 'subjects' => [AFINA_Q_GIFT], 'reason' => 'The mode is settled']);
+            ($this->owner)();
+        }
+    });
+    $refused = ($this->refused)(fn () => ($this->owner)()->accept(['answer' => $done['answer'], 'reason' => 'Our accountant books invoices', 'token' => $token]));
+    $events = array_column($this->app->make(Questionnaires::class)->events($id), 'event');
+
+    expect($fired)->toBeTrue()->and($how === 'replaced' ? $refused->error : $refused->extra['questionnaire_error'])->toBe($how === 'replaced' ? 'invalid' : 'outdated')
+        ->and(array_intersect($events, ['accepting', 'accepted', 'applied', 'planned', 'rejected']))->toBe([])
+        ->and(DB::table('afina_setting_changes')->count())->toBe($history)
+        ->and(($this->connection)($this->live)->config())->not->toHaveKey('mode');
+})->with(['replaced', 'edited']);
+
 it('lets a failed setting change go, so the answer can be reviewed again', function () {
     $id = ($this->shared)();
     $done = ($this->accountant)()->answer(['id' => $id, 'revision' => 1, 'subject' => AFINA_Q_MODE, 'explanation' => 'Book the invoices.', 'value' => 'invoices']);
