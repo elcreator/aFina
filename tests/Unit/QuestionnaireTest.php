@@ -1003,3 +1003,13 @@ it('closes expired requests in the scheduled settings run', function () {
     expect($code)->toBe(0)->and(array_column($this->app->make(Questionnaires::class)->events($id), 'event'))->toContain('expired')
         ->and(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('suggested');
 });
+
+it('keeps waiting a question the manager recorded separately after the request, when the request closes', function () {
+    $id = ($this->shared)([AFINA_Q_GIFT]);
+    Carbon::setTestNow('2026-12-21 10:05:00');
+    $this->app->make(AdviceNotes::class)->record(AFINA_Q_GIFT, $this->live->id(), AdviceNotes::ASKED, 'owner', adviser: 'Jana Novakova', note: 'Asked again by phone.');
+    ($this->owner)()->revoke(['id' => $id, 'reason' => 'Not needed']);
+
+    expect(($this->board)($this->live->id())[AFINA_Q_GIFT])->toBe('awaiting_response')
+        ->and(DB::table('afina_advice_notes')->where('subject', AFINA_Q_GIFT)->orderByDesc('id')->value('note'))->toBe('Asked again by phone.');
+});

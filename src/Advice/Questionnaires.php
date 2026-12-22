@@ -245,10 +245,21 @@ final class Questionnaires
 
         $notes = $this->app->make(AdviceNotes::class);
 
+        $written = [];
+
         foreach ($items as $item) {
+            $id = null;
             $notes->record($item['subject'], (string) $row->connection_id, AdviceNotes::ASKED, $actor, adviser: (string) $row->recipient_name, role: (string) $item['role'],
-                topic: (string) $item['topic']);
+                topic: (string) $item['topic'], id: $id);
+
+            if ($id !== null) {
+                $written[(string) $item['subject']] = $id;
+            }
         }
+
+        // Closing the request withdraws only the waiting records it wrote, not a question recorded separately later.
+        $this->db()->table(self::EVENTS)->where('questionnaire_id', $row->id)->whereNull('answer_id')->where('event', 'shared')->where('revision', $row->revision)
+            ->update(['data' => json_encode(['expires_on' => $expiresOn, 'asked_notes' => $written], JSON_THROW_ON_ERROR)]);
     }
 
     /**
@@ -1289,17 +1300,14 @@ final class Questionnaires
         }
     }
 
-    /**
-     * Whether a "waiting" record was written for a request of this connection that asks the question: the one that
-     * closes last may not be the one that wrote the newest record.
-     */
+    /** Whether a request of this connection wrote this "waiting" record: the one that closes last may not be the one that wrote the newest record. */
     private function askedBy(object $row, string $subject, object $record): bool
     {
-        $at = Carbon::parse((string) $record->created_at, 'UTC');
-
-        foreach ($this->db()->table(self::TABLE)->where('connection_id', $row->connection_id)->whereNotNull('shared_at')->where('recipient_name', (string) $record->adviser)->get() as $request) {
-            if (!Carbon::parse((string) $request->shared_at, 'UTC')->gt($at) && in_array($subject, array_column(json_decode((string) $request->items, true) ?: [], 'subject'), true)) {
-                return true;
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $row->connection_id)->whereNotNull('shared_at')->get() as $request) {
+            foreach ($this->db()->table(self::EVENTS)->where('questionnaire_id', $request->id)->whereNull('answer_id')->where('event', 'shared')->pluck('data') as $data) {
+                if ((json_decode((string) $data, true)['asked_notes'][$subject] ?? null) === (int) $record->id) {
+                    return true;
+                }
             }
         }
 
